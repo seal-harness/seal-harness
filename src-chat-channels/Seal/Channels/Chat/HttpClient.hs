@@ -330,8 +330,9 @@ httpStopSession mgr apiBase sid = do
 -- The body carries an @answer@ and nothing else: the server's parser rejects
 -- a body that carries both @answer@ and @scope@ with 400 ("ambiguous: send
 -- either {scope} or {answer}, not both", 'parseAnswerBody'). The
--- confirmation gate parses the text itself — @y@/@yes@ approve once,
--- anything else rejects — so one shape serves both ask kinds.
+-- confirmation gate accepts only explicit approval scope words ("allow
+-- once", "for session", "always", "reject") — other text is rejected with
+-- 400 so the caller can route it as a normal message.
 --
 -- The endpoint answers @200 {ok:true, accepted:<bool>}@; @accepted:false@
 -- means the question was already answered, cancelled, or unknown, which is
@@ -349,6 +350,9 @@ httpAnswerQuestion mgr apiBase sid qid answer = do
 -- to answer it later by plain text.
 data PendingQuestionJson = PendingQuestionJson
   { pqjId       :: !Text
+  , pqjIsGate   :: !Bool
+    -- ^ True for the confirmation gate (@kind: "gate"@); defaults to
+    -- False when the server does not send the field (old gateways).
   , pqjQuestion :: !Text
   , pqjOptions  :: ![Value]
     -- ^ The raw @options@ objects (@{label, description}@); kept as 'Value'
@@ -379,10 +383,13 @@ questionsFrom body =
     parseOne (A.Object o) = do
       qid <- lookupText "id" o
       let question = fromMaybe "" (lookupText "question" o)
+          isGate = case KeyMap.lookup (Key.fromText "kind") o of
+            Just (A.String t) -> t == "gate"
+            _                 -> False
           opts = case KeyMap.lookup (Key.fromText "options") o of
             Just (A.Array os) -> foldr (:) [] os
             _                 -> []
-      pure (PendingQuestionJson qid question opts)
+      pure (PendingQuestionJson qid isGate question opts)
     parseOne _ = Nothing
 
     lookupText k o = case KeyMap.lookup (Key.fromText k) o of

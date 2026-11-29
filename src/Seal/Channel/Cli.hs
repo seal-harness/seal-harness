@@ -76,8 +76,10 @@ import Seal.Security.Policy (AutonomyLevel (..))
 import Seal.Tabs (TabsHandle, focusTabH, insertTabH, removeTabH, renameTabH, snapshotTabs)
 import Seal.Tabs.Types (TabSlashCommand (..), ForceMode (..), tabCount, tlTabs, Tab(..), TabRef (..), lookupByRef)
 import Seal.Handles.AskReply
-  ( AskReplyStore, deliverNextAnswerResolvedAny
-  , askHumanWithOptions, formatQuestionWithOptions, newApprovalCache )
+  ( AskKind (..), AskOutcome (..), AskReply (..), ApprovalScope (..), AskReplyStore
+  , deliverNextAnswerResolvedAny
+  , askGate, askHumanWithOptions, formatQuestionWithOptions, newApprovalCache
+  , sentinelCancelled, sentinelTimedOut )
 import Seal.Handles.Tab (tabIndexToChar, TabKind (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
@@ -161,7 +163,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
       caps = def
         { ccSend         = putStrLn . T.unpack
        , ccShowHuman    = putStrLn . T.unpack
-        , ccPrompt       = \(AskPrompt prompt opts) ->
+        , ccPrompt       = \(AskPrompt prompt opts _) ->
             runInputT innerSettings $ do
               mLine <- getInputLine (T.unpack (formatQuestionWithOptions prompt opts))
               pure (maybe "" T.pack mLine)
@@ -173,7 +175,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
       -- TOFU host-key adoption: use the CLI prompt to ask the human.
       confirmHostKey :: Text -> IO Bool
       confirmHostKey prompt = do
-        reply <- ccPrompt caps (AskPrompt prompt [])
+        reply <- ccPrompt caps (AskPrompt prompt [] AkAskHuman)
         let lower = T.toLower (T.strip reply)
         pure (lower == "y" || lower == "yes")
       hostKeyAdoption :: Maybe HostKeyAdoption
@@ -208,10 +210,21 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
             bgCaps = def
               { ccSend = ccSend caps
               , ccShowHuman = ccShowHuman caps
-              , ccPrompt = \(AskPrompt q opts) -> do
-                  outcome <- askHumanWithOptions askReply bgSid q opts
-                               (\_qid -> ccSend caps (formatQuestionWithOptions q opts))
-                  pure (fromRight "" outcome)
+              , ccPrompt = \(AskPrompt q opts kind) -> do
+                  let notify _qid = ccSend caps (formatQuestionWithOptions q opts)
+                  outcome <- case kind of
+                    AkGate -> askGate askReply bgSid q Nothing notify
+                    AkAskHuman -> do
+                      r <- askHumanWithOptions askReply bgSid q opts notify
+                      pure (fmap (AskReply ScopeOnce) r)
+                  case (kind, outcome) of
+                    (_, Right ar) -> pure (arText ar)
+                    -- A cancelled/timed-out gate: the sentinel the loop
+                    -- maps to a truthful denial.
+                    (AkGate, Left AoTimedOut) -> pure sentinelTimedOut
+                    (AkGate, Left _) -> pure sentinelCancelled
+                    -- ASK_HUMAN: no reply (today's behavior).
+                    (AkAskHuman, Left _) -> pure ""
               , ccPromptSecret = ccPromptSecret caps
               }
             td = TurnDeps

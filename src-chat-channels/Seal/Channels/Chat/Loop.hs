@@ -134,6 +134,11 @@ import Seal.Gateway.Types.NewArgs
 -- to the option label). Keyed by session id + ask id prefix.
 data PendingAsk = PendingAsk
   { paAskId :: !Text
+  , paIsGate :: !Bool
+    -- ^ True when the ask is a confirmation gate (the WS payload's
+    -- @kind: "gate"@). Gates accept only explicit approval scope words —
+    -- anything else must route as a normal message, never as an approval
+    -- decision. Old servers without the kind field default to False.
   , paOptions :: ![QuestionOption]
   , paWatched :: !Bool
     -- ^ Registered by the @\/watch@ path for a NON-focused session, rather
@@ -1131,6 +1136,7 @@ registerWatchedAsk pendingAsks sid q = do
     pure n
   let entry = PendingAsk
         { paAskId = pqjId q
+        , paIsGate = pqjIsGate q
         , paOptions = decodeOptions q
         , paWatched = True
         , paSeq = seqNo
@@ -1692,13 +1698,19 @@ handleAsk _cfg chan _key pendingAsks sid val = do
   let question = extractAskQuestion val
       askId = extractAskId val
       opts = extractAskOptions val
+      isGate = extractAskIsGate val
+      -- Gates accept only explicit scope words on this button-less
+      -- surface; the hint makes that discoverable.
+      gateHint = if isGate
+                   then "\nReply: allow once / allow for session / allow always / reject"
+                   else ""
   -- One renderer for both shapes, so an open-ended ask carries a
   -- "Reply with your answer." hint instead of arriving as a bare question
   -- the human cannot tell is waiting on them. A channel with inline
   -- keyboards renders the buttons instead; its body carries the same
   -- question + option descriptions.
   if null opts
-    then ccSend chan (formatAsk question [])
+    then ccSend chan (formatAsk question [] <> gateHint)
     else do
       let prefix = T.take 8 askId
       mMsgId <- ccSendWithOptions chan question opts prefix
@@ -1713,7 +1725,7 @@ handleAsk _cfg chan _key pendingAsks sid val = do
       n <- readTVar (paNext pendingAsks)
       writeTVar (paNext pendingAsks) (n + 1)
       pure n
-    let entry = PendingAsk { paAskId = askId, paOptions = opts, paWatched = False, paSeq = seqNo }
+    let entry = PendingAsk { paAskId = askId, paIsGate = isGate, paOptions = opts, paWatched = False, paSeq = seqNo }
     atomically (modifyTVar' (paStore pendingAsks) (Map.insertWith (++) sid [entry]))
 
 -- | Send a plain text message via the HTTP API. Resolves the conversation's
@@ -1983,17 +1995,30 @@ answerAsk
   :: ChatChannel c
   => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO ()
 answerAsk cfg chan pendingAsks sid askId answer = do
-  let apiBase = gcApiBase (cccGateway cfg)
-      mgr = cccHttpManager cfg
-  eRes <- cccAnswerQuestion cfg mgr apiBase sid askId answer
-  case eRes of
+  r <- answerAskRaw cfg pendingAsks sid askId answer
+  case r of
     Left e -> ccSend chan ("answer failed: " <> e)
-    Right accepted -> do
-      forgetAsk pendingAsks sid askId
+    Right accepted ->
       ccSend chan
         (if accepted
            then "✓ " <> answer
            else "question was already resolved; answer not accepted")
+
+-- | Deliver an answer via the qid REST route without any channel
+-- messaging. 'Left' on a transport/HTTP failure or a server-side rejection
+-- (a gate ask accepts only explicit scope words). Does NOT dequeue the ask
+-- on 'Left'.
+answerAskRaw
+  :: ChatChannelConfig -> PendingAsks -> SessionId -> Text -> Text -> IO (Either Text Bool)
+answerAskRaw cfg pendingAsks sid askId answer = do
+  let apiBase = gcApiBase (cccGateway cfg)
+      mgr = cccHttpManager cfg
+  eRes <- cccAnswerQuestion cfg mgr apiBase sid askId answer
+  case eRes of
+    Left e -> pure (Left e)
+    Right accepted -> do
+      forgetAsk pendingAsks sid askId
+      pure (Right accepted)
 
 -- | Remove one pending ask (by id) from a session's list.
 forgetAsk :: PendingAsks -> SessionId -> Text -> IO ()
@@ -2034,9 +2059,12 @@ forgetAskByPrefix pendingAsks prefix
 -- blocked turn holds.
 --
 -- A numeric body (1-based) selects the corresponding option label; any other
--- body is delivered verbatim -- which is what the confirmation gate needs
--- (@y@/@yes@ approve once, anything else rejects). The oldest pending ask
--- wins: bg sessions are scanned in creation order, and each session's list
+-- body is delivered verbatim to an ASK_HUMAN ask. A confirmation-gate ask
+-- accepts only explicit approval scope words (the server's answer route
+-- enforces the grammar); any other body leaves the gate pending and routes
+-- as a normal message — never silently consumed as an approval decision.
+-- The oldest pending ask wins: bg sessions are scanned in creation order,
+-- and each session's list
 -- is newest-first ('handleAsk' prepends), so the oldest ask for a session is
 -- its last element.
 answerPendingBgAsk
@@ -2068,9 +2096,24 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
         ] <> watched
   case oldestAcross candidates of
     Nothing -> pure False
-    Just (sid, ask) -> do
-      answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
-      pure True
+    Just (sid, ask)
+      | paIsGate ask -> do
+          -- A gate accepts only explicit approval scope words; the server
+          -- enforces the grammar. Non-grammar text (or a transport failure)
+          -- leaves the gate pending and the message routes as a normal
+          -- message — never silently consumed as an approval decision.
+          r <- answerAskRaw cfg pendingAsks sid (paAskId ask) body
+          case r of
+            Right accepted -> do
+              ccSend chan
+                (if accepted
+                   then "✓ " <> body
+                   else "question was already resolved; answer not accepted")
+              pure True
+            Left _ -> pure False
+      | otherwise -> do
+          answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
+          pure True
 
 -- | The earliest-registered ask of all candidates (ties keep list order).
 oldestAcross :: [(SessionId, PendingAsk)] -> Maybe (SessionId, PendingAsk)
@@ -2214,6 +2257,18 @@ extractAskId val =
   case val of
     A.Object o -> fromMaybe "" (asText =<< KeyMap.lookup (Key.fromText "id") o)
     _ -> ""
+
+-- | Extract the ask's kind from an @ask@ event payload: 'True' for the
+-- confirmation gate (@kind: "gate"@), 'False' for ASK_HUMAN and for old
+-- servers that do not send the field (additive wire change — the default
+-- keeps new clients compatible with old gateways).
+extractAskIsGate :: Value -> Bool
+extractAskIsGate val =
+  case val of
+    A.Object o -> case KeyMap.lookup (Key.fromText "kind") o of
+      Just (A.String t) -> t == "gate"
+      _ -> False
+    _ -> False
 
 -- | Extract the @options@ array from an @ask@ event payload. Each option
 -- is a JSON object with @label@ and @description@ fields.
