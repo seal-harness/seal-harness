@@ -276,6 +276,31 @@ Do not list "build passes / lint clean / tests green" — CI already reports
 those, on Linux and macOS, and a hand-typed copy of them is noise. Write what
 CI cannot see.
 
+### If a person can see it, show it
+
+A change to the web UI or the TUI gets screenshots — or a short recording for
+anything involving motion, timing, or a transient state. The template has a
+section for them.
+
+This is for review, not just proof. A sentence describing a layout invites
+everyone to imagine a different one, and the discussion then happens about
+imagined screens. A picture lets a reviewer judge the thing itself, and gives
+the thread something to point at. It also lets someone follow a change they
+would otherwise have to check out and run.
+
+- **Before and after** for a UI bug fix, same state and viewport so the pair
+  actually compares.
+- **The states you touched** for a new surface — empty, error, loading,
+  disabled — where those are part of the change.
+- **A line on what to look at.** An uncaptioned screenshot gets reviewed for
+  aesthetics instead of correctness.
+
+Capture it from a real run — `make serve` boots the gateway with the web UI,
+`make tui` the terminal UI — not from a design file. Agents have the
+`visual-review` skill for the web UI: it drives Playwright and can capture
+several viewports. Redact what is private: real session ids, repo URLs,
+provider keys, chat handles, `~/.seal/` paths.
+
 ### Everything else
 
 1. **Branch from `main`.** One logical change per PR; keep it reviewable.

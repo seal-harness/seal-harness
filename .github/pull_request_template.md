@@ -75,6 +75,36 @@ CI already builds, tests, and lints on Linux and macOS — do not restate that
 here. Write what CI cannot see.
 -->
 
+## Screenshots / recordings
+
+<!--
+Delete this section if the change has no user-visible effect.
+
+If a person can see it, show it. The web UI and the TUI both count. This is
+not only evidence that the change works — it is the artifact a reviewer looks
+at when judging whether the behaviour is *right*, and the thing a discussion
+in the PR can point at. A paragraph describing a layout is worth much less
+than the layout.
+
+- Bug fix: **before and after**, same state and viewport, so the pair actually
+  compares. Use a GIF or short recording when the bug involves motion, timing,
+  or a transient state a still frame cannot show.
+- New surface: the new surface, plus the states you changed (empty, error,
+  loading, disabled) where those are part of the change.
+- One line on what to look at. An uncaptioned screenshot gets reviewed for
+  aesthetics instead of correctness.
+
+Capture from a real run — `make serve` boots the gateway with the web UI,
+`make tui` the terminal UI — not a design file or a mockup. For a terminal
+change, a pasted terminal block beats a photo of a screen.
+
+Redact what is private: real session ids, repo URLs, provider keys, chat
+handles, `~/.seal/` paths.
+
+Agents: the `visual-review` skill drives Playwright to capture the web UI at
+chosen viewports.
+-->
+
 ## Type of change
 
 - [ ] Bug fix
