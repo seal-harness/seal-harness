@@ -293,8 +293,10 @@ token are guarded with `pendingWith`.
 1. Claim the issue: `gh issue edit <NN> --add-assignee @me`.
 2. Branch from `main`: `git switch main && git pull && git switch -c
    <area>/<desc>-<NN>`.
-3. Open a **draft PR immediately** (`gh pr create --draft --fill --body
-   "Closes #<NN>"`), push as you go.
+3. Open a **draft PR immediately**, push as you go:
+   `gh pr create --draft --body-file .github/pull_request_template.md
+   --title "<type>(<area>): <summary>"`. **Never `--fill`**: it builds the body
+   from commit messages and the template never reaches the PR.
 4. Keep `make check` green; rebase on `main`, then `gh pr ready`.
 
 PR requirements: one logical change, `Closes #NN` in the body, tests for new
