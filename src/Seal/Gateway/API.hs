@@ -2046,18 +2046,23 @@ handleMachineDefault deps body =
                   eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
                   case eReg of
                     Left e -> pure (errJson status500 e)
-                    Right reg ->
-                      case mkMachineName name of
-                        Left e -> pure (errJson status400 ("unknown machine: " <> name <> ": " <> e))
-                        Right mn ->
-                          if Map.member mn (regMachines reg)
-                            then do
-                              let cfg1 = cfg0 { mcDefault = Just name }
-                              eRes <- saveMachinesConfig paths cfg1
-                              case eRes of
-                                Left e -> pure (errJson status500 e)
-                                Right () -> pure (jsonOk (object ["ok" .= True, "default" .= name]))
-                            else pure (errJson status400 ("unknown machine: " <> name))
+                    Right reg -> do
+                      -- Check membership against the resolved registry. The
+                      -- @local@ machine is in @regMachines@ (when
+                      -- @allow_localhost@ is on) but @mkMachineName "local"@
+                      -- returns 'Left' (reserved), so we compare by raw text
+                      -- via 'machineNameText' instead. This lets the operator
+                      -- set @local@ as the default (design §2.8).
+                      let isInRegistry = any (\mn -> machineNameText mn == name)
+                                      (Map.keys (regMachines reg))
+                      if isInRegistry
+                        then do
+                          let cfg1 = cfg0 { mcDefault = Just name }
+                          eRes <- saveMachinesConfig paths cfg1
+                          case eRes of
+                            Left e -> pure (errJson status500 e)
+                            Right () -> pure (jsonOk (object ["ok" .= True, "default" .= name]))
+                        else pure (errJson status400 ("unknown machine: " <> name))
 
 
 -- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
