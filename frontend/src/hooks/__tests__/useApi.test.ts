@@ -61,8 +61,18 @@ import {
   fetchProviderModels,
   fetchModelContext,
   setupRepo,
+  fetchMachines,
+  fetchMachine,
+  createMachine,
+  updateMachine,
+  deleteMachine,
+  setDefaultMachine,
+  useMachines,
 } from '../useApi'
 import type { TabInfoWire } from '../useApi'
+
+// TEMP: WU-4/WU-5 stub — suppress unused-import errors until tests are written.
+void [fetchMachines, fetchMachine, createMachine, updateMachine, deleteMachine, setDefaultMachine, useMachines]
 import { POLL_INTERVAL, WS_GRACE_MS } from '../useApi'
 
 /** Capture fetch calls so each test can assert the URL + method + body. */
@@ -1149,5 +1159,142 @@ describe('setupRepo', () => {
     const body = JSON.parse(String(lastSetupCall().init?.body))
     expect(body).toEqual({ url: 'https://github.com/o/r.git' })
     expect('branch' in body).toBe(false)
+  })
+})
+
+// ── Machine CRUD ────────────────────────────────────────────────────────
+
+describe('fetchMachines', () => {
+  it('GETs /api/machines and extracts the machines array from the response', async () => {
+    setNextResponse({
+      machines: [
+        { name: 'linux-builder', host: 'h', user: 'u', port: 22, workspace: '/w', is_default: true, is_local: false, selectable: true, reason: null, summary: 'h · u' },
+        { name: 'local', host: null, user: null, port: null, workspace: null, is_default: false, is_local: true, selectable: true, reason: null, summary: 'this machine' },
+      ],
+      default: 'linux-builder',
+    })
+    const result = await fetchMachines()
+    expect(result).toHaveLength(2)
+    expect(result![0]!.name).toBe('linux-builder')
+    expect(result![1]!.name).toBe('local')
+    expect(fetchCalls.some((c) => c.url === '/api/machines')).toBe(true)
+  })
+
+  it('returns null when the fetch fails', async () => {
+    setNextResponse('err', 500)
+    const result = await fetchMachines()
+    expect(result).toBeNull()
+  })
+})
+
+describe('fetchMachine', () => {
+  it('GETs /api/machines/:name and returns the detail', async () => {
+    setNextResponse({ name: 'linux-builder', host: 'h', user: 'u', port: 22, workspace: '/w', is_default: true, is_local: false })
+    const result = await fetchMachine('linux-builder')
+    expect(result).not.toBeNull()
+    expect(result!.name).toBe('linux-builder')
+    expect(fetchCalls.some((c) => c.url === '/api/machines/linux-builder')).toBe(true)
+  })
+
+  it('returns null on 404', async () => {
+    setNextResponse('not found', 404)
+    const result = await fetchMachine('nope')
+    expect(result).toBeNull()
+  })
+})
+
+describe('createMachine', () => {
+  it('POSTs /api/machines and returns ok:true with the machine detail', async () => {
+    setNextResponse({ name: 'linux-builder', host: 'h', user: 'u', port: 22, workspace: '/w', is_default: false, is_local: false })
+    const result = await createMachine({ name: 'linux-builder', host: 'h', user: 'u', workspace: '/w' })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.machine.name).toBe('linux-builder')
+    const call = fetchCalls.find((c) => c.url === '/api/machines')!
+    expect(call.init!.method).toBe('POST')
+    expect(JSON.parse(call.init!.body as string)).toEqual({ name: 'linux-builder', host: 'h', user: 'u', workspace: '/w' })
+  })
+
+  it('returns ok:false with error message on 400', async () => {
+    setNextResponse({ error: 'name already exists' }, 409)
+    const result = await createMachine({ name: 'dup', host: 'h', user: 'u', workspace: '/w' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toBe('name already exists')
+  })
+})
+
+describe('updateMachine', () => {
+  it('PUTs /api/machines/:name with partial patch and returns ok:true', async () => {
+    setNextResponse({ name: 'linux-builder', host: 'new-host', user: 'u', port: 2222, workspace: '/w', is_default: false, is_local: false })
+    const result = await updateMachine('linux-builder', { host: 'new-host', port: 2222 })
+    expect(result.ok).toBe(true)
+    const call = fetchCalls.find((c) => c.url === '/api/machines/linux-builder')!
+    expect(call.init!.method).toBe('PUT')
+    expect(JSON.parse(call.init!.body as string)).toEqual({ host: 'new-host', port: 2222 })
+  })
+
+  it('returns ok:false on 404', async () => {
+    setNextResponse({ error: 'not found' }, 404)
+    const result = await updateMachine('nope', { host: 'h' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toBe('not found')
+  })
+})
+
+describe('deleteMachine', () => {
+  it('DELETEs /api/machines/:name and returns true on 204', async () => {
+    nextResponse = new Response(null, { status: 204 })
+    const ok = await deleteMachine('linux-builder')
+    expect(ok).toBe(true)
+    expect(fetchCalls.some((c) => c.url === '/api/machines/linux-builder' && c.init!.method === 'DELETE')).toBe(true)
+  })
+
+  it('returns false on 400 (e.g. deleting local)', async () => {
+    setNextResponse({ error: 'local cannot be deleted' }, 400)
+    const ok = await deleteMachine('local')
+    expect(ok).toBe(false)
+  })
+})
+
+describe('setDefaultMachine', () => {
+  it('PUTs /api/machines/default with {name} and returns true', async () => {
+    setNextResponse({ ok: true })
+    const ok = await setDefaultMachine('linux-builder')
+    expect(ok).toBe(true)
+    const call = fetchCalls.find((c) => c.url === '/api/machines/default')!
+    expect(call.init!.method).toBe('PUT')
+    expect(JSON.parse(call.init!.body as string)).toEqual({ name: 'linux-builder' })
+  })
+
+  it('PUTs {name: null} to clear the default', async () => {
+    setNextResponse({ ok: true })
+    await setDefaultMachine(null)
+    const call = fetchCalls.find((c) => c.url === '/api/machines/default')!
+    expect(JSON.parse(call.init!.body as string)).toEqual({ name: null })
+  })
+
+  it('returns false on 400 for unknown machine', async () => {
+    setNextResponse({ error: 'unknown machine' }, 400)
+    const ok = await setDefaultMachine('nope')
+    expect(ok).toBe(false)
+  })
+})
+
+describe('useMachines', () => {
+  it('fetches GET /api/machines on mount and populates state', async () => {
+    setNextResponse({
+      machines: [{ name: 'linux-builder', host: 'h', user: 'u', port: 22, workspace: '/w', is_default: true, is_local: false, selectable: true, reason: null, summary: 'h · u' }],
+      default: 'linux-builder',
+    })
+    const { result } = renderHook(() => useMachines())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    expect(result.current.machines).toHaveLength(1)
+    expect(result.current.machines[0]!.name).toBe('linux-builder')
+    expect(result.current.error).toBe(false)
+  })
+
+  it('sets error=true when the fetch fails', async () => {
+    setNextResponse('err', 500)
+    const { result } = renderHook(() => useMachines())
+    await waitFor(() => expect(result.current.error).toBe(true))
   })
 })

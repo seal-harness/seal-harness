@@ -167,9 +167,13 @@ export function useNewTabSpec(
     let cancelled = false
     fetch('/api/machines')
       .then((r) => (r.ok ? r.json() : null))
-      .then((body: { selectable?: string[]; default?: string | null } | null) => {
+      .then((body: { machines?: Array<{ name: string; selectable?: boolean }>; default?: string | null } | null) => {
         if (cancelled || !body) return
-        setMachines(Array.isArray(body.selectable) ? body.selectable : [])
+        // The new response shape is { machines: [...], default } — extract
+        // the selectable names from the machines array (the picker only
+        // needs names, not the per-entry config fields).
+        const arr = Array.isArray(body.machines) ? body.machines : []
+        setMachines(arr.filter((m) => m.selectable !== false).map((m) => m.name))
         setDefaultMachine(typeof body.default === 'string' ? body.default : null)
       })
       // A failure leaves the picker hidden (0 machines), which is the safe
