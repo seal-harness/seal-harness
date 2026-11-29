@@ -93,10 +93,10 @@ import Seal.Channels.Chat.RateLimit
 import Seal.Channels.Chat.Route
   (ChatRoute (..), route, parseTabFocus)
 import Seal.Channels.Chat.Types
-  (InboundMessage (..), ConversationKey (..),
+  (InboundMessage (..), ConversationKey (..), PendingAskKind (..),
    convKeyFromSource, SessionMap, newSessionMap, sessionLookup,
    sessionInsert, GatewayConfig (..), StreamingState (..),
-   newStreamingState, resetStreamingState)
+   newStreamingState, pendingAskKindFromText, resetStreamingState)
 import Seal.Channels.Chat.LastRender
   ( LastArgs (..)
   , LastError (..)

@@ -55,7 +55,7 @@ import Seal.Gateway.StreamBroker
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
-  ( AskOutcome, AskReply (..), AskReplyStore, ApprovalScope (..)
+  ( AskOutcome (..), AskReply (..), AskReplyStore, ApprovalScope (..)
   , AskKind (..), QuestionOption (..), askGate, askHumanWithOptions, askIdText
   , deliverAnswer
   , newApprovalCache, newAskReplyStore, pendingForSession
@@ -851,7 +851,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       -- Fork the ccPrompt call (it blocks until the answer is delivered).
       done <- newEmptyMVar
       _ <- forkIO $ do
-        _reply <- ccPrompt caps (AskPrompt "which branch?" opts)
+        _reply <- ccPrompt caps (AskPrompt "which branch?" opts AkAskHuman)
         putMVar done ()
       threadDelay 10000
       -- The pending ask should carry the options.

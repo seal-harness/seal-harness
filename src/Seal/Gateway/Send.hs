@@ -967,7 +967,6 @@ webAskCaps mBroker store sid = do
               (AkAskHuman, Left AoTimedOut) -> "(timed out — no answer given)"
               (AkAskHuman, Left AoCancelled) -> "(cancelled — no answer given)"
               (AkAskHuman, Left AoAnswered) -> "(no answer given)"
-              (_, Left _) -> "(no answer given)"
         }
   pure caps
 

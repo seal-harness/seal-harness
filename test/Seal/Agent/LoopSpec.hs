@@ -1080,16 +1080,18 @@ spec = describe "Seal.Agent.Loop" $ do
         let evs = mapMaybe (A.decode . BL.fromStrict) (BS8.lines entriesBs) :: [EntryRecord]
             denialMetas = [ m | e <- evs, let m = erMeta e, Map.member "denial" m ]
         case denialMetas of
-          [m] -> do
-            Map.member "approval" m `shouldBe` False
-            case Map.lookup "denial" m of
-              Just (A.Object o) ->
-                case KeyMap.lookup (Key.fromText "reason") o of
-                  Just (A.String r) -> r `shouldBe` "no_answer"
-                  _ -> expectationFailure "denial.reason missing"
-              _ -> expectationFailure "denial payload is not an object"
+          ms | length ms == 2 -> mapM_
+               (\m -> do
+                  Map.member "approval" m `shouldBe` False
+                  case Map.lookup "denial" m of
+                    Just (A.Object o) ->
+                      case KeyMap.lookup (Key.fromText "reason") o of
+                        Just (A.String r) -> r `shouldBe` "no_answer"
+                        _ -> expectationFailure "denial.reason missing"
+                    _ -> expectationFailure "denial payload is not an object")
+               ms
           _ -> expectationFailure
-            ("expected exactly one denial-evidence entry, got " <> show (length denialMetas))
+            ("expected two denial-evidence entries (one per turn), got " <> show (length denialMetas))
         -- The model-visible deny text names the opcode truthfully.
         convBs <- BS8.readFile (dir </> "conversation.jsonl")
         let conv = readConversation convBs
