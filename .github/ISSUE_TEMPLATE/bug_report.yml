@@ -39,7 +39,9 @@ body:
       label: Actual result
       description: |
         What happened instead. Paste the real output, error text, or log lines — the actual content, not a summary of it, so a maintainer can search for it in the codebase. Redact secrets and tokens; keep everything else verbatim. Screenshots and recordings are welcome for anything visual.
-      placeholder: The transcript recorded `"approval.scope": "rejected"` and the next call to the opcode was denied without prompting.
+      placeholder: |
+        The transcript recorded `"approval.scope": "rejected"` and the next
+        call to the opcode was denied without prompting.
     validations:
       required: true
 

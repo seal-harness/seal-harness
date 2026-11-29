@@ -68,8 +68,12 @@ This is security infrastructure. That raises the bar:
   access) — keep them that way.
 - A proof type's constructor stays **unexported** so it can only be produced
   through its validating smart constructor (`SafePath`, `AuthorizedCommand`, …).
-- Found a vulnerability? **Do not open a public issue.** Disclose privately —
-  see `SECURITY.md` (in progress); until it lands, email the maintainers.
+- Found a vulnerability? **Do not open a public issue.** A public issue is
+  visible the moment it is filed, and this project's whole job is the trust
+  boundary. Use GitHub's private reporting once it is enabled
+  (*Settings → Code security → Private vulnerability reporting*); until then,
+  contact a maintainer directly through the address on their GitHub profile
+  rather than describing the flaw in a public thread.
 - **No opcode may ever read or write files under `~/.seal/`.** The
   `~/.seal/` directory tree holds security-critical, agent-immutable state:
   `security.toml` (the boot-only config — SSH coordinates, vault settings),
@@ -135,14 +139,18 @@ it develops.
    ```bash
    git commit --allow-empty -m "WIP: <summary> (#<NN>)"
    git push -u origin HEAD
-   gh pr create --draft --template .github/pull_request_template.md \
-     --title "<type>(<area>): <summary>" --body "Closes #<NN>"
+   gh pr create --draft --body-file .github/pull_request_template.md \
+     --title "<type>(<area>): <summary>"
    ```
    **Do not use `--fill`.** It builds the body from your commit messages and
-   discards the template in the same flag — you get a PR with none of the
-   sections below, which is exactly the review you do not want. If you already
-   ran it, edit the body: the template is also rendered on the "new pull
-   request" page in the browser.
+   the template never reaches the PR — you get a description with none of the
+   sections below, which is exactly the review you do not want. (`--template`
+   does not help: `gh` refuses to combine it with `--body`, and non-interactive
+   runs require `--body` or `--fill`, so `--body-file` is the way in.)
+
+   The template ends its first section with `Closes #` — put your issue number
+   there. If you already opened the PR with `--fill`, edit the body by hand;
+   the template also renders on the "new pull request" page in the browser.
 
    The draft PR is your workspace in the open. `Closes #<NN>` links it to the
    issue (and closes the issue on merge). Fill in *Steps to reproduce* /
