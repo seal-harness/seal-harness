@@ -268,7 +268,7 @@ The order that follows from this is the order the template uses:
 | 1 | Do we want this change at all? | *User impact* |
 | 2 | Does it do what it claims? | *Steps to reproduce* / *Expected* / *Actual*, then *How this was verified* |
 | 3 | Is it done well? | The diff, the tests, *Notes for reviewers* |
-| 4 | Is it safe? | *Security*, *AI assistance* |
+| 4 | Is it safe? | *Security* |
 
 Safety is last not because it matters least — it matters most — but because it
 is the only question that is cheap to answer once the others are settled, and
@@ -302,15 +302,16 @@ verbatim.**
 
 ### Evidence it works
 
-State what you ran and what came back, and be explicit about what that does
-**not** cover. For a bug fix the strong form is a pair: the reproduction
-fails without the change and passes with it. A test that passes both ways
-proves nothing, and saying "I could not test this part" is far better than
-leaving it implied.
+This is where the *"a human ran it"* rule (below) shows its work: state what
+you ran and what came back, and be explicit about what that does **not** cover.
+For a bug fix the strong form is a pair: the reproduction fails without the
+change and passes with it. A test that passes both ways proves nothing, and
+saying "I could not test this part" is far better than leaving it implied.
 
 Do not list "build passes / lint clean / tests green" — CI already reports
 those, on Linux and macOS, and a hand-typed copy of them is noise. Write what
-CI cannot see.
+CI cannot see. Green CI is not evidence that the change is correct; it is
+evidence that it compiles and that nothing already covered has regressed.
 
 ### If a person can see it, show it
 
@@ -348,16 +349,28 @@ provider keys, chat handles, `~/.seal/` paths.
 4. **Never** use `git commit --no-verify` or skip CI gates.
 5. Write a clear commit message describing the *why*.
 
-### If an AI wrote part of it
+### A human has to have run it
 
-Disclose it in the PR's *AI assistance* section: which parts, and how you
-checked them. AI-written **code** is welcome here — that is the point of this
-project. **Prose** is different: the description above is your argument to a
-reviewer, so it has to be yours. A pasted AI summary of a diff you did not
-read is the one thing that will get a PR sent back.
+This is the one expectation that is not negotiable, and it replaces the usual
+"did you write this yourself" question rather than sitting alongside it.
 
-Either way, **you** are responsible for every line. "The model wrote it" is
-not a defence for a change that weakens the trust boundary.
+**Assume the code was written by an AI.** So does everyone reviewing it — this
+repository's own code is AI-written. We do not ask you to disclose it, we do
+not expect you to have read all of it, and "an agent wrote this" is not a mark
+against a PR.
+
+What we do expect is that **a person ran it and watched it work**. Not read it,
+not reasoned about it, not trusted the tests: ran the change and saw it do what
+the description claims. Say what you ran and that you saw it, in *How this was
+verified*.
+
+The distinction that matters: a model can produce a diff that compiles, passes
+tests, and does not do the thing it claims. Only running it catches that, and
+reviewers cannot run every contribution — so the person submitting is the one
+who has to have done it.
+
+If you could not run some part of it, say which part. That is a fine answer.
+Presenting a verification you did not perform is not.
 
 ---
 

@@ -305,6 +305,14 @@ rather than mechanism? That section decides whether the change is wanted at
 all, and every other section is wasted if the answer is no. If the change is
 invisible to users, say so in one line rather than leaving the section vague.
 
+**A human must have run the change before the PR is marked ready for review.**
+Not read it — run it, and seen it do what *User impact* claims. You can run it
+yourself, but "the tests pass" is not the same claim and does not satisfy this;
+the whole codebase is AI-written, so a diff that compiles and a suite that
+goes green are exactly what a plausible-looking wrong change also produces.
+If you cannot run a part of it, say which part in *How this was verified*
+rather than implying you did.
+
 PR requirements: one logical change, `Closes #NN` in the body, tests for new
 behavior, `hlint` clean, never skip CI gates or use `--no-verify`. CI runs
 the same gate on Linux + macOS (`.github/workflows/ci.yml`) — a PR cannot
