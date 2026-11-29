@@ -178,6 +178,12 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteCronGet       :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
   RouteCronUpdate    :: SealRoute '[CronJobIdOrErr] '[] (Body Req) Resp
   RouteCronDelete    :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
+  -- Machine CRUD (web UI only — no opcode)
+  RouteMachineGet     :: SealRoute '[Text] '[] Bodyless Resp
+  RouteMachineCreate  :: SealRoute '[] '[] (Body Req) Resp
+  RouteMachineDefault :: SealRoute '[] '[] (Body Req) Resp
+  RouteMachineUpdate  :: SealRoute '[Text] '[] (Body Req) Resp
+  RouteMachineDelete  :: SealRoute '[Text] '[] Bodyless Resp
 
 -- | The 'Meta' table — one arm per 'SealRoute' constructor. Uses @./@ for
 -- path building, @end@ for path termination, @capture@ for path captures.
@@ -272,6 +278,11 @@ routeMeta = \case
   RouteCronGet -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteCronUpdate -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteCronDelete -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteMachineGet -> Meta (match "machines" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteMachineCreate -> Meta (match "machines" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteMachineDefault -> Meta (match "machines" ./ match "default" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
+  RouteMachineUpdate -> Meta (match "machines" ./ capture textCapture ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
+  RouteMachineDelete -> Meta (match "machines" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
 
 -- | All routes, listed as 'Constructed' values (existential 'SealRoute').
 -- The order controls literal-vs-capture matching at the FIRST segment only
@@ -360,6 +371,11 @@ allRoutes =
   , Constructed RouteCronGet
   , Constructed RouteCronUpdate
   , Constructed RouteCronDelete
+  , Constructed RouteMachineCreate
+  , Constructed RouteMachineDefault
+  , Constructed RouteMachineGet
+  , Constructed RouteMachineUpdate
+  , Constructed RouteMachineDelete
   ]
 
 -- | The 'Router' for 'SealRoute', built from 'allRoutes' + 'routeMeta'.
