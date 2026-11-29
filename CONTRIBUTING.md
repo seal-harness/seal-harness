@@ -135,10 +135,19 @@ it develops.
    ```bash
    git commit --allow-empty -m "WIP: <summary> (#<NN>)"
    git push -u origin HEAD
-   gh pr create --draft --fill --body "Closes #<NN>"
+   gh pr create --draft --template .github/pull_request_template.md \
+     --title "<type>(<area>): <summary>" --body "Closes #<NN>"
    ```
+   **Do not use `--fill`.** It builds the body from your commit messages and
+   discards the template in the same flag — you get a PR with none of the
+   sections below, which is exactly the review you do not want. If you already
+   ran it, edit the body: the template is also rendered on the "new pull
+   request" page in the browser.
+
    The draft PR is your workspace in the open. `Closes #<NN>` links it to the
-   issue (and closes the issue on merge).
+   issue (and closes the issue on merge). Fill in *Steps to reproduce* /
+   *Expected result* / *Actual result* as soon as you know them — on a draft
+   those are what let someone tell you you're fixing the wrong thing.
 
 4. **Push as you go.** Commit and push frequently; the draft PR updates live.
    This is the point — reviewers watch and comment on the evolving implementation
@@ -220,17 +229,66 @@ fail, then make it pass.
 
 ## Pull requests
 
+The PR description is what a reviewer reads **instead of** reading your diff
+first. It is not a summary of the commits; it is the case for the change.
+`.github/pull_request_template.md` pre-fills the structure — fill it in rather
+than replacing it.
+
+### The description
+
+Every PR answers three questions, and for a bug fix they are literal headings
+in the template — the same three a bug report uses, so the issue and the PR
+line up:
+
+> **Steps to reproduce** — numbered steps that show the problem, from a clean
+> state, in the smallest reproducer that still fails. Not your whole session.
+> **Expected result** — what should have happened, quoting the exact text a
+> user would see.
+> **Actual result** — what happened instead, pasted verbatim: the real output,
+> error, or log lines, so a reviewer can grep for them.
+
+A feature PR uses the same three sections to show the *new* behaviour, so a
+reviewer can see it working without checking out the branch.
+
+What this is for: a reviewer should never have to reconstruct your bug from
+the diff. "Fixes the gate" is not reproducible; "type `sure` at the gate and
+the transcript records a rejection" is. Paste the actual text, not a
+description of it — **redact secrets and tokens, keep everything else
+verbatim.**
+
+### Evidence it works
+
+State what you ran and what came back, and be explicit about what that does
+**not** cover. For a bug fix the strong form is a pair: the reproduction
+fails without the change and passes with it. A test that passes both ways
+proves nothing, and saying "I could not test this part" is far better than
+leaving it implied.
+
+Do not list "build passes / lint clean / tests green" — CI already reports
+those, on Linux and macOS, and a hand-typed copy of them is noise. Write what
+CI cannot see.
+
+### Everything else
+
 1. **Branch from `main`.** One logical change per PR; keep it reviewable.
-2. **Green before review.** All of these must pass locally and in CI:
-   - `cabal build all` (`-Werror` clean)
-   - `cabal test` (all green, output pristine — no stray warnings)
-   - `hlint src/ test/` → `No hints`
+2. **Green before review.** `make check` covers the build (`-Werror`), the
+   Haskell suite, `hlint` → `No hints`, and the frontend suite. CI runs the
+   same gate via Nix on Linux and macOS; a PR cannot merge red.
 3. **Include tests** for new behavior, and reference the issue you're closing
    (`Closes #NN`).
 4. **Never** use `git commit --no-verify` or skip CI gates.
 5. Write a clear commit message describing the *why*.
 
-CI builds and tests on Linux and macOS via Nix; a PR cannot merge red.
+### If an AI wrote part of it
+
+Disclose it in the PR's *AI assistance* section: which parts, and how you
+checked them. AI-written **code** is welcome here — that is the point of this
+project. **Prose** is different: the description above is your argument to a
+reviewer, so it has to be yours. A pasted AI summary of a diff you did not
+read is the one thing that will get a PR sent back.
+
+Either way, **you** are responsible for every line. "The model wrote it" is
+not a defence for a change that weakens the trust boundary.
 
 ---
 

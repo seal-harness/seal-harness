@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/seal-harness/seal-harness/blob/main/CONTRIBUTING.md#2-security-first
+    about: Do not open a public issue for a vulnerability. Read the "Security-first" section for how to reach the maintainers privately.

@@ -1,0 +1,92 @@
+name: Bug report
+description: Something behaved differently from what it should have
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [CONTRIBUTING.md](https://github.com/seal-harness/seal-harness/blob/main/CONTRIBUTING.md) first for the code of conduct and the workflow.
+
+        **Do not report a security vulnerability in a public issue.** The harness's whole job is the trust boundary, and an issue is public the moment you file it. A private reporting channel is not set up yet — see the "Security-first" section of CONTRIBUTING.md for how to reach the maintainers directly.
+
+        The three sections below — steps to reproduce, expected result, actual result — are the ones that make a report actionable. A report without them usually gets sent back asking for them, so filling them in now is the fastest path to a fix.
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Numbered steps that show the bug, starting from a clean state. Use the smallest reproducer that still fails — the handful of commands that trigger it, not your whole session. Keep the shape of any config or payload that matters, with the values redacted.
+      placeholder: |
+        1. `seal serve` in one terminal, open the web UI
+        2. Start a turn that calls SHELL_EXEC
+        3. Type "sure" in the composer and press Enter
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What should have happened. Quote the exact text a user would see.
+      placeholder: The gate stays pending; my text is sent as a normal message.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: |
+        What happened instead. Paste the real output, error text, or log lines — the actual content, not a summary of it, so a maintainer can search for it in the codebase. Redact secrets and tokens; keep everything else verbatim. Screenshots and recordings are welcome for anything visual.
+      placeholder: The transcript recorded `"approval.scope": "rejected"` and the next call to the opcode was denied without prompting.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release tag you installed (`latest`, `v0.1.0`, `beta-0`), or the commit if you built from source (`git rev-parse --short HEAD`).
+      placeholder: v0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - Release tarball (curl)
+        - Release tarball (browser download)
+        - Built from source with Nix
+        - Built from source with Cabal
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+      placeholder: macOS 15.2 (aarch64), or Ubuntu 24.04 (x86_64)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Session log
+      description: |
+        If the bug involves a turn that failed, hung, or did something unexplained, paste the relevant part of that session's `seal.log` — it lives at `~/.seal/state/sessions/<session-id>/seal.log`. The session id is shown in the UI. **Check it for secrets before pasting**; if you are unsure, paste only the lines around the failure.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Relevant config (redacted), the autonomy level you were running at, whether it reproduces reliably or intermittently, and anything you already ruled out.
+    validations:
+      required: false
