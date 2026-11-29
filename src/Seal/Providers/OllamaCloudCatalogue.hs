@@ -45,6 +45,7 @@ module Seal.Providers.OllamaCloudCatalogue
   , cloudCatalogueUrl
   , cloudCatalogueTimeoutMicro
   , fetchCloudCatalogue
+  , fetchCloudCatalogueFrom
   , parseCloudCatalogue
   , catalogueFromTags
   , cloudContextWindowDefault
@@ -106,8 +107,15 @@ cloudCatalogueTimeoutMicro = 8_000_000
 -- @CloudCatalogue [] False (Just reason)@, so every caller has one shape to
 -- handle and no failure escapes as an exception into a request handler.
 fetchCloudCatalogue :: Manager -> IO CloudCatalogue
-fetchCloudCatalogue mgr = do
-  case parseRequest (T.unpack ("GET " <> cloudCatalogueUrl)) of
+fetchCloudCatalogue = fetchCloudCatalogueFrom cloudCatalogueUrl
+
+-- | 'fetchCloudCatalogue' against an arbitrary base, for the test that has to
+-- observe the transport failure paths (a 5xx, a malformed body, a closed port)
+-- without depending on the real ollama.com. Production always passes
+-- 'cloudCatalogueUrl'.
+fetchCloudCatalogueFrom :: Text -> Manager -> IO CloudCatalogue
+fetchCloudCatalogueFrom url mgr = do
+  case parseRequest (T.unpack ("GET " <> url)) of
     Left err -> pure (unreachable ("could not build the catalogue request: " <> T.pack (show err)))
     Right req -> do
       result <- try (httpLbs req { responseTimeout = responseTimeoutMicro cloudCatalogueTimeoutMicro } mgr)

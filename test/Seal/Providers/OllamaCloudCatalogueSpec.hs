@@ -17,6 +17,10 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word8)
+import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Network.HTTP.Types.Status (Status, status200, status503)
+import Network.Wai (Application, responseLBS)
+import Network.Wai.Handler.Warp (testWithApplication)
 import Test.Hspec
 import Test.QuickCheck
 
@@ -135,6 +139,57 @@ spec = describe "Seal.Providers.OllamaCloudCatalogue" $ do
 
     it "reports an unknown context window as 0 rather than inventing one" $
       cloudContextWindowDefault `shouldBe` 0
+
+  -- The transport half. The pure tests above cannot reach these paths, and a
+  -- mutant that turned a decode failure into "reachable, empty" survived
+  -- without them — which is exactly the guarantee the wizard relies on to
+  -- avoid telling the operator "no models" when it simply could not ask.
+  describe "fetchCloudCatalogueFrom (transport)" $ do
+    it "returns the models on 200" $ withServer (serve status200 okBody) $ \url -> do
+      mgr <- newManager defaultManagerSettings
+      cat <- fetchCloudCatalogueFrom url mgr
+      ccReachable cat `shouldBe` True
+      map cmName (ccModels cat) `shouldBe` ["gemma4:31b"]
+
+    it "reports a 5xx as unreachable, NOT as an empty catalogue" $
+      withServer (serve status503 "{}") $ \url -> do
+        mgr <- newManager defaultManagerSettings
+        cat <- fetchCloudCatalogueFrom url mgr
+        ccReachable cat `shouldBe` False
+        ccModels cat `shouldBe` []
+        ccError cat `shouldSatisfy` maybe False (not . T.null)
+
+    it "reports a malformed body as unreachable, NOT as an empty catalogue" $
+      withServer (serve status200 "not json") $ \url -> do
+        mgr <- newManager defaultManagerSettings
+        cat <- fetchCloudCatalogueFrom url mgr
+        ccReachable cat `shouldBe` False
+        ccModels cat `shouldBe` []
+        ccError cat `shouldSatisfy` maybe False (not . T.null)
+
+    it "reports an empty catalogue as REACHABLE when the API really says []" $
+      withServer (serve status200 "{\"models\":[]}") $ \url -> do
+        mgr <- newManager defaultManagerSettings
+        cat <- fetchCloudCatalogueFrom url mgr
+        ccReachable cat `shouldBe` True
+        ccModels cat `shouldBe` []
+
+    it "reports a closed port as unreachable" $ do
+      mgr <- newManager defaultManagerSettings
+      cat <- fetchCloudCatalogueFrom "http://127.0.0.1:1" mgr
+      ccReachable cat `shouldBe` False
+
+-- helpers -------------------------------------------------------------------
+
+withServer :: Application -> (Text -> IO a) -> IO a
+withServer app body = testWithApplication (pure app) $ \port ->
+  body (T.pack ("http://127.0.0.1:" <> show port))
+
+serve :: Status -> BL.ByteString -> Application
+serve st raw _ respond = respond (responseLBS st [] raw)
+
+okBody :: BL.ByteString
+okBody = "{\"models\":[{\"name\":\"gemma4:31b\",\"size\":62546177752}]}"
 
 -- helpers -------------------------------------------------------------------
 
