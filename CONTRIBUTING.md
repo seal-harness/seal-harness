@@ -213,6 +213,19 @@ Some features shell out to the [`age`](https://age-encryption.org) binary;
 binary or hardware token are guarded (`pendingWith`) so the suite stays green
 without them.
 
+The dev shell provides every external binary Seal invokes — `age` /
+`age-keygen` / `age-plugin-yubikey`, `rg`, `git`, `gh`, `ssh`, `rsync`, `tmux`,
+`ollama`, `curl`, `jq`, `sqlite`, `openssl`, `qrencode`, `node`/`npm`, and the
+agent-facing `agent-browser`, `codegraph` and `engram`. Two of those are not
+stock nixpkgs packages and are built by `nix/`:
+
+* `codegraph` — the Haskell-capable fork. This matters: upstream cannot parse
+  `.hs` at all, so `make codegraph-sigs` would silently return nothing.
+* `engram` — pinned prebuilt binaries, since upstream is not packaged.
+
+Anything not in that list (`signal-cli`, `docker`) is a host-level install;
+see the comment on `shell.buildInputs` in `flake.nix` for why.
+
 ---
 
 ## Testing
