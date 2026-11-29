@@ -129,6 +129,7 @@ library
         Seal.Providers.Class
         Seal.Providers.ContextWindow
         Seal.Providers.Ollama
+        Seal.Providers.OllamaCloudCatalogue
         Seal.Providers.OllamaReadiness
         Seal.Providers.OllamaReadinessProbe
         Seal.Providers.Registry
@@ -686,6 +687,7 @@ test-suite tests
         Seal.Providers.Anthropic.OAuthSpec
         Seal.Providers.ClassSpec
         Seal.Providers.OllamaSpec
+        Seal.Providers.OllamaCloudCatalogueSpec
         Seal.Providers.OllamaReadinessSpec
         Seal.Providers.OllamaReadinessProbeSpec
         Seal.Command.ServeWiringSpec

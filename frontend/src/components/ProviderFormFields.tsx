@@ -1,4 +1,5 @@
 import type React from 'react'
+import { CustomModelCombobox } from './ProviderModelFields'
 
 /**
  * The provider configuration fields shared by the Providers CRUD editor and
@@ -127,6 +128,17 @@ export interface ProviderFormFieldsProps {
   showBaseUrl?: boolean
   showDefaultModel?: boolean
   showModels?: boolean
+  /** The model ids available for this provider, or `null` for "we have no
+   *  catalogue" — which renders a plain text input rather than an empty menu.
+   *  An empty array is a *reachable* catalogue with nothing in it, and gets
+   *  its own copy. The three states are deliberately distinct: no catalogue,
+   *  a catalogue we could not fetch, and an empty catalogue. */
+  modelOptions?: string[] | null
+  /** Set when the catalogue fetch failed. Shown instead of the hint so the
+   *  operator learns the list is missing rather than thinking it is empty. */
+  modelError?: string | null
+  /** True while the catalogue is in flight. */
+  modelsLoading?: boolean
 }
 
 export function ProviderFormFields({
@@ -144,6 +156,9 @@ export function ProviderFormFields({
   showBaseUrl = true,
   showDefaultModel = true,
   showModels = true,
+  modelOptions = null,
+  modelError = null,
+  modelsLoading = false,
 }: ProviderFormFieldsProps) {
   const apiKeyId = `${idPrefix}-api-key`
   const baseUrlId = `${idPrefix}-base-url`
@@ -151,6 +166,23 @@ export function ProviderFormFields({
   const modelsId = `${idPrefix}-models`
 
   const apiKeyPlaceholder = isKeyless ? '(keyless — not required)' : 'Enter API key'
+
+  // The model field's copy. The three states must not collapse into one:
+  // a failed fetch is not an empty catalogue, and an empty catalogue is not
+  // "we never looked".
+  const modelPlaceholder =
+    modelOptions === null
+      ? 'e.g. claude-sonnet-4-20250514'
+      : 'model id (pick a suggestion or type your own)'
+  const modelHint =
+    modelError !== null
+      ? modelError
+      : modelsLoading
+        ? 'Loading the available models…'
+        : modelOptions !== null && modelOptions.length === 0
+          ? 'This provider reported no models. You can still type one.'
+          : 'Search the available models, or type any model id. Blank uses the provider default.'
+
   const apiKeyHint = creating
     ? 'Stored in the vault — never persisted in cleartext. Leave blank for keyless providers (e.g. local Ollama).'
     : isKeyless
@@ -219,19 +251,34 @@ export function ProviderFormFields({
         <Field
           label="Default model"
           htmlFor={defaultModelId}
-          hint="Provider-specific model id. Leave blank to use the provider default."
+          hint={modelHint}
           layout={layout}
         >
-          <input
-            id={defaultModelId}
-            type="text"
-            value={values.defaultModel}
-            onChange={(e) => onChange({ defaultModel: e.target.value })}
-            style={inputStyle}
-            placeholder="e.g. claude-sonnet-4-20250514"
-            autoComplete="off"
-            data-testid="provider-default-model-input"
-          />
+          {/* A searchable picker when the caller has a catalogue, a plain text
+              input otherwise. The picker still accepts free text, so a model
+              that is not in the list (a brand-new release, a private one) is
+              never blocked — the list is a convenience, not a gate. */}
+          {modelOptions === null ? (
+            <input
+              id={defaultModelId}
+              type="text"
+              value={values.defaultModel}
+              onChange={(e) => onChange({ defaultModel: e.target.value })}
+              style={inputStyle}
+              placeholder={modelPlaceholder}
+              autoComplete="off"
+              data-testid="provider-default-model-input"
+            />
+          ) : (
+            <CustomModelCombobox
+              id={defaultModelId}
+              value={values.defaultModel}
+              onChange={(v) => onChange({ defaultModel: v })}
+              options={modelOptions}
+              placeholder={modelPlaceholder}
+              testId="provider-default-model-list"
+            />
+          )}
         </Field>
       ) : null}
 

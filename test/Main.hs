@@ -203,6 +203,7 @@ import qualified Seal.Providers.Anthropic.OAuthSpec
 import qualified Seal.Providers.ClassSpec
 import qualified Seal.Channels.ConfigSpec
 import qualified Seal.Providers.OpenRouterSpec
+import qualified Seal.Providers.OllamaCloudCatalogueSpec
 import qualified Seal.Providers.OllamaSpec
 import qualified Seal.Providers.OllamaReadinessSpec
 import qualified Seal.Providers.OllamaReadinessProbeSpec
@@ -439,6 +440,7 @@ specs = do
   Seal.Providers.Anthropic.OAuthSpec.spec
   Seal.Providers.ClassSpec.spec
   Seal.Providers.ContextWindowSpec.spec
+  Seal.Providers.OllamaCloudCatalogueSpec.spec
   Seal.Providers.OllamaSpec.spec
   Seal.Providers.OllamaReadinessSpec.spec
   Seal.Providers.OllamaReadinessProbeSpec.spec

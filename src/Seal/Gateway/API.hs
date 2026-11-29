@@ -46,7 +46,7 @@ import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
   , methodPost, methodPut
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501 )
+  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501, status502 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
@@ -137,6 +137,8 @@ import Seal.Providers.Registry
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, ollamaNeedsKey)
 import Seal.Providers.OllamaReadiness
   ( OllamaReadiness (..), readinessWire )
+import Seal.Providers.OllamaCloudCatalogue
+  ( CloudCatalogue (..), CloudModel (..), fetchCloudCatalogue )
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Meta (SessionMeta (..))
@@ -766,12 +768,15 @@ dispatchApi deps req respond =
     -- image bytes with the correct Content-Type. 404 when no icon found.
     (m', ["api", "providers", p, "icon"]) | m' == methodGet ->
       respond =<< handleProviderIcon deps p
-    -- T11: GET /api/providers/:p/models -> a STATIC list of models for the
-    -- provider (the real /v1/models upstream call needs vault credentials +
-    -- a live HTTP request and is out of scope). Context windows come from
-    -- 'Seal.Providers.ContextWindow'.
+    -- GET /api/providers/:p/models -> the model ids a picker may offer.
+    --
+    -- Ollama Cloud is fetched LIVE: its catalogue is public (no credential
+    -- needed for listing), complete (25 models) and cheap, and the wizard
+    -- must populate the picker BEFORE the operator saves a key. Every other
+    -- provider keeps the static table, unchanged, because their live
+    -- catalogues need a stored credential or are not enumerable.
     (m', ["api", "providers", p, "models"]) | m' == methodGet ->
-      respond (jsonLBS status200 (A.encode (providerModelsJson p)))
+      respond =<< handleProviderModels deps p
     -- T11: GET /api/providers/:p/models/:m/context -> the context-window +
     -- max-output-tokens for the model (from 'Seal.Providers.ContextWindow').
     (m', ["api", "providers", _p, "models", m, "context"]) | m' == methodGet ->
@@ -4003,6 +4008,29 @@ handleProviderDefaultPut deps body =
 -- upstream call needs vault credentials + a live HTTP request and is out of
 -- scope. Unknown providers -> @[]@. Each model's @contextWindow@ comes from
 -- 'Seal.Providers.ContextWindow'.
+-- | @GET /api/providers/:p/models@.
+--
+-- Ollama Cloud is the one provider whose catalogue is enumerable without a
+-- credential, so it is fetched live and an unreachable API is reported as an
+-- error rather than as an empty list. Everything else is answered from the
+-- static table: returning @[]@ for an unreachable source would be
+-- indistinguishable from "this provider has no models", which is a claim we
+-- have not earned.
+handleProviderModels :: ApiDeps -> Text -> IO Response
+handleProviderModels deps pTxt =
+  case parseProvider pTxt of
+    Just OllamaCloudProvider -> case adHttpManager deps of
+      -- No manager (the test harness) -> the static table, which is empty for
+      -- this provider. The live path is exercised by the catalogue spec.
+      Nothing -> pure (jsonLBS status200 (A.encode (providerModelsJson pTxt)))
+      Just mgr -> do
+        cat <- fetchCloudCatalogue mgr
+        pure $ if ccReachable cat
+          then jsonLBS status200 (A.encode
+                 (map (modelEntryJson OllamaCloudProvider . cmName) (ccModels cat)))
+          else errJson status502 (fromMaybe "Ollama Cloud is unreachable" (ccError cat))
+    _ -> pure (jsonLBS status200 (A.encode (providerModelsJson pTxt)))
+
 providerModelsJson :: Text -> [Value]
 providerModelsJson pTxt =
   case parseProvider pTxt of

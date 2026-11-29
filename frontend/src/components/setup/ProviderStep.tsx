@@ -1,5 +1,38 @@
 import { useEffect, useMemo, useState } from 'react'
 import { setDefaultProvider, testProvider, type SetupResult } from '../../hooks/useSetup'
+import { fetchProviderModels } from '../../hooks/useApi'
+
+/**
+ * Distinguish "this provider has no models" from "we could not ask".
+ *
+ * `fetchProviderModels` never throws and returns `[]` on any failure, which is
+ * the right default for a combobox (it must stay usable) but the wrong answer
+ * for the setup wizard, which must tell the operator the truth. So when the
+ * list comes back empty we ask the endpoint once more and read the status:
+ * 2xx means the catalogue is genuinely empty, anything else is a failure and
+ * its `error` body becomes the message.
+ *
+ * The callback receives `null` for "empty but reachable".
+ */
+async function explainEmptyCatalogue(
+  provider: string,
+  report: (error: string | null) => void,
+): Promise<void> {
+  try {
+    const res = await fetch(`/api/providers/${encodeURIComponent(provider)}/models`)
+    if (res.ok) { report(null); return }
+    let body: unknown = null
+    try { body = await res.json() } catch { body = null }
+    const record = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
+    report(
+      typeof record.error === 'string' && record.error.length > 0
+        ? record.error
+        : `could not load the model list (${res.status})`,
+    )
+  } catch {
+    report('could not reach the gateway to load the model list')
+  }
+}
 import { providerLabel } from '../../lib/providerLabels'
 import { readinessHint } from '../../lib/readiness'
 import type { ProviderCard, SetupStep } from '../../lib/setupSteps'
@@ -92,6 +125,14 @@ export function ProviderStep({
   // Confirm-before-skip: the escape hatch asks once rather than silently
   // letting the operator through to a product that cannot answer.
   const [finishingAnyway, setFinishingAnyway] = useState(false)
+  // The provider's model catalogue. `null` = "no catalogue for this provider"
+  // (renders a plain text input). An array = a fetch that succeeded, possibly
+  // empty. `modelError` is a fetch that FAILED — deliberately its own state,
+  // because rendering a failed fetch as an empty list would tell the operator
+  // "this provider has no models", which is a claim we have not earned.
+  const [modelOptions, setModelOptions] = useState<string[] | null>(null)
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelError, setModelError] = useState<string | null>(null)
 
   const fallback = defaultCard ?? providers.find((p) => p.configured) ?? firstProvider
   const effectiveId = providers.some((p) => p.id === selected) ? selected : (fallback?.id ?? '')
@@ -124,6 +165,44 @@ export function ProviderStep({
     setSave({ status: 'idle' })
     setPing(null)
   }, [card?.id])
+
+  // Fetch the model catalogue for providers that HAVE one.
+  //
+  // Only Ollama Cloud and local Ollama are asked: their catalogues are public
+  // (listing needs no credential) and complete, so the picker can be populated
+  // BEFORE the operator saves a key — which is the whole point, since choosing
+  // a model is a prerequisite for finishing this step. Every other provider
+  // keeps the plain text input (`modelOptions` stays null), because their
+  // catalogues need a stored credential or are not enumerable.
+  const hasCatalogue = effectiveId === 'ollama-cloud' || effectiveId === 'ollama'
+  useEffect(() => {
+    if (!hasCatalogue) {
+      setModelOptions(null)
+      setModelError(null)
+      setModelsLoading(false)
+      return
+    }
+    let cancelled = false
+    setModelsLoading(true)
+    setModelError(null)
+    fetchProviderModels(effectiveId).then((rows) => {
+      if (cancelled) return
+      setModelsLoading(false)
+      // `fetchProviderModels` swallows every failure into `[]`, so an empty
+      // result is ambiguous. Ask the endpoint directly once to distinguish
+      // "no models" from "could not ask" — the two get different copy.
+      if (rows.length > 0) {
+        setModelOptions(rows.map((r) => r.name))
+        return
+      }
+      void explainEmptyCatalogue(effectiveId, (msg) => {
+        if (cancelled) return
+        if (msg === null) setModelOptions([])
+        else { setModelOptions([]); setModelError(msg) }
+      })
+    })
+    return () => { cancelled = true }
+  }, [effectiveId, hasCatalogue])
 
   if (firstProvider === undefined) {
     return (
@@ -265,6 +344,14 @@ export function ProviderStep({
           </span>
         </label>
       ) : null}
+      {/* Two shapes, and which one is offered depends on whether there is a
+          credential to collect.
+          - not configured: the full credential form (key, base URL, model).
+          - already configured: the credential is settled, but a keyless local
+            Ollama is "configured" from config alone, so this branch used to
+            render NOTHING — no way to choose a model at all, which is the
+            first-run bug this step exists to fix. It now offers the model
+            picker alone. */}
       {card !== undefined && !card.configured && (
         <ProviderFormFields
           idPrefix="setup-provider"
@@ -273,7 +360,25 @@ export function ProviderStep({
           layout="stacked"
           creating
           showBaseUrl={showBaseUrl}
+          isKeyless={effectiveId === 'ollama'}
           baseUrlError={needsBaseUrl && !baseUrlOk ? 'Enter an http:// or https:// URL.' : null}
+          modelOptions={modelOptions}
+          modelError={modelError}
+          modelsLoading={modelsLoading}
+        />
+      )}
+      {card !== undefined && card.configured && hasCatalogue && (
+        <ProviderFormFields
+          idPrefix="setup-provider"
+          values={form}
+          onChange={(patch) => { setForm((f) => ({ ...f, ...patch })); setDirty(true) }}
+          layout="stacked"
+          showApiKey={false}
+          showBaseUrl={false}
+          showModels={false}
+          modelOptions={modelOptions}
+          modelError={modelError}
+          modelsLoading={modelsLoading}
         />
       )}
 

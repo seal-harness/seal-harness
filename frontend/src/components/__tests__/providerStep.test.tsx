@@ -54,7 +54,14 @@ describe('ProviderStep', () => {
     )
     expect(screen.getByLabelText(/anthropic/i)).toBeInTheDocument()
     expect(screen.getByLabelText(/ollama/i)).toBeInTheDocument()
-    expect(fetchMock).not.toHaveBeenCalled()
+    // The card list comes from `state.providers`; the ONLY permitted request is
+    // the model catalogue for a provider that has one (Ollama). Asserting
+    // "no /api/providers/all" rather than "no fetch at all", because the
+    // catalogue fetch is now deliberate.
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/providers/all'),
+      expect.anything(),
+    )
   })
 
   it('disables Test while dirty, enables it after save', async () => {
@@ -118,7 +125,11 @@ describe('ProviderStep', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    const body = (fetchMock.mock.calls[0]?.[1] as RequestInit).body as string
+    // call[0] is now the model-catalogue GET; the POST is the mutation.
+    const post = fetchMock.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'POST',
+    )
+    const body = (post?.[1] as RequestInit).body as string
     expect(body).toContain('192.168.1.9:11434')
   })
 
