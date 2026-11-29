@@ -135,6 +135,29 @@ describe('NewTabComposer — provider kind', () => {
       expect(picker.options[0]!.textContent).toContain('mac-mini')
     })
 
+    it('sits directly below Model and above Set up repo', () => {
+      // Field order is a deliberate UX decision: the machine is a property of
+      // *where the work runs*, chosen before the repo it clones. Compare DOM
+      // positions rather than trusting source order, so a later rearrangement
+      // of the surrounding rows (Provider, repo branch, ...) cannot silently
+      // drift the picker away from Model.
+      render(<NewTabComposer
+        spec={makeSpec({
+          machines: ['local', 'mac-mini'],
+          showMachinePicker: true,
+          defaultMachine: 'mac-mini',
+        })}
+        onSubmit={() => {}} onCancel={() => {}} />)
+
+      const model = screen.getByLabelText('Model')
+      const machine = screen.getByLabelText('Execution Machine')
+      const repo = screen.getByLabelText('Set up repo')
+
+      const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING
+      expect(model.compareDocumentPosition(machine) & FOLLOWING).toBeTruthy()
+      expect(machine.compareDocumentPosition(repo) & FOLLOWING).toBeTruthy()
+    })
+
   })
 
   // Test 42, the second ProviderSelect consumer. This is the other live render
