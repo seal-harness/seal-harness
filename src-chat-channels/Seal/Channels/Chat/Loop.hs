@@ -134,11 +134,11 @@ import Seal.Gateway.Types.NewArgs
 -- to the option label). Keyed by session id + ask id prefix.
 data PendingAsk = PendingAsk
   { paAskId :: !Text
-  , paIsGate :: !Bool
-    -- ^ True when the ask is a confirmation gate (the WS payload's
-    -- @kind: "gate"@). Gates accept only explicit approval scope words —
-    -- anything else must route as a normal message, never as an approval
-    -- decision. Old servers without the kind field default to False.
+  , paKind :: !PendingAskKind
+    -- ^ 'PakGate' for the confirmation gate; 'PakAskHuman' otherwise. A
+    -- gate accepts only explicit approval scope words — anything else must
+    -- route as a normal message, never as an approval decision. Old
+    -- servers without the kind field decode as 'PakAskHuman'.
   , paOptions :: ![QuestionOption]
   , paWatched :: !Bool
     -- ^ Registered by the @\/watch@ path for a NON-focused session, rather
@@ -1136,7 +1136,7 @@ registerWatchedAsk pendingAsks sid q = do
     pure n
   let entry = PendingAsk
         { paAskId = pqjId q
-        , paIsGate = pqjIsGate q
+        , paKind = pqjKind q
         , paOptions = decodeOptions q
         , paWatched = True
         , paSeq = seqNo
@@ -1698,10 +1698,10 @@ handleAsk _cfg chan _key pendingAsks sid val = do
   let question = extractAskQuestion val
       askId = extractAskId val
       opts = extractAskOptions val
-      isGate = extractAskIsGate val
+      kind = extractAskKind val
       -- Gates accept only explicit scope words on this button-less
       -- surface; the hint makes that discoverable.
-      gateHint = if isGate
+      gateHint = if kind == PakGate
                    then "\nReply: allow once / allow for session / allow always / reject"
                    else ""
   -- One renderer for both shapes, so an open-ended ask carries a
@@ -1725,7 +1725,7 @@ handleAsk _cfg chan _key pendingAsks sid val = do
       n <- readTVar (paNext pendingAsks)
       writeTVar (paNext pendingAsks) (n + 1)
       pure n
-    let entry = PendingAsk { paAskId = askId, paIsGate = isGate, paOptions = opts, paWatched = False, paSeq = seqNo }
+    let entry = PendingAsk { paAskId = askId, paKind = kind, paOptions = opts, paWatched = False, paSeq = seqNo }
     atomically (modifyTVar' (paStore pendingAsks) (Map.insertWith (++) sid [entry]))
 
 -- | Send a plain text message via the HTTP API. Resolves the conversation's
@@ -2097,7 +2097,7 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
   case oldestAcross candidates of
     Nothing -> pure False
     Just (sid, ask)
-      | paIsGate ask -> do
+      | paKind ask == PakGate -> do
           -- A gate accepts only explicit approval scope words; the server
           -- enforces the grammar. Non-grammar text (or a transport failure)
           -- leaves the gate pending and the message routes as a normal
@@ -2110,7 +2110,17 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
                    then "✓ " <> body
                    else "question was already resolved; answer not accepted")
               pure True
-            Left _ -> pure False
+            Left e
+              -- The server rejects non-grammar text for gates with a
+              -- stable message: fall through so the message routes as a
+              -- normal message (the gate stays pending).
+              | gateGrammarRejectionMsg `T.isInfixOf` e -> pure False
+              -- A transport failure is NOT a routing decision: surface it
+              -- (the gate stays pending) and still let the message route
+              -- as a turn so the human's text is never silently dropped.
+              | otherwise -> do
+                  ccSend chan ("answer failed: " <> e)
+                  pure False
       | otherwise -> do
           answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
           pure True
@@ -2258,17 +2268,22 @@ extractAskId val =
     A.Object o -> fromMaybe "" (asText =<< KeyMap.lookup (Key.fromText "id") o)
     _ -> ""
 
--- | Extract the ask's kind from an @ask@ event payload: 'True' for the
--- confirmation gate (@kind: "gate"@), 'False' for ASK_HUMAN and for old
--- servers that do not send the field (additive wire change — the default
--- keeps new clients compatible with old gateways).
-extractAskIsGate :: Value -> Bool
-extractAskIsGate val =
+-- | Extract the ask's kind from an @ask@ event payload. Old servers
+-- without the field decode as 'PakAskHuman' (additive wire change — the
+-- default keeps new clients compatible with old gateways).
+extractAskKind :: Value -> PendingAskKind
+extractAskKind val =
   case val of
     A.Object o -> case KeyMap.lookup (Key.fromText "kind") o of
-      Just (A.String t) -> t == "gate"
-      _ -> False
-    _ -> False
+      Just (A.String t) -> pendingAskKindFromText t
+      _ -> PakAskHuman
+    _ -> PakAskHuman
+
+-- | The server's stable rejection message for non-grammar gate answers
+-- ('Seal.Gateway.Send' must keep its text in sync with this marker — the
+-- client routes around it).
+gateGrammarRejectionMsg :: Text
+gateGrammarRejectionMsg = "gate questions accept only approval scope words"
 
 -- | Extract the @options@ array from an @ask@ event payload. Each option
 -- is a JSON object with @label@ and @description@ fields.

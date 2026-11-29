@@ -55,6 +55,7 @@ import Network.HTTP.Client
   (Manager, Request (..), Response, HttpException, httpLbs,
    parseRequest, RequestBody (..), responseBody, responseStatus)
 import Network.HTTP.Types (Method, statusCode, methodPost, methodGet)
+import Seal.Channels.Chat.Types (PendingAskKind (..), pendingAskKindFromText)
 import Seal.Gateway.Types.ChannelKind (channelKindToText)
 import Seal.Gateway.Types.Core (SessionId, sessionIdText)
 import Seal.Gateway.Types.MessageSource
@@ -350,9 +351,10 @@ httpAnswerQuestion mgr apiBase sid qid answer = do
 -- to answer it later by plain text.
 data PendingQuestionJson = PendingQuestionJson
   { pqjId       :: !Text
-  , pqjIsGate   :: !Bool
-    -- ^ True for the confirmation gate (@kind: "gate"@); defaults to
-    -- False when the server does not send the field (old gateways).
+  , pqjKind     :: !PendingAskKind
+    -- ^ 'PakGate' for the confirmation gate (@kind: "gate"@); defaults to
+    -- 'PakAskHuman' when the server does not send the field (old
+    -- gateways) — see 'pendingAskKindFromText'.
   , pqjQuestion :: !Text
   , pqjOptions  :: ![Value]
     -- ^ The raw @options@ objects (@{label, description}@); kept as 'Value'
@@ -383,13 +385,11 @@ questionsFrom body =
     parseOne (A.Object o) = do
       qid <- lookupText "id" o
       let question = fromMaybe "" (lookupText "question" o)
-          isGate = case KeyMap.lookup (Key.fromText "kind") o of
-            Just (A.String t) -> t == "gate"
-            _                 -> False
+          kind = maybe PakAskHuman pendingAskKindFromText (lookupText "kind" o)
           opts = case KeyMap.lookup (Key.fromText "options") o of
             Just (A.Array os) -> foldr (:) [] os
             _                 -> []
-      pure (PendingQuestionJson qid isGate question opts)
+      pure (PendingQuestionJson qid kind question opts)
     parseOne _ = Nothing
 
     lookupText k o = case KeyMap.lookup (Key.fromText k) o of

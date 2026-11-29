@@ -19,6 +19,9 @@ module Seal.Channels.Chat.Types
   , GatewayConfig (..)
   , defaultGatewayConfig
   , mkGatewayConfig
+    -- * Pending asks
+  , PendingAskKind (..)
+  , pendingAskKindFromText
     -- * Streaming
   , StreamingState (..)
   , newStreamingState
@@ -159,6 +162,22 @@ mkGatewayConfig host port secure cert = GatewayConfig
     scheme = if secure then "https" else "http"
     wsScheme = if secure then "wss" else "ws"
     portText = T.pack (show port)
+
+-- | The kind of a pending ask, decoded from the gateway's ask payload
+-- (@kind: "gate" | "ask_human"@). This package depends only on
+-- 'seal-gateway-types' (it cannot import the gateway's own 'AskKind'), so
+-- the wire contract is mirrored here; unknown or absent values default to
+-- 'PakAskHuman' (the wire change is additive, so an old server without
+-- the field is indistinguishable from an ASK_HUMAN ask).
+data PendingAskKind
+  = PakAskHuman
+  | PakGate
+  deriving stock (Eq, Show)
+
+-- | Decode the wire text. Anything other than @"gate"@ — including the
+-- absent field an old server effectively sends — is 'PakAskHuman'.
+pendingAskKindFromText :: Text -> PendingAskKind
+pendingAskKindFromText t = if t == "gate" then PakGate else PakAskHuman
 
 -- | Mutable streaming state for one conversation's streaming bubble. Lives
 -- in 'IORef's so the WS event handler can call create/edit without passing
