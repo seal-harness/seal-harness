@@ -46,7 +46,7 @@ import Seal.Core.Types (ModelId (..), mkSessionId, SessionId, sessionIdText)
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
-  , handleAnswerTextDelivery, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
+  , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
   , plainTurn, parseSendBody, mkSendMessageSource )
 import Seal.Tools.Args (branchNameText)
@@ -56,7 +56,8 @@ import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
   ( AskOutcome, AskReply (..), AskReplyStore, ApprovalScope (..)
-  , QuestionOption (..), askHumanWithOptions, askIdText, deliverAnswer
+  , AskKind (..), QuestionOption (..), askGate, askHumanWithOptions, askIdText
+  , deliverAnswer
   , newApprovalCache, newAskReplyStore, pendingForSession
   , PendingQuestionInfo (..) )
 import Data.ByteString.Lazy qualified as BL
@@ -1073,6 +1074,146 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         `shouldBe` Just (Just (A.String "answer"))
       fmap (KeyMap.lookup (fromText "response")) (asObject body)
         `shouldBe` Just (Just (A.String "✓ develop"))
+
+  -- The confirmation gate (R1): the web composer is a button surface —
+  -- NO text ever answers a gate, not arbitrary text, not gate scope
+  -- words, not bare y/yes. Gates resolve via the {scope} REST route
+  -- (approve buttons), the kind-aware cancel route (Reject), or — on
+  -- button-less surfaces only — explicit scope words. A message typed
+  -- while a gate pends always routes as a visible turn.
+  describe "handleSend never delivers text to a pending confirmation gate" $ do
+    let askPaths tmp = SealPaths
+          { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+          , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        forkPendingGate :: AskReplyStore -> SessionId -> Text
+                        -> IO (IO (Either AskOutcome AskReply))
+        forkPendingGate store sid q = do
+          registered <- newEmptyMVar
+          answered   <- newEmptyMVar
+          _ <- forkIO $ do
+            r <- askGate store sid q Nothing (\_ -> putMVar registered ())
+            putMVar answered r
+          takeMVar registered
+          pure (takeMVar answered)
+        forkPendingHuman :: AskReplyStore -> SessionId -> Text
+                         -> IO (IO (Either AskOutcome Text))
+        forkPendingHuman store sid q = do
+          registered <- newEmptyMVar
+          answered   <- newEmptyMVar
+          _ <- forkIO $ do
+            r <- askHumanWithOptions store sid q []
+                   (\_ -> putMVar registered ())
+            putMVar answered r
+          takeMVar registered
+          pure (takeMVar answered)
+
+    it "arbitrary text routes as a turn; the gate stays pending" $
+      withSystemTempDirectory "gate-send" $ \tmp -> do
+        let paths = askPaths tmp
+        recRef <- newIORef []
+        firstRef <- newIORef True
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing)
+              , ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261128-220000-001"
+            store = sdAskReply sendDeps
+        seedSession paths sid
+        getReply <- forkPendingGate store sid "Allow SHELL_EXEC {\"command\":\"echo hi\"}? [y/N] "
+        outcome <- handleSend sendDeps sid Nothing "go ahead please"
+        case outcome of
+          SendAssistant -> pure ()
+          other -> expectationFailure
+            ("expected the text to route as a turn (SendAssistant), got " <> show other)
+        -- The turn ran (the provider was called) ...
+        threadDelay 200000
+        calls <- readIORef recRef
+        length calls `shouldSatisfy` (> 0)
+        -- ... and the gate is still pending, untouched.
+        ps <- pendingForSession store sid
+        case ps of
+          (info : _) -> do
+            pqiKind info `shouldBe` AkGate
+            _ <- deliverAnswer store (pqiId info) (AskReply ScopeOnce "once")
+            mReply <- timeout 2000000 getReply
+            mReply `shouldBe` Just (Right (AskReply ScopeOnce "once"))
+          [] -> expectationFailure "expected the gate to still be pending"
+
+    it "gate scope words also route as a turn on the web (buttons exist there)" $
+      withSystemTempDirectory "gate-send" $ \tmp -> do
+        let paths = askPaths tmp
+        recRef <- newIORef []
+        firstRef <- newIORef True
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing)
+              , ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261128-220000-002"
+            store = sdAskReply sendDeps
+        seedSession paths sid
+        getReply <- forkPendingGate store sid "Allow SHELL_EXEC {\"command\":\"echo hi\"}? [y/N] "
+        outcome <- handleSend sendDeps sid Nothing "allow once"
+        case outcome of
+          SendAssistant -> pure ()
+          other -> expectationFailure
+            ("expected 'allow once' to route as a turn on the web, got " <> show other)
+        ps <- pendingForSession store sid
+        case ps of
+          (info : _) -> do
+            _ <- deliverAnswer store (pqiId info) (AskReply ScopeOnce "once")
+            mReply <- timeout 2000000 getReply
+            mReply `shouldBe` Just (Right (AskReply ScopeOnce "once"))
+          [] -> expectationFailure "expected the gate to still be pending"
+
+    it "handleAnswerTextDelivery accepts gate scope words on a gate ask, rejects other text" $
+      withSystemTempDirectory "gate-send" $ \tmp -> do
+        let paths = askPaths tmp
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261128-220000-003"
+            store = sdAskReply sendDeps
+        seedSession paths sid
+        getReply <- forkPendingGate store sid "Allow SHELL_EXEC {\"command\":\"echo hi\"}? [y/N] "
+        (info : _) <- pendingForSession store sid
+        let qidTxt = askIdText (pqiId info)
+        -- Arbitrary text is rejected — it is not an approval decision.
+        rejected <- handleAnswerTextDelivery sendDeps sid qidTxt "hello there"
+        rejected `shouldSatisfy` either (const True) (const False)
+        -- A gate scope word is delivered as the scope.
+        accepted <- handleAnswerTextDelivery sendDeps sid qidTxt "allow once"
+        accepted `shouldBe` Right True
+        mReply <- timeout 2000000 getReply
+        mReply `shouldBe` Just (Right (AskReply ScopeOnce "once"))
+
+    it "handleAskCancel resolves a gate as a human rejection and an ASK_HUMAN as a cancellation" $
+      withSystemTempDirectory "gate-send" $ \tmp -> do
+        let paths = askPaths tmp
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261128-220000-004"
+            store = sdAskReply sendDeps
+        seedSession paths sid
+        -- Gate: the Reject button delivers a cached human rejection.
+        getReply <- forkPendingGate store sid "Allow SHELL_EXEC {\"command\":\"echo hi\"}? [y/N] "
+        (info : _) <- pendingForSession store sid
+        let qidTxt = askIdText (pqiId info)
+        outcome <- handleAskCancel sendDeps sid qidTxt
+        outcome `shouldBe` Right True
+        mReply <- timeout 2000000 getReply
+        mReply `shouldBe` Just (Right (AskReply ScopeRejected "rejected"))
+        -- ASK_HUMAN: a cancel is a dismissal, not a human decision.
+        getAnswer <- forkPendingHuman store sid "what next?"
+        (info2 : _) <- pendingForSession store sid
+        outcome2 <- handleAskCancel sendDeps sid (askIdText (pqiId info2))
+        outcome2 `shouldBe` Right True
+        mAnswer <- timeout 2000000 getAnswer
+        mAnswer `shouldBe` Just (Left AoCancelled)
 
   -- Integration test for the repo agents.md auto-bind feature. This is the
   -- gateway-level end-to-end test the user asked for: it exercises the SAME

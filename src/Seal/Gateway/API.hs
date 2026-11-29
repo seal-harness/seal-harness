@@ -3255,6 +3255,7 @@ handleListQuestions deps sidTxt =
   where
     questionJson info =
       let base = [ "id" .= askIdText (pqiId info)
+                 , "kind" .= pqiKind info
                  , "question" .= pqiQuestion info
                  , "createdAt" .= pqiCreatedAt info
                  ]

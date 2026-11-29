@@ -27,7 +27,7 @@ import Data.Default (def)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
-import Seal.Handles.AskReply (newApprovalCache)
+import Seal.Handles.AskReply (newApprovalCache, noPromptReply, sentinelTimedOut)
 import Seal.Handles.Transcript
   ( fakeIndexedTranscript, withIndexedTranscript, IndexedTranscriptWrite (..)
   , itwRecordAndAck )
@@ -866,6 +866,296 @@ spec = describe "Seal.Agent.Loop" $ do
       runTestApp (runTurn env "ping")
       readIORef ran `shouldReturn` 1
       readIORef prompts `shouldReturn` ([] :: [Text])
+
+    it "Supervised + 'y' reply (CLI readline) → the opcode executes" $ do
+      approvals <- newApprovalCache
+      sent <- newIORef ([] :: [Text])
+      prompts <- newIORef ([] :: [Text])
+      (ran, uio) <- mkRecordUntrustedIO
+      let caps = def
+                   { ccSend = \t -> modifyIORef' sent (++ [t])
+                   , ccPrompt = \ap -> modifyIORef' prompts (++ [apQuestion ap]) >> pure "y"
+                   , ccPromptSecret = \_ -> pure "" }
+          wsRoot = WorkspaceRoot "/ws"
+          policy = SecurityPolicy AllowAll Supervised
+          reg = mkRegistry [shellExecOp wsRoot policy]
+      ref <- newIORef shellScript
+      (h, _) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (ScriptProvider ref)
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = reg
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Supervised
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                    , aeOnStop = Nothing
+                    , aeStopFanoutDone = stopFanoutDoneRef
+                    , aeOnToolCall = \_ _ -> pure ()
+                    , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  }
+      runTestApp (runTurn env "run echo hi")
+      readIORef ran `shouldReturn` True
+
+    it "Supervised + child no-prompt sentinel → truthful policy deny, one prompt, not executed" $ do
+      approvals <- newApprovalCache
+      sent <- newIORef ([] :: [Text])
+      prompts <- newIORef ([] :: [Text])
+      (ran, uio) <- mkRecordUntrustedIO
+      let caps = def
+                   { ccSend = \t -> modifyIORef' sent (++ [t])
+                   , ccPrompt = \ap -> modifyIORef' prompts (++ [apQuestion ap]) >> pure noPromptReply
+                   , ccPromptSecret = \_ -> pure "" }
+          wsRoot = WorkspaceRoot "/ws"
+          policy = SecurityPolicy AllowAll Supervised
+          reg = mkRegistry [shellExecOp wsRoot policy]
+      ref <- newIORef shellScript
+      (h, _) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (ScriptProvider ref)
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = reg
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Supervised
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                    , aeOnStop = Nothing
+                    , aeStopFanoutDone = stopFanoutDoneRef
+                    , aeOnToolCall = \_ _ -> pure ()
+                    , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  }
+      runTestApp (runTurn env "run echo hi")
+      readIORef ran `shouldReturn` False
+      -- The sentinel denies immediately — no re-prompt loop.
+      ps <- readIORef prompts
+      length ps `shouldBe` 1
+
+    it "Supervised + timed-out sentinel → truthful deny, one prompt, not executed" $ do
+      approvals <- newApprovalCache
+      sent <- newIORef ([] :: [Text])
+      prompts <- newIORef ([] :: [Text])
+      (ran, uio) <- mkRecordUntrustedIO
+      let caps = def
+                   { ccSend = \t -> modifyIORef' sent (++ [t])
+                   , ccPrompt = \ap -> modifyIORef' prompts (++ [apQuestion ap]) >> pure sentinelTimedOut
+                   , ccPromptSecret = \_ -> pure "" }
+          wsRoot = WorkspaceRoot "/ws"
+          policy = SecurityPolicy AllowAll Supervised
+          reg = mkRegistry [shellExecOp wsRoot policy]
+      ref <- newIORef shellScript
+      (h, _) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (ScriptProvider ref)
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = reg
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Supervised
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                    , aeOnStop = Nothing
+                    , aeStopFanoutDone = stopFanoutDoneRef
+                    , aeOnToolCall = \_ _ -> pure ()
+                    , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  }
+      runTestApp (runTurn env "run echo hi")
+      readIORef ran `shouldReturn` False
+      ps <- readIORef prompts
+      length ps `shouldBe` 1
+
+    it "Supervised + unrecognized replies → truthful no-answer deny after gateRePromptLimit prompts; never recorded or cached as a rejection" $
+      withSystemTempDirectory "seal-gate" $ \dir -> do
+        approvals <- newApprovalCache
+        sent <- newIORef ([] :: [Text])
+        prompts <- newIORef ([] :: [Text])
+        (ran, uio) <- mkRecordUntrustedIO
+        let caps = def
+                     { ccSend = \t -> modifyIORef' sent (++ [t])
+                     , ccPrompt = \ap -> modifyIORef' prompts (++ [apQuestion ap]) >> pure "go ahead"
+                     , ccPromptSecret = \_ -> pure "" }
+            wsRoot = WorkspaceRoot "/ws"
+            policy = SecurityPolicy AllowAll Supervised
+            reg = mkRegistry [shellExecOp wsRoot policy]
+        ref <- newIORef shellScript
+        withIndexedTranscript dir $ \h -> do
+          stopFanoutDoneRef <- newIORef False
+          let env = AgentEnv
+                      { aeProvider = SomeProvider (ScriptProvider ref)
+                      , aeProviderLabel = "ollama"
+                      , aeModel = ModelId "m"
+                      , aeSystem = Nothing
+                      , aeRegistry = reg
+                      , aeTranscript = h
+                      , aeBackend = localBackend
+                      , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                      , aeCaps = caps
+                      , aeSession = either (error "sid") id (mkSessionId "s1")
+                      , aeMaxTurns = 8
+                      , aeChannel = "test"
+                      , aeMessageSource = Nothing
+                      , aeAutonomy = Supervised
+                      , aeApprovals = approvals
+                      , aeDebugRequestsPath = Nothing
+                      , aeDebugResponsePath = Nothing                  , aeOnEntry = pure ()
+                      , aeMaxModelRetries = 3
+                      , aeRetryBaseDelayMs = 1000
+                      , aeOnUserMessage = Nothing
+                        , aeOnStop = Nothing
+                        , aeStopFanoutDone = stopFanoutDoneRef
+                        , aeOnToolCall = \_ _ -> pure ()
+                        , aeOnTextDelta = Nothing
+                      , aeOnDemandSchemas = False
+                      , aeLogPath = Nothing
+                      , aeAbortFlag = testAbortFlag
+                      , aeRepeatTrack = testRepeatTrack
+                      , aeToolTimeout = defaultToolTimeoutConfig
+                      }
+          runTestApp (runTurn env "run echo hi")
+          -- Not cached as a rejection: a second turn prompts again (the
+          -- denial must not short-circuit like a human rejection).
+          writeIORef ref shellScript
+          runTestApp (runTurn env "run echo hi again")
+        readIORef ran `shouldReturn` False
+        ps <- readIORef prompts
+        length ps `shouldBe` (2 * gateRePromptLimit)
+        -- The recorded evidence is a truthful non-human denial — no
+        -- approval scope is written for it.
+        entriesBs <- BS8.readFile (dir </> "entries.jsonl")
+        let evs = mapMaybe (A.decode . BL.fromStrict) (BS8.lines entriesBs) :: [EntryRecord]
+            denialMetas = [ m | e <- evs, let m = erMeta e, Map.member "denial" m ]
+        case denialMetas of
+          [m] -> do
+            Map.member "approval" m `shouldBe` False
+            case Map.lookup "denial" m of
+              Just (A.Object o) ->
+                case KeyMap.lookup (Key.fromText "reason") o of
+                  Just (A.String r) -> r `shouldBe` "no_answer"
+                  _ -> expectationFailure "denial.reason missing"
+              _ -> expectationFailure "denial payload is not an object"
+          _ -> expectationFailure
+            ("expected exactly one denial-evidence entry, got " <> show (length denialMetas))
+        -- The model-visible deny text names the opcode truthfully.
+        convBs <- BS8.readFile (dir </> "conversation.jsonl")
+        let conv = readConversation convBs
+            resultTexts = [ t | Message _ blocks <- conv
+                         , CbToolResult _ parts _ <- blocks, TrpText t <- parts ]
+        case resultTexts of
+          (t : _) -> t `shouldSatisfy` ("no answer given" `T.isInfixOf`)
+          [] -> expectationFailure "expected a tool result carrying the deny text"
+
+    it "Supervised + explicit rejection → cached: a second turn does not prompt again" $ do
+      approvals <- newApprovalCache
+      sent <- newIORef ([] :: [Text])
+      prompts <- newIORef ([] :: [Text])
+      (ran, uio) <- mkRecordUntrustedIO
+      let caps = def
+                   { ccSend = \t -> modifyIORef' sent (++ [t])
+                   , ccPrompt = \ap -> modifyIORef' prompts (++ [apQuestion ap]) >> pure "rejected"
+                   , ccPromptSecret = \_ -> pure "" }
+          wsRoot = WorkspaceRoot "/ws"
+          policy = SecurityPolicy AllowAll Supervised
+          reg = mkRegistry [shellExecOp wsRoot policy]
+      ref <- newIORef shellScript
+      (h, _) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (ScriptProvider ref)
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = reg
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Supervised
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                    , aeOnStop = Nothing
+                    , aeStopFanoutDone = stopFanoutDoneRef
+                    , aeOnToolCall = \_ _ -> pure ()
+                    , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  }
+      runTestApp (runTurn env "run echo hi")
+      readIORef ran `shouldReturn` False
+      ps1 <- readIORef prompts
+      length ps1 `shouldBe` 1
+      -- Cached as a human rejection: the second turn short-circuits with
+      -- NO new prompt (flagged decision 1: sticky reject).
+      writeIORef ref shellScript
+      runTestApp (runTurn env "run echo hi again")
+      readIORef ran `shouldReturn` False
+      ps2 <- readIORef prompts
+      length ps2 `shouldBe` 1
 
   -- ── Session log (seal.log) ──────────────────────────────────────────────
 

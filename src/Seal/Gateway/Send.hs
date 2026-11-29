@@ -75,8 +75,10 @@ import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
-  ( AskId, ApprovalCache, ApprovalScope (..), AskReply (..), AskReplyStore
-  , askHumanWithOptions, askIdText, cancelAsk, deliverAnswer, parseAskId
+  ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..)
+  , AskReply (..), AskReplyStore
+  , askGate, askHumanWithOptions, askIdText, cancelAsk, deliverAnswer
+  , gateDeliveryWord, lookupAskKind, parseAskId, sentinelCancelled, sentinelTimedOut
   , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope )
 import Seal.Handles.Transcript (pendingCompletionCount)
 import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
@@ -939,19 +941,33 @@ webAskCaps mBroker store sid = do
                 broadcast broker (BeEntryUpdate sid (streamingEntryJson acc))
                 writeIORef lastEditRef (Just now)
                 writeIORef lastLenRef (T.length acc)
-        , ccPrompt = \(AskPrompt q opts) -> do
-            outcome <- askHumanWithOptions store sid q opts (\qid ->
-              case mBroker of
-                Nothing -> pure ()
-                Just broker ->
-                  broadcast broker (BeAsk sid (object
-                    [ "id" .= askIdText qid
-                    , "question" .= q
-                    , "options" .= opts
-                    ])))
-            pure (case outcome of
-              Left _  -> "rejected"
-              Right t -> t)
+        , ccPrompt = \(AskPrompt q opts kind) -> do
+            let notify qid = case mBroker of
+                  Nothing -> pure ()
+                  Just broker ->
+                    broadcast broker (BeAsk sid (object
+                      [ "id" .= askIdText qid
+                      , "question" .= q
+                      , "options" .= opts
+                      , "kind" .= kind
+                      ]))
+            outcome <- case kind of
+              AkGate -> askGate store sid q Nothing notify
+              AkAskHuman -> do
+                r <- askHumanWithOptions store sid q opts notify
+                pure (fmap (AskReply ScopeOnce) r)
+            pure $ case (kind, outcome) of
+              (_, Right ar) -> arText ar
+              -- A cancelled or timed-out gate: the sentinel text the loop
+              -- maps to a truthful, uncached denial.
+              (AkGate, Left AoTimedOut) -> sentinelTimedOut
+              (AkGate, Left _) -> sentinelCancelled
+              -- A cancelled or timed-out ASK_HUMAN: a truthful non-answer
+              -- for the model — never a fabricated human reply.
+              (AkAskHuman, Left AoTimedOut) -> "(timed out — no answer given)"
+              (AkAskHuman, Left AoCancelled) -> "(cancelled — no answer given)"
+              (AkAskHuman, Left AoAnswered) -> "(no answer given)"
+              (_, Left _) -> "(no answer given)"
         }
   pure caps
 
@@ -1105,11 +1121,21 @@ handleAnswerTextDelivery deps sid qidTxt answerText =
   case parseAskId qidTxt of
     Left e -> pure (Left e)
     Right qid -> do
-      let reply = AskReply ScopeOnce answerText
-      accepted <- deliverAnswer (sdAskReply deps) qid reply
-      when accepted $
-        broadcastAskResolved (sdBroker deps) sid qid "answered"
-      pure (Right accepted)
+      mKind <- lookupAskKind (sdAskReply deps) qid
+      let accept reply = do
+            accepted <- deliverAnswer (sdAskReply deps) qid reply
+            when accepted $
+              broadcastAskResolved (sdBroker deps) sid qid "answered"
+            pure (Right accepted)
+      case mKind of
+        Just AkGate ->
+          -- Gate asks accept only the explicit scope words — arbitrary
+          -- text is never an approval decision (the caller routes it as a
+          -- normal message instead).
+          case gateDeliveryWord answerText of
+            Just scope -> accept (AskReply scope (approvalScopeText scope))
+            Nothing -> pure (Left "gate questions accept only approval scope words (e.g. 'allow once', 'reject')")
+        _ -> accept (AskReply ScopeOnce answerText)
 
 -- | Parse the POST .../questions/:qid/answer body. Accepts EITHER
 -- @{scope: "once|for_session|always|rejected"}@ (the confirmation gate) OR
@@ -1146,7 +1172,19 @@ handleAskCancel deps sid qidTxt =
   case parseAskId qidTxt of
     Left e -> pure (Left e)
     Right qid -> do
-      cancelled <- cancelAsk (sdAskReply deps) qid
-      when cancelled $
-        broadcastAskResolved (sdBroker deps) sid qid "cancelled"
-      pure (Right cancelled)
+      mKind <- lookupAskKind (sdAskReply deps) qid
+      case mKind of
+        Just AkGate -> do
+          -- The web Reject button on a gate: a deliberate human rejection.
+          -- Deliver it as a scope reply so it records and caches as one,
+          -- and broadcast so the panel unmounts.
+          accepted <- deliverAnswer (sdAskReply deps) qid
+                       (AskReply ScopeRejected (approvalScopeText ScopeRejected))
+          when accepted $
+            broadcastAskResolved (sdBroker deps) sid qid "rejected"
+          pure (Right accepted)
+        _ -> do
+          cancelled <- cancelAsk (sdAskReply deps) qid
+          when cancelled $
+            broadcastAskResolved (sdBroker deps) sid qid "cancelled"
+          pure (Right cancelled)
