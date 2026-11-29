@@ -13,6 +13,8 @@ import Seal.Config.Machines
 import Seal.Tools.Exec.Types (SshConfig (..), getSshHost)
 import Seal.Config.Paths (SealPaths (..), machinesFilePath)
 import Seal.Config.Templates (ensureConfigTemplates, machinesTomlTemplate)
+import Seal.Gateway.API (validateMachineInput)
+
 
 spec :: Spec
 spec = describe "Seal.Config.Machines" $ do
@@ -196,6 +198,114 @@ machinesSpec = do
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in Map.member (machineName "m") (regMachines reg) === not (Map.member (machineName "m") (regRejected reg))
+
+  describe "validateMachineInput" $ do
+    it "accepts a valid machine input" $
+      validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isRight
+
+    it "accepts a valid machine input with an explicit port" $ do
+      case validateMachineInput "linux-builder" "builder.example.com" "seal" (Just 2222) "/srv/seal/workspace" of
+        Right mfc -> mfcPort mfc `shouldBe` Just 2222
+        Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
+
+    it "defaults port to 22 when not provided" $ do
+      case validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" of
+        Right mfc -> mfcPort mfc `shouldBe` Just 22
+        Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
+
+    it "rejects the reserved name \"local\"" $
+      validateMachineInput "local" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects the reserved name \"default\" (route collision)" $
+      validateMachineInput "default" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects an empty name" $
+      validateMachineInput "" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a name starting with dash" $
+      validateMachineInput "-evil" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a name starting with dot" $
+      validateMachineInput ".hidden" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a loopback host (localhost)" $
+      validateMachineInput "m" "localhost" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a loopback host (127.0.0.1)" $
+      validateMachineInput "m" "127.0.0.1" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a loopback host (::1)" $
+      validateMachineInput "m" "::1" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a loopback host (0.0.0.0)" $
+      validateMachineInput "m" "0.0.0.0" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a port below 1" $
+      validateMachineInput "m" "builder.example.com" "seal" (Just 0) "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects a port above 65535" $
+      validateMachineInput "m" "builder.example.com" "seal" (Just 70000) "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects an empty host" $
+      validateMachineInput "m" "" "seal" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects an empty user" $
+      validateMachineInput "m" "builder.example.com" "" Nothing "/srv/seal/workspace"
+        `shouldSatisfy` isLeft
+
+    it "rejects an empty workspace" $
+      validateMachineInput "m" "builder.example.com" "seal" Nothing ""
+        `shouldSatisfy` isLeft
+
+    it "preserves mfcIdentity as Nothing (never set by the CRUD API)" $ do
+      case validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" of
+        Right mfc -> mfcIdentity mfc `shouldBe` Nothing
+        Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
+
+  -- QuickCheck properties for validateMachineInput
+  describe "validateMachineInput properties" $ do
+    it "rejects empty, \"local\", and \"default\" names" $
+      forAll (elements ["", "local", "default"]) $ \badName ->
+        validateMachineInput (T.pack badName) "h.example.com" "u" Nothing "/w"
+          `shouldSatisfy` isLeft
+
+    it "rejects names starting with '-' or '.'" $
+      property $ \(rest :: String) ->
+        not (null rest) ==>
+          let t1 = T.pack ('-' : rest)
+              t2 = T.pack ('.' : rest)
+          in isLeft (validateMachineInput t1 "h.example.com" "u" Nothing "/w")
+             && isLeft (validateMachineInput t2 "h.example.com" "u" Nothing "/w")
+
+    it "rejects loopback hosts" $
+      forAll (elements ["localhost", "127.0.0.1", "127.1", "::1", "[::1]", "0.0.0.0", "::"]) $ \badHost ->
+        validateMachineInput "m" (T.pack badHost) "u" Nothing "/w"
+          `shouldSatisfy` isLeft
+
+    it "rejects ports outside 1-65535" $
+      property $ \(port :: Int) ->
+        (port < 1 || port > 65535) ==>
+          validateMachineInput "m" "h.example.com" "u" (Just port) "/w" `shouldSatisfy` isLeft
+
+    it "accepts a well-formed input" $
+      property $ \(Positive (n :: Int)) ->
+        let name = "m" <> T.pack (show n)
+            host = "host" <> T.pack (show (n `mod` 1000)) <> ".example.com"
+        in validateMachineInput name host "user" (Just 22) "/workspace"
+             `shouldSatisfy` isRight
 
 -- Helpers -----------------------------------------------------------------
 

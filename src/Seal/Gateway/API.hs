@@ -10,6 +10,8 @@ module Seal.Gateway.API
   , rebindNewResponse
   , parseSetupRepoBody
   , handleSetupRepoResponse
+  , validateMachineInput
+  , validateNewMachine
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -27,6 +29,8 @@ import Data.ByteString.Lazy qualified as BL
 import Control.Exception (SomeException, try)
 import Control.Monad (void, replicateM, when, forM_)
 import Control.Applicative ((<|>))
+import Control.Concurrent (MVar, withMVar, newMVar)
+import System.IO.Unsafe (unsafePerformIO)
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
@@ -85,7 +89,9 @@ import Seal.Session.AgentMetaCache
 
 import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget (..), localMachineName
-  , machineNameText, mkMachineName, resolveRegistryForSecurity )
+  , machineNameText, mkMachineName, resolveRegistryForSecurity
+  , MachinesConfig(..), MachineFileConfig(..), loadMachinesConfig, saveMachinesConfig
+  , isLoopbackHost, RejectReason(..) )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir
   ( mkSessionExecFor, remoteSessionWorkdirPath, SessionExec (..) )
@@ -97,6 +103,7 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, setSessionAbort)
 import Seal.Tools.Exec.Machine (resolveRegistryTarget)
+import Seal.Tools.Exec.Types (SshConfig (..), getSshHost, getSshUser, getRemotePath)
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
@@ -328,13 +335,33 @@ dispatchApi deps req respond =
     -- menu to report.
     (m', ["api", "commands"]) | m' == methodGet ->
       respond =<< handleCommands deps
-    -- GET /api/machines -> the execution machines the web new-tab picker
-    -- offers. NAMES AND REASONS ONLY: the requirements forbid the model (and,
-    -- for the picker's purposes, any client) from being handed a host, user,
-    -- address, key or path. 'handleMachines' is what enforces that, and the
-    -- negative assertion in 'ApiSpec' pins it.
+    -- GET /api/machines -> the execution machines registry for the web UI.
+    -- Returns the extended { machines: [...], default } shape with per-entry
+    -- config fields (host, user, port, workspace, is_local, selectable,
+    -- reason, summary). Identity (SSH key path) is never exposed.
     (m', ["api", "machines"]) | m' == methodGet ->
       respond =<< handleMachines deps
+    -- GET /api/machines/:name -> full config for one machine. 404 for unknown.
+    (m', ["api", "machines", name]) | m' == methodGet ->
+      respond =<< handleMachineGet deps name
+    -- POST /api/machines -> create a new machine. 201 on success,
+    -- 400 on validation error, 409 on duplicate name.
+    (m', ["api", "machines"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMachineCreate deps body
+    -- PUT /api/machines/default -> set/clear default machine.
+    -- Literal "default" must precede :name capture (same as providers/agents).
+    (m', ["api", "machines", "default"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< handleMachineDefault deps body
+    -- PUT /api/machines/:name -> update (partial patch). 404 for unknown,
+    -- 400 for "local".
+    (m', ["api", "machines", name]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< handleMachineUpdate deps name body
+    -- DELETE /api/machines/:name -> delete. 204 idempotent. 400 for "local".
+    (m', ["api", "machines", name]) | m' == methodDelete ->
+      respond =<< handleMachineDelete deps name
     (m', ["api", "tabs"]) | m' == methodGet -> do
       tl <- snapshotTabs (adTabsHandle deps)
       let tabsJson = map tabToJson (tlTabs tl)
@@ -1140,6 +1167,13 @@ collectBody req = go []
         then pure (BL.fromChunks (reverse acc))
         else go (chunk : acc)
 
+-- | Flatten 'Maybe (Maybe a)' to 'Maybe a'. Used for optional JSON fields
+-- parsed with Aeson '.:?' which returns @Maybe (Maybe a)@ — absent is
+-- @Nothing@, present is @Just (Maybe a)@.
+flattenMaybe :: Maybe (Maybe a) -> Maybe a
+flattenMaybe Nothing = Nothing
+flattenMaybe (Just x) = x
+
 -- | Enrich an inbound 'MessageSource' with the web gateway's
 -- passkey / client-ip information without rejecting the source.
 augmentMessageSource :: MessageSource -> Maybe Text -> Maybe Text -> MessageSource
@@ -1619,15 +1653,19 @@ handleCommands deps = case adSend deps of
         , "synopsis" .= csSynopsis spec
         ]
 
--- | Handle @GET \/api\/machines@ — what the web new-tab picker offers.
---
--- __Names and reasons only.__ The response carries each selectable machine's
--- NAME and the configured default; for a configured-but-unusable machine it
--- carries the name plus a reason string. It never carries a host, user, path,
--- key or fingerprint: the requirements forbid it, and a browser has no use for
--- them. This is the same split as the model-facing renderer — the reason text
--- comes from 'renderMachineConfigError', which is the OPERATOR-facing renderer,
--- so a host is not present there either; only the condition.
+-- | A global write lock serializing all @machines.toml@ mutations. Matches the
+-- 'configWriteLock' pattern in "Seal.Config.File" — a top-level
+-- @unsafePerformIO (newMVar ())@ with @{-# NOINLINE #-}@. Prevents the
+-- lost-update race when two browser tabs mutate @machines.toml@ concurrently.
+{-# NOINLINE machinesWriteLock #-}
+machinesWriteLock :: MVar ()
+machinesWriteLock = unsafePerformIO (newMVar ())
+
+-- | Handle @GET \/api\/machines@ — the execution machines registry for the
+-- web UI. Returns a rich per-entry shape: each machine has its config fields
+-- (host, user, port, workspace), selection status, a reason if unusable, and a
+-- display summary. The top-level @default@ field (string or null) is preserved
+-- for the new-tab picker's backward compat.
 --
 -- A malformed @machines.toml@ yields an empty machine list rather than a 500.
 -- The picker's job is to show what may be chosen; if nothing can be resolved,
@@ -1642,28 +1680,385 @@ handleMachines deps = do
     Right reg -> pure (jsonLBS status200 (A.encode (payload reg)))
   where
     emptyPayload = object
-      [ "selectable" .= ([] :: [Text])
-      , "default"    .= (Nothing :: Maybe Text)
-      , "unusable"   .= ([] :: [Value]) ]
+      [ "machines" .= ([] :: [Value])
+      , "default"  .= (Nothing :: Maybe Text) ]
 
-    payload reg = object
-      [ "selectable" .= map machineNameText (Map.keys (regMachines reg))
-      , "default"    .= fmap machineNameText (regDefault reg)
-      , "unusable"   .= [ object
-                            [ "name"   .= machineNameText nm
-                            , "reason" .= reasonFor nm r ]
-                        | (nm, r) <- Map.toList (regRejected reg) ]
+    payload reg =
+      let selectableEntries = map (machineEntryJson reg) (Map.toList (regMachines reg))
+          rejectedEntries = map (machineRejectedEntryJson reg) (Map.toList (regRejected reg))
+          entries = selectableEntries <> rejectedEntries
+      in object
+        [ "machines" .= entries
+        , "default"  .= fmap machineNameText (regDefault reg) ]
+
+-- | Build a JSON entry for one selectable machine in the list response.
+machineEntryJson :: MachineRegistry -> (MachineName, MachineTarget) -> Value
+machineEntryJson reg (nm, tgt) =
+  case tgt of
+    MtLocal -> object
+      [ "name" .= machineNameText nm
+      , "host" .= (Nothing :: Maybe Text)
+      , "user" .= (Nothing :: Maybe Text)
+      , "port" .= (Nothing :: Maybe Int)
+      , "workspace" .= (Nothing :: Maybe Text)
+      , "is_default" .= (regDefault reg == Just nm)
+      , "is_local" .= True
+      , "selectable" .= True
+      , "reason" .= (Nothing :: Maybe Text)
+      , "summary" .= ("this machine" :: Text)
+      ]
+    MtSsh sc -> object
+      [ "name" .= machineNameText nm
+      , "host" .= sshHostText sc
+      , "user" .= sshUserText sc
+      , "port" .= scPort sc
+      , "workspace" .= sshWorkspaceText sc
+      , "is_default" .= (regDefault reg == Just nm)
+      , "is_local" .= False
+      , "selectable" .= True
+      , "reason" .= (Nothing :: Maybe Text)
+      , "summary" .= (sshHostText sc <> " \183 " <> sshUserText sc)
       ]
 
-    -- 'renderMachineConfigError' prefixes "machines.toml: machine \"x\" is
-    -- unusable: ". The name is already a field here, so the prefix is stripped
-    -- to keep the UI from repeating it.
-    reasonFor nm r =
-      let full = renderMachineConfigError nm r
-          marker = "is unusable: "
-      in case T.breakOn marker full of
-           (_, rest) | not (T.null rest) -> T.strip (T.drop (T.length marker) rest)
-           _                             -> full
+-- | Build a JSON entry for a rejected machine (configured but unusable).
+machineRejectedEntryJson :: MachineRegistry -> (MachineName, RejectReason) -> Value
+machineRejectedEntryJson reg (nm, reason) =
+  object
+    [ "name" .= machineNameText nm
+    , "host" .= (Nothing :: Maybe Text)
+    , "user" .= (Nothing :: Maybe Text)
+    , "port" .= (Nothing :: Maybe Int)
+    , "workspace" .= (Nothing :: Maybe Text)
+    , "is_default" .= (regDefault reg == Just nm)
+    , "is_local" .= (nm == localMachineName)
+    , "selectable" .= False
+    , "reason" .= strippedReason nm reason
+    , "summary" .= (Nothing :: Maybe Text)
+    ]
+
+-- | Strip the "machines.toml: machine \"x\" is unusable: " prefix from
+-- 'renderMachineConfigError' so the UI doesn't repeat the name.
+strippedReason :: MachineName -> RejectReason -> Text
+strippedReason nm r =
+  let full = renderMachineConfigError nm r
+      marker = "is unusable: "
+  in case T.breakOn marker full of
+       (_, rest) | not (T.null rest) -> T.strip (T.drop (T.length marker) rest)
+       _                             -> full
+
+-- | Extract the host Text from an 'SshConfig'.
+sshHostText :: SshConfig -> Text
+sshHostText sc = getSshHost (scHost sc)
+
+-- | Extract the user Text from an 'SshConfig'.
+sshUserText :: SshConfig -> Text
+sshUserText sc = getSshUser (scUser sc)
+
+-- | Extract the workspace Text from an 'SshConfig'.
+sshWorkspaceText :: SshConfig -> Text
+sshWorkspaceText sc = getRemotePath (scWorkspace sc)
+
+-- | Handle @GET \/api\/machines\/:name@ — full config for one machine.
+-- Returns 404 for unknown machines. Special-cases @local@ with a synthetic
+-- detail (is_local true, host "this machine", empty user/workspace, port 0).
+handleMachineGet :: ApiDeps -> Text -> IO Response
+handleMachineGet deps name
+  | name == "local" = do
+      let paths = srPaths (adSessionRuntime deps)
+      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      let isDef = case eReg of
+            Right reg -> regDefault reg == Just localMachineName
+            Left _ -> False
+      pure (jsonOk (localDetailJson isDef))
+  | otherwise = do
+      let paths = srPaths (adSessionRuntime deps)
+      eCfg <- loadMachinesConfig paths
+      case eCfg of
+        Left _ -> pure (errJson status404 "machine not found")
+        Right cfg ->
+          case Map.lookup name (mcMachines cfg) of
+            Nothing -> pure (errJson status404 "machine not found")
+            Just mfc -> do
+              eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+              let isDef = case eReg of
+                    Right reg -> case mkMachineName name of
+                      Right mn -> regDefault reg == Just mn
+                      Left _ -> False
+                    Left _ -> False
+              pure (jsonOk (machineDetailJson name mfc isDef False))
+
+-- | The synthetic detail for the @local@ machine.
+localDetailJson :: Bool -> Value
+localDetailJson isDef = object
+  [ "name" .= ("local" :: Text)
+  , "host" .= ("this machine" :: Text)
+  , "user" .= ("" :: Text)
+  , "port" .= (0 :: Int)
+  , "workspace" .= ("" :: Text)
+  , "is_default" .= isDef
+  , "is_local" .= True
+  ]
+
+-- | Build a machine detail JSON object (the GET /:name and POST/PUT response).
+machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Value
+machineDetailJson name mfc isDef isLocal = object
+  [ "name" .= name
+  , "host" .= fromMaybe "" (mfcHost mfc)
+  , "user" .= fromMaybe "" (mfcUser mfc)
+  , "port" .= fromMaybe 22 (mfcPort mfc)
+  , "workspace" .= fromMaybe "" (mfcWorkspace mfc)
+  , "is_default" .= isDef
+  , "is_local" .= isLocal
+  ]
+
+-- | Pure validation of machine input fields (the create path). Returns
+-- 'Left' with a human-readable error message on validation failure, or
+-- 'Right' with a validated 'MachineFileConfig' (identity always 'Nothing' —
+-- the CRUD API never sets it).
+--
+-- Validation rules:
+--
+--   1. Name via 'mkMachineName' (rejects @"local"@, @"."@, @".."@, leading
+--      dash\/dot, invalid chars, too long).
+--   2. Additionally reject @"default"@ (route collision with
+--      @PUT \/api\/machines\/default@).
+--   3. Host required (non-empty), 'isLoopbackHost' rejects loopback.
+--   4. User required (non-empty).
+--   5. Workspace required (non-empty).
+--   6. Port optional, 1-65535, defaults to 22.
+validateMachineInput
+  :: Text          -- ^ name
+  -> Text          -- ^ host
+  -> Text          -- ^ user
+  -> Maybe Int     -- ^ port (optional, defaults to 22)
+  -> Text          -- ^ workspace
+  -> Either Text MachineFileConfig
+validateMachineInput name host user mPort workspace = do
+  -- 1. Name validation via mkMachineName
+  _ <- case mkMachineName name of
+    Left e -> Left e
+    Right mn -> Right mn
+  -- 2. Reject "default" (route collision)
+  if name == "default"
+    then Left "machine name \"default\" is reserved"
+    else do
+      -- 3. Host required + loopback check
+      let trimmedHost = T.strip host
+      if T.null trimmedHost
+        then Left "host is required"
+        else if isLoopbackHost trimmedHost
+          then Left ("host \"" <> trimmedHost <> "\" is this machine")
+          else do
+            -- 4. User required
+            let trimmedUser = T.strip user
+            if T.null trimmedUser
+              then Left "user is required"
+              else do
+                -- 5. Workspace required
+                let trimmedWs = T.strip workspace
+                if T.null trimmedWs
+                  then Left "workspace is required"
+                  else do
+                    -- 6. Port range
+                    let port = fromMaybe 22 mPort
+                    if port < 1 || port > 65535
+                      then Left "port must be between 1 and 65535"
+                      else Right MachineFileConfig
+                        { mfcHost = Just trimmedHost
+                        , mfcUser = Just trimmedUser
+                        , mfcPort = Just port
+                        , mfcIdentity = Nothing
+                        , mfcWorkspace = Just trimmedWs
+                        }
+
+-- | Wrap 'validateMachineInput' with a 409 collision check against the
+-- existing 'MachinesConfig'. Returns 'Either (Status, Text) MachineFileConfig'
+-- so the handler can distinguish 400 (validation) from 409 (duplicate).
+validateNewMachine
+  :: MachinesConfig
+  -> Text
+  -> Text
+  -> Text
+  -> Maybe Int
+  -> Text
+  -> Either (Status, Text) MachineFileConfig
+validateNewMachine cfg name host user mPort workspace =
+  case validateMachineInput name host user mPort workspace of
+    Left e -> Left (status400, e)
+    Right mfc ->
+      if Map.member name (mcMachines cfg)
+        then Left (status409, "machine already exists: " <> name)
+        else Right mfc
+
+-- | Handle @POST \/api\/machines@ — create a new machine. Validates via
+-- 'validateNewMachine', inserts into @machines.toml@, returns 201 with the
+-- machine detail. 400 on validation error, 409 on duplicate name.
+handleMachineCreate :: ApiDeps -> BL.ByteString -> IO Response
+handleMachineCreate deps body =
+  case A.decode body :: Maybe A.Value of
+    Nothing -> pure (errJson status400 "invalid JSON body")
+    Just v -> do
+      let mName = parseMaybe (withObject "machine" (.: "name")) v
+          mHost = parseMaybe (withObject "machine" (.: "host")) v
+          mUser = parseMaybe (withObject "machine" (.: "user")) v
+          mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
+          mWorkspace = parseMaybe (withObject "machine" (.: "workspace")) v
+      case (mName, mHost, mUser, mWorkspace) of
+        (Nothing, _, _, _) -> pure (errJson status400 "name is required")
+        (_, Nothing, _, _) -> pure (errJson status400 "host is required")
+        (_, _, Nothing, _) -> pure (errJson status400 "user is required")
+        (_, _, _, Nothing) -> pure (errJson status400 "workspace is required")
+        (Just name, Just host, Just user, Just workspace) ->
+          withMVar machinesWriteLock $ \_ -> do
+            let paths = srPaths (adSessionRuntime deps)
+            eCfg0 <- loadMachinesConfig paths
+            case eCfg0 of
+              Left e -> pure (errJson status500 e)
+              Right cfg0 -> case validateNewMachine cfg0 name host user mPort workspace of
+                Left (st, msg) -> pure (errJson st msg)
+                Right mfc -> do
+                  let cfg1 = cfg0 { mcMachines = Map.insert name mfc (mcMachines cfg0) }
+                  eRes <- saveMachinesConfig paths cfg1
+                  case eRes of
+                    Left e -> pure (errJson status500 e)
+                    Right () -> do
+                      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                      let isDef = case eReg of
+                            Right reg -> case mkMachineName name of
+                              Right mn -> regDefault reg == Just mn
+                              Left _ -> False
+                            Left _ -> False
+                      pure (jsonCreated (machineDetailJson name mfc isDef False))
+
+-- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
+-- patch semantics: absent fields preserve the existing value. @mfcIdentity@ is
+-- always preserved from the existing config (never touched by the CRUD API).
+-- 404 for unknown machines, 400 for @local@.
+handleMachineUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
+handleMachineUpdate deps name body
+  | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
+  | otherwise =
+      withMVar machinesWriteLock $ \_ -> do
+        let paths = srPaths (adSessionRuntime deps)
+        eCfg0 <- loadMachinesConfig paths
+        case eCfg0 of
+          Left e -> pure (errJson status500 e)
+          Right cfg0 ->
+            case Map.lookup name (mcMachines cfg0) of
+              Nothing -> pure (errJson status404 "machine not found")
+              Just existing -> case A.decode body :: Maybe A.Value of
+                Nothing -> pure (errJson status400 "invalid JSON body")
+                Just v -> do
+                  let mHost = flattenMaybe $ parseMaybe (withObject "machine" (.:? "host")) v
+                      mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
+                      mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
+                      mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
+                  case validatePatch mHost mUser mPort mWorkspace of
+                    Left e -> pure (errJson status400 e)
+                    Right () -> do
+                      let merged = MachineFileConfig
+                            { mfcHost = mHost <|> mfcHost existing
+                            , mfcUser = mUser <|> mfcUser existing
+                            , mfcPort = mPort <|> mfcPort existing
+                            , mfcIdentity = mfcIdentity existing
+                            , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
+                            }
+                          cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
+                      eRes <- saveMachinesConfig paths cfg1
+                      case eRes of
+                        Left e -> pure (errJson status500 e)
+                        Right () -> do
+                          eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                          let isDef = case eReg of
+                                Right reg -> case mkMachineName name of
+                                  Right mn -> regDefault reg == Just mn
+                                  Left _ -> False
+                                Left _ -> False
+                          pure (jsonOk (machineDetailJson name merged isDef False))
+
+-- | Validate the present fields in a partial-patch update. Only non-empty
+-- values are checked; a present-but-empty string is a validation error.
+validatePatch :: Maybe Text -> Maybe Text -> Maybe Int -> Maybe Text -> Either Text ()
+validatePatch mHost mUser mPort mWorkspace =
+  case mHost of
+    Just h | T.null (T.strip h) -> Left "host must not be empty"
+    Just h | isLoopbackHost h -> Left ("host \"" <> h <> "\" is this machine")
+    _ -> case mUser of
+      Just u | T.null (T.strip u) -> Left "user must not be empty"
+      _ -> case mWorkspace of
+        Just w | T.null (T.strip w) -> Left "workspace must not be empty"
+        _ -> case mPort of
+          Just p | p < 1 || p > 65535 -> Left "port must be between 1 and 65535"
+          _ -> Right ()
+
+-- | Handle @DELETE \/api\/machines\/:name@ — delete a machine. 204 idempotent
+-- (a missing machine is not an error). Clears @mcDefault@ if the deleted
+-- machine was the default. 400 for @local@.
+handleMachineDelete :: ApiDeps -> Text -> IO Response
+handleMachineDelete deps name
+  | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
+  | otherwise =
+      withMVar machinesWriteLock $ \_ -> do
+        let paths = srPaths (adSessionRuntime deps)
+        eCfg0 <- loadMachinesConfig paths
+        case eCfg0 of
+          Left e -> pure (errJson status500 e)
+          Right cfg0 -> do
+            let cfg1 = cfg0 { mcMachines = Map.delete name (mcMachines cfg0) }
+                cfg2 = if mcDefault cfg0 == Just name
+                         then cfg1 { mcDefault = Nothing }
+                         else cfg1
+            eRes <- saveMachinesConfig paths cfg2
+            case eRes of
+              Left e -> pure (errJson status500 e)
+              Right () -> pure noContent
+
+-- | Handle @PUT \/api\/machines\/default@ — set or clear the default machine.
+-- Body: @{"name": "linux-builder"}@ or @{"name": null}@. Validates the name
+-- against the resolved registry (includes @local@ when @allow_localhost@).
+-- 400 for an unknown or unselectable machine.
+handleMachineDefault :: ApiDeps -> BL.ByteString -> IO Response
+handleMachineDefault deps body =
+  case A.decode body :: Maybe A.Value of
+    Nothing -> pure (errJson status400 "invalid JSON body")
+    Just v -> do
+      let mName = flattenMaybe $ parseMaybe (withObject "default" (.:? "name")) v
+      let paths = srPaths (adSessionRuntime deps)
+      withMVar machinesWriteLock $ \_ -> do
+        eCfg0 <- loadMachinesConfig paths
+        case eCfg0 of
+          Left e -> pure (errJson status500 e)
+          Right cfg0 -> case mName of
+            Nothing -> do
+              let cfg1 = cfg0 { mcDefault = Nothing }
+              eRes <- saveMachinesConfig paths cfg1
+              case eRes of
+                Left e -> pure (errJson status500 e)
+                Right () -> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
+            Just name
+              | T.null name -> do
+                  let cfg1 = cfg0 { mcDefault = Nothing }
+                  eRes <- saveMachinesConfig paths cfg1
+                  case eRes of
+                    Left e -> pure (errJson status500 e)
+                    Right () -> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
+              | otherwise -> do
+                  eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                  case eReg of
+                    Left e -> pure (errJson status500 e)
+                    Right reg ->
+                      case mkMachineName name of
+                        Left e -> pure (errJson status400 ("unknown machine: " <> name <> ": " <> e))
+                        Right mn ->
+                          if Map.member mn (regMachines reg)
+                            then do
+                              let cfg1 = cfg0 { mcDefault = Just name }
+                              eRes <- saveMachinesConfig paths cfg1
+                              case eRes of
+                                Left e -> pure (errJson status500 e)
+                                Right () -> pure (jsonOk (object ["ok" .= True, "default" .= name]))
+                            else pure (errJson status400 ("unknown machine: " <> name))
+
 
 -- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
 -- via 'updateSessionArchived'. Returns 200 {ok:true} on success, 404 when

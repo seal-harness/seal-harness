@@ -1084,18 +1084,17 @@ spec = describe "Seal.Gateway.API" $ do
 
   -- ── WU-10: GET /api/machines — the web new-tab picker's data source.
   describe "GET /api/machines (WU-10)" $ do
-    it "returns 200 with a selectable list, the default, and unusable entries" $ do
+    it "returns 200 with a machines array and a default field" $ do
       app <- mkApp
       (status, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
       status `shouldBe` 200
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> do
-          -- The shape the picker reads. A fresh install has `local` selectable
-          -- and no default, so the lists are present and well-typed rather
-          -- than absent — an absent key would make the UI code branch.
-          o `shouldSatisfy` KeyMap.member (Key.fromText "selectable")
+          -- The new shape: a `machines` array with per-entry config fields,
+          -- and a top-level `default` field (string or null) for picker
+          -- backward compat.
+          o `shouldSatisfy` KeyMap.member (Key.fromText "machines")
           o `shouldSatisfy` KeyMap.member (Key.fromText "default")
-          o `shouldSatisfy` KeyMap.member (Key.fromText "unusable")
         other -> expectationFailure ("expected an object, got " <> show other)
 
     it "lists `local` when allow_localhost is on (the default)" $ do
@@ -1103,24 +1102,45 @@ spec = describe "Seal.Gateway.API" $ do
       (_, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) ->
-          case KeyMap.lookup (Key.fromText "selectable") o of
+          case KeyMap.lookup (Key.fromText "machines") o of
             Just (A.Array xs) ->
-              [ t | A.String t <- V.toList xs ] `shouldContain` ["local"]
+              let names = [ name
+                          | A.Object entry <- V.toList xs
+                          , Just (A.String name) <- [KeyMap.lookup (Key.fromText "name") entry]
+                          ]
+              in names `shouldContain` ["local" :: T.Text]
             other -> expectationFailure ("expected an array, got " <> show other)
         other -> expectationFailure ("expected an object, got " <> show other)
 
-    it "never returns a host, user, path or key — negative" $ do
-      -- The requirements forbid a client being handed coordinates. Rendered
-      -- JSON is the right level to assert at: a field added later that carries
-      -- a host fails here even if nobody thought to update a typed decoder.
+    it "never returns an identity or key hash — negative" $ do
+      -- The identity field (SSH key file path) is never exposed in any
+      -- endpoint. `host` and `user` are now legitimately in the response
+      -- (they are SSH connection parameters, not secrets), but `identity`
+      -- and any key hash must never appear.
       app <- mkApp
       (_, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
       let rendered = TE.decodeUtf8 (BL.toStrict body)
-      rendered `shouldNotSatisfy` T.isInfixOf "host"
-      rendered `shouldNotSatisfy` T.isInfixOf "user"
-      rendered `shouldNotSatisfy` T.isInfixOf "/srv/"
       rendered `shouldNotSatisfy` T.isInfixOf "identity"
       rendered `shouldNotSatisfy` T.isInfixOf "SHA256"
+
+    it "includes the local machine with is_local true" $ do
+      app <- mkApp
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          case KeyMap.lookup (Key.fromText "machines") o of
+            Just (A.Array xs) -> do
+              let localEntry = [ e
+                               | A.Object e <- V.toList xs
+                               , Just (A.String "local") <- [KeyMap.lookup (Key.fromText "name") e]
+                               ]
+              case localEntry of
+                [e] -> case KeyMap.lookup (Key.fromText "is_local") e of
+                  Just (A.Bool b) -> b `shouldBe` True
+                  other -> expectationFailure ("expected is_local bool, got " <> show other)
+                _ -> expectationFailure "expected exactly one local entry"
+            other -> expectationFailure ("expected an array, got " <> show other)
+        other -> expectationFailure ("expected an object, got " <> show other)
 
   it "GET /api/harnesses returns 200" $ do
     app <- mkApp
