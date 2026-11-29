@@ -158,6 +158,59 @@ describe('NewTabComposer — provider kind', () => {
       expect(machine.compareDocumentPosition(repo) & FOLLOWING).toBeTruthy()
     })
 
+    it('wears the shared composer-select class so its geometry matches every other control', () => {
+      // Regression guard. Without `composer-select` the machine <select> kept
+      // native widget chrome: appearance:auto, a 33px box instead of 35px, and
+      // text starting 15px inside the border instead of 11px — so this one
+      // field sat visibly out of line with Provider/Model/repo above it.
+      render(<NewTabComposer
+        spec={makeSpec({
+          machines: ['local', 'mac-mini'],
+          showMachinePicker: true,
+          defaultMachine: 'mac-mini',
+        })}
+        onSubmit={() => {}} onCancel={() => {}} />)
+      const picker = screen.getByTestId('machine-picker')
+      expect(picker.className).toContain('composer-select')
+    })
+
+  })
+
+  it('gives every visible control the shared composer geometry', () => {
+    // The uniform look comes from `inputStyle` (identical inline padding,
+    // border, radius, font) applied to EVERY control. On top of that, native
+    // chrome must be stripped so browser widget metrics cannot drift one field
+    // out of line: that is what `composer-select` / `composer-datalist` do.
+    //
+    // The two classes are NOT interchangeable and only apply where there are
+    // options to show:
+    //  - `composer-select`  → a real <select>
+    //  - `composer-datalist`→ a combobox that offers suggestions
+    // A plain text input must have NEITHER: both classes paint a chevron, so
+    // tagging "Repo Branch" or "tmux session name" with one would advertise a
+    // picker that does not exist.
+    render(<NewTabComposer
+      spec={makeSpec({
+        machines: ['local', 'mac-mini'],
+        showMachinePicker: true,
+        defaultMachine: 'mac-mini',
+        repo: 'git@github.com:seal-harness/seal-harness.git',
+      })}
+      onSubmit={() => {}} onCancel={() => {}} />)
+
+    for (const label of ['Provider', 'Execution Machine']) {
+      expect(screen.getByLabelText(label).className, `${label} should be a unified <select>`)
+        .toContain('composer-select')
+    }
+    for (const label of ['Model', 'Set up repo']) {
+      expect(screen.getByLabelText(label).className, `${label} should be a unified combobox`)
+        .toContain('composer-datalist')
+    }
+    // Plain text fields: geometry from inputStyle only, no chevron affordance.
+    for (const label of ['Repo Branch']) {
+      expect(screen.getByLabelText(label).className, `${label} is a plain text field`)
+        .not.toMatch(/composer-(select|datalist)/)
+    }
   })
 
   // Test 42, the second ProviderSelect consumer. This is the other live render

@@ -206,6 +206,7 @@ export function NewTabComposer({
                 data-testid="machine-picker"
                 value={spec.machine ?? ''}
                 onChange={(e) => spec.setMachine(e.target.value === '' ? null : e.target.value)}
+                className="composer-select"
                 style={inputStyle}
               >
                 <option value="">
