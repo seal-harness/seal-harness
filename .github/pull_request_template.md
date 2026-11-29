@@ -1,26 +1,57 @@
 <!--
-Read CONTRIBUTING.md before filling this in. Three things this template is for:
+Read CONTRIBUTING.md before filling this in.
 
-  1. A reviewer should learn what you saw and why it was wrong WITHOUT
-     checking out your branch and reverse-engineering the diff.
-  2. Every claim of "fixed" or "works" carries evidence: the command you ran
-     and the output that came back.
-  3. Anything written by an AI is disclosed. The author is responsible for
-     every line either way.
+A reviewer reads this in a fixed order, and the sections below are arranged to
+match it:
 
-Delete a section that genuinely does not apply, and say in one line why.
-A blank section reads as "did not check"; that is worse than "not applicable".
+  1. **Is this change wanted?** — answered by *User impact*, and by nothing
+     else. A reviewer should be able to decide from that one section, in about
+     ten seconds, whether this is a change the project wants at all. Everything
+     below is wasted effort if the answer is no.
+  2. **Does it do what it claims?** — *Steps to reproduce* / *Expected* /
+     *Actual*, then *How this was verified*.
+  3. **Is it done well?** — the diff, the tests, the *Notes for reviewers*.
+  4. **Is it safe?** — *Security*, and the *AI assistance* disclosure.
+
+Write for step 1 first. Most PRs that get closed unmerged were never clearly
+about anything a reviewer could want or not want.
+
+Anything written by an AI is disclosed. The author is responsible for every
+line either way.
+
+Delete a section that genuinely does not apply, and say in one line why. A
+blank section reads as "did not check", which is worse than "not applicable".
+-->
+
+Closes #
+
+## User impact
+
+<!--
+The most important section. What does a person experience differently because
+of this change? Write it as behaviour, not mechanism: what they see, type, or
+stop having to do.
+
+  Bad:  "Threads an AskKind through the pending-ask store and gates on it."
+  Good: "Typing in the composer no longer silently answers a pending approval
+         prompt. Only the prompt's own buttons can approve or reject it."
+
+Say who is affected — everyone, or only people using a particular feature —
+and name the cost of not making the change, if there is one. If a reviewer
+cannot tell from this section whether they want it, the section is not
+finished.
+
+If the change is invisible to users (a refactor, CI, a dependency bump), say so
+in one line and move on. That is a legitimate answer and it tells the reviewer
+something useful.
 -->
 
 ## What changed and why
 
 <!--
-One or two paragraphs in your own words. What was wrong or missing, and what
-this change does about it. A reviewer should understand the intent from this
-section alone.
+How it works, for the reviewer who has decided they want it. Mechanism,
+trade-offs, and what you rejected. Keep it short — the diff has the detail.
 -->
-
-Closes #
 
 ## Steps to reproduce
 
@@ -113,6 +144,14 @@ chosen viewports.
 - [ ] Documentation or configuration
 - [ ] Build, CI, or dependency
 
+## Notes for reviewers
+
+<!--
+Where to start reading, what you are least sure about, what you deliberately
+left out of scope, and any follow-up work this implies. If a decision was
+close, say what the alternative was and why you did not take it.
+-->
+
 ## Security
 
 <!--
@@ -143,10 +182,3 @@ AI-written prose is not. Say which parts and how you checked them.
      responsible for every submitted line, including yours, and point them at
      CONTRIBUTING.md. Do not fill in the sections above on their behalf. -->
 
-## Notes for reviewers
-
-<!--
-Where to start reading, what you are least sure about, what you deliberately
-left out of scope, and any follow-up work this implies. If a decision was
-close, say what the alternative was and why you did not take it.
--->

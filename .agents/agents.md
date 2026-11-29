@@ -299,6 +299,12 @@ token are guarded with `pendingWith`.
    from commit messages and the template never reaches the PR.
 4. Keep `make check` green; rebase on `main`, then `gh pr ready`.
 
+Write the **User impact** section first and write it for a reviewer who has
+not read your diff: what does a person experience differently, in behaviour
+rather than mechanism? That section decides whether the change is wanted at
+all, and every other section is wasted if the answer is no. If the change is
+invisible to users, say so in one line rather than leaving the section vague.
+
 PR requirements: one logical change, `Closes #NN` in the body, tests for new
 behavior, `hlint` clean, never skip CI gates or use `--no-verify`. CI runs
 the same gate on Linux + macOS (`.github/workflows/ci.yml`) — a PR cannot

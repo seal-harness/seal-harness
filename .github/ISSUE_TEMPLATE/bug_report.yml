@@ -9,7 +9,22 @@ body:
 
         **Do not report a security vulnerability in a public issue.** The harness's whole job is the trust boundary, and an issue is public the moment you file it. A private reporting channel is not set up yet — see the "Security-first" section of CONTRIBUTING.md for how to reach the maintainers directly.
 
-        The three sections below — steps to reproduce, expected result, actual result — are the ones that make a report actionable. A report without them usually gets sent back asking for them, so filling them in now is the fastest path to a fix.
+        The first section — what it costs you — is the one a maintainer reads to decide whether a fix is worth making. The three after it are what make the report actionable. A report missing those usually gets sent back asking for them, so filling them in now is the fastest path to a fix.
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: What this costs you
+      description: |
+        The most useful thing you can tell us: what can you not do, or what do you have to work around, because of this? Who else is affected, and how badly?
+
+        Describe the consequence, not the mechanism. "I cannot trust the audit log, so I can't run agents in supervised mode" is more useful than "the approval record is wrong" — the first tells a maintainer how much this matters, and to whom.
+      placeholder: |
+        Every write prompt gets auto-denied after one mistyped reply, so I have to
+        restart the session to keep working. This happens in every supervised-mode
+        session, so I have stopped using supervised mode entirely.
+    validations:
+      required: true
 
   - type: textarea
     id: steps

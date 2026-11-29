@@ -242,11 +242,47 @@ first. It is not a summary of the commits; it is the case for the change.
 `.github/pull_request_template.md` pre-fills the structure — fill it in rather
 than replacing it.
 
+### Lead with the user impact
+
+A reviewer's first question is not "is this correct", it is **"do we want
+this?"** — and they ask it before reading a single line of the diff, because
+the answer decides whether reading further is worth their time. Anything else
+you write is downstream of that answer.
+
+So the first section of the template is *User impact*, and it has one job: let
+a reviewer decide, in about ten seconds, whether this is a change the project
+wants. Written as behaviour a person experiences, not as mechanism:
+
+> **Bad:** "Threads an `AskKind` through the pending-ask store and gates on it."
+> **Good:** "Typing in the composer no longer silently answers a pending
+> approval prompt. Only the prompt's own buttons can approve or reject it."
+
+The second one tells a reviewer whether they want it. The first makes them
+read the diff to find out — which is exactly the work the description exists
+to save.
+
+The order that follows from this is the order the template uses:
+
+| # | The reviewer is asking | Answered by |
+|---|---|---|
+| 1 | Do we want this change at all? | *User impact* |
+| 2 | Does it do what it claims? | *Steps to reproduce* / *Expected* / *Actual*, then *How this was verified* |
+| 3 | Is it done well? | The diff, the tests, *Notes for reviewers* |
+| 4 | Is it safe? | *Security*, *AI assistance* |
+
+Safety is last not because it matters least — it matters most — but because it
+is the only question that is cheap to answer once the others are settled, and
+wasteful to answer before them. A maintainer who has decided against a change
+does not need to audit it.
+
+If the change is genuinely invisible to users (a refactor, CI, a dependency
+bump), say so in one line. "No user-visible change, internal only" is a
+complete answer and saves the reviewer looking for one.
+
 ### The description
 
-Every PR answers three questions, and for a bug fix they are literal headings
-in the template — the same three a bug report uses, so the issue and the PR
-line up:
+For a bug fix the template's middle sections are the same three a bug report
+uses, so the issue and the PR line up:
 
 > **Steps to reproduce** — numbered steps that show the problem, from a clean
 > state, in the smallest reproducer that still fails. Not your whole session.
