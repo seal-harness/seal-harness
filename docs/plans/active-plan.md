@@ -1,26 +1,23 @@
 # Active Plan
-<!-- approved: 2026-11-24 -->
-<!-- gate-iterations: 2 -->
+<!-- approved: 2026-11-29 -->
+<!-- gate-iterations: 3 (two blocking findings resolved by operator-approved revision) -->
 <!-- user-approved: true -->
 <!-- status: in-progress -->
 
-Sub-agent termination is reported as success — root cause + truthful status +
-handoff parent linkage + UI visibility (rev 6).
+Plan: Approval-Gate Core Anti-Fabrication Fix (final)
+Full plan text: docs/superpowers/plans/2026-11-28-approval-gate-core-fix-plan.md
+Requirements (frozen): docs/superpowers/requirements/2026-11-27-approval-gate-integrity-requirements.md
+Branch: fix/approval-gate-false-rejection
 
-Canonical plan (full text, work units, DoD):
-`docs/superpowers/plans/2026-11-24-subagent-termination-truthfulness-plan.md`
+In scope: R1, R3, R4, R7 + flagged decisions 2 and 4.
+Work units: WU1 AskKind/caps contract + delivery split (Caps.hs, AskReply.hs);
+WU2 loop truthfulness + kind-aware cancel/REST gate (Loop.hs, Send.hs);
+WU3 child sentinel (Worker.hs); WU4 channel client + CLI /bg; WU5 make check.
+TDD per unit; DoD in the plan.
 
-Execution: orchestrated (6 work units), user-selected 2026-11-24.
-
-| WU | Title | Status | Commit |
-|---|---|---|---|
-| WU-1 | runChildWithTimeout seam + catchChildSync + three catch sites | complete | d72af9e |
-| WU-1.5 | withHeartbeat bracket (operator-approved; disclosed by WU-1 review) | complete | ab7eabd |
-| WU-2 | Structural exit reason (aeStopFanoutDone + terminalReasonRef + childStopKind) | complete | 02d73d4 |
-| WU-3 | Registry truthfulness (real crStatus + log line) | complete | b4d4040 |
-| WU-4 | Handoff callback (parentSid, sidecar append, parent wake) | complete | a9e2f3b |
-| WU-5 | Live broadcast (dwdOnEntry :: SessionId -> IO ()) | complete | 02b6cc0 |
-| WU-6 | make check green | pending | — |
-
-Prior active plan (completed 2026-11-14):
-`docs/superpowers/plans/2026-11-14-chunked-resumable-download-plan.md`
+Execution state:
+- WU1: pending
+- WU2: pending
+- WU3: pending
+- WU4: pending
+- WU5: pending
