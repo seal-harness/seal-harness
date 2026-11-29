@@ -181,12 +181,6 @@ describe('MachinesView create', () => {
     expect(document.getElementById('machine-workspace')).toBeTruthy()
   })
 
-  it('shows "Changes take effect on restart" note on the create form', () => {
-    render(<MachinesView />)
-    fireEvent.click(screen.getByLabelText('New machine'))
-    expect(screen.getByText(/Changes take effect on restart/i)).toBeTruthy()
-  })
-
   it('submits the create body with all fields', async () => {
     render(<MachinesView />)
     fireEvent.click(screen.getByLabelText('New machine'))
@@ -245,14 +239,6 @@ describe('MachinesView edit', () => {
     expect(document.getElementById('machine-name')).toBeNull()
     // The heading includes the machine name.
     expect(screen.getByText(/Edit Machine.*linux-builder/i)).toBeTruthy()
-  })
-
-  it('shows "Changes take effect on restart" note on the edit form', async () => {
-    machinesState = [makeMachine({ name: 'linux-builder' })]
-    render(<MachinesView />)
-    fireEvent.click(screen.getByText('linux-builder'))
-    await waitFor(() => expect(fetchMachine).toHaveBeenCalled())
-    expect(screen.getByText(/Changes take effect on restart/i)).toBeTruthy()
   })
 
   it('saves via updateMachine with the edited fields', async () => {

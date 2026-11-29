@@ -1676,8 +1676,8 @@ handleMachines deps = do
   eReg <- resolveRegistryForSecurity (srPaths (adSessionRuntime deps))
                                      (adSecurityConfig deps)
   case eReg of
-    Left _ -> pure (jsonLBS status200 (A.encode emptyPayload))
-    Right reg -> pure (jsonLBS status200 (A.encode (payload reg)))
+    Left _ -> pure (jsonNoStore status200 (A.encode emptyPayload))
+    Right reg -> pure (jsonNoStore status200 (A.encode (payload reg)))
   where
     emptyPayload = object
       [ "machines" .= ([] :: [Value])
@@ -4543,6 +4543,16 @@ jsonOk v = jsonLBS status200 (A.encode v)
 -- | A response with a raw JSON bytestring + CORS headers.
 jsonLBS :: Status -> BL.ByteString -> Response
 jsonLBS st = responseLBS st [jsonHeader]
+
+-- | A JSON response with @Cache-Control: no-store@ so the browser never
+-- serves a stale cached copy. Used for endpoints whose response changes
+-- when the underlying config file is mutated (e.g. GET /api/machines).
+jsonNoStore :: Status -> BL.ByteString -> Response
+jsonNoStore st = responseLBS st [jsonHeader, noStoreHeader]
+
+-- | The @Cache-Control: no-store@ header.
+noStoreHeader :: Header
+noStoreHeader = (mkHN "Cache-Control", "no-store")
 
 -- | A 204 No Content (no body).
 noContent :: Response

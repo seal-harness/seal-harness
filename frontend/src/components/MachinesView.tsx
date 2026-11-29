@@ -61,11 +61,6 @@ function validateName(name: string): string | null {
   return null
 }
 
-const restartNote = (
-  <div style={{ fontSize: 12, color: 'var(--text-faint)', marginTop: 4 }}>
-    Changes take effect on restart.
-  </div>
-)
 
 // ── Component ───────────────────────────────────────────────────────────
 
@@ -474,7 +469,6 @@ export function MachinesView() {
               />
             </Row>
 
-            {restartNote}
 
             {/* Action buttons */}
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
