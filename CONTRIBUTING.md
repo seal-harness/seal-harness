@@ -68,8 +68,12 @@ This is security infrastructure. That raises the bar:
   access) — keep them that way.
 - A proof type's constructor stays **unexported** so it can only be produced
   through its validating smart constructor (`SafePath`, `AuthorizedCommand`, …).
-- Found a vulnerability? **Do not open a public issue.** Disclose privately —
-  see `SECURITY.md` (in progress); until it lands, email the maintainers.
+- Found a vulnerability? **Do not open a public issue.** A public issue is
+  visible the moment it is filed, and this project's whole job is the trust
+  boundary. Use GitHub's private reporting once it is enabled
+  (*Settings → Code security → Private vulnerability reporting*); until then,
+  contact a maintainer directly through the address on their GitHub profile
+  rather than describing the flaw in a public thread.
 - **No opcode may ever read or write files under `~/.seal/`.** The
   `~/.seal/` directory tree holds security-critical, agent-immutable state:
   `security.toml` (the boot-only config — SSH coordinates, vault settings),
@@ -135,10 +139,23 @@ it develops.
    ```bash
    git commit --allow-empty -m "WIP: <summary> (#<NN>)"
    git push -u origin HEAD
-   gh pr create --draft --fill --body "Closes #<NN>"
+   gh pr create --draft --body-file .github/pull_request_template.md \
+     --title "<type>(<area>): <summary>"
    ```
+   **Do not use `--fill`.** It builds the body from your commit messages and
+   the template never reaches the PR — you get a description with none of the
+   sections below, which is exactly the review you do not want. (`--template`
+   does not help: `gh` refuses to combine it with `--body`, and non-interactive
+   runs require `--body` or `--fill`, so `--body-file` is the way in.)
+
+   The template ends its first section with `Closes #` — put your issue number
+   there. If you already opened the PR with `--fill`, edit the body by hand;
+   the template also renders on the "new pull request" page in the browser.
+
    The draft PR is your workspace in the open. `Closes #<NN>` links it to the
-   issue (and closes the issue on merge).
+   issue (and closes the issue on merge). Fill in *Steps to reproduce* /
+   *Expected result* / *Actual result* as soon as you know them — on a draft
+   those are what let someone tell you you're fixing the wrong thing.
 
 4. **Push as you go.** Commit and push frequently; the draft PR updates live.
    This is the point — reviewers watch and comment on the evolving implementation
@@ -220,17 +237,140 @@ fail, then make it pass.
 
 ## Pull requests
 
+The PR description is what a reviewer reads **instead of** reading your diff
+first. It is not a summary of the commits; it is the case for the change.
+`.github/pull_request_template.md` pre-fills the structure — fill it in rather
+than replacing it.
+
+### Lead with the user impact
+
+A reviewer's first question is not "is this correct", it is **"do we want
+this?"** — and they ask it before reading a single line of the diff, because
+the answer decides whether reading further is worth their time. Anything else
+you write is downstream of that answer.
+
+So the first section of the template is *User impact*, and it has one job: let
+a reviewer decide, in about ten seconds, whether this is a change the project
+wants. Written as behaviour a person experiences, not as mechanism:
+
+> **Bad:** "Threads an `AskKind` through the pending-ask store and gates on it."
+> **Good:** "Typing in the composer no longer silently answers a pending
+> approval prompt. Only the prompt's own buttons can approve or reject it."
+
+The second one tells a reviewer whether they want it. The first makes them
+read the diff to find out — which is exactly the work the description exists
+to save.
+
+The order that follows from this is the order the template uses:
+
+| # | The reviewer is asking | Answered by |
+|---|---|---|
+| 1 | Do we want this change at all? | *User impact* |
+| 2 | Does it do what it claims? | *Steps to reproduce* / *Expected* / *Actual*, then *How this was verified* |
+| 3 | Is it done well? | The diff, the tests, *Notes for reviewers* |
+| 4 | Is it safe? | *Security* |
+
+Safety is last not because it matters least — it matters most — but because it
+is the only question that is cheap to answer once the others are settled, and
+wasteful to answer before them. A maintainer who has decided against a change
+does not need to audit it.
+
+If the change is genuinely invisible to users (a refactor, CI, a dependency
+bump), say so in one line. "No user-visible change, internal only" is a
+complete answer and saves the reviewer looking for one.
+
+### The description
+
+For a bug fix the template's middle sections are the same three a bug report
+uses, so the issue and the PR line up:
+
+> **Steps to reproduce** — numbered steps that show the problem, from a clean
+> state, in the smallest reproducer that still fails. Not your whole session.
+> **Expected result** — what should have happened, quoting the exact text a
+> user would see.
+> **Actual result** — what happened instead, pasted verbatim: the real output,
+> error, or log lines, so a reviewer can grep for them.
+
+A feature PR uses the same three sections to show the *new* behaviour, so a
+reviewer can see it working without checking out the branch.
+
+What this is for: a reviewer should never have to reconstruct your bug from
+the diff. "Fixes the gate" is not reproducible; "type `sure` at the gate and
+the transcript records a rejection" is. Paste the actual text, not a
+description of it — **redact secrets and tokens, keep everything else
+verbatim.**
+
+### Evidence it works
+
+This is where the *"a human ran it"* rule (below) shows its work: state what
+you ran and what came back, and be explicit about what that does **not** cover.
+For a bug fix the strong form is a pair: the reproduction fails without the
+change and passes with it. A test that passes both ways proves nothing, and
+saying "I could not test this part" is far better than leaving it implied.
+
+Do not list "build passes / lint clean / tests green" — CI already reports
+those, on Linux and macOS, and a hand-typed copy of them is noise. Write what
+CI cannot see. Green CI is not evidence that the change is correct; it is
+evidence that it compiles and that nothing already covered has regressed.
+
+### If a person can see it, show it
+
+A change to the web UI or the TUI gets screenshots — or a short recording for
+anything involving motion, timing, or a transient state. The template has a
+section for them.
+
+This is for review, not just proof. A sentence describing a layout invites
+everyone to imagine a different one, and the discussion then happens about
+imagined screens. A picture lets a reviewer judge the thing itself, and gives
+the thread something to point at. It also lets someone follow a change they
+would otherwise have to check out and run.
+
+- **Before and after** for a UI bug fix, same state and viewport so the pair
+  actually compares.
+- **The states you touched** for a new surface — empty, error, loading,
+  disabled — where those are part of the change.
+- **A line on what to look at.** An uncaptioned screenshot gets reviewed for
+  aesthetics instead of correctness.
+
+Capture it from a real run — `make serve` boots the gateway with the web UI,
+`make tui` the terminal UI — not from a design file. Agents have the
+`visual-review` skill for the web UI: it drives Playwright and can capture
+several viewports. Redact what is private: real session ids, repo URLs,
+provider keys, chat handles, `~/.seal/` paths.
+
+### Everything else
+
 1. **Branch from `main`.** One logical change per PR; keep it reviewable.
-2. **Green before review.** All of these must pass locally and in CI:
-   - `cabal build all` (`-Werror` clean)
-   - `cabal test` (all green, output pristine — no stray warnings)
-   - `hlint src/ test/` → `No hints`
+2. **Green before review.** `make check` covers the build (`-Werror`), the
+   Haskell suite, `hlint` → `No hints`, and the frontend suite. CI runs the
+   same gate via Nix on Linux and macOS; a PR cannot merge red.
 3. **Include tests** for new behavior, and reference the issue you're closing
    (`Closes #NN`).
 4. **Never** use `git commit --no-verify` or skip CI gates.
 5. Write a clear commit message describing the *why*.
 
-CI builds and tests on Linux and macOS via Nix; a PR cannot merge red.
+### A human has to have run it
+
+This is the one expectation that is not negotiable, and it replaces the usual
+"did you write this yourself" question rather than sitting alongside it.
+
+**Assume the code was written by an AI.** So does everyone reviewing it — this
+repository's own code is AI-written. We do not ask you to disclose it, we do
+not expect you to have read all of it, and "an agent wrote this" is not a mark
+against a PR.
+
+What we do expect is that **a person ran it and watched it work**. Not read it,
+not reasoned about it, not trusted the tests: ran the change and saw it do what
+the description claims. Say what you ran and that you saw it, in *How this was
+verified*.
+
+The distinction that matters: a model can produce a diff that compiles, passes
+tests, and does not do the thing it claims. Only running it catches that, and
+reviewers cannot run every contribution — so the person submitting is the one
+who has to have done it.
+
+If you could not run some part of it, say which part. That is a fine answer.
+Presenting a verification you did not perform is not.
 
 ---
 

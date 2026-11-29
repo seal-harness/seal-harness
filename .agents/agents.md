@@ -293,9 +293,25 @@ token are guarded with `pendingWith`.
 1. Claim the issue: `gh issue edit <NN> --add-assignee @me`.
 2. Branch from `main`: `git switch main && git pull && git switch -c
    <area>/<desc>-<NN>`.
-3. Open a **draft PR immediately** (`gh pr create --draft --fill --body
-   "Closes #<NN>"`), push as you go.
+3. Open a **draft PR immediately**, push as you go:
+   `gh pr create --draft --body-file .github/pull_request_template.md
+   --title "<type>(<area>): <summary>"`. **Never `--fill`**: it builds the body
+   from commit messages and the template never reaches the PR.
 4. Keep `make check` green; rebase on `main`, then `gh pr ready`.
+
+Write the **User impact** section first and write it for a reviewer who has
+not read your diff: what does a person experience differently, in behaviour
+rather than mechanism? That section decides whether the change is wanted at
+all, and every other section is wasted if the answer is no. If the change is
+invisible to users, say so in one line rather than leaving the section vague.
+
+**A human must have run the change before the PR is marked ready for review.**
+Not read it — run it, and seen it do what *User impact* claims. You can run it
+yourself, but "the tests pass" is not the same claim and does not satisfy this;
+the whole codebase is AI-written, so a diff that compiles and a suite that
+goes green are exactly what a plausible-looking wrong change also produces.
+If you cannot run a part of it, say which part in *How this was verified*
+rather than implying you did.
 
 PR requirements: one logical change, `Closes #NN` in the body, tests for new
 behavior, `hlint` clean, never skip CI gates or use `--no-verify`. CI runs
