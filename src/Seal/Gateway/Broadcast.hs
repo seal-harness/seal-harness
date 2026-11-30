@@ -29,6 +29,7 @@ module Seal.Gateway.Broadcast
   , broadcastTurnPhase
   , broadcastTurnsStopping
   , broadcastTurnEnded
+  , broadcastNeedsYou
   ) where
 
 import Data.Aeson (object, (.=))
@@ -54,7 +55,7 @@ import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, bro
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
+  , needsYouSessions, setNeedsYou, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
 
@@ -65,7 +66,8 @@ import Seal.Tabs (TabsHandle)
 broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
 broadcastListsSnapshot broker tabsH paths = do
   thinkingSids <- thinkingSessions broker
-  snap <- buildListsSnapshot tabsH paths thinkingSids
+  needsYouSids <- needsYouSessions broker
+  snap <- buildListsSnapshot tabsH paths thinkingSids needsYouSids
   -- Merge the "type": "lists" tag into the snapshot object so the WS frame
   -- carries the discriminator the frontend's useListsStream dispatches on.
   let snapObj = case A.toJSON snap of
@@ -256,3 +258,16 @@ broadcastTurnEnded mBroker sid tid end =
     _ <- removeLiveTurn broker sid tid
     clearLiveReply broker sid
     broadcast broker (BeActivity sid (turnActivityJson tid "ended" (Just end)))
+
+-- | Record how many open questions and approvals a session is waiting on,
+-- and tell every subscriber with a @needs-you@ activity. It carries the
+-- two counts only, never a question's text.
+broadcastNeedsYou :: Maybe StreamBroker -> SessionId -> Int -> Int -> IO ()
+broadcastNeedsYou mBroker sid questions approvals =
+  for_ mBroker $ \broker -> do
+    setNeedsYou broker sid questions approvals
+    broadcast broker (BeActivity sid (object
+      [ "kind" .= ("needs-you" :: Text)
+      , "questions" .= questions
+      , "approvals" .= approvals
+      ]))

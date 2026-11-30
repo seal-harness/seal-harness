@@ -62,7 +62,7 @@ import Seal.Gateway.API
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
-import Seal.Gateway.StreamBroker (newStreamBroker, setThinking)
+import Seal.Gateway.StreamBroker (newStreamBroker, setNeedsYou, setThinking)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -2048,6 +2048,23 @@ spec = describe "Seal.Gateway.API" $ do
               -- the text order for these same-prefix ids).
               length xs `shouldBe` 2
             other -> error ("unexpected thinkingSessionIds: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists lists the sessions waiting for a person" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      broker <- newStreamBroker 64
+      let sidA = case mkSessionId "20260701-120000-aaa" of Right s -> s; Left _ -> error "sidA"
+          sidB = case mkSessionId "20260701-120000-bbb" of Right s -> s; Left _ -> error "sidB"
+      setNeedsYou broker sidA 1 0
+      setNeedsYou broker sidB 0 0
+      let app = apiApp deps { adBroker = Just broker }
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          lookupK "needsYouSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
         other -> error ("unexpected lists body: " ++ show other)
 
   it "GET /api/lists partitions: a session with a tab appears in tabSessions, not recentSessions" $

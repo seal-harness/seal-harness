@@ -123,7 +123,7 @@ import Seal.Gateway.Setup
   , handleVaultCreate, handleVaultReopen )
 import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
-  , thinkingSessions, turnPhaseText, withSessionSendLock )
+  , needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -340,7 +340,8 @@ dispatchApi deps req respond =
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker
         Nothing    -> pure Set.empty
-      snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids
+      needsYouSids <- maybe (pure Set.empty) needsYouSessions (adBroker deps)
+      snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids needsYouSids
       respond (jsonLBS status200 (A.encode snap))
     -- GET /api/sessions -> the recent, non-archived sessions. Archiving is a
     -- pure UI hint persisted as an @archived@ marker file in the session

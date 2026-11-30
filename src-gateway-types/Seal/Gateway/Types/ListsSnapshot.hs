@@ -22,13 +22,16 @@ import GHC.Generics (Generic)
 
 -- | The partitioned snapshot. Haskell record fields use the @lsw@ prefix;
 -- the 'ToJSON' instance drops it (wire keys: @tabs@, @recentSessions@,
--- @archivedSessions@, @tabSessions@, @thinkingSessionIds@).
+-- @archivedSessions@, @tabSessions@, @thinkingSessionIds@,
+-- @needsYouSessionIds@).
 data ListsSnapshotWire = ListsSnapshotWire
   { lswTabs             :: [A.Value]
   , lswRecentSessions   :: [A.Value]
   , lswArchivedSessions :: [A.Value]
   , lswTabSessions      :: [A.Value]
   , lswThinkingSessionIds :: [Text]
+  , lswNeedsYouSessionIds :: [Text]
+    -- ^ Sessions waiting for a person (an open question or approval).
   } deriving stock (Eq, Show, Generic)
 
 instance ToJSON ListsSnapshotWire where
@@ -38,4 +41,5 @@ instance ToJSON ListsSnapshotWire where
     , "archivedSessions" .= lswArchivedSessions s
     , "tabSessions"      .= lswTabSessions s
     , "thinkingSessionIds" .= lswThinkingSessionIds s
+    , "needsYouSessionIds" .= lswNeedsYouSessionIds s
     ]

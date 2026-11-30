@@ -23,6 +23,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text.Encoding qualified as TE
 import Data.Text (Text)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian)
 import Network.HTTP.Client (defaultManagerSettings, newManager)
@@ -52,7 +53,7 @@ import Seal.Gateway.Send
   , SendMode (..), parseSendMode, webTurnCaps )
 import Seal.Tools.Args (branchNameText)
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), newStreamBroker, subscribe, thinkingSessions )
+  ( BrokerEvent (..), needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
@@ -1151,6 +1152,35 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- ... and no turn was started.
         threadDelay 200000
         readIORef recRef `shouldReturn` []
+
+    it "tells every browser how many questions a session waits on, without their text" $
+      withSystemTempDirectory "ask-send" $ \tmp -> do
+        let paths = askPaths tmp
+            sid = mkSid "20261104-080418-097"
+            needsYou = \case
+              BeActivity s (A.Object o)
+                | s == sid, KeyMap.lookup (fromText "kind") o == Just (A.String "needs-you") -> [o]
+              _ -> []
+        providerRef <- newIORef [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (A.object ["question" .= ("which branch?" :: Text)]) ] StopToolUse (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker (mkSid "elsewhere") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSend deps sid Nothing "hello" `shouldReturn` SendAssistant
+        eventually 500 (not . all (null . needsYou) <$> readIORef eventsRef)
+        needsYouSessions broker `shouldReturn` Set.singleton sid
+        handleSend deps sid Nothing "main" `shouldReturn` SendAnswer "main"
+        eventually 500 ((>= 2) . length . concatMap needsYou <$> readIORef eventsRef)
+        frames <- reverse . concatMap needsYou <$> readIORef eventsRef
+        frames `shouldBe` map KeyMap.fromList
+          [ [("kind", A.String "needs-you"), ("questions", A.Number 1), ("approvals", A.Number 0)]
+          , [("kind", A.String "needs-you"), ("questions", A.Number 0), ("approvals", A.Number 0)] ]
+        needsYouSessions broker `shouldReturn` Set.empty
 
     it "with mode queue, starts a turn and leaves the question open" $
       withSystemTempDirectory "ask-send" $ \tmp -> do

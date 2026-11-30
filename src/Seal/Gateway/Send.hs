@@ -103,7 +103,7 @@ import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
 import Seal.Gateway.Broadcast
-  ( broadcastListsSnapshot, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
+  ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
   , broadcastTurnStarting, broadcastTurnsStopping )
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveReply (..), TurnEnd (..), TurnPhase (..), broadcast
@@ -1054,18 +1054,28 @@ webTurnCaps mBroker store sid mTurnId = do
         , ccPrompt = \(AskPrompt q opts kind) -> do
             let notify qid = case mBroker of
                   Nothing -> pure ()
-                  Just broker ->
+                  Just broker -> do
                     broadcast broker (BeAsk sid (object
                       [ "id" .= askIdText qid
                       , "question" .= q
                       , "options" .= opts
                       , "kind" .= kind
                       ]))
-            outcome <- case kind of
+                    reportNeedsYou
+                -- Every browser learns how many questions and approvals
+                -- the session now waits on: when this one opens, and once
+                -- it is closed in any way (answered, cancelled, timed out).
+                reportNeedsYou = do
+                  open <- pendingForSession store sid
+                  broadcastNeedsYou mBroker sid
+                    (length [ () | p <- open, pqiKind p == AkAskHuman ])
+                    (length [ () | p <- open, pqiKind p == AkGate ])
+            outcome <- (case kind of
               AkGate -> askGate store sid q Nothing notify
               AkAskHuman -> do
                 r <- askHumanWithOptions store sid q opts notify
-                pure (fmap (AskReply ScopeOnce) r)
+                pure (fmap (AskReply ScopeOnce) r))
+              `finally` reportNeedsYou
             pure $ case (kind, outcome) of
               (_, Right ar) -> arText ar
               -- A cancelled or timed-out gate: the sentinel text the loop

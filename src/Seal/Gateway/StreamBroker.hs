@@ -43,6 +43,8 @@ module Seal.Gateway.StreamBroker
   , setLiveReply
   , clearLiveReply
   , readLiveReply
+  , setNeedsYou
+  , needsYouSessions
   ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, withMVar)
@@ -106,6 +108,9 @@ data StreamBroker = StreamBroker
   , sbLive :: TVar (Map.Map SessionId LiveReply)
     -- ^ The reply each session's turn is streaming right now, as its last
     -- frame showed it.
+  , sbNeedsYou :: TVar (Map.Map SessionId (Int, Int))
+    -- ^ The sessions waiting for a person: their open questions and open
+    -- approvals, counted. A session with neither is absent.
   , sbSeqs :: TVar (Map.Map SessionId (MVar Int))
     -- ^ Each session's event number: the number of the last event sent
     -- for it. The 'MVar' is also the session's send lock, held while an
@@ -118,7 +123,16 @@ newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
   StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
     <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId) <*> newTVarIO Map.empty
-    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty <*> newTVarIO Map.empty
+
+-- | Record how many questions and approvals a session is waiting on.
+setNeedsYou :: StreamBroker -> SessionId -> Int -> Int -> IO ()
+setNeedsYou broker sid questions approvals = atomically $ modifyTVar' (sbNeedsYou broker) $
+  if questions + approvals > 0 then Map.insert sid (questions, approvals) else Map.delete sid
+
+-- | The sessions waiting for a person.
+needsYouSessions :: StreamBroker -> IO (Set SessionId)
+needsYouSessions broker = Map.keysSet <$> readTVarIO (sbNeedsYou broker)
 
 -- | A reply being streamed: its response id, its turn, the update number
 -- and the full text of its last frame.
