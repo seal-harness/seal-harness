@@ -26,9 +26,28 @@ export function replyTo(text: string): string {
 }
 
 type ChatMessage = { role: string; content?: string }
+type ToolCall = { function: { name: string; arguments: Record<string, unknown> } }
 
 function lastUserText(messages: ChatMessage[]): string {
   return [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+}
+
+/**
+ * A user message `ask: <question> | <choice> | <choice>` makes the model ask
+ * the human through Seal's ASK_HUMAN tool, with the choices as buttons (none
+ * for an open question). An optional `[channel:user] ` tag in front is ignored.
+ */
+export function askFor(text: string): ToolCall | null {
+  const m = /^(?:\[[^\]]*\]\s*)?ask:\s*(.*)$/s.exec(text)
+  if (!m) return null
+  const [question = '', ...choices] = m[1]!.split('|').map((p) => p.trim())
+  const options = choices.filter(Boolean).map((label) => ({ label, description: `Answer "${label}"` }))
+  return { function: { name: 'ASK_HUMAN', arguments: options.length ? { question, options } : { question } } }
+}
+
+/** The reply once the human has answered: it quotes the answer. */
+export function replyToAnswer(answer: string): string {
+  return `**Answer received:** ${answer}`
 }
 
 export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; server: Server }> {
@@ -43,15 +62,26 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
       req.on('data', (c: Buffer) => (body += c.toString()))
       req.on('end', async () => {
         const parsed = JSON.parse(body) as { stream?: boolean; messages: ChatMessage[] }
-        const reply = replyTo(lastUserText(parsed.messages))
+        const last = parsed.messages[parsed.messages.length - 1]
+        const ask = last?.role === 'tool' ? null : askFor(lastUserText(parsed.messages))
+        const reply = last?.role === 'tool' ? replyToAnswer(last.content ?? '') : replyTo(lastUserText(parsed.messages))
         res.setHeader('content-type', 'application/x-ndjson')
-        const chunk = (content: string, done: boolean) =>
+        const chunk = (content: string, done: boolean, toolCalls?: ToolCall[]) =>
           JSON.stringify({
             model: FAKE_MODEL,
-            message: { role: 'assistant', content },
+            message: { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) },
             done,
             ...(done ? { done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 } : {}),
           }) + '\n'
+        if (ask) {
+          if (parsed.stream === false) {
+            res.end(chunk('', true, [ask]))
+            return
+          }
+          res.write(chunk('', false, [ask]))
+          res.end(chunk('', true))
+          return
+        }
         if (parsed.stream === false) {
           res.end(chunk(reply, true))
           return
