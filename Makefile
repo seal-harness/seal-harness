@@ -4,8 +4,9 @@
 # you do NOT need cabal, ghc, hlint, or age installed on your host — only Nix.
 # Run `make` (or `make help`) to list the available targets.
 
-# Run a command inside the project's Nix dev shell.
-NIX := nix develop --command
+# Run a command inside the project's Nix dev shell, unless make already runs
+# in it (entering the shell again costs seconds after every source edit).
+NIX := $(if $(IN_NIX_SHELL),,nix develop --command)
 
 # Extra arguments for `make run`, e.g. `make run ARGS="--help"`.
 ARGS ?=
