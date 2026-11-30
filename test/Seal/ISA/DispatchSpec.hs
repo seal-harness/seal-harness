@@ -160,7 +160,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
         Left e  -> error ("test session id: " <> T.unpack e)
       ref <- newIORef []
       let h = probeHandle ref
-          caps = def { ccPrompt = \(AskPrompt q _opts) -> do
+          caps = def { ccPrompt = \(AskPrompt q _opts _) -> do
                          r <- askHuman store sid q (\_ -> pure ())
                          pure (case r of Right t -> t; Left _ -> "") }
           askOp = askHumanOp caps

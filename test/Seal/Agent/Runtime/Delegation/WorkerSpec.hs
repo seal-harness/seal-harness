@@ -33,11 +33,11 @@ import Seal.Agent.Runtime.Delegation
 import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
-import Seal.Channel.Caps (ChannelCaps)
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionDir, sessionEntriesPath, sessionMetaPath )
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSystemSessionId)
-import Seal.Handles.AskReply (newApprovalCache)
+import Seal.Handles.AskReply (AskKind (..), newApprovalCache, noPromptReply)
 import Seal.Handles.Transcript (readEntries, withIndexedTranscript)
 import Seal.ISA.Opcode (Opcode (..), OpResult (..))
 import Seal.ISA.Registry (lookupOp, mkRegistry)
@@ -268,6 +268,14 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         case intersectAllowList allowList (`Set.member` baseSet) of
           AllowOnly xs -> Set.isSubsetOf xs baseSet
           AllowAll     -> True
+
+  describe "childCcPrompt (children cannot prompt — truthful gate denial)" $ do
+    it "a gate prompt returns the no-prompt sentinel (the loop maps it to a policy denial)" $
+      childCcPrompt (AskPrompt "Allow SHELL_EXEC {}? [y/N] " [] AkGate)
+        `shouldReturn` noPromptReply
+
+    it "an ASK_HUMAN prompt returns no reply (today's behavior)" $
+      childCcPrompt (AskPrompt "what next?" [] AkAskHuman) `shouldReturn` ""
 
   describe "mkDelegateWorker workdir anchoring (WU-4)" $ do
     it "calls dwdMkUIOEnv with Just parentWorkdir when ctIsolateWorkdir=False" $ do

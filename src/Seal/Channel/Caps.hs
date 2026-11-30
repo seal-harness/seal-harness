@@ -7,16 +7,22 @@ module Seal.Channel.Caps
 import Data.Default (Default (..))
 import Data.Text (Text)
 
-import Seal.Handles.AskReply (QuestionOption (..))
+import Seal.Handles.AskReply (AskKind (..), QuestionOption (..))
 
 -- | A structured prompt for 'ccPrompt': the question text plus the offered
 -- 'QuestionOption's (empty for open-ended questions and the confirmation
 -- gate). Channels render the options in the richest way their transport
 -- supports (web: buttons + "Other" textarea; Signal/CLI: numbered list;
 -- Telegram: inline keyboard) and return the human's chosen text.
+-- 'apKind' tells the channel implementation what it is prompting for: the
+-- confirmation gate ('AkGate') or a human question ('AkAskHuman') — the
+-- web routes gate prompts through the gate ask machinery (scope-word
+-- answers, truthful cancel/timeout sentinels) and ASK_HUMAN prompts
+-- through the plain ask store.
 data AskPrompt = AskPrompt
   { apQuestion :: !Text
   , apOptions  :: ![QuestionOption]
+  , apKind     :: !AskKind
   }
 
 -- | A channel's interaction capabilities as a record of IO functions

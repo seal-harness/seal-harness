@@ -66,6 +66,22 @@
         "type": "github"
       }
     },
+    "engram": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796042880,
+        "narHash": "sha256-EA+rR12oxz3q84HYlJbXixvzsMljPPSi4PoUNMDkR/E=",
+        "owner": "equitek",
+        "repo": "engram",
+        "rev": "b015e448fc190ff3604a4590cfc3c6ce394e4966",
+        "type": "github"
+      },
+      "original": {
+        "owner": "equitek",
+        "repo": "engram",
+        "type": "github"
+      }
+    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -605,6 +621,7 @@
     },
     "root": {
       "inputs": {
+        "engram": "engram",
         "flake-utils": "flake-utils",
         "haskellNix": "haskellNix",
         "nixpkgs": [

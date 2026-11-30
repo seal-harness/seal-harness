@@ -25,6 +25,7 @@ import System.Info (os)
 import System.Process (callProcess)
 
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Handles.AskReply (AskKind (..))
 import Seal.Providers.Anthropic.OAuth
   ( buildAuthorizeUrl, exchangeCode, newPkce, parsePastedCode, serializeTokens )
 import Seal.Command.Spec
@@ -191,7 +192,7 @@ addCmd pr lbl = commandAction $ \caps ->
 addOllama :: ProviderRuntime -> ChannelCaps -> VaultHandle -> KnownProvider -> IO ()
 addOllama pr caps vh kp = do
   urlIn <- ccPrompt caps
-             (AskPrompt ("Ollama base URL [" <> defaultOllamaBaseUrl <> "] (blank = default): ") [])
+             (AskPrompt ("Ollama base URL [" <> defaultOllamaBaseUrl <> "] (blank = default): ") [] AkAskHuman)
   let mUrl = if T.null (T.strip urlIn) then Nothing else Just (T.strip urlIn)
   keyIn <- ccPromptSecret caps "Ollama API key (blank for local): "
   keyRes <-
@@ -297,7 +298,7 @@ loginCmd pr lbl = commandAction $ \caps ->
         ccSend caps "Open this URL, approve access, then paste the code shown:"
         ccSend caps url
         openBrowser url
-        pasted <- ccPrompt caps (AskPrompt "code: " [])
+        pasted <- ccPrompt caps (AskPrompt "code: " [] AkAskHuman)
         let (code, state) = parsePastedCode pasted
         eTokens <- exchangeCode (prManager pr) pkce code state
         case eTokens of

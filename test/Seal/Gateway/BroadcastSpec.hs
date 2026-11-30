@@ -17,6 +17,7 @@ import Data.Default (def)
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types (mkSessionId, OpName (..), SessionId)
 import Seal.Gateway.Broadcast (broadcastToolCall, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker
@@ -171,7 +172,7 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       -- Fork the wrapped ccPrompt so we can observe events before + after
       resultMVar <- newEmptyMVar
       _ <- forkIO $ do
-        ans <- ccPrompt wrapped (AskPrompt "what?" [])
+        ans <- ccPrompt wrapped (AskPrompt "what?" [] AkAskHuman)
         putMVar resultMVar ans
       -- Wait for the idle broadcast to fire (poll up to 5 seconds to
       -- avoid flakiness on loaded CI runners).
@@ -198,7 +199,7 @@ spec = describe "Seal.Gateway.Broadcast" $ do
             { ccPrompt = \_AskPrompt -> pure "hello world"
             }
           wrapped = wrapCapsForAskStatus (Just broker) sid innerCaps
-      ans <- ccPrompt wrapped (AskPrompt "q?" [])
+      ans <- ccPrompt wrapped (AskPrompt "q?" [] AkAskHuman)
       ans `shouldBe` "hello world"
 
     it "preserves other ChannelCaps fields (ccSend, ccShowHuman, ccStreaming, ccPromptSecret)" $ do
@@ -231,7 +232,7 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       let sid = mkSid "s4"
           innerCaps = def { ccPrompt = \_AskPrompt -> pure "passthrough" }
           wrapped = wrapCapsForAskStatus Nothing sid innerCaps
-      ans <- ccPrompt wrapped (AskPrompt "q?" [])
+      ans <- ccPrompt wrapped (AskPrompt "q?" [] AkAskHuman)
       ans `shouldBe` "passthrough"
 
     it "broadcasts thinking even when the inner ccPrompt throws" $ do
@@ -245,7 +246,7 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       -- The exception should propagate (the wrapper doesn't swallow it),
       -- but the thinking broadcast should still fire so the session is
       -- not stuck in idle after the error.
-      _ <- ccPrompt wrapped (AskPrompt "q?" [])
+      _ <- ccPrompt wrapped (AskPrompt "q?" [] AkAskHuman)
         `catch` \(_e :: SomeException) -> pure "caught"
       events <- readIORef ref
       hasStatus "idle" events `shouldBe` True

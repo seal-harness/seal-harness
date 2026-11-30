@@ -39,6 +39,7 @@ import System.Process
   ( CreateProcess (..), StdStream (..), proc, waitForProcess, withCreateProcess )
 
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Handles.AskReply (AskKind (..))
 import Seal.Config.Security (SecurityConfig (..))
 import Seal.Config.Paths (SealPaths (..))
 import Seal.Security.Path
@@ -219,7 +220,7 @@ setupYubiKey paths name touchRequired pinRequired caps = do
                    <> "    age-plugin-yubikey --generate --touch-policy "
                    <> T.pack touchPolicy <> " --pin-policy " <> T.pack pinPolicy
                    <> " > " <> T.pack identPath)
-                _ <- ccPrompt caps (AskPrompt "Press Enter once the command has completed" [])
+                _ <- ccPrompt caps (AskPrompt "Press Enter once the command has completed" [] AkAskHuman)
                 rawE <- try @IOException (BS.readFile identPath)
                 case rawE of
                   Left e ->
@@ -240,8 +241,8 @@ setupYubiKey paths name touchRequired pinRequired caps = do
 
 setupUserSupplied :: ChannelCaps -> IO (Either Text ResolvedKey)
 setupUserSupplied caps = do
-  recipient <- ccPrompt caps (AskPrompt "Recipient (age1\x2026): " [])
-  identity  <- ccPrompt caps (AskPrompt "Identity file path: " [])
+  recipient <- ccPrompt caps (AskPrompt "Recipient (age1\x2026): " [] AkAskHuman)
+  identity  <- ccPrompt caps (AskPrompt "Identity file path: " [] AkAskHuman)
   pure (Right ResolvedKey
     { rkRecipient = T.strip recipient
     , rkIdentity  = T.strip identity
