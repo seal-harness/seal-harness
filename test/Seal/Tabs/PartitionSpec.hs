@@ -66,11 +66,11 @@ spec = describe "partitionSessions" $ do
     psRecentSessions ps `shouldBe` []
     psTabSessions ps `shouldBe` []
 
-  it "archived + tab-bound -> tabSessions (tab wins)" $ do
+  it "archived + tab-bound -> archivedSessions (the archive flag wins)" $ do
     let tl = insert (BoundSession (mkSid "s1")) KindAi emptyTabList
         ps = partitionSessions tl [] [mkMeta "s1"]
-    psTabSessions ps `shouldBe` [mkMeta "s1"]
-    psArchivedSessions ps `shouldBe` []
+    psArchivedSessions ps `shouldBe` [mkMeta "s1"]
+    psTabSessions ps `shouldBe` []
     psRecentSessions ps `shouldBe` []
 
   it "harness tab does not pull a session into tabSessions" $ do

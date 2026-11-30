@@ -3,7 +3,12 @@ module Seal.TabsSpec (spec) where
 
 import Data.Either (isLeft, isRight)
 import Data.Text (Text)
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+
+import Seal.Config.Paths (SealPaths (..), sessionArchivedMarkerPath, sessionDir)
 
 import Seal.Core.Types (mkSessionId, SessionId)
 import Seal.Handles.Tab
@@ -20,8 +25,49 @@ sid t = case mkSessionId t of
   Right s -> s
   Left _  -> error ("invalid session id: " <> show t)
 
+tmpPaths :: FilePath -> SealPaths
+tmpPaths root = SealPaths
+  { spHome = root, spConfig = root </> "config"
+  , spState = root </> "state", spKeys = root </> "keys", spCache = "" }
+
 spec :: Spec
 spec = describe "Seal.Tabs.TabsHandle" $ do
+  describe "ensureTabUnlessArchived" $ do
+    it "opens a tab for a session that is not archived" $
+      withSystemTempDirectory "seal-tabs" $ \root -> do
+        let paths = tmpPaths root
+        createDirectoryIfMissing True (sessionDir paths (sid "a"))
+        h <- newTabsHandle
+        ensureTabUnlessArchived paths h KindAi (sid "a")
+        snap <- snapshotTabs h
+        map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
+
+    it "opens no tab for an archived session" $
+      withSystemTempDirectory "seal-tabs" $ \root -> do
+        let paths = tmpPaths root
+        createDirectoryIfMissing True (sessionDir paths (sid "a"))
+        writeFile (sessionArchivedMarkerPath paths (sid "a")) ""
+        h <- newTabsHandle
+        ensureTabUnlessArchived paths h KindAi (sid "a")
+        snap <- snapshotTabs h
+        tabCount snap `shouldBe` 0
+
+  describe "closeTabForSession" $ do
+    it "closes only the tab bound to that session" $ do
+      h <- newTabsHandle
+      _ <- insertTabH h (BoundSession (sid "a")) KindAi Nothing
+      _ <- insertTabH h (BoundSession (sid "b")) KindAi Nothing
+      _ <- closeTabForSession h (sid "a")
+      snap <- snapshotTabs h
+      map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "b")]
+
+    it "is a no-op when no tab binds the session" $ do
+      h <- newTabsHandle
+      _ <- insertTabH h (BoundSession (sid "b")) KindAi Nothing
+      _ <- closeTabForSession h (sid "a")
+      snap <- snapshotTabs h
+      tabCount snap `shouldBe` 1
+
   it "newTabsHandle is empty" $ do
     h <- newTabsHandle
     snap <- snapshotTabs h

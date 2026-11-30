@@ -177,7 +177,7 @@ import Seal.Session.Store
   , updateSessionDescription
   , updateSessionSealFrontMatter )
 import Seal.Command.Tab (TabCloseNotifier)
-import Seal.Tabs (TabsHandle, insertTabH, removeTabH, rebindTabH, renameTabH, snapshotTabs)
+import Seal.Tabs (TabsHandle, closeTabForSession, insertTabH, removeTabH, rebindTabH, renameTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs, lookupTab)
 import Seal.Web.UiState
   ( LastOptions (..), UiState (..), UiStateHandle
@@ -1668,13 +1668,20 @@ handleCommands deps = case adSend deps of
         ]
 
 -- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
--- via 'updateSessionArchived'. Returns 200 {ok:true} on success, 404 when
--- the session has no @session.json@ on disk.
+-- via 'updateSessionArchived'; archiving also closes the session's tab.
+-- Returns 200 {ok:true} on success, 404 when the session has no
+-- @session.json@ on disk.
 handleSessionArchived :: ApiDeps -> SessionId -> Bool -> IO Response
 handleSessionArchived deps sid archived = do
   ok <- updateSessionArchived (srPaths (adSessionRuntime deps)) sid archived
-  if ok then triggerBroadcast deps >> pure (jsonOk (object ["ok" .= True]))
-        else pure (errJson status404 "session not found")
+  if not ok then pure (errJson status404 "session not found") else do
+    -- Archiving closes the session's own tab, so the client need not look
+    -- it up by position. Attached channels hear of it like any tab close.
+    when archived $ do
+      closed <- closeTabForSession (adTabsHandle deps) sid
+      when closed (adTabCloseNotifier deps (BoundSession sid))
+    triggerBroadcast deps
+    pure (jsonOk (object ["ok" .= True]))
 
 -- | Handle PUT /api/sessions/:id/description. Parses the @description@
 -- field from the body (an empty/missing/whitespace value clears it),

@@ -107,8 +107,8 @@ import Seal.Handles.Tab (TabKind (KindAi, KindHarness, KindProvider))
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Harness.Id (newHarnessId)
 import Seal.Command.Tab (noTabCloseNotifier)
-import Seal.Tabs (newTabsHandle, insertTabH)
-import Seal.Tabs.Types (TabRef (BoundSession, BoundHarness))
+import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
+import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession, BoundHarness))
 import Seal.Util.StrictIO (decodeFileStrict)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
@@ -2035,6 +2035,28 @@ spec = describe "Seal.Gateway.API" $ do
         Just xs          -> error ("expected exactly 1 archived session, got " ++ show (length xs))
         Nothing          -> error "could not decode archived body"
 
+  it "PUT /api/sessions/<sid>/archived true closes that session's own tab" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-053"
+          otherTxt = "20260701-120000-054"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          other = case mkSessionId otherTxt of Right s -> s; Left _ -> error "sid"
+          mk s' = SessionMeta s' "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+      saveSessionMeta paths (mk other)
+      saveSessionMeta paths (mk sid)
+      deps <- mkDepsFor paths
+      _ <- insertTabH (adTabsHandle deps) (BoundSession other) KindAi Nothing
+      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
+      req <- testPut ["api", "sessions", sidTxt, "archived"]
+        (A.encode (A.object [ "archived" .= True ]))
+      status <- runAppStatus (apiApp deps) req
+      status `shouldBe` 200
+      tl <- snapshotTabs (adTabsHandle deps)
+      map tRef (tlTabs tl) `shouldBe` [BoundSession other]
+
   it "GET /api/lists returns 200 with the partitioned shape (empty)" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -2174,7 +2196,7 @@ spec = describe "Seal.Gateway.API" $ do
           lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
         other -> error ("unexpected lists body: " ++ show other)
 
-  it "GET /api/lists partitions: an archived+tab-bound session appears in tabSessions (tab wins)" $
+  it "GET /api/lists partitions: an archived+tab-bound session appears in archivedSessions (the flag wins)" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
           sidTxt = "20260701-120000-063"
@@ -2193,11 +2215,11 @@ spec = describe "Seal.Gateway.API" $ do
       status `shouldBe` 200
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> do
-          case lookupK "tabSessions" o of
+          case lookupK "archivedSessions" o of
             Just (A.Array xs) -> length xs `shouldBe` 1
-            other -> error ("unexpected tabSessions: " ++ show other)
-          -- NOT in archivedSessions (the tab wins)
-          lookupK "archivedSessions" o `shouldBe` Just (A.Array mempty)
+            other -> error ("unexpected archivedSessions: " ++ show other)
+          -- NOT in tabSessions (an archived session stays archived)
+          lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
         other -> error ("unexpected lists body: " ++ show other)
 
   it "PUT /api/sessions/<sid>/archived with archived:false unarchives (removes marker, returns to /sessions)" $

@@ -96,7 +96,7 @@ import Seal.Handles.AskReply
 import Seal.Handles.Transcript (pendingCompletionCount)
 import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
-import Seal.Tabs (TabsHandle, ensureTabForSession, snapshotTabs)
+import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessArchived, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput)
 import Seal.ISA.Opcode (OpResult (..))
@@ -763,7 +763,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
             -- A /bg session is headless: never auto-tab it either.
             unless (isTabCommand cmdName) $
               when (shouldAutoTab meta) $
-                ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
+                ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps
             pure r
       Right (NewSession _args) -> do
@@ -772,7 +772,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
           SendError _ _ -> pure r
           _            -> do
             when (shouldAutoTab meta) $
-              ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
+              ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps
             pure r
       Right (TabCommand _)   -> pure (SendSlash "(tab commands are not supported over the web send endpoint)" Nothing)
@@ -826,7 +826,7 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
       Right (Right ()) -> do
         sdTurnComplete deps sid' (Right ())
         when (shouldAutoTab meta) $
-          ensureTabForSession (sdTabsHandle deps) KindProvider sid'
+          ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider sid'
         triggerBroadcast deps
     ))
   pure SendAssistant

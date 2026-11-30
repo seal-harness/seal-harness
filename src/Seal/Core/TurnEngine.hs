@@ -168,7 +168,7 @@ import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..), UntrustedExecMode (.
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
-import Seal.Tabs (TabsHandle, ensureTabForSession)
+import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessArchived)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -692,8 +692,10 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      throwIO e)
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
+      -- An archived session gets no tab: a chat message to it still runs
+      -- and is recorded, but the session stays archived.
       when (shouldAutoTab meta) $
-        ensureTabForSession (tdTabsHandle td) KindAi sid
+        ensureTabUnlessArchived (tdPaths td) (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
       taPostTurn adapter sid meta
       pure (TurnOutcome mErr)
