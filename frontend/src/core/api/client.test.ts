@@ -34,3 +34,10 @@ it("passes the gateway's reason for a refusal and decodes a good answer", async 
   const good = portsWith(async () => ({ status: 200, body: { name: 'a', extra: 1 } }))
   expect(await request(good.ports, { method: 'GET', path: '/x' }, named)).toEqual({ ok: true, value: { name: 'a' } })
 })
+
+it("keeps the gateway's error code and hint so a screen can tell refusals apart", async () => {
+  const refused = portsWith(async () => ({ status: 403, body: { error: 'link refused', code: 'grant_invalid', hint: 'make a new link' } }))
+  expect(await request(refused.ports, { method: 'POST', path: '/x' }, named)).toEqual({
+    ok: false, error: { kind: 'refused', status: 403, message: 'link refused', code: 'grant_invalid', hint: 'make a new link' },
+  })
+})

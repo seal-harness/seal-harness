@@ -8,15 +8,29 @@ import type { HttpRequest, Ports } from '../ports'
  * - `failed`: the gateway failed, or its answer was damaged.
  * - `unknown`: no answer in time; the request may or may not have happened.
  */
-export type ApiError = { kind: 'signed-out' | 'refused' | 'failed' | 'unknown'; status?: number; message: string }
+export type ApiError = {
+  kind: 'signed-out' | 'refused' | 'failed' | 'unknown'
+  status?: number
+  message: string
+  /** The gateway's machine-readable reason, when it sent one. */
+  code?: string
+  /** The gateway's suggested next step, when it sent one. */
+  hint?: string
+}
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 
 export const DEFAULT_DEADLINE_MS = 15_000
 
-function messageOf(body: unknown, fallback: string): string {
-  const m = (body as { error?: unknown } | null)?.error
-  return typeof m === 'string' ? m : fallback
+function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback: string): ApiError {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown }
+  return {
+    kind,
+    status,
+    message: typeof b.error === 'string' ? b.error : fallback,
+    ...(typeof b.code === 'string' ? { code: b.code } : {}),
+    ...(typeof b.hint === 'string' ? { hint: b.hint } : {}),
+  }
 }
 
 export async function request<T>(
@@ -32,10 +46,10 @@ export async function request<T>(
     const res = await ports.http({ ...req, signal: abort.signal })
     if (res.status === 401) return { ok: false, error: { kind: 'signed-out', status: 401, message: 'Sign in again.' } }
     if (res.status >= 400 && res.status < 500) {
-      return { ok: false, error: { kind: 'refused', status: res.status, message: messageOf(res.body, 'Seal refused the request.') } }
+      return { ok: false, error: refusal('refused', res.status, res.body, 'Seal refused the request.') }
     }
     if (res.status >= 500) {
-      return { ok: false, error: { kind: 'failed', status: res.status, message: messageOf(res.body, 'Seal failed to answer.') } }
+      return { ok: false, error: refusal('failed', res.status, res.body, 'Seal failed to answer.') }
     }
     return { ok: true, value: decode(res.body) }
   } catch (e) {
