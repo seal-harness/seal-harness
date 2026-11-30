@@ -107,6 +107,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionPrompt :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionAgent  :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionQuestions :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
+  RouteSessionState :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionAnswer :: SealRoute '[SessionIdOrErr, AskIdOrErr] '[] (Body AnswerReq) Resp
   RouteSessionAskCancel :: SealRoute '[SessionIdOrErr, AskIdOrErr] '[] Bodyless Resp
   RouteSessionNew    :: SealRoute '[] '[] (Body Req) Resp
@@ -212,6 +213,7 @@ routeMeta = \case
   RouteSessionPrompt -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "prompt" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionAgent -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "agent" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionQuestions -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteSessionState -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "state" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionAnswer -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ capture askIdCapture ./ match "answer" ./ end) qend (body (one answerReqCodec)) (resp (one respCodec)) M.post
   RouteSessionAskCancel -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ capture askIdCapture ./ match "cancel" ./ end) qend bodyless (resp (one respCodec)) M.post
   RouteSessionNew -> Meta (match "sessions" ./ match "new" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
@@ -299,6 +301,7 @@ allRoutes =
   , Constructed RouteSessionPrompt
   , Constructed RouteSessionAgent
   , Constructed RouteSessionQuestions
+  , Constructed RouteSessionState
   , Constructed RouteSessionAnswer
   , Constructed RouteSessionAskCancel
   , Constructed RouteSessionNew

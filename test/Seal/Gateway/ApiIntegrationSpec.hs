@@ -25,6 +25,7 @@ import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef (readIORef)
+import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -53,6 +54,7 @@ spec = do
   workdirSkillListSpec
   turnSpec
   healthSpec
+  stateSpec
 
 -- | The original deploy-key suite: clone + push through the gateway API in
 -- both modes.
@@ -368,3 +370,47 @@ healthSpec = describe "Seal.Gateway.ApiIntegration (restart id on health)" $
     (case body of
        Just (A.Object o) -> KeyMap.lookup (Key.fromText "bootId") o
        _ -> Nothing) `shouldBe` expected
+
+-- | The session state route: what a session is doing right now.
+stateSpec :: Spec
+stateSpec = describe "Seal.Gateway.ApiIntegration (session state)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    let field k = \case
+          Just (A.Object o) -> KeyMap.lookup (Key.fromText k) o
+          _ -> Nothing
+        sub k v = field k (Just v)
+    (missingSt, missingBody) <- getApiJson env ["api", "sessions", "20990101-000000-nope", "state"]
+    missingSt `shouldBe` 404
+    field "code" missingBody `shouldBe` Just (A.String "session_not_found")
+    setScript env
+      [ CompletionResponse
+          [ CbText (T.replicate 100 "x")
+          , CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (object ["question" .= ("which branch?" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+    sid <- callApiNewTab env "ollama" "llama3.2"
+    (_, idle) <- getApiJson env ["api", "sessions", sid, "state"]
+    field "turn" idle `shouldBe` Just A.Null
+    field "questions" idle `shouldBe` Just (A.Array mempty)
+    (_, sendBody) <- postApiJson env ["api", "sessions", sid, "send"]
+      (object ["message" .= ("hello" :: Text)])
+    let waitForQuestion = go (500 :: Int)
+          where
+            go 0 = expectationFailure "no open question" >> pure Nothing
+            go n = do
+              (_, body) <- getApiJson env ["api", "sessions", sid, "state"]
+              case field "questions" body of
+                Just (A.Array a) | not (null a) -> pure body
+                _ -> threadDelay 10000 >> go (n - 1)
+    st <- waitForQuestion
+    (sub "state" =<< field "turn" st) `shouldBe` Just (A.String "waiting_for_answer")
+    (sub "turnId" =<< field "turn" st) `shouldBe` field "turnId" sendBody
+    (sub "text" =<< field "live" st) `shouldBe` Just (A.String (T.replicate 100 "x"))
+    (sub "turnId" =<< field "live" st) `shouldBe` field "turnId" sendBody
+    case field "questions" st of
+      Just (A.Array a) -> map (sub "question") (toList a) `shouldBe` [Just (A.String "which branch?")]
+      other -> expectationFailure ("expected questions, got " <> show other)
+    case field "seq" st of
+      Just (A.Number n) -> n `shouldSatisfy` (> 0)
+      other -> expectationFailure ("expected seq, got " <> show other)
+    field "bootId" st `shouldBe` (A.String . sbBootId <$> adBroker (ateDeps env))

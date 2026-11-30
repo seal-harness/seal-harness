@@ -105,7 +105,9 @@ import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
 import Seal.Gateway.Broadcast
   ( broadcastListsSnapshot, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
   , broadcastTurnStarting, broadcastTurnsStopping )
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast)
+import Seal.Gateway.StreamBroker
+  ( StreamBroker, BrokerEvent (..), LiveReply (..), TurnEnd (..), TurnPhase (..), broadcast
+  , clearLiveReply, setLiveReply )
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.SourceControl.Registry (RepoRegistryHandle)
@@ -1034,6 +1036,12 @@ webTurnCaps mBroker store sid mTurnId = do
               when (shouldEdit streamUpdateConfig now mLast newLen) $ do
                 live <- atomicModifyIORef' respRef (\r ->
                   let r' = r { _liveResponse_rev = _liveResponse_rev r + 1 } in (r', r'))
+                -- A turn's reply is also kept for the session state route;
+                -- the turn's end clears it.
+                for_ ((,) <$> _liveResponse_id live <*> mTurnId) $ \(rid, tid) ->
+                  setLiveReply broker sid LiveReply
+                    { _liveReply_responseId = rid, _liveReply_turnId = Just tid
+                    , _liveReply_rev = _liveResponse_rev live, _liveReply_text = _liveResponse_text live }
                 broadcast broker (BeEntryUpdate sid (streamingEntryJson
                   (_liveResponse_text live) acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
                 writeIORef lastEditRef (Just now)
@@ -1041,6 +1049,7 @@ webTurnCaps mBroker store sid mTurnId = do
         , ccResponseStart = do
             rid <- ("r_" <>) . harnessIdToText <$> newHarnessId
             writeIORef respRef LiveResponse { _liveResponse_id = Just rid, _liveResponse_rev = 0, _liveResponse_text = "" }
+            for_ mBroker (`clearLiveReply` sid)
             pure (Map.fromList (("responseId", A.String rid) : [ ("turnId", A.String t) | Just t <- [mTurnId] ]))
         , ccPrompt = \(AskPrompt q opts kind) -> do
             let notify qid = case mBroker of

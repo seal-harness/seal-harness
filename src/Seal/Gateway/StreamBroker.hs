@@ -39,6 +39,10 @@ module Seal.Gateway.StreamBroker
   , setLiveTurnPhase
   , stopLiveTurns
   , removeLiveTurn
+  , LiveReply (..)
+  , setLiveReply
+  , clearLiveReply
+  , readLiveReply
   ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, withMVar)
@@ -99,6 +103,9 @@ data StreamBroker = StreamBroker
   , sbBootId :: Text
     -- ^ Made once per broker (one per gateway process), so a client can
     -- tell that the server restarted.
+  , sbLive :: TVar (Map.Map SessionId LiveReply)
+    -- ^ The reply each session's turn is streaming right now, as its last
+    -- frame showed it.
   , sbSeqs :: TVar (Map.Map SessionId (MVar Int))
     -- ^ Each session's event number: the number of the last event sent
     -- for it. The 'MVar' is also the session's send lock, held while an
@@ -111,6 +118,29 @@ newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
   StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
     <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId) <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+
+-- | A reply being streamed: its response id, its turn, the update number
+-- and the full text of its last frame.
+data LiveReply = LiveReply
+  { _liveReply_responseId :: !Text
+  , _liveReply_turnId :: !(Maybe Text)
+  , _liveReply_rev :: !Int
+  , _liveReply_text :: !Text
+  }
+  deriving stock (Eq, Show)
+
+-- | Record the reply a session is streaming, as its newest frame shows it.
+setLiveReply :: StreamBroker -> SessionId -> LiveReply -> IO ()
+setLiveReply broker sid r = atomically $ modifyTVar' (sbLive broker) (Map.insert sid r)
+
+-- | Forget the reply a session was streaming.
+clearLiveReply :: StreamBroker -> SessionId -> IO ()
+clearLiveReply broker sid = atomically $ modifyTVar' (sbLive broker) (Map.delete sid)
+
+-- | The reply a session is streaming, if any.
+readLiveReply :: StreamBroker -> SessionId -> IO (Maybe LiveReply)
+readLiveReply broker sid = Map.lookup sid <$> readTVarIO (sbLive broker)
 
 -- | The session's event counter and send lock, made on first use.
 sessionSeqVar :: StreamBroker -> SessionId -> IO (MVar Int)

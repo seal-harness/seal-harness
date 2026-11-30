@@ -102,7 +102,8 @@ import qualified Seal.Cron.Operations as CronOps
 import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFire)
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
-import Seal.Core.Backends (Backends (bRunRecords))
+import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
+import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
   ( SendDeps (..), handleSendTurn, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
@@ -120,7 +121,9 @@ import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOrigin
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
-import Seal.Gateway.StreamBroker (StreamBroker (..), LiveTurn (..), liveTurns, thinkingSessions, turnPhaseText)
+import Seal.Gateway.StreamBroker
+  ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
+  , thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -538,6 +541,14 @@ dispatchApi deps req respond =
     -- prompts; the operator answers via POST .../questions/:qid/answer or
     -- cancels via POST .../questions/:qid/cancel. Requires 'adSend' (the
     -- 'AskReplyStore' lives on the 'SendDeps'); returns [] when unwired.
+    -- GET /api/sessions/:id/state -> what the session is doing right now:
+    -- its current turn, the reply being streamed, its open questions, and
+    -- the number of the last stream event this reflects ('seq'). 404 with
+    -- code session_not_found for an unknown session.
+    (m', ["api", "sessions", sid, "state"]) | m' == methodGet ->
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> respond =<< handleSessionState deps sId
     (m', ["api", "sessions", sid, "questions"]) | m' == methodGet ->
       case adSend deps of
         Nothing -> respond (jsonLBS status200 (A.encode ([] :: [Value])))
@@ -3275,20 +3286,76 @@ handleListQuestions deps sidTxt =
         pending <- pendingForSession (sdAskReply sendDeps) sid
         let vals = map questionJson pending
         pure (jsonLBS status200 (A.encode vals))
-  where
-    questionJson info =
-      let base = [ "id" .= askIdText (pqiId info)
-                 , "kind" .= pqiKind info
-                 , "question" .= pqiQuestion info
-                 , "createdAt" .= pqiCreatedAt info
-                 ]
-          withMeta = case pqiMeta info of
-            Nothing -> base
-            Just m  -> base ++ ["meta" .= m]
-          withOptions = case pqiOptions info of
-            [] -> withMeta
-            os -> withMeta ++ ["options" .= os]
-      in object withOptions
+
+-- | One open question, as GET /api/sessions/:id/questions lists it.
+questionJson :: PendingQuestionInfo -> Value
+questionJson info =
+  let base = [ "id" .= askIdText (pqiId info)
+             , "kind" .= pqiKind info
+             , "question" .= pqiQuestion info
+             , "createdAt" .= pqiCreatedAt info
+             ]
+      withMeta = case pqiMeta info of
+        Nothing -> base
+        Just m  -> base ++ ["meta" .= m]
+      withOptions = case pqiOptions info of
+        [] -> withMeta
+        os -> withMeta ++ ["options" .= os]
+  in object withOptions
+
+-- | GET /api/sessions/:id/state. The turn, the streamed reply and the open
+-- questions are read while the session's send lock is held, so together
+-- they are the state right after stream event @seq@: a client that has
+-- applied every event up to @seq@ and this snapshot is up to date. A turn
+-- that is running while the session has an open question is
+-- @waiting_for_answer@.
+handleSessionState :: ApiDeps -> SessionId -> IO Response
+handleSessionState deps sid = do
+  let paths = srPaths (adSessionRuntime deps)
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure (jsonLBS status404 (A.encode (object
+      [ "error" .= ("session not found" :: Text), "code" .= ("session_not_found" :: Text) ])))
+    else do
+      background <- case adSend deps of
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          pure (length [ () | i <- insts, aiParentSession i == sid, aiStatus i `elem` [Starting, Running] ])
+        Nothing -> pure 0
+      let questionsNow = maybe (pure []) (\sd -> pendingForSession (sdAskReply sd) sid) (adSend deps)
+          readState broker n = do
+            turns <- liveTurns broker sid
+            live <- readLiveReply broker sid
+            qs <- questionsNow
+            pure (n, listToMaybe turns, live, qs)
+      (n, mTurn, mLive, qs) <- case adBroker deps of
+        Just broker -> withSessionSendLock broker sid (readState broker)
+        Nothing -> (0, Nothing, Nothing,) <$> questionsNow
+      let turnState t
+            | _liveTurn_phase t == TurnRunning && not (null qs) = "waiting_for_answer"
+            | otherwise = turnPhaseText (_liveTurn_phase t)
+          turnJson t = object
+            [ "turnId" .= _liveTurn_id t
+            , "kind" .= ("user" :: Text)
+            , "state" .= turnState t
+            , "startedAt" .= _liveTurn_startedAt t
+            ]
+          liveJson r = object
+            [ "responseId" .= _liveReply_responseId r
+            , "turnId" .= _liveReply_turnId r
+            , "rev" .= _liveReply_rev r
+            , "text" .= _liveReply_text r
+            ]
+      pure (jsonOk (object
+        [ "sessionId" .= sessionIdText sid
+        , "bootId" .= fmap sbBootId (adBroker deps)
+        , "seq" .= (n :: Int)
+        , "turn" .= fmap turnJson mTurn
+        , "live" .= fmap liveJson mLive
+        , "questions" .= map questionJson qs
+        , "queue" .= A.Null
+        , "backgroundAgents" .= background
+        ]))
 
 -- | Map an 'AgentDef' to the frontend's 'AgentInfo' JSON shape. @isDefault@
 -- is a UI convenience resolved by id against the configured

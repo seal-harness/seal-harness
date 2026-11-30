@@ -53,7 +53,7 @@ import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
-  , addLiveTurn, broadcast, broadcastLists, removeLiveTurn, setLiveTurnPhase, setThinking
+  , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
   , stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
@@ -248,9 +248,11 @@ broadcastTurnsStopping :: Maybe StreamBroker -> SessionId -> IO ()
 broadcastTurnsStopping mBroker sid =
   for_ mBroker $ \broker -> stopLiveTurns broker sid >>= mapM_ (broadcastTurn broker sid)
 
--- | Forget a turn that ended and tell every subscriber how it ended.
+-- | Forget a turn that ended, and the reply it was streaming, and tell
+-- every subscriber how it ended.
 broadcastTurnEnded :: Maybe StreamBroker -> SessionId -> Text -> TurnEnd -> IO ()
 broadcastTurnEnded mBroker sid tid end =
   for_ mBroker $ \broker -> do
     _ <- removeLiveTurn broker sid tid
+    clearLiveReply broker sid
     broadcast broker (BeActivity sid (turnActivityJson tid "ended" (Just end)))
