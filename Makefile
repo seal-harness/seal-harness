@@ -12,7 +12,7 @@ NIX := $(if $(IN_NIX_SHELL),,nix develop --command)
 ARGS ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test dist package static
+.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test dev-backend dev-frontend dist package static
 
 help: ## List the available targets
 	@echo "seal-harness — make targets:"
@@ -49,6 +49,13 @@ frontend-install: frontend/node_modules/.package-lock.json ## Install frontend n
 
 frontend/node_modules/.package-lock.json: frontend/package-lock.json
 	$(NIX) npm --prefix frontend ci --ignore-scripts
+
+dev-backend: ## Run the gateway from GHCi; it reloads and restarts on every save
+	$(NIX) ghcid --command "cabal repl lib:seal-harness" \
+	  --test 'System.Environment.withArgs ["serve"] Seal.AppMain.appMain'
+
+dev-frontend: frontend-install ## Run the web UI with hot reload, forwarding /api to the gateway (SEAL_ORIGIN=<your gateway address>)
+	$(NIX) npm --prefix frontend run dev -- --port 5173 --strictPort
 
 serve: frontend-build ## Rebuild the frontend, then launch the seal gateway and web server (pass flags via ARGS, e.g. make serve ARGS="--yolo")
 	$(NIX) cabal run -v0 seal -- serve --static-dir frontend/dist $(ARGS)
