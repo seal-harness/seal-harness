@@ -29,6 +29,7 @@ module Seal.Command.Model
   , mkModelTranscriptWriter
   ) where
 
+import Control.Monad (void)
 import Data.Either (fromRight)
 import Data.IORef (readIORef, writeIORef)
 import Data.Text (Text)
@@ -53,6 +54,7 @@ import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..))
 import Seal.Providers.Registry
   ( KnownProvider, configuredProviders, defaultModelFor, knownProviders, listSome
   , parseProvider, providerLabel, resolveDefaultModel, resolveProvider )
+import Seal.Session.Lock (SessionLocks, tryWithSessionLock)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
@@ -74,16 +76,17 @@ noModelTranscriptWriter = ModelTranscriptWriter Nothing
 -- | Build a 'ModelTranscriptWriter' from the shared dependencies. Opens the
 -- session's transcript, writes the confirmation as an assistant 'EKResponse'
 -- entry, and broadcasts the new entry via the broker. Mirrors
--- 'Seal.Command.Stop.mkStopTranscriptWriter'.
-mkModelTranscriptWriter :: SealPaths -> Maybe StreamBroker -> ModelTranscriptWriter
-mkModelTranscriptWriter paths mBroker =
+-- 'Seal.Command.Stop.mkStopTranscriptWriter'. The notice is skipped while a
+-- turn holds the session's lock, so it never lands beside the turn's entries.
+mkModelTranscriptWriter :: SealPaths -> SessionLocks -> Maybe StreamBroker -> ModelTranscriptWriter
+mkModelTranscriptWriter paths locks mBroker =
   ModelTranscriptWriter $ Just $ \sid msg -> do
     let dir = sessionDir paths sid
     mMeta <- loadSessionMeta paths sid
     now <- getCurrentTime
     let model = maybe "" smModel mMeta
         createdAt = maybe now smCreatedAt mMeta
-    withIndexedTranscript dir $ \h -> do
+    void $ tryWithSessionLock locks sid $ withIndexedTranscript dir $ \h -> do
       let assistantMsg = Message Assistant [CbText msg]
           entry = EntryRecord
             { erId = ""

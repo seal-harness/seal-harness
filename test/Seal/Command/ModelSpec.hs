@@ -13,6 +13,7 @@ import Network.HTTP.Types (status200)
 import Network.Wai (Application, responseLBS)
 import Network.Wai.Handler.Warp (testWithApplication)
 import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure)
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -28,6 +29,7 @@ import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Security.Vault (VaultHandle)
 import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..))
+import Seal.Session.Lock (newSessionLocks, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.TestHelpers.FakeCaps (getSent, makeFakeCaps)
@@ -304,7 +306,8 @@ spec = describe "Seal.Command.Model" $ do
       let sid = mkSid "20260825-120000-transcript"
       saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing aTime aTime)
       (fc, caps) <- makeFakeCaps []
-      let writer = mkModelTranscriptWriter paths Nothing
+      locks <- newSessionLocks
+      let writer = mkModelTranscriptWriter paths locks Nothing
       runModelForSession pr paths (pure sid) (Just writer) ["use","ollama","qwen3.8"] caps
       _ <- getSent fc
       -- The transcript's conversation.jsonl must contain the confirmation as
@@ -315,6 +318,20 @@ spec = describe "Seal.Command.Model" $ do
       case [ t | m <- msgs, msgRole m == Assistant, CbText t <- msgContent m ] of
         (t : _) -> t `shouldSatisfy` ("session model set to ollama/qwen3.8" `T.isInfixOf`)
         []      -> expectationFailure "no assistant confirmation in the transcript — /model use did not write to the transcript"
+
+  it "model use writes no transcript entry while a turn holds the session lock" $
+    withSystemTempDirectory "seal-model-locked" $ \root -> do
+      let paths = mkPaths root
+      pr <- mkPR (root </> "config.toml") Nothing
+      let sid = mkSid "20260825-120000-locked"
+      saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing aTime aTime)
+      (fc, caps) <- makeFakeCaps []
+      locks <- newSessionLocks
+      let writer = mkModelTranscriptWriter paths locks Nothing
+      withSessionLock locks sid $
+        runModelForSession pr paths (pure sid) (Just writer) ["use","ollama","qwen3.8"] caps
+      _ <- getSent fc
+      doesFileExist (sessionDir paths sid </> "conversation.jsonl") `shouldReturn` False
 
   it "model use against a missing session.json reports 'no active session' and does not crash" $
     withSystemTempDirectory "seal-model-nosession" $ \root -> do

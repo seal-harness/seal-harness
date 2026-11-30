@@ -213,7 +213,7 @@ runTui autonomy logger = do
         , ccdAbortReg    = abortReg
         , ccdRunRecords  = bRunRecords backends
         , ccdStopWriter  = mkStopTranscriptWriter paths locks Nothing
-        , ccdModelWriter = mkModelTranscriptWriter paths Nothing
+        , ccdModelWriter = mkModelTranscriptWriter paths locks Nothing
         , ccdRepoReg     = repoReg
         , ccdRepoSeam    = Nothing
         }

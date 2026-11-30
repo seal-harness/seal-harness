@@ -586,7 +586,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , ccdAbortReg    = cdAbortReg chanDeps
         , ccdRunRecords  = bRunRecords backends
         , ccdStopWriter  = mkStopTranscriptWriter paths (cdLocks chanDeps) (Just broker)
-        , ccdModelWriter = mkModelTranscriptWriter paths (Just broker)
+        , ccdModelWriter = mkModelTranscriptWriter paths (cdLocks chanDeps) (Just broker)
         , ccdRepoReg     = repoRegH
         , ccdRepoSeam    = Just repoSeam
         }

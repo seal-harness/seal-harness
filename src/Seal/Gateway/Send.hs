@@ -809,7 +809,7 @@ runSlash deps meta mSrc fullLine = do
         (stopCommandSpecForSession (sdAbortReg deps) (bRunRecords (sdBackends deps)) sid
            (mkStopTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
         (modelCommandSpecForSession (sdProvider deps) (sdPaths deps) (pure sid)
-           (mkModelTranscriptWriter (sdPaths deps) (sdBroker deps)))
+           (mkModelTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
   -- Snapshot the active-session ref BEFORE the action runs. The web
   -- gateway is multi-session: @srActive@ is a process-global ref that
   -- points at whatever session the last @\/new@ (or session creation)
