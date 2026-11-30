@@ -3,21 +3,28 @@ module Seal.ProblemsSpec (spec) where
 
 import Control.Concurrent.STM (newTVarIO)
 import Control.Monad (forM_)
+import Data.Aeson (toJSON)
+import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
+import Data.ByteString.Lazy qualified as BL
+import Data.Map.Strict qualified as Map
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
-import System.Directory (createDirectory)
+import System.Directory (createDirectory, createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Seal.Config.Paths (SealPaths (..))
 import Seal.Cron.Scheduler (CronScheduler (..), reconcileStaleRuns, tick)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..), mkCronExpr, mkCronJobId)
 import Seal.Problems
 import Seal.Problems.Model
+import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
 
 t0 :: UTCTime
@@ -39,6 +46,26 @@ codeCounts :: ProblemsHandle -> IO [(Text, Int)]
 codeCounts h = do
   st <- readProblemsState h
   pure [ (problemCodeWire (_problem_code p), _problem_count p) | p <- problemsNewestFirst st ]
+
+pathsIn :: FilePath -> SealPaths
+pathsIn dir = SealPaths
+  { spHome = dir, spState = dir </> "state", spConfig = dir </> "config"
+  , spKeys = dir </> "keys", spCache = dir </> "cache" }
+
+failureEntry :: Text -> UTCTime -> EntryRecord
+failureEntry eid at = EntryRecord
+  { erId = eid, erTimestamp = at, erKind = EKHarness, erConvLen = 1
+  , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing, erDurationMs = Nothing
+  , erHarness = Just "turn-failure", erCorrelation = Just "r"
+  , erMeta = Map.fromList
+      [ ("failure", toJSON TurnFailure { tfHeadline = "h", tfCause = CauseNoSpace, tfRef = "r" }) ] }
+
+writeEntries :: SealPaths -> Text -> [EntryRecord] -> IO ()
+writeEntries paths sid es = do
+  let dir = spState paths </> "sessions" </> T.unpack sid
+  createDirectoryIfMissing True dir
+  BS.writeFile (dir </> "entries.jsonl")
+    (BS.concat [ BL.toStrict (A.encode e) <> "\n" | e <- es ])
 
 spec :: Spec
 spec = describe "Seal.Problems" $ do
@@ -111,3 +138,42 @@ spec = describe "Seal.Problems" $ do
       h <- openProblems (dir </> "problems.jsonl") (\_ -> pure ())
       _ <- reconcileStaleRuns (recordingCronStore h store) (addUTCTime 120 t0)
       codeCounts h `shouldReturn` [("schedule-interrupted", 1)]
+
+  it "imports the last 30 days of saved failures once, as imported, telling nobody" $
+    withSystemTempDirectory "problems" $ \dir -> do
+      let paths = pathsIn dir
+          now = addUTCTime (40 * 86400) t0
+          old = failureEntry "old" t0
+          recent n = failureEntry n (addUTCTime (35 * 86400) t0)
+      writeEntries paths "s1" [old, recent "e1", (recent "x") { erHarness = Just "other" }]
+      writeEntries paths "s2" [recent "e2"]
+      store <- memoryCronStore
+      csCreate store everyMinute
+      csRecordRun store (cjId everyMinute) CronRun
+        { crJobId = cjId everyMinute, crSessionId = "", crStartedAt = addUTCTime (39 * 86400) t0
+        , crEndedAt = Nothing, crStatus = CrFailed, crError = Just "no deps" }
+      told <- newIORef (0 :: Int)
+      let path = problemsLogPath paths
+      h <- openProblems path (\_ -> modifyIORef' told (+ 1))
+      reconcileProblems h paths store now `shouldReturn` 3
+      readIORef told `shouldReturn` 0
+      lines' <- filter (not . BS.null) . BC.lines <$> BS.readFile path
+      map (fmap _occurrence_imported . A.decodeStrict) lines' `shouldBe` replicate 3 (Just True)
+      h' <- openProblems path (\_ -> pure ())
+      reconcileProblems h' paths store now `shouldReturn` 0
+
+  it "puts back, once, a failure whose line was lost in a crash" $
+    withSystemTempDirectory "problems" $ \dir -> do
+      let paths = pathsIn dir
+          now = addUTCTime 3600 t0
+      writeEntries paths "s1" [failureEntry "e1" t0]
+      store <- memoryCronStore
+      let path = problemsLogPath paths
+      h <- openProblems path (\_ -> pure ())
+      _ <- reconcileProblems h paths store now
+      writeEntries paths "s1" [failureEntry "e1" t0, failureEntry "e2" (addUTCTime 60 t0)]
+      h' <- openProblems path (\_ -> pure ())
+      reconcileProblems h' paths store now `shouldReturn` 1
+      reconcileProblems h' paths store now `shouldReturn` 0
+      st <- readProblemsState h'
+      map _problem_count (problemsNewestFirst st) `shouldBe` [2]

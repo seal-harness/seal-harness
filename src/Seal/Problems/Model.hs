@@ -45,6 +45,7 @@ module Seal.Problems.Model
   , TurnFailureNotice (..)
   , turnOccurrence
   , noticeOccurrence
+  , entryOccurrence
   , runOccurrence
   , switchedOffAfter
   , switchOffOccurrence
@@ -61,7 +62,8 @@ module Seal.Problems.Model
 
 import Data.Aeson
   ( FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.:?), (.!=), (.=) )
-import Data.List (sortOn)
+import Data.Aeson.Types (parseMaybe)
+import Data.List (find, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -71,7 +73,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Time (UTCTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 
 import Seal.Core.ChannelKind (ChannelKind (..))
@@ -80,6 +82,7 @@ import Seal.Core.Types (sessionIdText)
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..), cronJobIdText)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), causeWire, headlineFor, parseCause)
 
 -- ---------------------------------------------------------------------------
@@ -273,6 +276,24 @@ noticeOccurrence mJob n =
       o = turnOccurrence mJob startedBy (sessionIdText (smId meta))
             (_turnFailureNotice_entryId n) (_turnFailureNotice_at n) (_turnFailureNotice_failure n)
   in if _turnFailureNotice_saved n then o else o { _occurrence_entryId = Nothing }
+
+-- | The occurrence a session's saved @turn-failure@ entry records, for the
+-- start-up scan. @runs@ are schedule runs with their schedules; the failure
+-- belongs to the run of this session it happened during (from its start to
+-- a minute after its end, or @openFor@ after its start while it has no end).
+-- How the turn was started is not recorded, so it is unknown unless a
+-- schedule ran it.
+entryOccurrence :: NominalDiffTime -> [(CronJob, CronRun)] -> Text -> EntryRecord -> Maybe Occurrence
+entryOccurrence openFor runs sid e
+  | erHarness e /= Just "turn-failure" = Nothing
+  | otherwise = do
+      failure <- parseMaybe parseJSON =<< Map.lookup "failure" (erMeta e)
+      let at = erTimestamp e
+          ends r = addUTCTime 60 (fromMaybe (addUTCTime openFor (crStartedAt r)) (crEndedAt r))
+          during (_, r) = crSessionId r == sid && crStartedAt r <= at && at <= ends r
+          mJob = fst <$> find during runs
+          startedBy = if isJust mJob then StartedSchedule else StartedUnknown
+      pure (turnOccurrence mJob startedBy sid (erId e) at failure)
 
 -- | The occurrence a failed run row records by itself, if any: a run that
 -- could not start, or one cut off when Seal stopped (the row says so with

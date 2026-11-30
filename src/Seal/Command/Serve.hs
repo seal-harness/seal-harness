@@ -142,7 +142,7 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
 import Seal.Cron.Types (CronJob (..))
 import Seal.Cron.Store (CronStore (..))
-import Seal.Problems (openProblems, problemsLogPath, recordOccurrence, recordingCronStore)
+import Seal.Problems (openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
@@ -470,6 +470,17 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- missing-completion bug stays wedged (its stale rows keep counting against
   -- the concurrency budget) even after the fix ships. Best-effort: a failure
   -- here must not prevent the gateway from starting.
+  -- Bring the Problems list up to date with the saved failures of the last
+  -- 30 days (after a crash, or the first time), before anything new is
+  -- recorded. Best-effort, like the run repair below.
+  (do
+      now <- getCurrentTime
+      n <- reconcileProblems problems paths (bCronStore backends0) now
+      when (n > 0) $
+        logIO logger InfoS (ls ("problems: added " <> T.pack (show n)
+                                <> " saved failure(s) at startup")))
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("problems: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   _ <- (do
           now <- getCurrentTime
           n <- reconcileStaleRuns schedulerStore now
