@@ -1,0 +1,64 @@
+import { arr, bool, nullable, num, obj, str, type Decoder } from '../decode'
+import type { Ports } from '../ports'
+import { request, type Result } from './client'
+
+/**
+ * One schedule: a message sent to an agent whenever its five-part schedule
+ * text matches. Times are the gateway's ISO strings. `nextRun` is only
+ * known when the schedule was read on its own (`getSchedule`).
+ */
+export type Schedule = {
+  id: string
+  name: string
+  schedule: string
+  /** Null: the gateway uses UTC. */
+  timezone: string | null
+  message: string
+  /** Null: Seal's default agent. */
+  agentId: string | null
+  enabled: boolean
+  lastRun: string | null
+  runs: number
+  failuresInARow: number
+  nextRun?: string | null
+}
+
+const raw = obj({
+  id: str,
+  name: str,
+  schedule: str,
+  timezone: nullable(str),
+  prompt: str,
+  agent_def_id: nullable(str),
+  enabled: bool,
+  last_fire: nullable(str),
+  run_count: nullable(num),
+  consecutive_failures: nullable(num),
+})
+
+export const schedule: Decoder<Schedule> = (v, at) => {
+  const s = raw(v, at)
+  const out: Schedule = {
+    id: s.id,
+    name: s.name,
+    schedule: s.schedule,
+    timezone: s.timezone,
+    message: s.prompt,
+    agentId: s.agent_def_id,
+    enabled: s.enabled,
+    lastRun: s.last_fire,
+    runs: s.run_count ?? 0,
+    failuresInARow: s.consecutive_failures ?? 0,
+  }
+  if (typeof v === 'object' && v !== null && 'next_fire' in v) out.nextRun = nullable(str)((v as { next_fire: unknown }).next_fire, 'next_fire')
+  return out
+}
+
+const path = (id: string) => `/api/cron/${encodeURIComponent(id)}`
+
+export const listSchedules = (ports: Ports): Promise<Result<Schedule[]>> =>
+  request(ports, { method: 'GET', path: '/api/cron' }, arr(schedule))
+
+/** One schedule with its next run. */
+export const getSchedule = (ports: Ports, id: string): Promise<Result<Schedule>> =>
+  request(ports, { method: 'GET', path: path(id) }, schedule)
