@@ -34,6 +34,7 @@ export type ScrollKeeper = {
   prepare(): void
   /** Run after every change to the rows, before the browser draws. */
   apply(): void
+  jumpToEnd(): void
   detach(): void
 }
 
@@ -55,6 +56,10 @@ export function keepScroll(scroller: HTMLElement, content: HTMLElement, controll
   return {
     prepare: () => controller.prepare(measure(scroller, content)),
     apply,
+    jumpToEnd() {
+      setScrollTop(scroller, controller.jumpToEnd(measure(scroller, content).view))
+      controller.record(measure(scroller, content))
+    },
     detach() {
       unobserve()
       scroller.removeEventListener('scroll', onScroll)
