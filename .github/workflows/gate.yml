@@ -82,6 +82,31 @@ jobs:
           purge: true
           purge-created: 604800
 
+      # The frontend's fast checks run before the long build, so a type error,
+      # a lint finding or a failing unit test is reported in about a minute.
+      # `npm test` = exact-pin check, oxlint (+ its self-test), then the
+      # core, ui and old unit groups.
+      - name: Frontend types, lint and unit tests
+        run: nix develop --command bash -c 'cd frontend && npm ci --prefer-offline && npx tsc -p . && npm test'
+
+      # Measured coverage of the new app, gated by the thresholds in
+      # frontend/vitest.config.ts (today's figures; targets: src/core 95 %,
+      # src/ui 80 % of lines). The figures go to the job summary either way.
+      - name: Frontend coverage
+        run: |
+          status=0
+          nix develop --command bash -c 'cd frontend && npm run coverage' || status=$?
+          if [ -f frontend/coverage/coverage-summary.json ]; then
+            {
+              echo "## Frontend coverage (new app)"
+              echo ""
+              echo "| Folder | Lines | Branches | Functions | Statements |"
+              echo "|---|---:|---:|---:|---:|"
+              nix develop --command node frontend/scripts/coverage-summary.mjs frontend/coverage/coverage-summary.json
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
       # Build the release artifact: the single self-contained binary, with the
       # web UI compiled in.
       - name: Build
@@ -125,9 +150,6 @@ jobs:
 
       - name: Run Haskell tests with coverage
         run: nix develop --command cabal test --enable-coverage
-
-      - name: Run frontend tests
-        run: nix develop --command bash -c 'cd frontend && npm ci --prefer-offline && npm test'
 
       # ───────────────────────────────────────────────────────────────────
       # Assert the artifact is actually a working single binary. A UI-less
@@ -177,6 +199,53 @@ jobs:
             fi
             echo "Embedded asset $ASSET served."
           fi
+
+      # ───────────────────────────────────────────────────────────────────
+      # Browser layers, Linux only: the references for the visual check are
+      # Linux renders, and Chromium/WebKit from Nix are not yet proven on the
+      # macOS runner. Browsers come from the Nix shell (PLAYWRIGHT_BROWSERS_PATH);
+      # nothing is downloaded.
+      # ───────────────────────────────────────────────────────────────────
+      - name: Browser tests (Chromium, WebKit)
+        if: runner.os == 'Linux'
+        run: nix develop --command bash -c 'cd frontend && npm run check:browsers && npm run test:browser'
+
+      # The app journeys against the gateway binary built above (SEAL_BIN),
+      # so nothing is compiled a second time. The smoke test deleted
+      # frontend/dist; `test:e2e` builds it again for the gateway to serve.
+      - name: App tests (Playwright, real gateway)
+        if: runner.os == 'Linux'
+        run: |
+          SEAL_BIN="$PWD/result/bin/seal" \
+            nix develop --command bash -c 'cd frontend && npm run test:e2e'
+
+      # Report only for now: a pixel difference is listed, not failed.
+      - name: Visual report
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: nix develop --command bash -c 'cd frontend && npm run test:visual'
+
+      # Traces and reports only when something failed. They hold the test
+      # app's pages and the fake model's answers, never real keys.
+      - name: Upload Playwright traces and reports
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ inputs.system }}
+          path: |
+            frontend/test-results
+            frontend/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload visual report
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-report-${{ inputs.system }}
+          path: frontend/test-results/visual-report
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Post test timing summary
         if: always()

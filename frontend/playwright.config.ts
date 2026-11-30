@@ -16,12 +16,14 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 0 : 0,
   workers: 1, // serialize; the shared server can't handle concurrent runs
-  reporter: process.env.CI ? 'line' : 'list',
+  // In CI an HTML report too, uploaded when a test fails.
+  reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : 'list',
   globalSetup: './e2e/global-setup.ts',
   use: {
     baseURL: process.env.SEAL_E2E_BASE_URL ?? `http://localhost:${process.env.SEAL_E2E_PORT ?? 18080}`,
     headless: true,
-    trace: 'on-first-retry',
+    // There are no retries, so keep the trace of every failed test.
+    trace: 'retain-on-failure',
   },
   projects: [
     {
