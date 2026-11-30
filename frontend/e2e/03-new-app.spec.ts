@@ -3,6 +3,12 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { authState } from './passkey'
 
+/** Waits until two reads in a row agree, e.g. a scroll position after the wheel. */
+async function steady(read: () => Promise<number>): Promise<void> {
+  let last: number | undefined
+  await expect.poll(async () => { const now = await read(); const same = now === last; last = now; return same }).toBe(true)
+}
+
 test.use({ storageState: async ({}, use) => use(authState()) })
 
 /** A session with one finished turn, made through the API. */
@@ -772,7 +778,7 @@ test('a reload returns to the place you were reading', async ({ page }) => {
     const row = el.querySelectorAll('article')[1]!
     return Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top)
   })
-  await page.waitForTimeout(200)
+  await steady(where)
   const before = await where()
   expect(before).toBeLessThan(200)
   await page.reload()
@@ -801,7 +807,7 @@ test('switching back to a session shows its messages and reading place at once, 
     const row = el.querySelectorAll('article')[1]!
     return Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top)
   })
-  await page.waitForTimeout(200)
+  await steady(where)
   const before = await where()
   const count = await messages.getByRole('article').count()
   const rail = page.getByRole('navigation', { name: 'Sessions' })
