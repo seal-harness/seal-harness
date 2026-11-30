@@ -438,3 +438,38 @@ test('repositories: the address can change while the sign-in stays; removing say
   await expect(list.getByRole('button', { name: /e2e-docs/ })).toHaveCount(0)
   expect(changes[1]).toBe('DELETE /api/repos/e2e-docs')
 })
+
+test('access: passkeys are listed with where they work, and switching off is left to the terminal', async ({ page }) => {
+  const changes = sent(page, '/api/auth/credentials')
+  await page.goto('/settings/access?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Passkeys' })
+  await expect(list.getByRole('button').filter({ hasText: 'Works here' })).toHaveCount(1)
+  await expect(settings(page)).toContainText('Access control is on')
+  await expect(settings(page)).toContainText('seal access-control disable --yes')
+  await expect(settings(page).getByRole('button', { name: /Switch access control off|Remove passkey/ })).toHaveCount(0)
+  await page.getByLabel('Name').fill('E2E laptop')
+  await settings(page).getByRole('button', { name: 'Save name' }).click()
+  await expect(settings(page).getByRole('status').first()).toHaveText(/^Saved/)
+  await expect(list.getByRole('button', { name: /E2E laptop/ })).toBeVisible()
+  expect(changes).toHaveLength(1)
+  expect(changes[0]).toMatch(/^PUT \/api\/auth\/credentials\/.+ \{"label":"E2E laptop"\}$/)
+})
+
+test('access: a failed sign-out keeps this browser signed in and says so', async ({ page }) => {
+  await page.route('**/api/auth/logout', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }))
+  await page.goto('/settings/access?ui=new')
+  await settings(page).getByRole('button', { name: 'Sign out' }).click()
+  await expect(settings(page).getByRole('alert')).toContainText('This browser is still signed in')
+  await expect(settings(page).getByRole('region', { name: 'Passkeys' })).toBeVisible()
+})
+
+test('access: Add a passkey offers a one-time link and adding on this computer, and nothing is sent until asked', async ({ page }) => {
+  const changes = sent(page, '/api/auth')
+  await page.goto('/settings/access?ui=new')
+  await settings(page).getByRole('region', { name: 'Passkeys' }).getByRole('button', { name: 'Add a passkey' }).click()
+  await expect(settings(page).getByRole('heading', { name: 'Add a passkey' })).toBeVisible()
+  await expect(settings(page).getByRole('button', { name: 'Make a one-time link' })).toBeEnabled()
+  await expect(settings(page).getByRole('button', { name: 'Add a passkey on this computer' })).toBeEnabled()
+  await expect(settings(page).getByRole('button', { name: /Cancel link/ })).toHaveCount(0)
+  expect(changes).toEqual([])
+})
