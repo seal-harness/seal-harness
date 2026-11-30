@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { OpenAsk } from '../../core/sessions/asks'
 
 const Warn = () => (
@@ -11,6 +12,35 @@ function Note({ ask }: { ask: OpenAsk }) {
   if (s.phase === 'failed') return <span className="t-meta bad" role="status">{s.message} The question is still open.</span>
   if (s.phase === 'unknown') return <span className="t-meta warn" role="status">Couldn't confirm the answer arrived. If the question stays, answer again.</span>
   return null
+}
+
+/** The card's own answer field. Its text only ever answers this question. */
+function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string) => void }) {
+  const [text, setText] = useState('')
+  const sending = ask.state.phase === 'sending'
+  const blank = text.trim() === ''
+  const submit = () => { if (!blank && !sending) onAnswer(text.trim()) }
+  const id = `ask-answer-${ask.id}`
+  return (
+    <div className="field">
+      <label htmlFor={id}>{ask.options.length > 0 ? 'Or write your own answer' : 'Your answer'}</label>
+      <div className="row-12">
+        <input
+          id={id}
+          className="input grow"
+          type="text"
+          autoComplete="off"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }}
+        />
+        <button type="button" className="btn" disabled={blank || sending} onClick={submit}>
+          {ask.state.phase === 'sending' && ask.state.answer === text.trim() && <span className="spin" aria-hidden="true" />}
+          Send answer
+        </button>
+      </div>
+    </div>
+  )
 }
 
 /** One open question, pinned above the message box. An approval only says it is waiting. */
@@ -50,6 +80,7 @@ export function AskCard({ ask, agent, onAnswer }: { ask: OpenAsk; agent: string;
                 ))}
               </div>
             )}
+            <TypedAnswer ask={ask} onAnswer={onAnswer} />
             <Note ask={ask} />
           </>
         )}

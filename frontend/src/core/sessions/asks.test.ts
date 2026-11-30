@@ -1,3 +1,4 @@
+import { sendMessage } from '../api/sessions'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { createLiveConnection } from '../stream/live'
@@ -158,4 +159,13 @@ it('an approval is never answered from here', async () => {
   const s = await asking([], 'gate')
   await s.asks.answer('q1', 'once')
   expect(s.sent.filter((r) => r.method === 'POST')).toEqual([])
+})
+
+it('with a question open, message-box text goes to the send route as a queued message, never to the answer route', async () => {
+  const s = await asking()
+  void sendMessage(s.ports, 'a', 'Blue')
+  expect(s.sent.filter((r) => r.method === 'POST')).toEqual([
+    expect.objectContaining({ path: '/api/sessions/a/send', body: { message: 'Blue', mode: 'queue' } }),
+  ])
+  expect(s.asks.get()).toMatchObject([{ id: 'q1', state: { phase: 'idle' } }])
 })

@@ -44,3 +44,25 @@ it('a question the server no longer had says so, without a failure or buttons', 
   expect(card).not.toHaveTextContent(/fail|error/i)
   expect(card.querySelector('button')).toBeNull()
 })
+
+it('the card has its own answer field; Send answer sends what was typed there', () => {
+  const answers: string[] = []
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={(t) => answers.push(t)} />)
+  const field = screen.getByRole('textbox', { name: 'Or write your own answer' })
+  const send = screen.getByRole('button', { name: 'Send answer' })
+  expect(send).toBeDisabled()
+  fireEvent.change(field, { target: { value: '   ' } })
+  expect(send).toBeDisabled()
+  fireEvent.change(field, { target: { value: 'Only the title' } })
+  fireEvent.click(send)
+  expect(answers).toEqual(['Only the title'])
+})
+
+it('an open question without choices asks for an answer in the field', () => {
+  const answers: string[] = []
+  render(<AskCard ask={ask({ options: [] })} agent="seal-coder" onAnswer={(t) => answers.push(t)} />)
+  const field = screen.getByRole('textbox', { name: 'Your answer' })
+  fireEvent.change(field, { target: { value: 'staging' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(answers).toEqual(['staging'])
+})

@@ -214,3 +214,30 @@ test('a question answered elsewhere first says it is no longer open', async ({ p
   await expect(card).toContainText('This question is no longer open.')
   await expect(card.getByRole('button')).toHaveCount(0)
 })
+
+test('an answer typed on the card answers the question and the turn continues with it', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Which environment should I deploy to?')
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Question' })
+  await card.getByRole('textbox', { name: 'Your answer' }).fill('staging-eu')
+  await card.getByRole('button', { name: 'Send answer' }).click()
+  await expect(card).toHaveCount(0)
+  const reply = page.getByRole('region', { name: 'Messages' }).getByRole('article').filter({ hasText: 'Answer received:' })
+  await expect(reply).toContainText('staging-eu')
+})
+
+test('text in the message box is sent as a message, never as the answer', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
+  const posts: { url: string; body: string }[] = []
+  page.on('request', (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() ?? '' }) })
+  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Question' })).toContainText('Merge now?')
+  const box = page.getByRole('textbox', { name: /Message to/ })
+  await box.fill('Yes')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(box).toHaveValue('')
+  // Today's gateway still delivers this text to the open question; it ignores
+  // `mode`. What the app controls is that it asks for a queued message only.
+  expect(posts.filter((p) => p.url.includes('/answer'))).toEqual([])
+  expect(posts.filter((p) => p.url.endsWith('/send')).map((p) => JSON.parse(p.body))).toEqual([{ message: 'Yes', mode: 'queue' }])
+})
