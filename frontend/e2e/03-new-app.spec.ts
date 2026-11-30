@@ -3,6 +3,9 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { authState } from './passkey'
 
+/** What the top bar's status says once live updates arrive: Connected, or the server's health. */
+const connected = /^(Connected|All systems ready|Health unknown.*|Vault is locked|\d+ things? needs? attention)$/
+
 /** Waits until two reads in a row agree, e.g. a scroll position after the wheel. */
 async function steady(read: () => Promise<number>): Promise<void> {
   let last: number | undefined
@@ -336,7 +339,6 @@ test('the top bar says whether live updates arrive, and a lost connection is exp
   await page.goto(`/sessions/${id}?ui=new`)
   // Once connected, the top bar shows the server's health in place of "Connected".
   const status = page.locator('.topbar .health')
-  const connected = /^(Connected|All systems ready|Health unknown.*|Vault is locked|\d+ things? needs? attention)$/
   await expect(status).toHaveText(connected)
   refuse = true
   await current!.close()
@@ -429,8 +431,8 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
     })
   })
   await page.goto(`/sessions/${id}?ui=new`)
-  const status = page.locator('.topbar [role=status]')
-  await expect(status).toHaveText('Connected')
+  const status = page.locator('.topbar .health')
+  await expect(status).toHaveText(connected)
   await expect(page.locator('section.transcript article')).toHaveCount(2)
 
   // More is written than the stream's catch-up replays (the newest 50
@@ -454,7 +456,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   refuse = false
   replayEnds.length = 0
   await page.getByRole('button', { name: 'Reconnect now' }).click()
-  await expect(status).toHaveText('Connected')
+  await expect(status).toHaveText(connected)
   // The catch-up replay couldn't reach back far enough, and said so.
   await expect.poll(() => replayEnds.some((f) => f.includes('"resync":true'))).toBe(true)
   await expect(page.locator('.topline')).toHaveCount(0)
@@ -463,7 +465,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   // The page shows exactly what a freshly opened page shows.
   const fresh = await page.context().newPage()
   await fresh.goto(`/sessions/${id}?ui=new`)
-  await expect(fresh.locator('.topbar [role=status]')).toHaveText('Connected')
+  await expect(fresh.locator('.topbar .health')).toHaveText(connected)
   await expect(fresh.locator('section.transcript article').last()).toBeVisible()
   expect(caughtUp).toEqual(await shownRows(fresh))
   expect(caughtUp.map(describeRow).filter((r) => r.startsWith('reply to'))).toEqual(
@@ -492,8 +494,8 @@ test('after the gateway restarts, the session is loaded again once and nothing i
     })
   })
   await page.goto(`/sessions/${id}?ui=new`)
-  const status = page.locator('.topbar [role=status]')
-  await expect(status).toHaveText('Connected')
+  const status = page.locator('.topbar .health')
+  await expect(status).toHaveText(connected)
   await expect(page.locator('section.transcript article')).toHaveCount(2)
   expect(loads).toBe(1)
 
@@ -503,7 +505,7 @@ test('after the gateway restarts, the session is loaded again once and nothing i
   await sendEach(page, id, ['Catch-up 1', 'Catch-up 2'])
   refuse = false
   await page.getByRole('button', { name: 'Reconnect now' }).click()
-  await expect(status).toHaveText('Connected')
+  await expect(status).toHaveText(connected)
   await expect(page.locator('section.transcript article')).toHaveCount(6)
   await expect.poll(() => loads).toBe(2)
   expect((await shownRows(page)).map(describeRow)).toEqual(expectedRows(2, 0))
