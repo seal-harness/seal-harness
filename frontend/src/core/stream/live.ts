@@ -34,7 +34,7 @@
 import type { Ports } from '../ports'
 import { createFrameStore, createStore, type Store, type WritableStore } from '../store'
 import { createStreamSocket, type ConnState, type SocketOptions } from '../connection/socket'
-import { request } from '../api/client'
+import { getTurnRunning } from '../api/sessions'
 import { FIRST_LOAD, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
 import type { WireEntry } from '../wire/entry'
@@ -117,9 +117,7 @@ export function createLiveConnection(
 
   /** Whether the session has a turn running, from its state route; null when that can't be read. */
   const turnRunning = async (id: string) => {
-    const r = await request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(id)}/state` }, (v) =>
-      typeof v === 'object' && v !== null && 'turn' in v ? (v as { turn: unknown }).turn !== null : null,
-    )
+    const r = await getTurnRunning(ports, id)
     return r.ok ? r.value : null
   }
 

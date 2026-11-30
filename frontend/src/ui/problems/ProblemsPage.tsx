@@ -107,8 +107,10 @@ export function ProblemsPage({ lists }: { lists?: Lists }) {
   const [asOf, setAsOf] = useState<number | null>(null)
   const [reporting, setReporting] = useState<ProblemItem | null>(null)
   const isLive = conn.s === 'live'
-  // While disconnected the list may be out of date: say since when.
-  useEffect(() => { setAsOf(isLive ? null : ports.clock.now()) }, [isLive, ports])
+  // While disconnected the list may be out of date: say since when. Noted
+  // once when the connection drops (state set during render, guarded).
+  if (!isLive && asOf === null) setAsOf(ports.clock.now())
+  if (isLive && asOf !== null) setAsOf(null)
   const health = { page: 'problems', section: 'health' } as const
   const sources = v.sources ?? []
   const nothingAtAll = v.phase === 'ready' && v.counts.unresolved === 0 && v.counts.resolved === 0

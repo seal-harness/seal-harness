@@ -1,5 +1,5 @@
 import type { Ports } from '../ports'
-import { arr, bool, obj, str } from '../decode'
+import { arr, bool, DecodeError, obj, str } from '../decode'
 import { lists, sessionInfo, type Lists, type SessionInfo } from '../wire/session'
 import { request, type Result } from './client'
 
@@ -50,4 +50,15 @@ export const searchSessions = (
     ports,
     { method: 'GET', path: `/api/sessions/search?q=${encodeURIComponent(query)}&limit=${SEARCH_LIMIT}` },
     arr(obj({ session: sessionInfo, archived: bool, excerpt: str })),
+  )
+
+/** Whether the session has a turn running, from its state route. */
+export const getTurnRunning = (ports: Ports, sessionId: string): Promise<Result<boolean>> =>
+  request(
+    ports,
+    { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/state` },
+    (v) => {
+      if (typeof v !== 'object' || v === null || !('turn' in v)) throw new DecodeError('state: expected an object with turn')
+      return (v as { turn: unknown }).turn !== null
+    },
   )

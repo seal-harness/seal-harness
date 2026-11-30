@@ -9,7 +9,7 @@ import { ProblemsProvider } from './context'
 import { HealthButton } from './HealthButton'
 
 function show(conn: ConnState, health: HealthSummary | null) {
-  const live = { state: createStore(conn), onFrame: () => () => {} } as unknown as LiveConnection
+  const live = { state: createStore(conn), catchingUp: createStore(false), onFrame: () => () => {} } as unknown as LiveConnection
   const stores = { summary: createStore<ProblemsSummary>({ offered: true, count: 0, version: 0, current: true }), health: createStore(health) }
   render(<LiveProvider live={live}><ProblemsProvider stores={stores}><HealthButton /></ProblemsProvider></LiveProvider>)
 }

@@ -466,7 +466,8 @@ test('after the gateway restarts, the session is loaded again once and nothing i
   await expect(page.locator('section.transcript article')).toHaveCount(6)
   await expect.poll(() => loads).toBe(2)
   expect((await shownRows(page)).map(describeRow)).toEqual(expectedRows(2, 0))
-  await page.waitForTimeout(500)
+  // No second reload follows once the page has caught up and settled.
+  await expect(page.locator('.topbar')).not.toContainText('Catching up')
   expect(loads).toBe(2)
 })
 
