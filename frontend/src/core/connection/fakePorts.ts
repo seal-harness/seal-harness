@@ -3,7 +3,7 @@
  * sockets the test drives as the server, and a record of HTTP requests.
  */
 
-import type { HttpRequest, KeyValuePort, Ports, SocketPort } from '../ports'
+import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SocketPort } from '../ports'
 
 export class FakeSocket implements SocketPort {
   sent: string[] = []
@@ -49,6 +49,8 @@ export function createFakePorts() {
   let frameQueue: (() => void)[] = []
   const sockets: FakeSocket[] = []
   const requests: HttpRequest[] = []
+  // Answers every request; tests replace it to play the gateway.
+  let answer: (req: HttpRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
   const memory = (): KeyValuePort => {
     const m = new Map<string, string>()
     return { get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v), remove: (k) => void m.delete(k) }
@@ -74,7 +76,7 @@ export function createFakePorts() {
     },
     http(req) {
       requests.push(req)
-      return Promise.resolve({ status: 200, body: null })
+      return Promise.resolve(answer(req))
     },
     openSocket(url) {
       const s = new FakeSocket(url)
@@ -107,5 +109,8 @@ export function createFakePorts() {
     if (!s) throw new Error('no socket opened')
     return s
   }
-  return { ports, advance, flushFrames, sockets, lastSocket, requests, pendingFrames: () => frameQueue.length }
+  const answerHttp = (fn: typeof answer) => {
+    answer = fn
+  }
+  return { ports, advance, flushFrames, sockets, lastSocket, requests, answerHttp, pendingFrames: () => frameQueue.length }
 }

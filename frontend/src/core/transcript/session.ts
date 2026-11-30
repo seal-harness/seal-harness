@@ -9,6 +9,7 @@
  *   t.loadOlder()    load the messages before the first one shown
  *   t.activate()     the session is shown again: take the live focus back
  *   t.entries()      the finished entries held, oldest first
+ *   t.retryGap()     load missed updates again after that failed
  *
  * The session starts streaming once its entries are loaded, replaying from
  * the newest loaded one, so nothing is missed and nothing lands out of
@@ -34,7 +35,7 @@ import type { Ports } from '../ports'
 import { createResource, type Resource } from '../resources/resource'
 import type { Store } from '../store'
 import type { LiveConnection } from '../stream/live'
-import type { LiveReply, SessionStream } from '../stream/reduce'
+import type { GapState, LiveReply, SessionStream } from '../stream/reduce'
 import { emptySession } from '../stream/reduce'
 import type { WireEntry } from '../wire/entry'
 import { createStore } from '../store'
@@ -47,9 +48,10 @@ export type OlderState = 'more' | 'loading' | 'failed' | 'start'
 export type TranscriptView =
   | { phase: 'loading' }
   | { phase: 'failed'; message: string }
-  | { phase: 'ready'; rows: readonly MessageRow[]; older: OlderState }
+  /** `gap`: updates the stream missed are loading, or failed to load. */
+  | { phase: 'ready'; rows: readonly MessageRow[]; older: OlderState; gap: GapState }
 
-export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void }
+export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void; retryGap(): void }
 
 /** A transcript that can be kept while another session is shown. */
 export type HeldTranscript = TranscriptStore & { activate(): void; entries(): readonly WireEntry[] }
@@ -127,7 +129,8 @@ export function openTranscript(
     }
     // A first load that wasn't full holds the start of the session.
     const state = o.state === 'more' && r.data !== undefined && r.data.length < FIRST_LOAD ? 'start' : o.state
-    return view.phase === 'ready' && view.older === state && sameRows(view.rows, rows) ? view : { phase: 'ready', rows, older: state }
+    const same = view.phase === 'ready' && view.older === state && view.gap === s.gap && sameRows(view.rows, rows)
+    return same ? view : { phase: 'ready', rows, older: state, gap: s.gap }
   }
 
   return {
@@ -169,5 +172,6 @@ export function openTranscript(
       const before = older.get().entries
       return before.length > 0 ? [...before, ...held] : held
     },
+    retryGap: () => live.reloadSession(sessionId),
   }
 }

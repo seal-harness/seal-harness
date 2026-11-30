@@ -5,31 +5,61 @@
  *   live.state                      Store<ConnState>: connecting / live / reconnecting / closed
  *   const s = live.openSession(id)  Store<SessionStream>; streams this session from now on
  *   live.addEntries(id, entries)    merge entries loaded over HTTP (duplicates are skipped)
+ *   live.catchingUp                 Store<boolean>: missed updates of the open session are loading
+ *   live.reloadSession(id)          load missed updates again after that failed
  *   live.onFrame(fn)                every usable frame (lists, activity, changes...) for other parts
  *   live.reconnectNow(); live.close()
  *
  * Only one session streams at a time: `openSession` moves the focus. On each
  * (re)connect the focus is sent again with the newest finished entry's id,
- * so the server replays what was missed. Session stores publish at most once
- * per drawn frame, however many frames arrive.
+ * so the server replays what was missed, and with the last event number
+ * (`seq`) applied for the session and the server's restart id, so the
+ * server says whether anything was missed (`sync`).
+ *
+ * The replay isn't trusted to be complete. When the server says to resync
+ * (in `sync` or `replay-end`), when it restarted, or when an event number
+ * is skipped, the session's entries are loaded once over HTTP from the
+ * newest one held before the gap, and merged in id order. While that load
+ * runs, or after it failed, the session's `gap` says so.
+ *
+ * Session stores publish at most once per drawn frame, however many frames
+ * arrive.
  */
 
 import type { Ports } from '../ports'
-import { createFrameStore, type Store, type WritableStore } from '../store'
+import { createFrameStore, createStore, type Store, type WritableStore } from '../store'
 import { createStreamSocket, type ConnState, type SocketOptions } from '../connection/socket'
+import { FIRST_LOAD, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
 import type { WireEntry } from '../wire/entry'
-import { addEntries, emptySession, lastEntryId, reduce, type SessionStream } from './reduce'
+import { addEntries, emptySession, lastEntryId, reduce, type GapState, type SessionStream } from './reduce'
 
 export interface LiveConnection {
   state: Store<ConnState>
   /** Streams `sessionId`; `since` is the newest entry the caller already has. */
   openSession(sessionId: string, since?: string): Store<SessionStream>
   addEntries(sessionId: string, entries: readonly WireEntry[]): void
+  /** True while missed updates of the open session are being loaded. */
+  catchingUp: Store<boolean>
+  /** Loads a session's missed updates again, after that failed. */
+  reloadSession(sessionId: string): void
   onFrame(fn: (f: Frame) => void): () => void
   reconnectNow(): void
   close(): void
 }
+
+type Focus = {
+  id: string
+  since: string | undefined
+  /** The last event number applied for this session; null until one is known. */
+  seq: number | null
+  /** Waiting for the answer to the last focus before checking event numbers. */
+  settling: 'none' | 'replay' | 'sync'
+  /** The newest entry held when the last focus was sent. */
+  anchor: string | undefined
+}
+
+type SessionStore = WritableStore<SessionStream> & { working(): SessionStream }
 
 export function createLiveConnection(
   ports: Ports,
@@ -37,8 +67,12 @@ export function createLiveConnection(
   options: Partial<SocketOptions> = {},
 ): LiveConnection {
   const socket = createStreamSocket(ports, url, options)
-  const sessions = new Map<string, WritableStore<SessionStream> & { working(): SessionStream }>()
-  let focused: { id: string; since: string | undefined } | null = null
+  const sessions = new Map<string, SessionStore>()
+  const catchingUp = createStore(false)
+  // The newest entry held before each session's last gap: its reload loads from there.
+  const gapFrom = new Map<string, string | undefined>()
+  let focused: Focus | null = null
+  let bootId: string | null = null
 
   const storeFor = (id: string) => {
     let s = sessions.get(id)
@@ -49,35 +83,111 @@ export function createLiveConnection(
     return s
   }
 
+  const update = (s: SessionStore, next: SessionStream) => {
+    if (next !== s.working()) s.set(next)
+  }
+
+  const setGap = (id: string, gap: GapState) => {
+    const s = storeFor(id)
+    if (s.working().gap !== gap) s.set({ ...s.working(), gap })
+    catchingUp.set(focused !== null && storeFor(focused.id).working().gap === 'loading')
+  }
+
+  /** The entries after `from`: the newest page when it reaches back that far, else the whole transcript. */
+  const loadAfter = async (id: string, from: string | undefined) => {
+    const tail = await getTranscript(ports, id)
+    if (!tail.ok || from === undefined || tail.value.length < FIRST_LOAD || tail.value.some((e) => e.id === from)) {
+      return tail
+    }
+    const whole = await getWholeTranscript(ports, id)
+    if (!whole.ok) return whole
+    const at = whole.value.findIndex((e) => e.id === from)
+    return { ok: true as const, value: at >= 0 ? whole.value.slice(at + 1) : whole.value }
+  }
+
+  /** Loads what the stream missed for `id`, once; a gap seen while loading adds nothing. */
+  const reloadGap = (id: string, from: string | undefined) => {
+    if (storeFor(id).working().gap === 'loading') return
+    gapFrom.set(id, from)
+    setGap(id, 'loading')
+    void loadAfter(id, from).then((r) => {
+      const s = storeFor(id)
+      if (r.ok) update(s, addEntries(s.working(), r.value))
+      setGap(id, r.ok ? 'none' : 'failed')
+    })
+  }
+
   const sendFocus = () => {
     if (!focused) return
     const since = lastEntryId(storeFor(focused.id).working()) ?? focused.since
-    socket.send(focusMessage(focused.id, since))
+    const position = bootId !== null && focused.seq !== null ? { bootId, afterSeq: focused.seq } : undefined
+    if (!socket.send(focusMessage(focused.id, since, position))) return
+    focused.anchor = since
+    focused.settling = position ? 'sync' : since !== undefined ? 'replay' : 'none'
+  }
+
+  /** Follows the focused session's event numbers; a skipped number is a gap. */
+  const track = (f: Focus, frame: Frame) => {
+    switch (frame.type) {
+      case 'sync':
+        bootId = frame.bootId
+        f.seq = frame.seq
+        f.settling = 'none'
+        if (frame.resync) reloadGap(f.id, f.anchor)
+        return
+      case 'replay-end':
+        if (frame.resync) reloadGap(f.id, f.anchor)
+        if (f.settling === 'replay') {
+          // Everything before this was replayed from disk; numbers count from the next event.
+          f.settling = 'none'
+          f.seq = null
+        }
+        return
+    }
+    if (!('seq' in frame) || frame.seq === undefined) return
+    if (f.settling !== 'none' || f.seq === null) {
+      f.seq = Math.max(f.seq ?? 0, frame.seq)
+      return
+    }
+    if (frame.seq > f.seq + 1) reloadGap(f.id, lastEntryId(storeFor(f.id).working()))
+    if (frame.seq > f.seq) f.seq = frame.seq
   }
 
   socket.onOpen(sendFocus)
   socket.onFrame((f) => {
-    if ('sessionId' in f) {
-      const s = sessions.get(f.sessionId)
-      if (s) {
-        const next = reduce(s.working(), f)
-        if (next !== s.working()) s.set(next)
+    if (f.type === 'hello') {
+      const restarted = bootId !== null && f.bootId !== null && f.bootId !== bootId
+      if (f.bootId !== null) bootId = f.bootId
+      if (restarted && focused) {
+        focused.seq = null
+        // A focus that carried a position gets a sync saying resync; otherwise reload now.
+        if (focused.settling !== 'sync') reloadGap(focused.id, focused.anchor)
       }
+      return
     }
+    if (!('sessionId' in f)) return
+    if (focused !== null && f.sessionId === focused.id) track(focused, f)
+    const s = sessions.get(f.sessionId)
+    if (s) update(s, reduce(s.working(), f))
   })
 
   return {
     state: socket.state,
+    catchingUp,
     openSession(id, since) {
       const store = storeFor(id)
-      focused = { id, since }
+      // Event numbers seen for another session say nothing about this one.
+      focused = { id, since, seq: null, settling: 'none', anchor: since }
+      catchingUp.set(store.working().gap === 'loading')
       sendFocus()
       return store
     },
     addEntries(id, entries) {
       const s = storeFor(id)
-      const next = addEntries(s.working(), entries)
-      if (next !== s.working()) s.set(next)
+      update(s, addEntries(s.working(), entries))
+    },
+    reloadSession(id) {
+      reloadGap(id, gapFrom.get(id))
     },
     onFrame: socket.onFrame,
     reconnectNow: socket.reconnectNow,

@@ -58,7 +58,7 @@ export function makeRows(count: number, seed = 1, prefix = 'm'): MessageRow[] {
 }
 
 export type Mounted = {
-  source: WritableStore<TranscriptView> & { retry(): void; loadOlder(): void }
+  source: WritableStore<TranscriptView> & { retry(): void; loadOlder(): void; retryGap(): void }
   /** How often the transcript asked for earlier messages. */
   olderAsked(): number
   setOlder(older: OlderState): void
@@ -84,8 +84,9 @@ export async function mountTranscript(
   slim = false,
 ): Promise<Mounted> {
   let asked = 0
-  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older }), {
+  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older, gap: 'none' }), {
     retry: () => {},
+    retryGap: () => {},
     loadOlder: () => void asked++,
   })
   let show: (on: boolean) => void = () => {}
@@ -120,7 +121,7 @@ export async function mountTranscript(
     const v = source.get()
     return v.phase === 'ready' ? v.older : 'start'
   }
-  const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow() })
+  const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow(), gap: 'none' })
   return {
     source,
     get scroller() {
@@ -134,8 +135,8 @@ export async function mountTranscript(
       scroller = find()
     },
     olderAsked: () => asked,
-    setOlder: (o) => source.set({ phase: 'ready', rows: current(), older: o }),
-    prepend: (more) => source.set({ phase: 'ready', rows: [...more, ...current()], older: 'start' }),
+    setOlder: (o) => source.set({ phase: 'ready', rows: current(), older: o, gap: 'none' }),
+    prepend: (more) => source.set({ phase: 'ready', rows: [...more, ...current()], older: 'start', gap: 'none' }),
     rows: current,
     setRows,
     grow(n) {

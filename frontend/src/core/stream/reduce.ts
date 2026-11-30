@@ -20,6 +20,13 @@ export type LiveReply = {
   turnText: string | null
 }
 
+/**
+ * Whether missed updates are being loaded: `loading` after the server said
+ * the stream left something out (or restarted), `failed` when that load
+ * failed. `none` otherwise.
+ */
+export type GapState = 'none' | 'loading' | 'failed'
+
 export type SessionStream = {
   sessionId: string
   /** Finished entries, oldest first. An entry never changes once added. */
@@ -28,10 +35,11 @@ export type SessionStream = {
   asks: readonly Ask[]
   /** Counts live replies so far, for their keys. */
   liveCount: number
+  gap: GapState
 }
 
 export function emptySession(sessionId: string): SessionStream {
-  return { sessionId, entries: [], live: null, asks: [], liveCount: 0 }
+  return { sessionId, entries: [], live: null, asks: [], liveCount: 0, gap: 'none' }
 }
 
 /** The text of a response payload's text blocks. */

@@ -60,7 +60,7 @@ it('is loading until the first answer, then empty when the session has no messag
   expect(t.get()).toEqual({ phase: 'loading' })
   answer('/api/sessions/a/transcript', [])
   await settle()
-  expect(t.get()).toEqual({ phase: 'ready', rows: [], older: 'start' })
+  expect(t.get()).toEqual({ phase: 'ready', rows: [], older: 'start', gap: 'none' })
 })
 
 it('a damaged body ends as failed, Try again loads again, and a later damaged body changes no rows', async () => {
@@ -178,4 +178,24 @@ describe('earlier messages', () => {
     t.loadOlder()
     expect(older(t)).toBe('loading')
   })
+})
+
+it('shows that missed updates are loading, then the missed messages in order', async () => {
+  const { ports, answer, settle, lastSocket } = heldPorts()
+  const t = quiet(ports, 'a')
+  answer('/api/sessions/a/transcript', [said('0', 'first')])
+  await settle()
+  lastSocket().open()
+  lastSocket().push({ type: 'entry', sessionId: 'a', entry: said('3', 'fourth') })
+  lastSocket().push({ type: 'replay-end', sessionId: 'a', lastReplayedEntryId: '3', resync: true })
+  await settle()
+  expect(t.get()).toMatchObject({ phase: 'ready', gap: 'loading' })
+  answer('/api/sessions/a/transcript', [said('0', 'first'), said('1', 'second'), said('2', 'third'), said('3', 'fourth')], 500)
+  await settle()
+  expect(t.get()).toMatchObject({ gap: 'failed' })
+  t.retryGap()
+  answer('/api/sessions/a/transcript', [said('0', 'first'), said('1', 'second'), said('2', 'third'), said('3', 'fourth')])
+  await settle()
+  expect(t.get()).toMatchObject({ gap: 'none' })
+  expect(texts(t)).toEqual(['first', 'second', 'third', 'fourth'])
 })
