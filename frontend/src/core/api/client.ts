@@ -1,6 +1,6 @@
 import { DecodeError, type Decoder } from '../decode'
 import { reportSignedOut } from '../auth/signedOut'
-import type { HttpRequest, Ports } from '../ports'
+import type { HttpRequest, Ports, UploadRequest } from '../ports'
 
 /**
  * Why a request didn't give a value:
@@ -17,6 +17,8 @@ export type ApiError = {
   code?: string
   /** The gateway's suggested next step, when it sent one. */
   hint?: string
+  /** A fixed word for why, on routes that send one (attachments). */
+  reason?: string
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
@@ -24,13 +26,14 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 export const DEFAULT_DEADLINE_MS = 15_000
 
 function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback: string): ApiError {
-  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown }
+  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown; reason?: unknown }
   return {
     kind,
     status,
     message: typeof b.error === 'string' ? b.error : fallback,
     ...(typeof b.code === 'string' ? { code: b.code } : {}),
     ...(typeof b.hint === 'string' ? { hint: b.hint } : {}),
+    ...(typeof b.reason === 'string' ? { reason: b.reason } : {}),
   }
 }
 
@@ -94,5 +97,19 @@ export async function requestFile(
     let body: unknown = null
     try { body = JSON.parse(await res.bytes.text()) } catch { /* not JSON */ }
     return { ok: false, error: failureFor(res.status, body) ?? refusal('failed', res.status, body, 'Seal failed to answer.') }
+  })
+}
+
+/** Sends a file's bytes as the body; the answer is JSON, as with `request`. */
+export async function requestUpload<T>(
+  ports: Ports,
+  req: Omit<UploadRequest, 'signal'>,
+  decode: Decoder<T>,
+  deadlineMs = FILE_DEADLINE_MS,
+): Promise<Result<T>> {
+  return withDeadline(ports, deadlineMs, async (signal) => {
+    const res = await ports.upload({ ...req, signal })
+    const failure = failureFor(res.status, res.body)
+    return failure ? { ok: false, error: failure } : { ok: true, value: decode(res.body) }
   })
 }

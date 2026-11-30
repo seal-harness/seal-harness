@@ -1,4 +1,4 @@
-import type { HttpRequest, KeyValuePort, Ports, SocketPort } from '../../core/ports'
+import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SocketPort, UploadRequest } from '../../core/ports'
 
 function storage(get: () => Storage): KeyValuePort {
   return {
@@ -29,6 +29,34 @@ function requestInit(req: HttpRequest): RequestInit {
   }
 }
 
+function parsed(text: string): unknown {
+  try { return text ? JSON.parse(text) : null } catch { return text }
+}
+
+/** A POST of raw bytes. XMLHttpRequest, because only it reports how much of a body has gone out. */
+function upload(req: UploadRequest): Promise<HttpResponse> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', req.path)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('content-type', req.contentType)
+    xhr.upload.addEventListener('progress', (e) => { if (e.lengthComputable) req.onProgress?.(e.loaded, e.total) })
+    xhr.addEventListener('load', () => resolve({ status: xhr.status, body: parsed(xhr.responseText) }))
+    xhr.addEventListener('error', () => reject(new TypeError('network')))
+    xhr.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    if (req.signal?.aborted) { reject(new DOMException('aborted', 'AbortError')); return }
+    req.signal?.addEventListener('abort', () => xhr.abort())
+    xhr.send(req.bytes)
+  })
+}
+
+/** 128 random bits as hex; works without a secure context, unlike randomUUID. */
+function randomId(): string {
+  const b = new Uint8Array(16)
+  crypto.getRandomValues(b)
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
 /** Hands bytes to the browser as a saved file named `name`. */
 export function saveBytes(name: string, bytes: Blob): void {
   const url = URL.createObjectURL(bytes)
@@ -51,10 +79,7 @@ export const browserPorts: Ports = {
   frames: { request: (fn) => { const r = requestAnimationFrame(() => fn()); return () => cancelAnimationFrame(r) } },
   async http(req) {
     const res = await fetch(req.path, requestInit(req))
-    const text = await res.text()
-    let body: unknown = null
-    try { body = text ? JSON.parse(text) : null } catch { body = text }
-    return { status: res.status, body }
+    return { status: res.status, body: parsed(await res.text()) }
   },
   async httpFile(req) {
     const res = await fetch(req.path, requestInit(req))
@@ -62,6 +87,8 @@ export const browserPorts: Ports = {
     res.headers.forEach((value, name) => { headers[name.toLowerCase()] = value })
     return { status: res.status, headers, bytes: await res.blob() }
   },
+  upload,
+  ids: { next: randomId },
   openSocket: socket,
   tabStore: storage(() => sessionStorage),
   sharedStore: storage(() => localStorage),

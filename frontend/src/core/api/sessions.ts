@@ -9,11 +9,16 @@ export const getLists = (ports: Ports): Promise<Result<Lists>> =>
 /**
  * Send a message to a session. `mode: 'queue'` asks the gateway to treat
  * the text only as a message: it never answers an open question.
+ * `attachments` are ids of files already uploaded to this session.
  */
-export const sendMessage = (ports: Ports, sessionId: string, message: string): Promise<Result<{ kind: string }>> =>
+export const sendMessage = (ports: Ports, sessionId: string, message: string, attachments: string[] = []): Promise<Result<{ kind: string }>> =>
   request(
     ports,
-    { method: 'POST', path: `/api/sessions/${encodeURIComponent(sessionId)}/send`, body: { message, mode: 'queue' } },
+    {
+      method: 'POST',
+      path: `/api/sessions/${encodeURIComponent(sessionId)}/send`,
+      body: attachments.length ? { message, mode: 'queue', attachments } : { message, mode: 'queue' },
+    },
     obj({ kind: str }),
   )
 

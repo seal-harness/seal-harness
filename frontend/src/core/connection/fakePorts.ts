@@ -3,7 +3,7 @@
  * sockets the test drives as the server, and a record of HTTP requests.
  */
 
-import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SocketPort } from '../ports'
+import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SocketPort, UploadRequest } from '../ports'
 
 export class FakeSocket implements SocketPort {
   sent: string[] = []
@@ -49,6 +49,10 @@ export function createFakePorts() {
   let frameQueue: (() => void)[] = []
   const sockets: FakeSocket[] = []
   const requests: HttpRequest[] = []
+  const uploads: UploadRequest[] = []
+  let idCount = 0
+  // Answers every upload; tests replace it to play the gateway.
+  let answerUpload: (req: UploadRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
   // Answers every request; tests replace it to play the gateway.
   let answer: (req: HttpRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
   const memory = (): KeyValuePort => {
@@ -82,6 +86,11 @@ export function createFakePorts() {
       requests.push(req)
       return Promise.resolve({ status: 200, headers: {}, bytes: new Blob([]) })
     },
+    upload(req) {
+      uploads.push(req)
+      return Promise.resolve().then(() => answerUpload(req))
+    },
+    ids: { next: () => `id-${++idCount}` },
     openSocket(url) {
       const s = new FakeSocket(url)
       sockets.push(s)
@@ -116,5 +125,8 @@ export function createFakePorts() {
   const answerHttp = (fn: typeof answer) => {
     answer = fn
   }
-  return { ports, advance, flushFrames, sockets, lastSocket, requests, answerHttp, pendingFrames: () => frameQueue.length }
+  const answerUploads = (fn: typeof answerUpload) => {
+    answerUpload = fn
+  }
+  return { ports, advance, flushFrames, sockets, lastSocket, requests, answerHttp, uploads, answerUploads, pendingFrames: () => frameQueue.length }
 }

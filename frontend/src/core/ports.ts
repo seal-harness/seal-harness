@@ -17,6 +17,16 @@ export type HttpResponse = { status: number; body: unknown }
 /** An answer read as bytes; header names are lower case. */
 export type FileResponse = { status: number; headers: Record<string, string>; bytes: Blob }
 
+/** Raw bytes sent as a request body, e.g. a file being attached. */
+export type UploadRequest = {
+  path: string
+  bytes: Blob
+  contentType: string
+  signal?: AbortSignal
+  /** Called as the bytes go out: how many have been sent of how many. */
+  onProgress?(sent: number, total: number): void
+}
+
 export interface SocketPort {
   send(data: string): void
   close(): void
@@ -43,6 +53,10 @@ export interface Ports {
   http(req: HttpRequest): Promise<HttpResponse>
   /** Like `http`, for a route that answers with a file's bytes instead of JSON. */
   httpFile(req: HttpRequest): Promise<FileResponse>
+  /** Sends bytes as the body of a POST and reads the JSON answer, like `http`. */
+  upload(req: UploadRequest): Promise<HttpResponse>
+  /** A new random id, unique enough to name one request so a retry of it is recognised. */
+  ids: { next(): string }
   openSocket(url: string): SocketPort
   /** This tab only (drafts, positions). */
   tabStore: KeyValuePort
