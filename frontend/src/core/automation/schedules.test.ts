@@ -95,3 +95,16 @@ it('checks the name and the message as the gateway does', () => {
   expect(fieldProblems({ ...f, message: '  /queue resume' }).message).toMatch(/can't start with \//)
   expect(fieldProblems({ ...f, message: 'x'.repeat(4001) }).message).toMatch(/This has 4,001/)
 })
+
+it('switching on or off sends only that and keeps unsaved edits as a draft', async () => {
+  const g = gateway((req) => req.method === 'GET' ? listOrAgents(req, [wire('n1', { enabled: false })]) : { status: 200, body: wire('n1', { enabled: true }) })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  const s = page.list.get().data![0]!
+  page.edit(s, { ...fieldsOf(s), name: 'renamed' })
+  expect((await page.setEnabled('n1', true)).ok).toBe(true)
+  expect(g.requests.find((r) => r.method === 'PUT')).toMatchObject({ path: '/api/cron/n1', body: { enabled: true } })
+  expect(Object.keys(g.requests.find((r) => r.method === 'PUT')!.body as object)).toEqual(['enabled'])
+  expect(page.list.get().data![0]!.enabled).toBe(true)
+  expect(page.drafts.get().items.n1).toMatchObject({ name: 'renamed' })
+})

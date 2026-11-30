@@ -86,6 +86,16 @@ export function createSchedulesPage(ports: Ports) {
     },
     revert: (id: string) => drafts.set(id, null),
     /**
+     * Switch the saved schedule on or off at once. Only that is sent;
+     * unsaved edits in the form stay a draft.
+     */
+    async setEnabled(id: string, enabled: boolean): Promise<Result<Schedule>> {
+      const r = await updateSchedule(ports, id, { enabled })
+      if (r.ok) list.put(r.value)
+      else if (r.error.kind === 'unknown') void list.reload()
+      return r
+    },
+    /**
      * Send what changed in the draft of one schedule. Nothing is sent while
      * a field has a problem. On success the list shows the schedule as the
      * gateway stored it, and the draft goes unless it changed while saving.

@@ -5,6 +5,7 @@ import { describeSchedule } from '../../core/automation/cron'
 import { fieldProblems, fieldsOf, type SchedulesPage } from '../../core/automation/schedules'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { ActionFailed } from './ActionFailed'
 import { FieldError } from './FieldError'
 import { ScheduleFigures } from './ScheduleFigures'
 import { ScheduleStatePill } from './ScheduleStatePill'
@@ -27,6 +28,12 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
     return r
   }))
   const saving = useStore(save)
+  const [toggle] = useState(() => createAction(async (on: boolean) => {
+    const r = await page.setEnabled(schedule.id, on)
+    setAt(ports.clock.now())
+    return r
+  }))
+  const toggling = useStore(toggle)
   const edit = (patch: Partial<typeof f>) => page.edit(schedule, { ...f, ...patch })
   const words = describeSchedule(f.schedule)
   const zone = f.timezone || 'UTC'
@@ -73,10 +80,19 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
             <textarea id="scMsg" className={problems.message ? 'textarea is-bad' : 'textarea'} rows={3} value={f.message} onChange={(e) => edit({ message: e.target.value })} aria-invalid={problems.message ? true : undefined} aria-describedby={problems.message ? 'scMsgError' : undefined} />
             {problems.message ? <FieldError id="scMsgError" text={problems.message} /> : null}
           </div>
+          <div className="field">
+            <label className="check"><input type="checkbox" checked={schedule.enabled} disabled={toggling.phase === 'pending'} onChange={(e) => void toggle.start(e.target.checked)} aria-describedby="scOnHint" />Enabled</label>
+            <span className="hint" id="scOnHint">
+              {toggling.phase === 'unknown' ? 'No answer from Seal, so it is not known whether this changed. The list was loaded again.'
+                : draft ? 'Switches the saved schedule on or off at once. Your unsaved edits are not saved by this.'
+                : 'Switches the schedule on or off at once.'}
+            </span>
+          </div>
           <ScheduleFigures schedule={schedule} />
         </div>
       </div>
       {draft ? <SaveFailed state={saving} at={at} /> : null}
+      <ActionFailed state={toggling} at={at} title={schedule.enabled ? 'The schedule was not switched off' : 'The schedule was not switched on'} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {!quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the schedule" />
