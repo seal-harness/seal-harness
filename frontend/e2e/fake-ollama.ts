@@ -45,6 +45,11 @@ export function askFor(text: string): ToolCall | null {
   return { function: { name: 'ASK_HUMAN', arguments: options.length ? { question, options } : { question } } }
 }
 
+/** A user message `fail: ...` makes the model answer with an HTTP error. */
+export function failFor(text: string): boolean {
+  return /^(?:\[[^\]]*\]\s*)?fail:/.test(text)
+}
+
 /** The reply once the human has answered: it quotes the answer. */
 export function replyToAnswer(answer: string): string {
   return `**Answer received:** ${answer}`
@@ -62,6 +67,13 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
       req.on('data', (c: Buffer) => (body += c.toString()))
       req.on('end', async () => {
         const parsed = JSON.parse(body) as { stream?: boolean; messages: ChatMessage[] }
+        // `fail:` makes the model answer with an HTTP error, so a test gets a real failed turn.
+        if (failFor(lastUserText(parsed.messages))) {
+          res.statusCode = 400
+          res.setHeader('content-type', 'application/json')
+          res.end(JSON.stringify({ error: 'the stand-in model was told to fail' }))
+          return
+        }
         const last = parsed.messages[parsed.messages.length - 1]
         const ask = last?.role === 'tool' ? null : askFor(lastUserText(parsed.messages))
         const reply = last?.role === 'tool' ? replyToAnswer(last.content ?? '') : replyTo(lastUserText(parsed.messages))
