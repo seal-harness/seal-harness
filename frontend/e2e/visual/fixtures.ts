@@ -95,3 +95,54 @@ export const cacheSession: { api: Api; stream: Stream } = {
     focus: (id) => [{ type: 'replay-end', sessionId: id, lastReplayedEntryId: id === 's-cache' ? 'e-2' : null }],
   },
 }
+
+// ---------- settings: skills ----------
+
+const skill = (id: string, description: string, group: string | null, body = '') =>
+  ({ id, description, group, body, updated_at: at('13:40') })
+
+const COMMIT_MESSAGE_BODY = [
+  '# Commit message',
+  '',
+  'Write the subject in the imperative, under 60 characters.',
+  'Leave one blank line, then say why the change was needed.',
+  '',
+  '- One logical change per commit.',
+  '- Mention the issue number when there is one.',
+  '- Never skip the checks that run before a commit.',
+].join('\n')
+
+export const SKILLS = [
+  skill('user/commit-message', "Write commit messages in this project's style", null, COMMIT_MESSAGE_BODY),
+  skill('user/test-first', 'Failing test, then the smallest change', null),
+  skill('user/haskell-style', 'Import, naming and record conventions', null),
+  skill('user/release/changelog-entry', 'Add one changelog line per merged change', 'release'),
+  skill('user/release/release-checklist', 'Steps to run before tagging a release', 'release'),
+]
+
+// ---------- automation: schedules ----------
+
+export const AGENTS = [
+  { id: 'seal-coder', displayName: 'seal-coder', provider: 'ollama', model: 'gemma4:31b', system: null, tools: 'all', group: null, isDefault: true },
+]
+
+const NIGHTLY = {
+  id: 'n1', name: 'nightly', schedule: '0 3 * * *', timezone: 'Europe/Berlin',
+  prompt: 'Check the dependencies of seal-harness for new releases and security advisories. Summarise what changed and what needs a decision from me.',
+  agent_def_id: 'seal-coder', enabled: true, last_fire: '2026-11-30T02:00:00Z', run_count: 41, consecutive_failures: 2,
+}
+
+export const SCHEDULES = [
+  NIGHTLY,
+  { id: 'w1', name: 'weekly-report', schedule: '0 8 * * 1', timezone: 'Europe/Berlin', prompt: 'Write the weekly report.', agent_def_id: 'seal-coder', enabled: true, last_fire: '2026-11-30T07:00:00Z', run_count: 12, consecutive_failures: 0 },
+  { id: 'r1', name: 'release-notes-draft', schedule: '0 9 1 * *', timezone: 'Europe/Berlin', prompt: 'Draft the release notes.', agent_def_id: 'seal-coder', enabled: false, last_fire: null, run_count: 0, consecutive_failures: 0 },
+]
+
+export const NIGHTLY_WITH_NEXT = { ...NIGHTLY, next_fire: '2026-12-01T02:00:00Z' }
+
+// ---------- setup: sign in ----------
+
+export const SIGN_IN_NEEDED = {
+  state: 'passkey', authenticated: false, origin: 'https://seal.example.dev', rp_id: 'seal.example.dev',
+  usable_credentials: 1, enrollment_via: 'none',
+}
