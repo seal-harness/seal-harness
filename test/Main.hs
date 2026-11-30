@@ -27,6 +27,7 @@ import qualified Seal.Gateway.AgentIntegrationSpec
 import qualified Seal.Gateway.ApiSpec
 import qualified Seal.Gateway.ApiFilesSpec
 import qualified Seal.Gateway.MediaTypeSpec
+import qualified Seal.AttachmentSpec
 import qualified Seal.Gateway.BroadcastSpec
 import qualified Seal.Gateway.EntryCursorSpec
 import qualified Seal.Gateway.OpenApiSpec
@@ -268,6 +269,7 @@ specs = do
   Seal.Gateway.ApiSpec.spec
   Seal.Gateway.ApiFilesSpec.spec
   Seal.Gateway.MediaTypeSpec.spec
+  Seal.AttachmentSpec.spec
   Seal.Gateway.ApiIntegrationSpec.spec
   Seal.Gateway.AgentIntegrationSpec.spec
   Seal.Gateway.BroadcastSpec.spec
