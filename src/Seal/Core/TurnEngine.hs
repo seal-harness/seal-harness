@@ -137,7 +137,7 @@ import Seal.Session.ExecCache
 import Seal.Session.Kind (HarnessFlavour (..))
 import Seal.Session.Lock
   (ReplyRegistry, replyFanout, replySubscriberCount,
-   SessionLocks, withSessionLock)
+   SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
   ( autoBindRepoAgentWith, formatSessionId, saveSessionMeta
@@ -1224,6 +1224,9 @@ sessionSkillBackend td sid = do
 -- 'recordSetupRepoResult' + 'autoBindRepoAgent' + 'broadcastAgentDefsChanged'
 -- for ALL surfaces (was web-only). This matches W3's autoBindRepoAgent
 -- convergence — channels/CLI gain the auto-bind behavior.
+--
+-- Refused with 'turnRunningRefusal' while a turn holds the session's lock:
+-- the operation would otherwise write its entries beside the running turn's.
 callDispatcher
   :: TurnDeps -> ChannelCaps -> SessionId -> Text
   -> OpName -> Value -> IO (Either DispatchError OpResult)
@@ -1232,7 +1235,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
       sessionDirPath = sessionDir paths sid
   createDirectoryIfMissing True sessionDirPath
   mMeta <- loadSessionMeta paths sid
-  withIndexedTranscript sessionDirPath $ \tHandle -> do
+  mRes <- tryWithSessionLock (tdLocks td) sid $ withIndexedTranscript sessionDirPath $ \tHandle -> do
     appEnv <- mkEnv (tdLogger td) defaultConfig
     eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
     eSecCfg <- loadSecurityConfig (securityFilePath paths)
@@ -1332,6 +1335,11 @@ callDispatcher td caps sid channelLabel callOpName val = do
           Nothing   -> pure ()
       Left _  -> pure ()
     pure res
+  pure (fromMaybe (Left (Denied turnRunningRefusal)) mRes)
+
+-- | Why an operator call is refused while a turn is running in the session.
+turnRunningRefusal :: Text
+turnRunningRefusal = "a turn is running in this session; try again when it has finished"
 
 -- | Build the 'AgentStartWiring' for a unified turn (design §5.3 — replaces
 -- @webStartWiring@, @channelStartWiring@, @cliStartWiring@). The

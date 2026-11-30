@@ -2154,6 +2154,20 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         res <- handleSetupRepo deps (mkSid "no-such-session") goodUrl (Just "bad branch")
         res `leftContaining` "invalid branch"
 
+    it "handleSetupRepo is refused while a turn holds the session lock" $
+      withSystemTempDirectory "seal-setup-repo-busy" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-150000-busy"
+        providerRef <- newIORef ([] :: [CompletionResponse])
+        deps <- mkSendDeps paths providerRef
+        seedSession paths sid
+        res <- withSessionLock (sdLocks deps) sid $ handleSetupRepo deps sid goodUrl Nothing
+        res `leftContaining` "a turn is running"
+        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        entries `shouldBe` []
+
 -- | Discriminate a ParserResult Success for informative failure messages.
 isSuccess :: ParserResult a -> Bool
 isSuccess (Success _) = True
