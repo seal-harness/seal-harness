@@ -28,3 +28,16 @@ test('the session list shows sessions and opens the one clicked', async ({ page 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Fix the flaky cron test')
   await expect(page).toHaveURL(/\/sessions\//)
 })
+
+test('each session keeps its own draft, also after a reload', async ({ page }) => {
+  const a = await sessionWithTurn(page, 'Draft session A')
+  const b = await sessionWithTurn(page, 'Draft session B')
+  await page.goto(`/sessions/${a}?ui=new`)
+  await page.getByRole('textbox', { name: /Message to/ }).fill('half a thought')
+  await page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: /Draft session B/ }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Draft session B')
+  await expect(page.getByRole('textbox', { name: /Message to/ })).toHaveValue('')
+  await page.goto(`/sessions/${a}`)
+  await expect(page.getByRole('textbox', { name: /Message to/ })).toHaveValue('half a thought')
+  void b
+})
