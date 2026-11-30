@@ -24,9 +24,23 @@
     nixpkgs.follows = "haskellNix/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     haskellNix.url = "github:input-output-hk/haskell.nix";
+
+    # Upstream now commits a Cargo.lock and its own Nix build definition, so
+    # engram is built from source rather than from pinned prebuilt binaries.
+    # Only the pinned *source* is used — nix/engram.nix supplies the build
+    # expression, evaluated against our own nixpkgs. See that file for why
+    # upstream's expression cannot be reused as-is.
+    engram.url = "github:equitek/engram";
+    engram.flake = false;
   };
 
-  outputs = { self, nixpkgs, flake-utils, haskellNix }:
+  outputs = { self, nixpkgs, flake-utils, haskellNix, engram }:
+    let
+      # `engram` is a plain source tree (flake = false), so it is a path, not
+      # a flake with outputs. Bound under a distinct name so it cannot be
+      # confused with the package attribute the overlay defines below.
+      engramSrc = engram;
+    in
     flake-utils.lib.eachDefaultSystem (system:
       let
         # Package-level fixes shared by the glibc (developer/default) build and
@@ -56,6 +70,14 @@
 
         overlays = [
           haskellNix.overlay
+          # Runtime tools Seal shells out to that nixpkgs either lacks or
+          # packages in an unusable form. See each file for why.
+          (final: prev: {
+            seal-codegraph = final.callPackage ./nix/codegraph.nix { };
+            engram = final.callPackage ./nix/engram.nix {
+              inherit engramSrc;
+            };
+          })
           (final: _prev: {
             sealHarnessProject =
               final.haskell-nix.cabalProject' {
@@ -72,19 +94,96 @@
                   ghcid = { };
                   hlint = { };
                 };
-                # Frontend toolchain (Phase 7b T0b): `node`/`npm`/`npx` for
-                # the Vite build + Vitest + Playwright driver. The browser
-                # binary is NOT provided here — `pkgs.chromium` fails to
-                # evaluate on darwin (`driverLink not supported`), so the
-                # Playwright capstone (T13) runs `npx playwright install
-                # chromium` once on first use (the @playwright/test npm
-                # package installs the driver + downloads a matching
-                # browser into a user cache). These go through mkShell
-                # passthrough (NOT `shell.tools`, which is haskell-nix's
-                # attrset for Hackage Haskell tools only).
-                shell.buildInputs = with final; [
+                # Runtime toolchain. Everything here exists because Seal shells
+                # out to it by name; without it in the shell, `nix develop` on a
+                # clean machine is missing the binary and the corresponding
+                # feature silently degrades (a best-effort probe or fallback
+                # marks it unavailable rather than failing loudly).
+                #
+                # Before this list existed, these binaries came from the host
+                # PATH by accident — a machine with a global nix profile or
+                # homebrew happened to have them, so the omission was invisible
+                # on those machines and total on others. Do not "simplify" this
+                # back out on the grounds that the tools are already on your
+                # PATH; that is the bug.
+                #
+                # These go through mkShell passthrough via shell.buildInputs
+                # (NOT `shell.tools`, which is haskell-nix's attrset for Hackage
+                # Haskell tools only).
+                #
+                # Deliberately NOT here:
+                #   * `chromium` — fails to evaluate on darwin (`driverLink not
+                #     supported`). `npx playwright install chromium` fetches one
+                #     into a user cache on first use instead.
+                #   * `docker` / `docker-client` — only used by the optional
+                #     SearXNG container setup, which is a host-level concern
+                #     (a Docker daemon is not something a dev shell provides).
+                #   * `procps` (`ps`) — no platforms on darwin, and the darwin
+                #     callers use absolute paths / system binaries anyway.
+                #   * `signal-cli` — 568 MB, and only needed by developers
+                #     actually wiring the Signal channel. Install it yourself.
+                #
+                # `x86_64-darwin` is guarded because nixpkgs/unstable has
+                # dropped the platform outright ("Nixpkgs 26.11 has dropped
+                # support for x86_64-darwin"), so *any* package reference
+                # throws during evaluation. The flake still exposes that
+                # system, so gating keeps `nix eval .#devShells.x86_64-darwin`
+                # working there (with the Haskell tooling only) instead of
+                # failing outright. It is not a CI target.
+                shell.buildInputs = with final; final.lib.optionals
+                  (!(final.stdenv.hostPlatform.isx86_64 && final.stdenv.hostPlatform.isDarwin)) ([
+                  # Frontend toolchain (Phase 7b T0b): `node`/`npm`/`npx` for
+                  # the Vite build + Vitest + Playwright driver.
                   nodejs_22
-                ];
+
+                  # Vault crypto (Seal.Security.Vault.Age, Seal.Vault.*).
+                  # `age`'s output carries `age`, `age-keygen` and the
+                  # `age-plugin-*` binaries; age-plugin-yubikey is separate.
+                  age
+                  age-plugin-yubikey
+
+                  # File search (SEARCH_FILES, session search fallback) and
+                  # the `rg` subprocess in Seal.Session.Search.
+                  ripgrep
+
+                  # Source control: clone/branch/diff ops, and the credential
+                  # injection that `gh` performs in BIN_EXEC.
+                  git
+                  gh
+                  openssh
+                  rsync
+
+                  # Harness control (Seal.Session.Kind, the TUI) and session
+                  # multiplexing. The SSH transport for the remote plane is
+                  # `openssh` above.
+                  tmux
+
+                  # Local model provider + readiness probe
+                  # (Seal.Providers.OllamaReadinessProbe).
+                  ollama
+
+                  # Data / HTTP helpers used by ops and scripts.
+                  curl
+                  jq
+                  sqlite
+                  openssl
+                  qrencode
+
+                  # Agent-facing tooling.
+                  #   agent-browser — BROWSER_MANAGE (Seal.ISA.Ops.Browser).
+                  #   codegraph     — the Haskell-capable fork; see nix/codegraph.nix.
+                  #   engram        — embedding backend; see nix/engram.nix.
+                  #
+                  # NOTE: these two are referenced as `seal-codegraph` /
+                  # `final.engram` inside `with final;` on purpose. A bare
+                  # `engram` here resolves to the attribute the overlay is
+                  # *defining* (a recursive attrset), yielding a thunk that
+                  # haskell.nix rejects with "Dependency is not of a valid
+                  # type". Qualifying the attribute breaks that cycle.
+                  agent-browser
+                  final.seal-codegraph
+                  final.engram
+                ]);
               };
           })
         ];
