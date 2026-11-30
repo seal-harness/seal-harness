@@ -75,3 +75,11 @@ it('builds the focus message the gateway reads', () => {
   expect(JSON.parse(focusMessage('s1'))).toEqual({ op: 'focus', sessionId: 's1' })
   expect(JSON.parse(focusMessage('s1', '7'))).toEqual({ op: 'focus', sessionId: 's1', since: '7' })
 })
+
+it('reads turn and needs-you activity, without any question text', () => {
+  expect(decodeFrame('{"type":"activity","sessionId":"s1","activity":{"kind":"turn","turnId":"t_1","state":"ended","outcome":"stopped"}}'))
+    .toMatchObject({ activity: { kind: 'turn', turnId: 't_1', state: 'ended', outcome: 'stopped' } })
+  expect(decodeFrame('{"type":"activity","sessionId":"s1","activity":{"kind":"needs-you","questions":1,"approvals":0}}'))
+    .toMatchObject({ activity: { kind: 'needs-you', questions: 1, approvals: 0 } })
+  expect(decodeFrame('{"type":"activity","sessionId":"s1","activity":{"kind":"turn","turnId":"t_1","state":"odd","outcome":null}}')).toBeNull()
+})

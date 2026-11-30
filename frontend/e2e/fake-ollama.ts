@@ -86,9 +86,13 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
           res.end(chunk(reply, true))
           return
         }
-        for (const piece of reply.split(/(?<= )/)) {
+        // `slow:` makes a long reply, so a test has time to stop the turn.
+        const slow = /^(?:\[[^\]]*\]\s*)?slow:/.test(lastUserText(parsed.messages))
+        const text = slow ? `${reply}\n\n${'More detail follows. '.repeat(200)}` : reply
+        for (const piece of text.split(/(?<= )/)) {
+          if (res.destroyed) return
           res.write(chunk(piece, false))
-          await new Promise((r) => setTimeout(r, delayMs))
+          await new Promise((r) => setTimeout(r, slow ? 40 : delayMs))
         }
         res.end(chunk('', true))
       })
