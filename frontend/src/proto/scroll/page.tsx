@@ -5,6 +5,8 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import type { ScrollController } from '../../core/scroll/controller'
+import { keepScroll, type ScrollKeeper } from '../../ui/platform/scrollDom'
 import { makeRow, type GenRow } from './generate'
 
 export type LabHandle = {
@@ -33,6 +35,8 @@ export type LabProps = {
   /** Adds and removes rows near the edges as the reader scrolls. */
   auto?: boolean
   height?: number
+  /** Keeps the reader's place; without one the page does nothing about it. */
+  controller?: ScrollController
   onReady(handle: LabHandle): void
 }
 
@@ -40,7 +44,7 @@ type State = { rows: GenRow[]; start: number; end: number; oldest: number; newes
 
 const BATCH = 10
 
-export function ScrollLab({ seed, rows, initial = 40, auto = false, height = 400, onReady }: LabProps) {
+export function ScrollLab({ seed, rows, initial = 40, auto = false, height = 400, controller, onReady }: LabProps) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<State>(() => ({
@@ -82,10 +86,20 @@ export function ScrollLab({ seed, rows, initial = 40, auto = false, height = 400
     }
   }
 
+  const keeper = useRef<ScrollKeeper | null>(null)
+
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [])
+    const content = contentRef.current
+    if (!el || !content) return
+    el.scrollTop = el.scrollHeight
+    if (!controller) return
+    keeper.current = keepScroll(el, content, controller)
+    return () => keeper.current?.detach()
+  }, [controller])
+
+  // Every change to the rows is settled before the browser draws it.
+  useLayoutEffect(() => keeper.current?.apply())
 
   useEffect(() => {
     const el = scrollerRef.current

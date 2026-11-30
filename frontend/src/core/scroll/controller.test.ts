@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest'
+import { pickAnchor, type Box, type Layout } from './anchor'
+import { createScrollController } from './controller'
+
+const layout = (scrollTop: number, boxes: Box[], contentHeight = 5000): Layout => ({
+  view: { scrollTop, viewHeight: 400, contentHeight },
+  boxes,
+})
+
+describe('pickAnchor', () => {
+  it('picks the innermost box at the top edge of the view', () => {
+    const boxes = [
+      { key: 'row', top: 100, height: 300 },
+      { key: 'row.0', top: 101, height: 150 },
+      { key: 'row.1', top: 251, height: 149 },
+    ]
+    expect(pickAnchor(boxes, 260)?.key).toBe('row.1')
+  })
+
+  it('falls back to the first box below the edge', () => {
+    expect(pickAnchor([{ key: 'a', top: 50, height: 10 }, { key: 'b', top: 80, height: 10 }], 70)?.key).toBe('b')
+  })
+})
+
+describe('scroll controller', () => {
+  it('moves the position by as much as the anchor moved', () => {
+    const c = createScrollController()
+    c.record(layout(1000, [{ key: 'a', top: 900, height: 200 }]))
+    expect(c.settle(layout(1000, [{ key: 'a', top: 1350, height: 200 }]))).toBe(1450)
+  })
+
+  it('keeps a scroll that happened after the anchor was recorded', () => {
+    const c = createScrollController()
+    c.record(layout(1000, [{ key: 'a', top: 900, height: 200 }]))
+    expect(c.settle(layout(940, [{ key: 'a', top: 1100, height: 200 }]))).toBe(1140)
+  })
+
+  it('leaves the position alone when nothing above moved', () => {
+    const c = createScrollController()
+    c.record(layout(1000, [{ key: 'a', top: 900, height: 200 }]))
+    expect(c.settle(layout(1000, [{ key: 'a', top: 900, height: 260 }]))).toBeNull()
+  })
+})
