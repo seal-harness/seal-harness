@@ -1,0 +1,366 @@
+/* Seal Harness design tokens and components, taken unchanged from the design.
+   Theme = one class on the app root: class="seal seal-light" or "seal seal-dark".
+   Never use raw colour values outside the tokens. */
+
+/* ---------- tokens ---------- */
+.seal-light{
+  color-scheme:light;
+  --bg:#F5F8FC; --surface:#FFFFFF; --sunken:#EDF2F8; --raised:#E2EAF4;
+  --line:#D5DEEA; --control:#7C8AA5; --focus:#1B6CB0;
+  --text:#0F1A2E; --muted:#46546E; --faint:#56647E;
+  --acc:#1B6CB0; --acc-text:#175C99; --acc-soft:rgba(27,108,176,0.10); --on-acc:#FFFFFF;
+  --ok:#0A6F4C; --ok-soft:rgba(11,125,86,0.10);
+  --warn:#8A5200; --warn-soft:rgba(217,119,6,0.12);
+  --bad:#C02B2B; --bad-soft:rgba(192,43,43,0.08);
+  --overlay:#FFFFFF; --scrim:rgba(15,26,46,0.45);
+}
+.seal-dark{
+  color-scheme:dark;
+  --bg:#0B1220; --surface:#111A2B; --sunken:#080D18; --raised:#1A2640;
+  --line:#263450; --control:#62759A; --focus:#8CC8F5;
+  --text:#E6EDF7; --muted:#A0AEC6; --faint:#8695B0;
+  --acc:#8CC8F5; --acc-text:#A6D6F9; --acc-soft:rgba(140,200,245,0.14); --on-acc:#0B1220;
+  --ok:#3DD6A0; --ok-soft:rgba(61,214,160,0.12);
+  --warn:#F5B94A; --warn-soft:rgba(245,185,74,0.12);
+  --bad:#FF8080; --bad-soft:rgba(255,128,128,0.12);
+  --overlay:#1A2640; --scrim:rgba(0,0,0,0.5);
+}
+
+/* ---------- base ---------- */
+.seal{background:var(--bg);color:var(--text);font-family:'Geist',system-ui,sans-serif;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;box-sizing:border-box;overflow:hidden}
+.seal *{box-sizing:border-box}
+.seal button,.seal input,.seal textarea,.seal select{font:inherit;margin:0}
+.seal button{cursor:pointer}
+.seal button[disabled],.seal input[disabled],.seal textarea[disabled],.seal select[disabled]{cursor:not-allowed}
+.seal ::placeholder{color:var(--faint);opacity:1}
+.seal [disabled]::placeholder{color:var(--muted)}
+.seal a{color:var(--acc-text);text-decoration:underline;text-underline-offset:3px}
+.seal p,.seal h1,.seal h2,.seal h3,.seal ol,.seal ul{margin:0}
+.seal button:focus-visible,.seal a:focus-visible,.seal input:focus-visible,.seal textarea:focus-visible,.seal select:focus-visible,.seal label.option:has(input:focus-visible),.seal .is-focus{outline:2px solid var(--focus);outline-offset:2px}
+.seal label.option input:focus-visible{outline:none}
+/* rows that touch their neighbours draw the same ring inside, so it is never cut off */
+.seal .tag-x:focus-visible,.seal .tag-x.is-focus,.seal .lrow:focus-visible,.seal .lrow.is-focus,.seal .details.in-card:focus-visible,.seal .details.in-card.is-focus{outline-offset:-2px}
+@keyframes sealSpin{to{transform:rotate(360deg)}}
+.seal .spin{display:block;flex-shrink:0;width:16px;height:16px;border-radius:50%;border:2px solid var(--raised);border-top-color:var(--acc);animation:sealSpin .8s linear infinite}
+/* at most three spinners move at once; the rest stay still and their words carry the state */
+.seal .spin.is-still{animation:none}
+@media (prefers-reduced-motion: reduce){.seal .spin{animation:none}}
+
+/* ---------- type: four sizes only (30, 16, 14, 12) ---------- */
+.seal .t-title{font-size:30px;line-height:36px;font-weight:600;letter-spacing:-0.03em}
+.seal .t-head{font-size:16px;line-height:24px;font-weight:600}
+.seal .t-body{font-size:16px;line-height:26px}
+.seal .t-label{font-size:14px;line-height:20px;font-weight:600}
+.seal .t-head.mono,.seal .t-head .mono{font-size:16px}
+.seal .t-meta{font-size:12px;line-height:16px;color:var(--faint)}
+.seal .t-eyebrow{font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:var(--acc-text)}
+.seal .mono{font-family:'Geist Mono',monospace;font-size:12px}
+.seal .code{display:inline-block;max-width:100%;overflow-wrap:anywhere;line-height:20px;font-family:'Geist Mono',monospace;font-size:12px;padding:0 4px;border-radius:4px;background:var(--sunken)}
+.seal .muted{color:var(--muted)} .seal .faint{color:var(--faint)}
+.seal .ok{color:var(--ok)} .seal .warn{color:var(--warn)} .seal .bad{color:var(--bad)} .seal .acc{color:var(--acc-text)}
+.seal .strong{font-weight:600}
+.seal .measure{max-width:600px}
+.seal .nowrap{white-space:nowrap} .seal .clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.seal .clip-2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-width:0}
+.seal .wrap{white-space:normal;overflow-wrap:anywhere;min-width:0}
+.seal .grow{flex:1;min-width:0} .seal .push{margin-left:auto}
+
+/* ---------- layout helpers ---------- */
+.seal .row{display:flex;align-items:center;gap:8px}
+.seal .row-12{display:flex;align-items:center;gap:12px}
+.seal .row-16{display:flex;align-items:center;gap:16px}
+.seal .col{display:flex;flex-direction:column;gap:8px}
+.seal .col-4{display:flex;flex-direction:column;gap:4px}
+.seal .col-12{display:flex;flex-direction:column;gap:12px}
+.seal .col-16{display:flex;flex-direction:column;gap:16px}
+.seal .col-24{display:flex;flex-direction:column;gap:24px}
+.seal .divider{height:1px;background:var(--line);flex-shrink:0}
+
+/* ---------- buttons: 44 default, 32 small, 24 smallest ---------- */
+.seal .btn{height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--control);background:transparent;color:var(--text);font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;flex-shrink:0;text-decoration:none}
+.seal .btn-primary{border-color:transparent;background:var(--acc);color:var(--on-acc);font-size:16px;font-weight:600;padding:0 24px}
+.seal .btn-danger{border-color:var(--bad);color:var(--bad)}
+.seal .btn-quiet{border-color:transparent;color:var(--muted);text-decoration:underline;text-underline-offset:3px;padding:0 8px}
+.seal .btn-sm{height:32px;padding:0 12px;font-size:14px}
+.seal .btn-sm.btn-primary{font-size:14px;padding:0 16px}
+.seal .btn-xs{height:24px;padding:0 8px;font-size:12px;border-radius:4px}
+.seal .btn[disabled],.seal .chip[disabled],.seal .icon-btn[disabled]{background:var(--raised);border:1px dashed var(--control);color:var(--muted)}
+.seal .icon-btn{padding:0;width:32px;height:32px;border-radius:8px;border:1px solid var(--control);background:transparent;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.seal .kbd{font-family:'Geist Mono',monospace;font-size:12px;line-height:16px;padding:0 4px;border-radius:4px;border:1px solid var(--control);color:var(--muted)}
+
+/* ---------- states: the same on every control ----------
+   Hover: fill plus a stronger outline. Pressed: a 2px outline. Focus: the ring above.
+   Selected: an accent outline plus a tint or bold text. Disabled: grey fill, dashed outline, readable text.
+   Outlines use box-shadow, so no state changes a size. .is-hover and .is-pressed only draw a state on a static screen. */
+.seal :where(.btn,.chip,.icon-btn,.health,.step[aria-expanded],.details,.tag-x,.qrow-text):not([disabled]):is(:hover,.is-hover){background:var(--raised);border-color:var(--muted);color:var(--text)}
+.seal :where(.btn,.chip,.icon-btn,.health,.step[aria-expanded],.details,.tag-x,.qrow-text):not([disabled]):is(:active,.is-pressed){background:var(--raised);border-color:var(--text);color:var(--text);box-shadow:inset 0 0 0 1px var(--text)}
+.seal .btn-primary:not([disabled]):is(:hover,.is-hover){background:var(--acc-text);border-color:transparent;color:var(--on-acc)}
+.seal .btn-primary:not([disabled]):is(:active,.is-pressed){background:var(--acc-text);border-color:transparent;color:var(--on-acc);box-shadow:inset 0 0 0 2px var(--on-acc)}
+.seal .btn-danger:not([disabled]):is(:hover,.is-hover){background:var(--bad-soft);border-color:var(--bad);color:var(--bad)}
+.seal .btn-danger:not([disabled]):is(:active,.is-pressed){background:var(--bad-soft);border-color:var(--bad);color:var(--bad);box-shadow:inset 0 0 0 1px var(--bad)}
+.seal :is(.nav-item,.subnav-item,.srow,.lrow,.option):is(:hover,.is-hover){background:var(--sunken);color:var(--text);box-shadow:inset 0 0 0 1px var(--control)}
+.seal :is(.nav-item,.subnav-item,.srow,.lrow,.option):is(:active,.is-pressed){background:var(--sunken);color:var(--text);box-shadow:inset 0 0 0 2px var(--text)}
+.seal :is(.input,.select,.textarea):not([disabled]):not(.is-bad):is(:hover,.is-hover){border-color:var(--text)}
+.seal :is(.input,.select,.textarea)[disabled]{background:var(--raised);border-style:dashed;color:var(--muted);opacity:1}
+.seal .option:has(input[disabled]){background:var(--raised);border-style:dashed;color:var(--muted);box-shadow:none}
+.seal a:is(:hover,.is-hover){text-decoration-thickness:2px}
+
+/* ---------- fields ---------- */
+.seal .field{display:flex;flex-direction:column;gap:8px}
+.seal .field>label:not(.option):not(.check),.seal .field-label{font-size:14px;line-height:20px;font-weight:600}
+.seal .input,.seal .select,.seal .textarea{width:100%;height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--control);background:var(--surface);color:var(--text);font-size:16px}
+.seal .textarea{height:auto;padding:12px 16px;line-height:24px;resize:none}
+.seal .input.mono,.seal .textarea.mono{font-family:'Geist Mono',monospace;font-size:14px}
+.seal .input.is-bad{border:2px solid var(--bad)} .seal .input.is-ok{border-color:var(--ok)}
+.seal .hint{font-size:14px;line-height:20px;color:var(--faint)}
+.seal .field-error{font-size:14px;line-height:20px;color:var(--bad);display:flex;align-items:center;gap:8px}
+.seal .check{display:flex;align-items:center;gap:8px;min-height:24px}
+.seal .check input{width:16px;height:16px;accent-color:var(--acc)}
+.seal .option{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 16px;border:1px solid var(--control);border-radius:8px;background:var(--surface)}
+.seal .option input{width:16px;height:16px;accent-color:var(--acc);flex-shrink:0}
+/* drawn radio: an empty one is an empty ring in both themes */
+.seal input[type=radio]{appearance:none;border:1px solid var(--control);border-radius:50%;background:var(--surface)}
+.seal input[type=radio]:checked{border:4px solid var(--acc)}
+.seal input[type=radio][disabled]{border-color:var(--muted);border-style:dashed;background:var(--raised)}
+.seal .option.is-selected{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc);background:var(--acc-soft)}
+
+/* list inputs: one value per item, never comma-separated text */
+.seal .tags{display:flex;flex-wrap:wrap;gap:8px}
+.seal .tag{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 4px 0 12px;border:1px solid var(--control);border-radius:4px;background:var(--surface);font-size:14px;line-height:20px}
+.seal .tag.is-bad{border-color:var(--bad);color:var(--bad)}
+.seal .tag-x{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:4px;background:transparent;color:var(--muted);padding:0}
+.seal .select.is-country{width:232px;flex-shrink:0}
+
+/* ---------- cards and rows ---------- */
+.seal .card{border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.seal .card-pad{padding:16px}
+.seal .card-row{display:flex;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid var(--line)}
+.seal .card-row:first-child{border-top:none}
+.seal .kv{display:grid;grid-template-columns:160px 1fr;row-gap:8px;column-gap:16px}
+.seal .kv>:nth-child(odd){color:var(--faint)}
+
+/* ---------- status ---------- */
+.seal .pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:4px;font-size:12px;line-height:16px;font-weight:600;white-space:nowrap;flex-shrink:0;background:var(--raised);color:var(--muted)}
+.seal .pill-ok{background:var(--ok-soft);color:var(--ok)}
+.seal .pill-warn{background:var(--warn-soft);color:var(--warn)}
+.seal .pill-bad{background:var(--bad-soft);color:var(--bad)}
+.seal .pill-acc{background:var(--acc-soft);color:var(--acc-text)}
+.seal .badge{min-width:20px;height:20px;padding:0 4px;border-radius:10px;background:var(--warn);color:var(--surface);font-size:12px;line-height:20px;font-weight:600;text-align:center;flex-shrink:0}
+.seal .badge-bad{background:var(--bad)}
+.seal .mark{width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--surface)}
+.seal .mark-ok{background:var(--ok)} .seal .mark-bad{background:var(--bad)} .seal .mark-warn{background:var(--warn)}
+
+/* ---------- action results: every action ends in one of these ---------- */
+.seal .result{display:inline-flex;align-items:center;gap:8px;font-size:14px;line-height:20px;font-weight:600;color:var(--ok)}
+.seal .result.is-working{color:var(--muted);font-weight:400}
+.seal .unsaved{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;font-weight:600;color:var(--warn)}
+/* failure card: plain cause, what to try, technical details, copy report */
+.seal .fail{border:1px solid var(--bad);border-radius:10px;background:var(--surface);overflow:hidden}
+.seal .fail-head{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--bad-soft)}
+.seal .fail-body{padding:12px 16px;display:flex;flex-direction:column;gap:4px}
+.seal .fail-body ol{padding-left:20px;color:var(--muted)}
+.seal .fail-actions{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+/* the result isn't known: amber, because nothing is known to have failed */
+.seal .fail.is-unknown{border-color:var(--warn)}
+.seal .fail.is-unknown .fail-head{background:var(--warn-soft)}
+.seal .okcard{border:1px solid var(--ok);border-radius:10px;background:var(--surface);overflow:hidden}
+.seal .okcard-head{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--ok-soft)}
+.seal .notice{display:flex;align-items:flex-start;gap:12px;padding:12px 16px;border:1px solid var(--warn);border-radius:10px;background:var(--warn-soft)}
+/* technical details: one row, collapsed by default, plain-words summary beside the label */
+.seal .details{width:100%;min-height:44px;display:flex;align-items:flex-start;gap:8px;padding:12px 16px;line-height:20px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);font-size:14px;text-align:left}
+.seal .details.in-card{border:none;border-top:1px solid var(--line);border-radius:0;background:transparent}
+.seal .details>svg{margin-top:4px}
+.seal .log{display:flex;flex-direction:column;gap:8px;padding:0 16px 16px 36px;font-family:'Geist Mono',monospace;font-size:12px;line-height:16px;color:var(--muted)}
+.seal .log>div{display:flex;gap:12px}
+
+/* ---------- app shell ---------- */
+.seal.app{display:flex;flex-direction:column}
+.seal .topbar{height:52px;flex-shrink:0;display:flex;align-items:center;gap:20px;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.seal .brand{display:flex;align-items:center;gap:8px;font-size:16px;line-height:24px;font-weight:600;letter-spacing:-0.02em;width:248px;flex-shrink:0}
+.seal .nav{display:flex;align-items:center;gap:4px}
+.seal .nav-item{height:32px;padding:0 12px;border-radius:8px;border:none;background:transparent;color:var(--muted);font-size:14px;display:inline-flex;align-items:center;gap:8px;text-decoration:none}
+.seal .nav-item.is-active{background:var(--raised);color:var(--text);font-weight:600}
+.seal .health{height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--control);background:transparent;color:var(--muted);font-size:14px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.seal .health.is-warn{border-color:var(--warn);color:var(--warn);font-weight:600}
+.seal .health.is-bad{border-color:var(--bad);color:var(--bad);font-weight:600}
+.seal .body{flex:1;min-height:0;display:flex}
+/* session list: on every screen */
+.seal .rail{position:relative;width:280px;flex-shrink:0;display:flex;flex-direction:column;gap:4px;padding:12px 8px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+/* New session and the closed Archived row stay put; the sessions between them scroll */
+.seal .rail>*{flex-shrink:0}
+.seal .rail>.rail-scroll{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;margin:0 -8px;padding:0 8px 4px;overflow-x:hidden;overflow-y:auto}
+.seal .rail-scroll>*{flex-shrink:0}
+.seal .rail-group{display:flex;align-items:center;gap:8px;padding:12px 8px 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--faint)}
+.seal .srow{display:flex;gap:8px;padding:8px;border-radius:8px;border:none;background:transparent;color:var(--text);text-align:left;width:100%;text-decoration:none}
+.seal .srow.is-active,.seal .lrow.is-active{background:var(--acc-soft);box-shadow:inset 0 0 0 1px var(--acc)}
+.seal .srow-icon{width:16px;height:20px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.seal .srow-title{font-size:14px;line-height:20px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* each row has three fixed lines: title, what is happening, who and where. A status change never changes its height */
+.seal .srow:has(.srow-sub){min-height:68px}
+.seal .srow-sub{font-size:12px;line-height:16px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seal .srow-age{font-size:12px;line-height:20px;color:var(--faint);flex-shrink:0}
+.seal .main{flex:1;min-width:0;display:flex;flex-direction:column}
+.seal .page-head{min-height:56px;flex-shrink:0;display:flex;align-items:center;gap:12px;padding:0 24px;border-bottom:1px solid var(--line)}
+
+/* on the selected tint, pale text and tinted pills would fall below 4.5:1 */
+.seal .is-active :is(.t-meta,.srow-age,.srow-sub){color:var(--muted)}
+.seal .is-active .pill{background:var(--surface)}
+/* on a tinted background, --control falls below 3:1 */
+.seal :is(.notice,.recbar,.queue-head,.ask-head,.composer.is-off) :is(.btn,.chip):not(.btn-primary:not([disabled])):not(.btn-danger):not(.btn-quiet){border-color:var(--muted)}
+
+/* ---------- list and editor (settings, automation) ---------- */
+.seal .subnav{width:200px;flex-shrink:0;display:flex;flex-direction:column;gap:4px;padding:16px 8px;border-right:1px solid var(--line)}
+.seal .subnav-group{padding:12px 8px 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--faint)}
+.seal .subnav-item{min-height:32px;padding:0 8px;border-radius:8px;display:flex;align-items:center;gap:8px;color:var(--muted);text-decoration:none;font-size:14px}
+.seal .subnav-item.is-active{background:var(--raised);color:var(--text);font-weight:600}
+.seal .list{width:280px;flex-shrink:0;display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--surface);overflow-y:auto}
+.seal .list>*{flex-shrink:0}
+.seal .list-head{min-height:56px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px;border-bottom:1px solid var(--line)}
+.seal .lrow{display:flex;flex-direction:column;gap:4px;padding:12px 16px;border:none;border-bottom:1px solid var(--line);background:transparent;color:var(--text);text-align:left;width:100%}
+.seal .editor{position:relative;flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+/* the middle of a page scrolls; its head and action bar stay outside it, so nothing is ever covered */
+.seal .editor-body{position:relative;flex:1;min-height:0;padding:24px;display:flex;flex-direction:column;gap:20px;overflow-x:hidden;overflow-y:auto}
+.seal .editor-body>*,.seal .transcript>*{flex-shrink:0}
+.seal .editor-form{max-width:640px;display:flex;flex-direction:column;gap:20px}
+/* a save that fails shows its card here, between the form and the action bar. The form keeps its place and scrolls */
+.seal .editor-result{flex-shrink:0;max-height:50%;padding:12px 24px;overflow-y:auto;border-top:1px solid var(--line)}
+/* first line of the action bar: always reserved for the result of the last action */
+.seal .editor-status{flex:1 0 100%;min-height:20px;display:flex;align-items:center;gap:12px}
+.seal .editor-actions{min-height:68px;flex-shrink:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 24px;border-top:1px solid var(--line);background:var(--surface)}
+.seal .empty{flex:1;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:12px;padding:48px}
+
+/* ---------- transcript ---------- */
+.seal .transcript{position:relative;flex:1;min-height:0;margin-top:32px;padding:0 32px 16px;display:flex;flex-direction:column;gap:20px;overflow-x:hidden;overflow-y:auto}
+/* questions, approvals and waiting messages: between the transcript and the message box, never inside the scrolling part */
+.seal .dock{flex-shrink:0;max-height:56%;margin:0 32px 12px;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
+.seal .dock>*{flex-shrink:0}
+.seal .msg{max-width:720px;display:flex;flex-direction:column;gap:8px}
+.seal .msg-meta{display:flex;align-items:baseline;gap:8px;font-size:12px;line-height:16px;color:var(--faint)}
+.seal .msg-body{font-size:16px;line-height:26px}
+.seal .step{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:14px}
+.seal .ask{border:1px solid var(--warn);border-radius:10px;background:var(--surface);overflow:hidden;max-width:720px}
+.seal .ask-head{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--warn-soft)}
+.seal .composer{margin:0 32px 16px;flex-shrink:0;display:flex;flex-direction:column;border:1px solid var(--control);border-radius:10px;background:var(--surface);overflow:hidden}
+/* message box: 56px when empty or with one line, then 24px for each further line up to 200px (7 lines), then it scrolls */
+.seal .composer textarea{display:block;field-sizing:content;min-height:56px;max-height:200px;overflow-y:auto;border:none;background:transparent;color:var(--text);font-size:16px;line-height:24px;padding:16px;resize:none;outline:none;width:100%}
+.seal .composer.is-large textarea{min-height:152px;max-height:320px}
+.seal .composer.is-off{background:var(--raised);border-style:dashed}
+.seal .composer:has(textarea:focus-visible),.seal .composer.is-focus{outline:2px solid var(--focus);outline-offset:2px}
+.seal .composer-bar{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-top:1px solid var(--line)}
+.seal .chip{height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--control);background:transparent;color:var(--text);font-size:14px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.seal .chip.is-active,.seal .btn.is-current{background:var(--raised);border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc);font-weight:600}
+.seal .codeblock{display:block;font-family:'Geist Mono',monospace;font-size:12px;line-height:16px;padding:8px 12px;border-radius:4px;background:var(--sunken)}
+.seal .statusbar{height:32px;flex-shrink:0;display:flex;align-items:center;gap:16px;padding:0 32px;border-top:1px solid var(--line);font-size:12px;line-height:16px;color:var(--faint)}
+
+/* waiting messages: at most four rows, then this list scrolls on its own */
+.seal .queue{border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.seal .queue.is-paused{border-color:var(--warn)}
+.seal .queue-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:40px;padding:4px 8px 4px 16px;background:var(--sunken)}
+.seal .queue.is-paused .queue-head{background:var(--warn-soft)}
+.seal .queue-list{position:relative;max-height:164px;overflow-y:auto}
+/* a message being edited, or two versions side by side, gets the room it needs */
+.seal .queue-list:has(.field,.col-4){max-height:none}
+.seal .qrow:has([aria-expanded=true]) .qrow-from{white-space:normal;overflow-wrap:anywhere}
+.seal .qrow{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 8px;border-top:1px solid var(--line);background:var(--surface)}
+.seal .qrow .icon-btn{width:24px;height:24px;border-radius:4px;border-color:transparent}
+.seal .qrow .icon-btn[disabled]{border-color:var(--control);background:transparent}
+.seal .qrow-text{flex:1;min-width:0;min-height:24px;padding:0 4px;border:none;border-radius:4px;background:transparent;color:var(--text);font-size:14px;line-height:20px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seal .qrow-text[aria-expanded=true]{white-space:normal;overflow-wrap:anywhere}
+.seal .qrow-from{width:128px;flex-shrink:0;font-weight:600}
+.seal .qrow.is-dragging{position:relative;border:1px solid var(--acc);border-radius:8px;background:var(--raised)}
+.seal .qrow.is-dragging :is(.btn,.t-meta,.icon-btn[disabled]){border-color:var(--muted);color:var(--muted)}
+.seal .drop-line{height:4px;border-radius:2px;background:var(--acc);margin:0 8px}
+/* one line above the transcript: loading, catching up, start of session. It sits in the 32px that are always kept free there, so it never moves a message */
+.seal .topline{position:relative;z-index:1;flex-shrink:0;height:32px;margin-bottom:-32px;display:flex;align-items:center;gap:8px;padding:0 32px;font-size:12px;line-height:16px;color:var(--faint)}
+/* holds the scrolling transcript and the jump button, so the button doesn't scroll away */
+.seal .tarea{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+/* jump to the latest message: its own column at the right, outside the reading column */
+.seal .jump{position:absolute;right:32px;bottom:16px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:280px}
+.seal .jump .btn{background:var(--surface)}
+.seal .jump .btn[disabled]{background:var(--raised)}
+/* stands in for the browser's own thin scrollbar, which a still picture can't show. Drawn only; never build it */
+.seal .scrollmark{position:absolute;right:4px;width:4px;border-radius:2px;background:var(--control);pointer-events:none}
+.seal :is(.rail-scroll,.queue-list) .scrollmark{right:0}
+/* report text the browser couldn't copy, shown selected */
+.seal .card.is-marked{border-color:var(--acc);background:var(--acc-soft)}
+.seal .card.is-marked .kv>:nth-child(odd){color:var(--text)}
+/* searchable list: agents, models, repositories, tools and time zones */
+.seal .picker{width:320px;border:1px solid var(--control);border-radius:10px;background:var(--overlay);overflow:hidden}
+.seal .picker .lrow{min-height:40px;padding:8px 16px}
+
+/* ---------- dialogs ---------- */
+.seal .scrim{position:absolute;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center}
+.seal .dialog{width:520px;max-width:calc(100% - 32px);max-height:calc(100% - 32px);border-radius:10px;border:1px solid var(--control);background:var(--overlay);display:flex;flex-direction:column;overflow:hidden}
+.seal .dialog-body{overflow-y:auto;padding:24px;display:flex;flex-direction:column;gap:12px}
+.seal .dialog-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:16px 24px;border-top:1px solid var(--line)}
+
+/* ---------- onboarding ---------- */
+.seal.onb{display:flex}
+.seal .onb-rail{width:320px;flex-shrink:0;display:flex;flex-direction:column;padding:28px 24px;background:var(--surface);border-right:1px solid var(--line)}
+.seal .onb-brand{display:flex;align-items:center;gap:12px}
+.seal .onb-steps{margin-top:36px;display:flex;flex-direction:column;gap:20px}
+.seal .onb-step{display:flex;gap:12px}
+/* step hints are one line, so a status never moves the steps below it */
+.seal .onb-step .hint{height:20px;white-space:nowrap}
+.seal .onb-step .t-label{font-weight:500;color:var(--muted)}
+.seal .onb-step.is-current .t-label{font-weight:600;color:var(--text)}
+.seal .onb-step.is-done .t-label{color:var(--text)}
+.seal .onb-num{width:24px;height:24px;flex-shrink:0;border-radius:50%;border:1px solid var(--control);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:var(--faint)}
+.seal .onb-step.is-current .onb-num{border-color:transparent;background:var(--acc);color:var(--on-acc)}
+.seal .onb-step.is-done .onb-num{border-color:transparent;background:var(--ok);color:var(--surface)}
+.seal .onb-step.is-failed .onb-num{border-color:transparent;background:var(--bad);color:var(--surface)}
+.seal .onb-help{min-height:132px;margin-top:auto;padding-top:16px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+/* the step scrolls above its footer. The footer is outside the scrolling part, so it never covers anything */
+.seal .onb-help a{display:flex;align-items:center;min-height:24px}
+.seal .onb-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.seal .onb-scroll{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;padding:48px 64px 16px;overflow-x:hidden;overflow-y:auto}
+.seal .onb-scroll>*{flex-shrink:0}
+.seal .onb-progress{display:flex;gap:4px}
+.seal .onb-progress span{width:36px;height:4px;border-radius:2px;border:1px solid var(--control);display:block}
+.seal .onb-progress span.is-on{border-color:var(--acc);background:var(--acc)} .seal .onb-progress span.is-bad{border-color:var(--bad);background:var(--bad)}
+.seal .onb-content{margin-top:24px;max-width:680px;display:flex;flex-direction:column;gap:16px}
+.seal .onb-foot{flex-shrink:0;display:flex;align-items:center;gap:12px;padding:12px 64px 32px}
+.seal .onb-foot.is-scrolled{border-top:1px solid var(--line)}
+.seal .onb-foot .hint{text-wrap:pretty}
+
+/* ---------- problem report: recording bar and masked replay ---------- */
+.seal .recbar{min-height:48px;flex-shrink:0;display:flex;align-items:center;gap:12px;padding:8px 16px;border-bottom:1px solid var(--bad);background:var(--bad-soft)}
+.seal .replay{height:232px;display:flex;border-bottom:1px solid var(--line);background:var(--bg)}
+.seal .masked{display:block;height:12px;border-radius:2px;background:var(--raised)}
+
+/* ---------- narrow windows and 200% zoom ----------
+   In the app these rules follow the window's width. A still screen uses the class instead.
+   .is-narrow (under 1100px): the session list opens from a button in the top bar.
+   .is-slim (under 800px, which includes 200% zoom on a 1440px screen): list and editor become two steps, the whole page
+   scrolls, and the action bar and message box follow the content instead of staying pinned. */
+.seal.is-narrow .topbar{height:auto;flex-wrap:wrap;gap:8px;padding:8px 12px}
+.seal.is-narrow .topbar .nav{flex:1 0 auto}
+/* no room beside the reading column: the jump button gets its own line, which is always reserved */
+.seal.is-narrow .jump{position:static;flex-direction:row;align-items:center;justify-content:flex-end;flex-shrink:0;min-height:48px;max-width:none;padding:8px 16px}
+.seal.is-narrow .qrow{flex-wrap:wrap}
+.seal.is-narrow .queue-list{max-height:200px}
+.seal.is-narrow .brand{width:auto}
+.seal.is-narrow .nav-item{padding:0 8px}
+.seal.is-narrow .page-head{flex-wrap:wrap;gap:8px;padding:8px 16px}
+.seal.is-narrow .page-head>.t-meta{order:1;flex:1 0 100%}
+.seal.is-narrow .transcript{padding:0 16px 16px}
+.seal.is-narrow .topline{height:auto;min-height:32px;margin-bottom:-32px}
+.seal.is-narrow .dock,.seal.is-narrow .composer{margin-left:16px;margin-right:16px}
+.seal.is-narrow .composer-bar{flex-wrap:wrap}
+.seal.is-narrow .topline,.seal.is-narrow .statusbar{padding-left:16px;padding-right:16px}
+.seal.is-slim{overflow-y:auto}
+.seal.is-slim .row-16{flex-wrap:wrap}
+.seal.is-slim .body,.seal.is-slim .main,.seal.is-slim .editor,.seal.is-slim .editor-body,.seal.is-slim .tarea,.seal.is-slim .transcript{flex:none;overflow:visible}
+.seal.is-slim .body{flex-direction:column}
+.seal.is-slim .main,.seal.is-slim .editor{width:100%}
+.seal.is-slim .list{width:100%;border-right:none}
+.seal.is-slim .statusbar{height:auto;min-height:32px;flex-wrap:wrap;gap:4px 16px;padding-top:4px;padding-bottom:4px}
+.seal.is-slim .dock,.seal.is-slim .queue-list{max-height:none}
+.seal.is-slim.onb{flex-direction:column}
+.seal.is-slim .onb-rail{width:100%;padding:16px;border-right:none;border-bottom:1px solid var(--line)}
+.seal.is-slim .onb-main,.seal.is-slim .onb-scroll{flex:none;overflow:visible}
+.seal.is-slim .onb-scroll{padding:24px 16px 16px}
+.seal.is-slim .onb-foot{flex-wrap:wrap;padding:12px 16px 24px}
+.seal.is-slim .onb-help{min-height:0;margin-top:24px}
+.seal.is-slim .onb-foot .hint{flex-basis:100%;margin-left:0}
+.seal.is-slim .option{flex-wrap:wrap;padding-top:12px;padding-bottom:12px}
