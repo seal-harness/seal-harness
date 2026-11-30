@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
-import type { Store } from '../../core/store'
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { countNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
-import type { TranscriptView } from '../../core/transcript/session'
+import type { TranscriptStore } from '../../core/transcript/session'
 import { useStore } from '../bind/core'
 import { jumpIsSmooth, keepScroll, type ScrollKeeper } from '../platform/scrollDom'
+import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { MessageRow } from './MessageRow'
 
@@ -39,14 +39,12 @@ function Failed({ message, onRetry }: { message: string; onRetry: () => void }) 
   )
 }
 
-export type TranscriptSource = Store<TranscriptView> & { retry(): void }
-
 /**
  * The session's messages in one scrolling box. While the reader is at the
  * end it follows a growing reply; once they scroll away, nothing that
  * arrives moves what they are reading.
  */
-export function Transcript({ transcript, agent }: { transcript: TranscriptSource; agent: string }) {
+export function Transcript({ transcript, agent }: { transcript: TranscriptStore; agent: string }) {
   const scrollerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const keeper = useRef<ScrollKeeper | null>(null)
@@ -82,31 +80,58 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptSource
   const view = useStore(transcript)
   const rows = view.phase === 'ready' ? view.rows : NO_ROWS
   shownRows.current = rows
+  const older = view.phase === 'ready' ? view.older : 'start'
+  const [nearTop, setNearTop] = useState(false)
+
+  // At most one look at the edges per drawn frame, after the frame's changes.
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    if (!scroller) return
+    let raf = 0
+    const look = () => {
+      raf = 0
+      const near = scroller.scrollTop < scroller.clientHeight
+      setNearTop(near)
+      if (near && older === 'more') transcript.loadOlder()
+    }
+    const onScroll = () => {
+      if (raf === 0) raf = requestAnimationFrame(look)
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    raf = requestAnimationFrame(look)
+    return () => {
+      scroller.removeEventListener('scroll', onScroll)
+      cancelAnimationFrame(raf)
+    }
+  }, [transcript, older, rows])
 
   // Every change to the rows is settled before the browser draws it.
   useLayoutEffect(() => keeper.current?.apply())
 
   return (
-    <div className="tarea">
-      <section ref={scrollerRef} className="transcript" aria-label="Messages" aria-busy={view.phase === 'loading' || undefined}>
-        <div ref={contentRef} style={ROWS}>
-          {view.phase === 'loading' ? (
-            <span className="result is-working" role="status">
-              <span className="spin" aria-hidden="true" style={SPIN} />
-              Loading messages…
-            </span>
-          ) : view.phase === 'failed' ? (
-            <Failed message={view.message} onRetry={transcript.retry} />
-          ) : view.rows.length === 0 ? (
-            <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
-          ) : (
-            view.rows.map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
-          )}
-        </div>
-      </section>
-      {mode === 'reading' && rows.length > 0 ? (
-        <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onJump={() => keeper.current?.jumpToEnd(jumpIsSmooth())} />
-      ) : null}
-    </div>
+    <>
+      <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
+      <div className="tarea">
+        <section ref={scrollerRef} className="transcript" aria-label="Messages" aria-busy={view.phase === 'loading' || undefined}>
+          <div ref={contentRef} style={ROWS}>
+            {view.phase === 'loading' ? (
+              <span className="result is-working" role="status">
+                <span className="spin" aria-hidden="true" style={SPIN} />
+                Loading messages…
+              </span>
+            ) : view.phase === 'failed' ? (
+              <Failed message={view.message} onRetry={transcript.retry} />
+            ) : view.rows.length === 0 ? (
+              <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
+            ) : (
+              view.rows.map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
+            )}
+          </div>
+        </section>
+        {mode === 'reading' && rows.length > 0 ? (
+          <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onJump={() => keeper.current?.jumpToEnd(jumpIsSmooth())} />
+        ) : null}
+      </div>
+    </>
   )
 }

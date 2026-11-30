@@ -6,6 +6,7 @@
  *   t.get()          loading / failed / ready with rows (none: the session is empty)
  *   t.subscribe(fn)
  *   t.retry()        load again after a failure
+ *   t.loadOlder()    load the messages before the first one shown
  *
  * The session starts streaming once its entries are loaded, replaying from
  * the newest loaded one, so nothing is missed and nothing lands out of
@@ -14,6 +15,12 @@
  *
  * `get()` returns the same object until something visible changes. Once
  * rows are shown, a failed or damaged reload leaves them as they are.
+ *
+ * Earlier messages: the first load holds the newest entries; when it was
+ * full there may be more. `loadOlder()` loads the whole session once (the
+ * transcript route has no paging by position) and keeps the entries before
+ * the first loaded one, so `older` goes more, loading, then start, or
+ * failed with the rows left as they were.
  */
 
 import type { Ports } from '../ports'
@@ -23,13 +30,19 @@ import type { LiveConnection } from '../stream/live'
 import type { LiveReply, SessionStream } from '../stream/reduce'
 import { emptySession } from '../stream/reduce'
 import type { WireEntry } from '../wire/entry'
-import { getTranscript } from './load'
+import { createStore } from '../store'
+import { FIRST_LOAD, getTranscript, getWholeTranscript } from './load'
 import { messageRows, type MessageRow } from './messages'
+
+/** Whether there are messages before the first one loaded. */
+export type OlderState = 'more' | 'loading' | 'failed' | 'start'
 
 export type TranscriptView =
   | { phase: 'loading' }
   | { phase: 'failed'; message: string }
-  | { phase: 'ready'; rows: readonly MessageRow[] }
+  | { phase: 'ready'; rows: readonly MessageRow[]; older: OlderState }
+
+export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void }
 
 const LOADING: TranscriptView = { phase: 'loading' }
 
@@ -46,7 +59,7 @@ export function openTranscript(
   ports: Ports,
   sessionId: string,
   live: LiveConnection,
-): Store<TranscriptView> & { retry(): void } {
+): TranscriptStore {
   let stream: Store<SessionStream> | null = null
   // Told when the stream store appears, after the first load.
   const streamListeners = new Set<() => void>()
@@ -60,14 +73,30 @@ export function openTranscript(
     return r
   })
 
+  type Older = { state: OlderState; entries: readonly WireEntry[] }
+  const older = createStore<Older>({ state: 'more', entries: [] })
+  const loadOlder = async () => {
+    const was = older.get()
+    const first = stream?.get().entries[0]
+    if ((was.state !== 'more' && was.state !== 'failed') || first === undefined) return
+    older.set({ ...was, state: 'loading' })
+    const r = await getWholeTranscript(ports, sessionId)
+    if (!r.ok) {
+      older.set({ ...was, state: 'failed' })
+      return
+    }
+    const at = r.value.findIndex((e) => e.id === first.id)
+    older.set({ state: 'start', entries: at > 0 ? r.value.slice(0, at) : [] })
+  }
+
   const idle = emptySession(sessionId)
-  let seen: [Resource<WireEntry[]>, SessionStream] | null = null
+  let seen: [Resource<WireEntry[]>, SessionStream, Older] | null = null
   let liveSeen: LiveReply | null = null
   let liveMade: MessageRow | null = null
   let view: TranscriptView = LOADING
 
-  const viewOf = (r: Resource<WireEntry[]>, s: SessionStream): TranscriptView => {
-    const rows = messageRows(sessionId, s.entries)
+  const viewOf = (r: Resource<WireEntry[]>, s: SessionStream, o: Older): TranscriptView => {
+    const rows = messageRows(sessionId, o.entries.length > 0 ? [...o.entries, ...s.entries] : s.entries)
     if (s.live !== null) {
       if (s.live !== liveSeen) {
         liveSeen = s.live
@@ -78,21 +107,25 @@ export function openTranscript(
     if (r.data === undefined && rows.length === 0) {
       return r.phase === 'failed' ? { phase: 'failed', message: r.error.message } : LOADING
     }
-    return view.phase === 'ready' && sameRows(view.rows, rows) ? view : { phase: 'ready', rows }
+    // A first load that wasn't full holds the start of the session.
+    const state = o.state === 'more' && r.data !== undefined && r.data.length < FIRST_LOAD ? 'start' : o.state
+    return view.phase === 'ready' && view.older === state && sameRows(view.rows, rows) ? view : { phase: 'ready', rows, older: state }
   }
 
   return {
     get() {
       const r = loaded.get()
       const s = stream?.get() ?? idle
-      if (seen === null || seen[0] !== r || seen[1] !== s) {
-        seen = [r, s]
-        view = viewOf(r, s)
+      const o = older.get()
+      if (seen === null || seen[0] !== r || seen[1] !== s || seen[2] !== o) {
+        seen = [r, s, o]
+        view = viewOf(r, s, o)
       }
       return view
     },
     subscribe(fn) {
       const offLoaded = loaded.subscribe(fn)
+      const offOlder = older.subscribe(fn)
       let offStream = stream?.subscribe(fn) ?? null
       const onStream = () => {
         offStream?.()
@@ -102,10 +135,12 @@ export function openTranscript(
       streamListeners.add(onStream)
       return () => {
         offLoaded()
+        offOlder()
         offStream?.()
         streamListeners.delete(onStream)
       }
     },
     retry: loaded.reload,
+    loadOlder: () => void loadOlder(),
   }
 }

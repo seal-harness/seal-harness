@@ -94,3 +94,46 @@ describe('jump to latest', () => {
     expect(button()).not.toBeNull()
   })
 })
+
+describe('earlier messages', () => {
+  const topline = () => document.querySelector('.topline')?.textContent ?? null
+
+  it('scrolling to the top asks for them once there may be more, and only then', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'more')
+    await frames(2)
+    expect(m.olderAsked()).toBe(0)
+    await readAt(m, 0.5)
+    expect(m.olderAsked()).toBe(0)
+    await readAt(m, 0)
+    expect(m.olderAsked()).toBeGreaterThan(0)
+  })
+
+  it('arriving above the reader moves nothing they are looking at', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'more')
+    await readAt(m, 0.01)
+    m.setOlder('loading')
+    await frames(2)
+    expect(await driftOf(m, keyAt(m, 0.3), () => m.prepend(makeRows(30, 7, 'old')))).toBeLessThanOrEqual(1)
+  })
+
+  it('shows loading, a failure that keeps the place with Try again, and the start of the session', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'more')
+    await readAt(m, 0)
+    m.setOlder('loading')
+    await frames(1)
+    expect(topline()).toBe('Loading earlier messages…')
+    const key = keyAt(m, 0.3)
+    const at = m.scroller.scrollTop
+    m.setOlder('failed')
+    await frames(1)
+    expect(topline()).toBe("Couldn't load earlier messages. What you're reading hasn't moved.Try again")
+    expect(m.scroller.scrollTop).toBe(at)
+    expect(keyAt(m, 0.3)).toBe(key)
+    const asked = m.olderAsked()
+    document.querySelector<HTMLButtonElement>('.topline button')!.click()
+    expect(m.olderAsked()).toBe(asked + 1)
+    m.prepend(makeRows(5, 3, 'old'))
+    await readAt(m, 0)
+    expect(topline()).toBe('Start of session')
+  })
+})

@@ -7,7 +7,7 @@ import '../../styles/seal.css'
 import { render } from 'vitest-browser-react'
 import { createStore, type WritableStore } from '../../core/store'
 import type { MessageRow } from '../../core/transcript/messages'
-import type { TranscriptView } from '../../core/transcript/session'
+import type { OlderState, TranscriptView } from '../../core/transcript/session'
 import { Transcript } from '../../ui/session/Transcript'
 import { startSampler, worstDrift } from './sampler'
 
@@ -54,7 +54,12 @@ export function makeRows(count: number, seed = 1, prefix = 'm'): MessageRow[] {
 }
 
 export type Mounted = {
-  source: WritableStore<TranscriptView> & { retry(): void }
+  source: WritableStore<TranscriptView> & { retry(): void; loadOlder(): void }
+  /** How often the transcript asked for earlier messages. */
+  olderAsked(): number
+  setOlder(older: OlderState): void
+  /** Puts `rows` before the first row, as a finished load of earlier messages does. */
+  prepend(rows: readonly MessageRow[]): void
   scroller: HTMLElement
   rows(): readonly MessageRow[]
   setRows(rows: readonly MessageRow[]): void
@@ -64,8 +69,12 @@ export type Mounted = {
   append(text?: string): void
 }
 
-export async function mountTranscript(rows: readonly MessageRow[], height = 600): Promise<Mounted> {
-  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows }), { retry: () => {} })
+export async function mountTranscript(rows: readonly MessageRow[], height = 600, older: OlderState = 'start'): Promise<Mounted> {
+  let asked = 0
+  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older }), {
+    retry: () => {},
+    loadOlder: () => void asked++,
+  })
   await render(
     <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
       <Transcript transcript={source} agent="seal-coder" />
@@ -80,9 +89,16 @@ export async function mountTranscript(rows: readonly MessageRow[], height = 600)
     const v = source.get()
     return v.phase === 'ready' ? v.rows : []
   }
-  const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next })
+  const olderNow = (): OlderState => {
+    const v = source.get()
+    return v.phase === 'ready' ? v.older : 'start'
+  }
+  const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow() })
   return {
     source,
+    olderAsked: () => asked,
+    setOlder: (o) => source.set({ phase: 'ready', rows: current(), older: o }),
+    prepend: (more) => source.set({ phase: 'ready', rows: [...more, ...current()], older: 'start' }),
     scroller,
     rows: current,
     setRows,

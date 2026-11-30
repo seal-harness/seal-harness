@@ -15,3 +15,11 @@ function entryList(v: unknown): WireEntry[] {
 /** The session's newest entries, oldest first. */
 export const getTranscript = (ports: Ports, sessionId: string): Promise<Result<WireEntry[]>> =>
   request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${FIRST_LOAD}` }, entryList)
+
+/**
+ * Every entry of the session, oldest first. The transcript route can only
+ * give the newest entries or all of them, so earlier messages come from
+ * this one load and the page shows them in parts.
+ */
+export const getWholeTranscript = (ports: Ports, sessionId: string): Promise<Result<WireEntry[]>> =>
+  request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript` }, entryList)

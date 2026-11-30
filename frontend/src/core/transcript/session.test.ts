@@ -60,7 +60,7 @@ it('is loading until the first answer, then empty when the session has no messag
   expect(t.get()).toEqual({ phase: 'loading' })
   answer('/api/sessions/a/transcript', [])
   await settle()
-  expect(t.get()).toEqual({ phase: 'ready', rows: [] })
+  expect(t.get()).toEqual({ phase: 'ready', rows: [], older: 'start' })
 })
 
 it('a damaged body ends as failed, Try again loads again, and a later damaged body changes no rows', async () => {
@@ -118,5 +118,64 @@ describe('live', () => {
     push({ type: 'entry', sessionId: 'a', entry: reply('1', 'Received it') })
     expect(rows(t)).toEqual([['0-user', 'hello', false], ['1', 'Received it', false]])
     expect(requests.length).toBe(sent)
+  })
+})
+
+describe('earlier messages', () => {
+  const many = (from: number, n: number) => Array.from({ length: n }, (_, i) => said(String(from + i), `m${from + i}`))
+
+  async function full() {
+    const fake = heldPorts()
+    const calls: string[] = []
+    const held = fake.ports.http
+    fake.ports.http = (req) => {
+      calls.push(req.path)
+      return held(req)
+    }
+    const live = createLiveConnection(fake.ports, 'ws://gw/')
+    const t = openTranscript(fake.ports, 'a', live)
+    fake.answer('/api/sessions/a/transcript', many(100, 50))
+    await fake.settle()
+    return { ...fake, t, calls }
+  }
+  const older = (t: ReturnType<typeof openTranscript>) => {
+    const v = t.get()
+    return v.phase === 'ready' ? v.older : v.phase
+  }
+
+  it('a first load that is not full is the start of the session', async () => {
+    const { ports, answer, settle } = heldPorts()
+    const t = quiet(ports, 'a')
+    answer('/api/sessions/a/transcript', many(0, 3))
+    await settle()
+    expect(older(t)).toBe('start')
+  })
+
+  it('a full first load may have more before it; loading them puts them first and reaches the start', async () => {
+    const { t, answer, settle, calls } = await full()
+    expect(older(t)).toBe('more')
+    t.loadOlder()
+    expect(older(t)).toBe('loading')
+    t.loadOlder()
+    expect(calls).toEqual(['/api/sessions/a/transcript?limit=50', '/api/sessions/a/transcript'])
+    answer('/api/sessions/a/transcript', many(0, 150))
+    await settle()
+    expect(older(t)).toBe('start')
+    const shown = texts(t)
+    expect(shown).toHaveLength(150)
+    expect(shown[0]).toBe('m0')
+    expect(shown[100]).toBe('m100')
+  })
+
+  it('a failed load keeps the rows as they were and can be tried again', async () => {
+    const { t, answer, settle } = await full()
+    const before = t.get()
+    t.loadOlder()
+    answer('/api/sessions/a/transcript', 'oops', 500)
+    await settle()
+    expect(older(t)).toBe('failed')
+    expect(t.get().phase === 'ready' && t.get()).toMatchObject({ rows: before.phase === 'ready' ? before.rows : [] })
+    t.loadOlder()
+    expect(older(t)).toBe('loading')
   })
 })
