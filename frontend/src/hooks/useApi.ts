@@ -1947,15 +1947,18 @@ export async function setDefaultMachine(name: string | null): Promise<boolean> {
  *  3 s) because machine config only changes when the operator edits it
  *  via this UI (mutations trigger `refresh()` immediately), and the slow
  *  poll catches external TOML edits. */
-const MACHINE_POLL_INTERVAL = 10000
-
+/** List of execution machines. Re-fetches on the `machines-changed` WS
+ * invalidation frame (same as repos/skills/agents). Mutations call
+ * refresh() immediately. */
 export function useMachines() {
   const [machines, setMachines] = useState<MachineSummary[]>([])
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState(false)
   const [refreshCount, setRefreshCount] = useState(0)
 
-  const poll = useCallback(async () => {
+  const refresh = useCallback(() => setRefreshCount((n) => n + 1), [])
+
+  const fetchMachinesData = useCallback(async () => {
     const data = await fetchMachines()
     if (data) {
       setMachines(data)
@@ -1967,12 +1970,14 @@ export function useMachines() {
   }, [])
 
   useEffect(() => {
-    poll()
-    const id = setInterval(poll, MACHINE_POLL_INTERVAL)
-    return () => clearInterval(id)
-  }, [poll, refreshCount])
+    fetchMachinesData()
+  }, [fetchMachinesData, refreshCount])
 
-  const refresh = useCallback(() => setRefreshCount((n) => n + 1), [])
+  // Re-fetch when the WS signals machines changed.
+  useEffect(() => {
+    const unsub = streamClient().onMachinesChanged(() => refresh())
+    return unsub
+  }, [refresh])
 
   return { machines, loaded, error, refresh }
 }

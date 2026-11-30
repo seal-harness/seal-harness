@@ -22,6 +22,7 @@ vi.mock('../../lib/streamClient', () => {
     onAskResolved: () => unsub,
     onAgentDefsChanged: () => unsub,
     onSkillsChanged: () => unsub,
+    onMachinesChanged: () => unsub,
     onReposChanged: (cb: () => void) => {
       reposChangedCbs.add(cb)
       return () => { reposChangedCbs.delete(cb) }
