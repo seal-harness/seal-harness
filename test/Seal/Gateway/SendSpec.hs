@@ -77,6 +77,7 @@ import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, 
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
 import Seal.Handles.Transcript
   ( IndexedTranscriptWrite (..), appendCompletionToSidecar, itwRecordAndAck
   , itwReadConversation, itwReadEntries, pendingCompletionCount
@@ -181,6 +182,12 @@ seedConversation paths sid n size =
 data ThrowingProvider = ThrowingProvider
 instance Provider ThrowingProvider where
   complete _ _ = throwIO (userError "simulated provider crash")
+  listModels _ = pure (Right [ModelId "llama3.2"])
+
+-- | A fake provider whose every call fails with the given error text.
+newtype FailingProvider = FailingProvider Text
+instance Provider FailingProvider where
+  complete (FailingProvider err) _ = pure (Left err)
   listModels _ = pure (Right [ModelId "llama3.2"])
 
 -- | A fake provider that blocks forever on `complete`. Used to test that
@@ -2443,6 +2450,26 @@ turnFailureSpec = describe "turn-failure visibility" $ do
         length <$> failures `shouldReturn` 0
       timeout 5000000 (takeMVar finished) `shouldReturn` Just ()
       length <$> failures `shouldReturn` 1
+
+  it "records a provider error as a failed turn without the provider's text" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-provider"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths
+        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 401: invalid key PROVIDER-TEXT"), ModelId "llama3.2")))
+      tabsH <- newTabsHandle
+      done <- newEmptyMVar
+      let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+      handleSend deps sid Nothing "hello" `shouldReturn` SendAssistant
+      -- The completion a schedule run is marked by: a failure.
+      r <- timeout 5000000 (takeMVar done)
+      fmap isLeft r `shouldBe` Just True
+      entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      [ erMeta e | e <- entries, erHarness e == Just "turn-failure" ]
+        `shouldSatisfy` any (\m -> fmap (fmap tfCause . A.fromJSON) (Map.lookup "failure" m) == Just (A.Success CauseProviderKeyRejected))
+      conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
+      [ t | m <- conv, CbText t <- msgContent m ] `shouldSatisfy` not . any ("PROVIDER-TEXT" `T.isInfixOf`)
 
   it "reports the failure to the caller instead of swallowing it" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do

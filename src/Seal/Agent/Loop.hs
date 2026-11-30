@@ -13,7 +13,7 @@ module Seal.Agent.Loop
   , requestMeta
   ) where
 
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, catch, throwIO)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
 import Control.Monad (unless, when)
@@ -66,6 +66,7 @@ import Seal.Session.Log
 import Seal.Transcript.Entries
   ( EnvelopeDelta (..), EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin (annotateOrigins, originFromSource)
+import Seal.Transcript.TurnFailure (ProviderFailed (..), classifyProviderError)
 import Seal.Types.App (App)
 
 -- | The five non-completion outcomes 'notifyStop' can deliver, as a
@@ -412,7 +413,11 @@ runTurn env userText = do
           let isStop = err == "(stopped)"
           unless isStop $ logProviderError (aeLogPath env) err
           appendDebugResponseError (aeDebugResponsePath env) n err
-          let errMsg = if isStop then err else "provider error: " <> err
+          -- A provider failure fails the turn: the engine records a
+          -- turn-failure entry with a fixed sentence for the cause. The
+          -- provider's text stays in the session log only.
+          unless isStop $ throwIO (ProviderFailed (classifyProviderError err))
+          let errMsg = err
               assistantMsg = Message Assistant [CbText errMsg]
               conv = msgs <> [assistantMsg]
           now <- getCurrentTime

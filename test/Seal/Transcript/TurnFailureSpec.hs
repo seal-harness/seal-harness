@@ -123,6 +123,20 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
           txt `shouldSatisfy` T.isInfixOf "invalid UTF-8 in tool output"
           txt `shouldSatisfy` T.isInfixOf "1a2b3c4d"
 
+  describe "classifyProviderError" $ do
+    it "sorts provider error text into fixed causes" $ do
+      classifyProviderError "HTTP 429: slow down" `shouldBe` CauseProviderRateLimited
+      classifyProviderError "HTTP 401: bad key sk-123" `shouldBe` CauseProviderKeyRejected
+      classifyProviderError "stream timed out (no data for 5 minutes)" `shouldBe` CauseProviderTimeout
+      classifyProviderError "could not reach http://localhost:11434" `shouldBe` CauseProviderUnreachable
+      classifyProviderError "HTTP 400: something odd" `shouldBe` CauseProviderError
+
+    it "carries none of the provider's text into the failure" $ do
+      let f = classify Nothing (toException (ProviderFailed (classifyProviderError "HTTP 401: sk-SECRET"))) "r"
+      tfCause f `shouldBe` CauseProviderKeyRejected
+      renderForUser f `shouldSatisfy` not . T.isInfixOf "sk-SECRET"
+      parseCause (causeWire (tfCause f)) `shouldBe` CauseProviderKeyRejected
+
   describe "wire format" $ do
     it "serialises the cause as a lowercase kebab-case tag" $ do
       causeWire CauseUnicode `shouldBe` "unicode"

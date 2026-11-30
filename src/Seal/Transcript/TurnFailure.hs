@@ -30,6 +30,8 @@
 module Seal.Transcript.TurnFailure
   ( TurnFailure (..)
   , FailureCause (..)
+  , ProviderFailed (..)
+  , classifyProviderError
   , classify
   , renderCause
   , renderForUser
@@ -40,7 +42,7 @@ module Seal.Transcript.TurnFailure
   , parseCause
   ) where
 
-import Control.Exception (ErrorCall, SomeException, displayException, fromException)
+import Control.Exception (ErrorCall, Exception, SomeException, displayException, fromException)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.=))
 import Data.List (isInfixOf)
 import Data.Text (Text)
@@ -58,6 +60,11 @@ data FailureCause
   | CauseTooManyFiles       -- ^ EMFILE, rendered as "Too many open files"
   | CauseTranscriptDead     -- ^ the transcript writer died or was unreachable
   | CauseProviderUnresolved -- ^ provider/model/vault-key resolution failed
+  | CauseProviderRateLimited -- ^ the provider refused: too many requests
+  | CauseProviderKeyRejected -- ^ the provider refused the key
+  | CauseProviderTimeout     -- ^ the provider did not answer in time
+  | CauseProviderUnreachable -- ^ the provider could not be reached
+  | CauseProviderError       -- ^ any other provider error
   | CauseOther Text         -- ^ exception TYPE name only — never a message
   deriving stock (Eq, Show)
 
@@ -76,6 +83,25 @@ data TurnFailure = TurnFailure
   }
   deriving stock (Eq, Show)
 
+-- | Thrown by the agent loop when the provider call failed. It carries only
+-- the cause: the provider's own text never leaves the session log.
+newtype ProviderFailed = ProviderFailed FailureCause
+  deriving stock (Show)
+
+instance Exception ProviderFailed
+
+-- | Sort a provider's error text into a fixed cause. Only the cause is kept;
+-- anything not recognised is 'CauseProviderError'.
+classifyProviderError :: Text -> FailureCause
+classifyProviderError err
+  | has "HTTP 429"                         = CauseProviderRateLimited
+  | has "HTTP 401" || has "HTTP 403"       = CauseProviderKeyRejected
+  | has "timed out" || has "HTTP 408" || has "HTTP 504" = CauseProviderTimeout
+  | has "could not reach" || has "connection or transport error" = CauseProviderUnreachable
+  | otherwise                              = CauseProviderError
+  where
+    has marker = marker `T.isInfixOf` err
+
 -- | Classify an exception. /Pure/ on purpose: the caller supplies the
 -- transcript daemon's recorded inner cause (which is an @IO@ read), so this
 -- stays testable without IO. Precedence is most-specific first.
@@ -87,9 +113,11 @@ data TurnFailure = TurnFailure
 classify :: Maybe SomeException -> SomeException -> Text -> TurnFailure
 classify mInner outer ref =
   let cause = case fromException outer of
-        Just (TranscriptError _ inner) ->
-          maybe CauseTranscriptDead classifyCause (inner `firstJust` mInner)
-        Nothing -> classifyCause outer
+        Just (ProviderFailed c) -> c
+        Nothing -> case fromException outer of
+          Just (TranscriptError _ inner) ->
+            maybe CauseTranscriptDead classifyCause (inner `firstJust` mInner)
+          Nothing -> classifyCause outer
   in TurnFailure (headlineFor cause) cause ref
 
 firstJust :: Maybe a -> Maybe a -> Maybe a
@@ -135,6 +163,11 @@ headlineFor = \case
   CauseTooManyFiles       -> "out of open file handles"
   CauseTranscriptDead     -> "the session transcript became unavailable"
   CauseProviderUnresolved -> "the model provider could not be resolved"
+  CauseProviderRateLimited -> "the provider refused the request: too many requests"
+  CauseProviderKeyRejected -> "the provider refused the API key"
+  CauseProviderTimeout    -> "the provider did not answer in time"
+  CauseProviderUnreachable -> "the provider could not be reached"
+  CauseProviderError      -> "the provider returned an error"
   CauseOther _            -> "an internal error stopped the turn"
 
 -- | The cause line. Fixed strings only: an exception /type name/ is not a
@@ -146,6 +179,11 @@ renderCause = \case
   CauseTooManyFiles       -> "resource exhausted (Too many open files)"
   CauseTranscriptDead     -> "session transcript unavailable"
   CauseProviderUnresolved -> "model provider could not be resolved"
+  CauseProviderRateLimited -> "provider rate limit"
+  CauseProviderKeyRejected -> "provider key rejected"
+  CauseProviderTimeout    -> "provider timeout"
+  CauseProviderUnreachable -> "provider unreachable"
+  CauseProviderError      -> "provider error"
   CauseOther tn           -> tn
 
 -- | The full user-facing report: the web transcript entry and the CLI line.
@@ -191,6 +229,11 @@ causeWire = \case
   CauseTooManyFiles       -> "too-many-files"
   CauseTranscriptDead     -> "transcript-dead"
   CauseProviderUnresolved -> "provider-unresolved"
+  CauseProviderRateLimited -> "provider-rate-limited"
+  CauseProviderKeyRejected -> "provider-key-rejected"
+  CauseProviderTimeout    -> "provider-timeout"
+  CauseProviderUnreachable -> "provider-unreachable"
+  CauseProviderError      -> "provider-error"
   CauseOther tn           -> "other:" <> tn
 
 -- | Parse a wire tag. An /unknown/ tag degrades to 'CauseOther' carrying the
@@ -203,6 +246,11 @@ parseCause t = case t of
   "too-many-files"      -> CauseTooManyFiles
   "transcript-dead"     -> CauseTranscriptDead
   "provider-unresolved" -> CauseProviderUnresolved
+  "provider-rate-limited" -> CauseProviderRateLimited
+  "provider-key-rejected" -> CauseProviderKeyRejected
+  "provider-timeout"    -> CauseProviderTimeout
+  "provider-unreachable" -> CauseProviderUnreachable
+  "provider-error"      -> CauseProviderError
   other                 -> maybe (CauseOther other) CauseOther (T.stripPrefix "other:" other)
 
 instance ToJSON TurnFailure where

@@ -40,6 +40,7 @@ import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Transcript.Conv (readConversation)
 import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
 import Seal.Transcript.Reconstruct (reconstruct)
+import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..))
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Types.App (App, runApp)
@@ -169,6 +170,10 @@ lastRequestToolResults reqs = case reverse reqs of
     | b <- concatMap msgContent (crMessages lastReq)
     , CbToolResult{} <- pure b ]
   [] -> []
+
+-- | Matches the failure the loop throws for a provider error with this cause.
+providerFailed :: FailureCause -> Selector ProviderFailed
+providerFailed cause (ProviderFailed c) = c == cause
 
 spec :: Spec
 spec = describe "Seal.Agent.Loop" $ do
@@ -1250,7 +1255,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
                   }
-      runTestApp (runTurn env "hi")
+      runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseProviderError
       doesFileExist (fromJust logPath) `shouldReturn` True
       content <- readFile (fromJust logPath)
       content `shouldContain` "[ERROR]"
@@ -1259,13 +1264,10 @@ spec = describe "Seal.Agent.Loop" $ do
       -- The turn start should also be logged (the error happens after start).
       content `shouldContain` "start"
 
-  -- Regression: a provider error (Left err) must surface in the transcript
-  -- as an EKResponse entry + an assistant message, not just in seal.log.
-  -- The web channel's ccSend is a no-op (replies surface via the transcript
-  -- poll), so without a transcript write the web frontend never learns the
-  -- turn ended and the session sits idle with no message — a silent failure.
-  -- The CLI/Telegram/Signal channels still receive the error via ccSend.
-  it "writes a provider error to the transcript as a response entry + assistant message" $ do
+  -- A provider error fails the turn: the loop throws, and the turn engine
+  -- records the failure with a fixed sentence. The provider's own text is
+  -- never saved as a reply or sent to a channel.
+  it "fails the turn on a provider error and saves none of the provider's text" $ do
     approvals <- newApprovalCache
     sent <- newIORef ([] :: [Text])
     let caps = def
@@ -1303,21 +1305,13 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
                 }
-    runTestApp (runTurn env "hi")
+    runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseProviderUnreachable
     (msgs, entries) <- readState
-    -- conversation.jsonl: user "hi" + an assistant message carrying the error.
-    length msgs `shouldBe` 2
-    let assistantMsg = msgs !! 1
-    msgRole assistantMsg `shouldBe` Assistant
-    [CbText txt] <- pure (msgContent assistantMsg)
-    txt `shouldSatisfy` ("provider error" `T.isInfixOf`)
-    txt `shouldSatisfy` ("could not reach Ollama" `T.isInfixOf`)
-    -- entries.jsonl: one Request (user) + one Response (the error) = 2 entries.
-    length entries `shouldBe` 2
-    erKind (entries !! 1) `shouldBe` EKResponse
-    -- ccSend still fires so CLI/Telegram/Signal channels see the error too.
+    -- Only the user's message: no assistant reply carries the error.
+    map msgRole msgs `shouldBe` [User]
+    map erKind entries `shouldBe` [EKRequest]
     sentMsgs <- readIORef sent
-    sentMsgs `shouldSatisfy` any ("provider error" `T.isInfixOf`)
+    sentMsgs `shouldSatisfy` not . any ("could not reach Ollama" `T.isInfixOf`)
 
   -- Retry: a transient provider error (transport failure / rate limit / 5xx)
   -- is retried twice with exponential backoff. A provider that fails twice
@@ -1412,12 +1406,9 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
                 }
-    runTestApp (runTurn env "hi")
+    runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseProviderKeyRejected
     -- The provider was called exactly once (no retries).
     readIORef callCount `shouldReturn` 1
-    sentMsgs <- readIORef sent
-    sentMsgs `shouldSatisfy` any ("provider error" `T.isInfixOf`)
-    sentMsgs `shouldSatisfy` any ("HTTP 401" `T.isInfixOf`)
 
   it "does NOT write seal.log when aeLogPath is Nothing" $
     withSystemTempDirectory "seal-log" $ \logDir -> do
