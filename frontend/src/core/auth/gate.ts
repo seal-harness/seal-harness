@@ -33,7 +33,10 @@ export type GateFailure =
   | { kind: 'other' | 'unknown'; message: string; code?: string }
 
 export type GateState = {
+  /** The last answer to the status check; `checking` only before the first. */
   load: 'checking' | 'ready' | 'unreachable'
+  /** A status check is running now. */
+  checking: boolean
   status: AuthStatus | null
   /** When the status was last asked for and got no answer. */
   lastTried: number | null
@@ -120,7 +123,7 @@ export type Gate = Store<GateState> & {
 
 export function createGate(ports: Ports, passkeys: PasskeyDevice): Gate {
   const store = createStore<GateState>({
-    load: 'checking', status: null, lastTried: null,
+    load: 'checking', checking: false, status: null, lastTried: null,
     token: ports.tabStore.get(TOKEN_KEY), busy: null, failure: null, addingDevice: false,
   })
   const patch = (p: Partial<GateState>) => store.update((s) => ({ ...s, ...p }))
@@ -135,14 +138,14 @@ export function createGate(ports: Ports, passkeys: PasskeyDevice): Gate {
   const refresh = async () => {
     cancelRetry?.()
     cancelRetry = null
-    if (store.get().load === 'unreachable') patch({ load: 'checking' })
+    patch({ checking: true })
     const r = await getAuthStatus(ports)
     if (r.ok) {
       attempt = 0
-      patch({ load: 'ready', status: r.value })
+      patch({ load: 'ready', checking: false, status: r.value })
       return
     }
-    patch({ load: 'unreachable', lastTried: ports.clock.now() })
+    patch({ load: 'unreachable', checking: false, lastTried: ports.clock.now() })
     cancelRetry = ports.clock.setTimer(backoffDelay(attempt++, RETRY), () => void refresh())
   }
 

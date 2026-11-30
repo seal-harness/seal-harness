@@ -8,7 +8,7 @@ const status = (p: Partial<AuthStatus> = {}): AuthStatus => ({
   usable_credentials: 1, enrollment_via: 'none', ...p,
 })
 
-const base: GateState = { load: 'ready', status: status(), lastTried: null, token: null, busy: null, failure: null, addingDevice: false }
+const base: GateState = { load: 'ready', checking: false, status: status(), lastTried: null, token: null, busy: null, failure: null, addingDevice: false }
 
 function setup(route: (req: HttpRequest) => HttpResponse | null, answers: { create?: DeviceResult; get?: DeviceResult } = {}) {
   const fake = createFakePorts()
@@ -51,8 +51,13 @@ it('tries again by itself after the server gave no answer', async () => {
   const { fake, gate } = setup((req) => (req.path === '/api/auth/status' && up ? { status: 200, body: status() } : { status: 502, body: null }))
   await gate.refresh()
   expect(gate.get().load).toBe('unreachable')
+  // Trying again keeps the page in place instead of flashing another screen.
+  void gate.refresh()
+  expect(gateScreen(gate.get())).toEqual({ kind: 'unreachable' })
+  expect(gate.get().checking).toBe(true)
+  await vi.waitFor(() => expect(gate.get().checking).toBe(false))
   up = true
-  fake.advance(1000)
+  fake.advance(2000)
   await vi.waitFor(() => expect(gate.get().load).toBe('ready'))
   expect(gateScreen(gate.get())).toEqual({ kind: 'sign-in' })
 })

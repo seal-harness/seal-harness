@@ -35,7 +35,7 @@ export function AccessGate({ gate, support, children }: {
     case 'checking':
       return <Frame subtitle="Checking access"><p className="hint" aria-live="polite">Checking access…</p></Frame>
     case 'unreachable':
-      return <Unreachable host={window.location.host} lastTried={state.lastTried} checking={state.load === 'checking'} onRetry={() => void gate.refresh()} />
+      return <Unreachable host={window.location.host} lastTried={state.lastTried} checking={state.checking} onRetry={() => void gate.refresh()} />
   }
   const status = state.status
   if (status === null) return null
