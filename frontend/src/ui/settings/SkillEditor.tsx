@@ -1,11 +1,23 @@
+import { useState } from 'react'
+import { createAction } from '../../core/actions/runner'
 import type { Skill } from '../../core/api/skills'
 import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
-import { useStore } from '../bind/core'
+import { usePorts, useStore } from '../bind/core'
+import { SaveFailed, SaveStatus } from './results'
 
 export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage }) {
+  const ports = usePorts()
   const drafts = useStore(page.drafts)
   const draft = drafts.items[skill.id]
   const fields = draft ?? fieldsOf(skill)
+  const [at, setAt] = useState(0)
+  const [save] = useState(() => createAction(async () => {
+    const r = await page.save(skill.id)
+    setAt(ports.clock.now())
+    return r
+  }))
+  const saving = useStore(save)
+  const quiet = saving.phase === 'idle' || (saving.phase === 'done' && draft !== undefined)
   return (
     <div className="editor">
       <div className="page-head">
@@ -30,12 +42,15 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
           <span className="t-meta">Loaded by an agent when it asks for it. The name and group can't be changed here.</span>
         </div>
       </div>
+      {draft ? <SaveFailed state={saving} at={at} /> : null}
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {draft ? (
-            <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
-          ) : null}
+          {!quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the skill" />
+            : draft ? (
+              <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
+            ) : null}
         </div>
+        <button type="button" className="btn btn-primary" disabled={!draft || saving.phase === 'pending'} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(skill.id)}>Revert</button> : null}
       </div>
     </div>

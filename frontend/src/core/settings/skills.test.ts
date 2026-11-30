@@ -54,3 +54,35 @@ it('an edit back to the saved text leaves no draft', () => {
   page.edit(s, { description: 'd', body: 'b' })
   expect(page.drafts.get().items).toEqual({})
 })
+
+const wire = (id: string, description: string, body: string) => ({ id, description, group: 'release', body, updated_at: null })
+
+it('save sends the full id with only the description and instructions, then shows what the gateway read back', async () => {
+  const g = gateway((req) => req.method === 'GET'
+    ? { status: 200, body: [wire('user/release/notes', 'd', 'b')] }
+    : { status: 200, body: wire('user/release/notes', 'd', 'b2 as stored') })
+  const page = createSkillsPage(g.ports)
+  await tick()
+  page.edit(page.list.get().data![0]!, { description: 'd', body: 'b2' })
+  const r = await page.save('user/release/notes')
+  expect(r.ok).toBe(true)
+  expect(g.requests[1]).toMatchObject({ method: 'PUT', path: '/api/skills/user%2Frelease%2Fnotes', body: { description: 'd', body: 'b2' } })
+  expect(Object.keys(g.requests[1]!.body as object).sort()).toEqual(['body', 'description'])
+  expect(page.list.get().data![0]!.body).toBe('b2 as stored')
+  expect(page.drafts.get().items).toEqual({})
+})
+
+it('a refused save keeps the draft; a save with no answer keeps it too and reloads the list', async () => {
+  const answer = { status: 400, body: { error: 'invalid skill id' } }
+  const g = gateway((req) => (req.method === 'GET' ? { status: 200, body: [wire('user/a', 'd', 'b')] } : answer))
+  const page = createSkillsPage(g.ports)
+  await tick()
+  page.edit(page.list.get().data![0]!, { description: 'd', body: 'mine' })
+  expect(await page.save('user/a')).toMatchObject({ ok: false, error: { kind: 'refused', message: 'invalid skill id' } })
+  expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'mine' })
+
+  g.ports.http = (req) => { g.requests.push(req); return req.method === 'GET' ? Promise.resolve({ status: 200, body: [] }) : Promise.reject(new Error('offline')) }
+  expect(await page.save('user/a')).toMatchObject({ ok: false, error: { kind: 'unknown' } })
+  expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'mine' })
+  expect(g.requests.filter((r) => r.method === 'GET')).toHaveLength(2)
+})

@@ -1,4 +1,5 @@
-import { listSkills, type Skill } from '../api/skills'
+import type { Result } from '../api/client'
+import { listSkills, updateSkill, type Skill } from '../api/skills'
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from './drafts'
@@ -54,6 +55,24 @@ export function createSkillsPage(ports: Ports) {
       drafts.set(skill.id, same(fields, fieldsOf(skill)) ? null : fields)
     },
     revert: (id: string) => drafts.set(id, null),
+    /**
+     * Send the draft of one skill. On success the list shows the skill as
+     * the gateway read it back, and the draft goes unless it changed while
+     * saving. Otherwise the draft stays; with no answer the list reloads.
+     */
+    async save(id: string): Promise<Result<Skill>> {
+      const sent = drafts.get().items[id]
+      if (!sent) return { ok: false, error: { kind: 'refused', message: 'There is nothing to save.' } }
+      const r = await updateSkill(ports, id, sent)
+      if (r.ok) {
+        list.put(r.value)
+        const now = drafts.get().items[id]
+        if (now && same(now, sent)) drafts.set(id, null)
+      } else if (r.error.kind === 'unknown') {
+        list.reload()
+      }
+      return r
+    },
   }
 }
 

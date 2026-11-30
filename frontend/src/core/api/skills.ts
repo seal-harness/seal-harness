@@ -14,3 +14,9 @@ export const skill: Decoder<Skill> = (v, at) => {
 
 export const listSkills = (ports: Ports): Promise<Result<Skill[]>> =>
   request(ports, { method: 'GET', path: '/api/skills' }, arr(skill))
+
+const path = (id: string) => `/api/skills/${encodeURIComponent(id)}`
+
+/** Replace a skill's description and instructions. Its id and group stay as they are. */
+export const updateSkill = (ports: Ports, id: string, fields: { description: string; body: string }): Promise<Result<Skill>> =>
+  request(ports, { method: 'PUT', path: path(id), body: { description: fields.description, body: fields.body } }, skill)

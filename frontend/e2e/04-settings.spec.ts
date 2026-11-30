@@ -113,3 +113,38 @@ test('closing the tab with an unsaved edit asks first', async ({ page }) => {
   expect(dialog.type()).toBe('beforeunload')
   await dialog.accept()
 })
+
+test('Save stores the edit, says when, and the gateway has it', async ({ page }) => {
+  await skill(page, 'e2e-save/style', 'e2e-save', 'Style rules', 'Old rules')
+  await page.goto('/settings/skills?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Skills' })
+  await list.getByRole('button', { name: /style/ }).click()
+  await page.getByLabel('Instructions').fill('New rules\n\n- one\n- two')
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  await expect(settings(page).getByRole('status')).toHaveText(/^Saved \d\d:\d\d$/)
+  await expect(list.getByRole('button', { name: /style/ })).not.toContainText('Unsaved')
+  const stored = await (await page.request.get('/api/skills/' + encodeURIComponent('user/e2e-save/style'))).json()
+  expect(stored).toMatchObject({ body: 'New rules\n\n- one\n- two', group: 'e2e-save' })
+  await page.reload()
+  await expect(page.getByLabel('Instructions')).toHaveValue('New rules\n\n- one\n- two')
+})
+
+test('a refused save shows why, keeps the edits, and saving again works', async ({ page }) => {
+  await skill(page, 'e2e-refused', null, 'Refuse me', 'Before')
+  await page.goto('/settings/skills?ui=new')
+  await settings(page).getByRole('button', { name: /e2e-refused/ }).click()
+  await page.getByLabel('Instructions').fill('After')
+  let refuse = true
+  await page.route('**/api/skills/*', (route) => (refuse && route.request().method() === 'PUT'
+    ? route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"invalid JSON body"}' })
+    : route.continue()))
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  const card = settings(page).getByRole('alert')
+  await expect(card).toContainText('Your changes were not saved')
+  await expect(card).toContainText('invalid JSON body')
+  await expect(page.getByLabel('Instructions')).toHaveValue('After')
+  refuse = false
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  await expect(settings(page).getByRole('status')).toHaveText(/^Saved/)
+  await expect(card).toHaveCount(0)
+})
