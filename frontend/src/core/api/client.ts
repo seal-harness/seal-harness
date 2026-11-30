@@ -33,29 +33,62 @@ function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback
   }
 }
 
-export async function request<T>(
+/** The error a status stands for, or null for a good answer. */
+function failureFor(status: number, body: unknown): ApiError | null {
+  if (status === 401) return { kind: 'signed-out', status: 401, message: 'Sign in again.' }
+  if (status >= 400 && status < 500) return refusal('refused', status, body, 'Seal refused the request.')
+  if (status >= 500) return refusal('failed', status, body, 'Seal failed to answer.')
+  return null
+}
+
+/** Runs `send` with a deadline; a throw or a missed deadline reads as no answer. */
+async function withDeadline<T>(
   ports: Ports,
-  req: Omit<HttpRequest, 'signal'>,
-  decode: Decoder<T>,
-  deadlineMs = DEFAULT_DEADLINE_MS,
+  deadlineMs: number,
+  send: (signal: AbortSignal) => Promise<Result<T>>,
 ): Promise<Result<T>> {
   const abort = new AbortController()
   let timedOut = false
   const cancel = ports.clock.setTimer(deadlineMs, () => { timedOut = true; abort.abort() })
   try {
-    const res = await ports.http({ ...req, signal: abort.signal })
-    if (res.status === 401) return { ok: false, error: { kind: 'signed-out', status: 401, message: 'Sign in again.' } }
-    if (res.status >= 400 && res.status < 500) {
-      return { ok: false, error: refusal('refused', res.status, res.body, 'Seal refused the request.') }
-    }
-    if (res.status >= 500) {
-      return { ok: false, error: refusal('failed', res.status, res.body, 'Seal failed to answer.') }
-    }
-    return { ok: true, value: decode(res.body) }
+    return await send(abort.signal)
   } catch (e) {
     if (e instanceof DecodeError) return { ok: false, error: { kind: 'failed', message: "Seal's answer couldn't be read." } }
     return { ok: false, error: { kind: 'unknown', message: timedOut ? 'No answer in time.' : 'Seal could not be reached.' } }
   } finally {
     cancel()
   }
+}
+
+export async function request<T>(
+  ports: Ports,
+  req: Omit<HttpRequest, 'signal'>,
+  decode: Decoder<T>,
+  deadlineMs = DEFAULT_DEADLINE_MS,
+): Promise<Result<T>> {
+  return withDeadline(ports, deadlineMs, async (signal) => {
+    const res = await ports.http({ ...req, signal })
+    const failure = failureFor(res.status, res.body)
+    return failure ? { ok: false, error: failure } : { ok: true, value: decode(res.body) }
+  })
+}
+
+export type FileAnswer = { bytes: Blob; headers: Record<string, string> }
+
+/** Files can be large, so their deadline is longer. */
+export const FILE_DEADLINE_MS = 120_000
+
+/** A request whose good answer is a file's bytes; a refusal's body is still read for its reason. */
+export async function requestFile(
+  ports: Ports,
+  req: Omit<HttpRequest, 'signal'>,
+  deadlineMs = FILE_DEADLINE_MS,
+): Promise<Result<FileAnswer>> {
+  return withDeadline(ports, deadlineMs, async (signal) => {
+    const res = await ports.httpFile({ ...req, signal })
+    if (res.status < 400) return { ok: true, value: { bytes: res.bytes, headers: res.headers } }
+    let body: unknown = null
+    try { body = JSON.parse(await res.bytes.text()) } catch { /* not JSON */ }
+    return { ok: false, error: failureFor(res.status, body) ?? refusal('failed', res.status, body, 'Seal failed to answer.') }
+  })
 }

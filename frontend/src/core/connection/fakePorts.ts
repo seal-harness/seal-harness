@@ -78,6 +78,10 @@ export function createFakePorts() {
       requests.push(req)
       return Promise.resolve(answer(req))
     },
+    httpFile(req) {
+      requests.push(req)
+      return Promise.resolve({ status: 200, headers: {}, bytes: new Blob([]) })
+    },
     openSocket(url) {
       const s = new FakeSocket(url)
       sockets.push(s)

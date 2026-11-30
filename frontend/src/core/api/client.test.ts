@@ -1,6 +1,6 @@
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
-import { request } from './client'
+import { request, requestFile } from './client'
 
 function portsWith(http: Ports['http']) {
   const timers: (() => void)[] = []
@@ -39,5 +39,35 @@ it("keeps the gateway's error code and hint so a screen can tell refusals apart"
   const refused = portsWith(async () => ({ status: 403, body: { error: 'link refused', code: 'grant_invalid', hint: 'make a new link' } }))
   expect(await request(refused.ports, { method: 'POST', path: '/x' }, named)).toEqual({
     ok: false, error: { kind: 'refused', status: 403, message: 'link refused', code: 'grant_invalid', hint: 'make a new link' },
+  })
+})
+
+describe('requestFile', () => {
+  const filePorts = (httpFile: Ports['httpFile']) => ({ ...portsWith(async () => ({ status: 200, body: null })).ports, httpFile }) as Ports
+
+  it('gives the bytes and headers of a good answer', async () => {
+    const bytes = new Blob(['hello'])
+    const ports = filePorts(async () => ({ status: 200, headers: { 'x-truncated': 'true' }, bytes }))
+    expect(await requestFile(ports, { method: 'GET', path: '/f' })).toEqual({ ok: true, value: { bytes, headers: { 'x-truncated': 'true' } } })
+  })
+
+  it("reads a refusal's reason from its body, and tells sign-in, refusal and failure apart", async () => {
+    const answer = (status: number, text: string) => filePorts(async () => ({ status, headers: {}, bytes: new Blob([text]) }))
+    expect(await requestFile(answer(403, '{"error":"outside the workspace"}'), { method: 'GET', path: '/f' })).toEqual({
+      ok: false, error: { kind: 'refused', status: 403, message: 'outside the workspace' },
+    })
+    expect(await requestFile(answer(404, 'not json'), { method: 'GET', path: '/f' })).toMatchObject({ ok: false, error: { kind: 'refused', message: 'Seal refused the request.' } })
+    expect(await requestFile(answer(401, ''), { method: 'GET', path: '/f' })).toMatchObject({ ok: false, error: { kind: 'signed-out' } })
+    expect(await requestFile(answer(500, ''), { method: 'GET', path: '/f' })).toMatchObject({ ok: false, error: { kind: 'failed' } })
+  })
+
+  it('a request that throws or misses its deadline reads as no answer', async () => {
+    const down = filePorts(async () => { throw new TypeError('network') })
+    expect(await requestFile(down, { method: 'GET', path: '/f' })).toMatchObject({ ok: false, error: { kind: 'unknown', message: 'Seal could not be reached.' } })
+    const hanging = portsWith(async () => ({ status: 200, body: null }))
+    const ports = { ...hanging.ports, httpFile: (req) => new Promise((_, reject) => req.signal!.addEventListener('abort', () => reject(new Error('aborted')))) } as Ports
+    const late = requestFile(ports, { method: 'GET', path: '/f' })
+    hanging.fireTimers()
+    expect(await late).toMatchObject({ ok: false, error: { kind: 'unknown', message: 'No answer in time.' } })
   })
 })

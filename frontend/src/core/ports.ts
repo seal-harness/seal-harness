@@ -14,6 +14,9 @@ export type HttpRequest = {
 
 export type HttpResponse = { status: number; body: unknown }
 
+/** An answer read as bytes; header names are lower case. */
+export type FileResponse = { status: number; headers: Record<string, string>; bytes: Blob }
+
 export interface SocketPort {
   send(data: string): void
   close(): void
@@ -38,6 +41,8 @@ export interface Ports {
   /** Calls `fn` before the next drawn frame; the returned function cancels it. */
   frames: { request(fn: () => void): () => void }
   http(req: HttpRequest): Promise<HttpResponse>
+  /** Like `http`, for a route that answers with a file's bytes instead of JSON. */
+  httpFile(req: HttpRequest): Promise<FileResponse>
   openSocket(url: string): SocketPort
   /** This tab only (drafts, positions). */
   tabStore: KeyValuePort

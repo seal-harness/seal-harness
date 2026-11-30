@@ -1,6 +1,6 @@
 import type { Ports } from '../ports'
 import { arr, bool, nullable, num, obj, str } from '../decode'
-import { request, type Result } from './client'
+import { request, requestFile, type Result } from './client'
 
 export type FileEntry = { name: string; isDir: boolean; isSymlink: boolean; size: number | null; mtime: string | null }
 export type FileListing = { path: string; entries: FileEntry[]; truncated: boolean; warning: string | null }
@@ -24,3 +24,9 @@ export const readFileText = (ports: Ports, path: string): Promise<Result<FileTex
 
 /** Today's download route, for the one place that saves a file's bytes. */
 export const downloadPath = (path: string): string => `/api/files/download?path=${encodeURIComponent(path)}`
+
+/** A file's bytes; `truncated` when the gateway sent only the first part of a file over its limit. */
+export async function downloadFile(ports: Ports, path: string): Promise<Result<{ bytes: Blob; truncated: boolean }>> {
+  const r = await requestFile(ports, { method: 'GET', path: downloadPath(path) })
+  return r.ok ? { ok: true, value: { bytes: r.value.bytes, truncated: r.value.headers['x-truncated'] === 'true' } } : r
+}
