@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { ProblemItem } from '../../core/api/problems'
 import { createProblemsPage, PAGE, type Filter, type ProblemsView } from '../../core/problems/list'
 import { notCoveredText, sourcesText } from '../../core/problems/words'
 import { usePorts, useStore } from '../bind/core'
@@ -7,6 +8,7 @@ import { useConnection } from '../shell/Connection'
 import { badgeCount } from './context'
 import { Cross } from './icons'
 import { ProblemCard } from './ProblemCard'
+import { ReportDialog } from './ReportDialog'
 import { clockText } from './time'
 
 const SPIN = { width: 12, height: 12 }
@@ -95,6 +97,7 @@ export function ProblemsPage() {
   useEffect(() => page.follow(), [page])
   const v = useStore(page)
   const [asOf, setAsOf] = useState<number | null>(null)
+  const [reporting, setReporting] = useState<ProblemItem | null>(null)
   const isLive = conn.s === 'live'
   // While disconnected the list may be out of date: say since when.
   useEffect(() => { setAsOf(isLive ? null : ports.clock.now()) }, [isLive, ports])
@@ -123,11 +126,19 @@ export function ProblemsPage() {
           {v.since === null && v.phase !== 'loading' && <span className="t-meta" role="status">Can't tell what's new in this browser yet</span>}
           {v.phase === 'failed' && v.error && <LoadFailed message={v.error.message} onRetry={page.retry} />}
           {v.phase === 'ready' && v.items.length === 0 && <NoRows v={v} />}
-          {v.phase !== 'loading' && v.items.map((item) => <ProblemCard key={item.id} item={item} now={ports.clock.now()} />)}
+          {v.phase !== 'loading' && v.items.map((item) => (
+            <ProblemCard
+              key={item.id}
+              item={item}
+              now={ports.clock.now()}
+              actions={<button type="button" className="btn btn-sm" onClick={() => setReporting(item)}>Copy report</button>}
+            />
+          ))}
           {v.phase === 'ready' && <ShowMore v={v} onMore={page.showMore} />}
           {v.phase === 'ready' && <span className="muted">Problems can't be marked resolved yet. The count goes down only when a problem is marked resolved.</span>}
         </div>
       </div>
+      {reporting && <ReportDialog item={reporting} onClose={() => setReporting(null)} />}
     </main>
   )
 }
