@@ -5,6 +5,8 @@ import '../styles/seal.css'
 import '../styles/app.css'
 import { normaliseAddress, useRoute } from '../ui/shell/router'
 import { SessionPage } from '../ui/session/SessionPage'
+import { PortsProvider } from '../ui/bind/core'
+import { browserPorts } from '../ui/platform/browserPorts'
 import { useSystemTheme } from '../ui/shell/useSystemTheme'
 
 function App() {
@@ -21,6 +23,8 @@ normaliseAddress()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <PortsProvider ports={browserPorts}>
+      <App />
+    </PortsProvider>
   </StrictMode>,
 )

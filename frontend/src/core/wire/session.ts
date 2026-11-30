@@ -1,0 +1,58 @@
+import { arr, nullable, num, obj, str, type Decoder } from '../decode'
+
+/** One session as the gateway lists it. */
+export type SessionInfo = {
+  id: string
+  agent: string | null
+  model: string
+  runtime: string
+  channel: string | null
+  channelUserId: string | null
+  repoUrl: string | null
+  description: string | null
+  autoSummary: string | null
+  firstMessageSnippet: string | null
+  createdAt: string
+  lastActive: string
+  tokensUsed: number | null
+}
+
+export const sessionInfo: Decoder<SessionInfo> = obj({
+  id: str,
+  agent: nullable(str),
+  model: str,
+  runtime: str,
+  channel: nullable(str),
+  channelUserId: nullable(str),
+  repoUrl: nullable(str),
+  description: nullable(str),
+  autoSummary: nullable(str),
+  firstMessageSnippet: nullable(str),
+  createdAt: str,
+  lastActive: str,
+  tokensUsed: nullable(num),
+})
+
+/** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */
+export type Lists = {
+  tabSessions: SessionInfo[]
+  recentSessions: SessionInfo[]
+  archivedSessions: SessionInfo[]
+  thinkingSessionIds: string[]
+}
+
+export const lists: Decoder<Lists> = obj({
+  tabSessions: arr(sessionInfo),
+  recentSessions: arr(sessionInfo),
+  archivedSessions: arr(sessionInfo),
+  thinkingSessionIds: arr(str),
+})
+
+export function findSession(l: Lists, id: string): SessionInfo | undefined {
+  return [...l.tabSessions, ...l.recentSessions, ...l.archivedSessions].find((s) => s.id === id)
+}
+
+/** The title a person gave the session, else the best one Seal can offer. */
+export function sessionTitle(s: SessionInfo): string {
+  return s.description || s.autoSummary || s.firstMessageSnippet || s.agent || 'New session'
+}
