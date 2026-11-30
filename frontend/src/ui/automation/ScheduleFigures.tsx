@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getSchedule, type Schedule } from '../../core/api/schedules'
 import { createResource } from '../../core/resources/resource'
 import { usePorts, useStore } from '../bind/core'
@@ -15,8 +15,13 @@ export function ScheduleFigures({ schedule }: { schedule: Schedule }) {
   const ports = usePorts()
   const [detail] = useState(() => createResource(() => getSchedule(ports, schedule.id)))
   const d = useStore(detail)
-  // A saved change can move the next run.
-  useEffect(() => { detail.reload() }, [detail, schedule])
+  // A saved change can move the next run, so it is read again.
+  const shownFor = useRef(schedule)
+  useEffect(() => {
+    if (shownFor.current === schedule) return
+    shownFor.current = schedule
+    detail.reload()
+  }, [detail, schedule])
   const now = ports.clock.now()
   const next = d.data?.nextRun
   return (

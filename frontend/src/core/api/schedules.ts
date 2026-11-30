@@ -62,3 +62,21 @@ export const listSchedules = (ports: Ports): Promise<Result<Schedule[]>> =>
 /** One schedule with its next run. */
 export const getSchedule = (ports: Ports, id: string): Promise<Result<Schedule>> =>
   request(ports, { method: 'GET', path: path(id) }, schedule)
+
+/** The parts of a schedule that can be changed. A part left out stays as it is. */
+export type ScheduleChange = Partial<{ name: string; schedule: string; timezone: string; agentId: string; message: string; enabled: boolean }>
+
+function wireChange(c: ScheduleChange): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (c.name !== undefined) out.name = c.name
+  if (c.schedule !== undefined) out.schedule = c.schedule
+  if (c.timezone !== undefined) out.timezone = c.timezone
+  if (c.agentId !== undefined) out.agent_def_id = c.agentId
+  if (c.message !== undefined) out.prompt = c.message
+  if (c.enabled !== undefined) out.enabled = c.enabled
+  return out
+}
+
+/** Change some parts of a schedule; answers with the schedule as stored, with its next run. */
+export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange): Promise<Result<Schedule>> =>
+  request(ports, { method: 'PUT', path: path(id), body: wireChange(change) }, schedule)

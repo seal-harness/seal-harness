@@ -1,6 +1,7 @@
 import type { Schedule } from '../api/schedules'
 import { createFakePorts } from '../connection/fakePorts'
-import { createSchedulesPage, scheduleState, scheduleWords } from './schedules'
+import type { Ports } from '../ports'
+import { createSchedulesPage, fieldProblems, fieldsOf, scheduleState, scheduleWords } from './schedules'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -20,7 +21,7 @@ it('opening the page reads the list once and writes nothing', async () => {
   fake.ports.http = (req) => { fake.requests.push(req); return Promise.resolve({ status: 200, body: [wire('nightly', { timezone: 'Europe/Berlin', consecutive_failures: 2 })] }) }
   const page = createSchedulesPage(fake.ports)
   await tick()
-  expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/cron'])
+  expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/cron', 'GET /api/agents'])
   expect(page.list.get().data).toEqual([sched({ id: 'nightly', name: 'nightly', timezone: 'Europe/Berlin', message: 'Check things', failuresInARow: 2 })])
   expect(writes).toEqual([])
 })
@@ -35,4 +36,62 @@ it('failures in a row show whether the schedule is on or off', () => {
 it('shows uncommon schedule text as written', () => {
   expect(scheduleWords({ schedule: '0 3 * * *' })).toBe('Every day at 03:00')
   expect(scheduleWords({ schedule: '0 3 1-7 * 1' })).toBe('0 3 1-7 * 1')
+})
+
+/** Fake ports whose gateway answers with `reply`, recording requests. */
+function gateway(reply: (req: Parameters<Ports['http']>[0]) => { status: number; body: unknown }) {
+  const fake = createFakePorts()
+  fake.ports.http = (req) => { fake.requests.push(req); return Promise.resolve(reply(req)) }
+  return fake
+}
+
+const listOrAgents = (req: Parameters<Ports['http']>[0], schedules: unknown[]) =>
+  req.path === '/api/agents' ? { status: 200, body: [] } : { status: 200, body: schedules }
+
+it('save sends only what changed, then shows the schedule as stored and drops the draft', async () => {
+  const g = gateway((req) => req.method === 'GET'
+    ? listOrAgents(req, [wire('n1', { timezone: 'Europe/Berlin' })])
+    : { status: 200, body: wire('n1', { timezone: 'Europe/Berlin', schedule: '0 4 * * *', next_fire: '2026-12-01T03:00:00Z' }) })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  const s = page.list.get().data![0]!
+  page.edit(s, { ...fieldsOf(s), schedule: '0 4 * * *' })
+  expect((await page.save('n1')).ok).toBe(true)
+  const put = g.requests.find((r) => r.method === 'PUT')
+  expect(put).toMatchObject({ path: '/api/cron/n1', body: { schedule: '0 4 * * *' } })
+  expect(Object.keys(put!.body as object)).toEqual(['schedule'])
+  expect(page.list.get().data![0]).toMatchObject({ schedule: '0 4 * * *', nextRun: '2026-12-01T03:00:00Z' })
+  expect(page.drafts.get().items).toEqual({})
+})
+
+it('an edit back to the saved values leaves no draft', async () => {
+  const page = createSchedulesPage(gateway((req) => listOrAgents(req, [])).ports)
+  const s = sched({})
+  page.edit(s, { ...fieldsOf(s), name: 'b' })
+  expect(page.drafts.get().items).toEqual({ a: { ...fieldsOf(s), name: 'b' } })
+  page.edit(s, fieldsOf(s))
+  expect(page.drafts.get().items).toEqual({})
+})
+
+it('nothing is sent while a field has a problem; a refused save keeps the draft', async () => {
+  const g = gateway((req) => req.method === 'GET' ? listOrAgents(req, [wire('n1')]) : { status: 400, body: { error: 'timezone not found in tz database: Mars/Base' } })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  const s = page.list.get().data![0]!
+  page.edit(s, { ...fieldsOf(s), schedule: '0 25 * * *' })
+  expect(await page.save('n1')).toMatchObject({ ok: false, error: { kind: 'refused', message: expect.stringMatching(/^Hour must be/) } })
+  expect(g.requests.filter((r) => r.method === 'PUT')).toHaveLength(0)
+  page.edit(s, { ...fieldsOf(s), timezone: 'Mars/Base' })
+  expect(await page.save('n1')).toMatchObject({ ok: false, error: { kind: 'refused', message: 'timezone not found in tz database: Mars/Base' } })
+  expect(page.drafts.get().items.n1).toMatchObject({ timezone: 'Mars/Base' })
+})
+
+it('checks the name and the message as the gateway does', () => {
+  const f = fieldsOf(sched({}))
+  expect(fieldProblems(f)).toEqual({})
+  expect(fieldProblems({ ...f, name: ' ', message: '' })).toEqual({ name: 'Add a name.', message: 'Add a message.' })
+  expect(fieldProblems({ ...f, name: 'x'.repeat(101) }).name).toMatch(/This has 101/)
+  expect(fieldProblems({ ...f, name: '\u{1F600}'.repeat(100) }).name).toBeUndefined()
+  expect(fieldProblems({ ...f, message: '  /queue resume' }).message).toMatch(/can't start with \//)
+  expect(fieldProblems({ ...f, message: 'x'.repeat(4001) }).message).toMatch(/This has 4,001/)
 })
