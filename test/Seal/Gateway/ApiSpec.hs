@@ -62,7 +62,7 @@ import Seal.Gateway.API
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
-import Seal.Gateway.StreamBroker (newStreamBroker, setNeedsYou, setThinking)
+import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -2067,6 +2067,21 @@ spec = describe "Seal.Gateway.API" $ do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) ->
           lookupK "needsYouSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists lists the sessions with an unresolved problem" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      broker <- newStreamBroker 64
+      let sidA = case mkSessionId "20260701-120000-aaa" of Right s -> s; Left _ -> error "sidA"
+      setFailedSessions broker (Set.singleton sidA)
+      let app = apiApp deps { adBroker = Just broker }
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          lookupK "failedSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
         other -> error ("unexpected lists body: " ++ show other)
 
   it "GET /api/lists partitions: a session with a tab appears in tabSessions, not recentSessions" $

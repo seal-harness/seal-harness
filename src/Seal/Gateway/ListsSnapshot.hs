@@ -38,9 +38,10 @@ import Seal.Tabs.Types (tlTabs)
 -- The @thinking@ set is the broker's current in-memory view of which
 -- sessions are mid-turn, so a freshly-connected web client can hydrate
 -- its sidebar (the live activity stream only carries forward from here).
--- The @needsYou@ set is the sessions waiting for a person.
-buildListsSnapshot :: TabsHandle -> SealPaths -> Set SessionId -> Set SessionId -> IO ListsSnapshotWire
-buildListsSnapshot tabsH paths thinkingSids needsYouSids = do
+-- The @needsYou@ set is the sessions waiting for a person; the @failed@ set
+-- the sessions with an unresolved problem.
+buildListsSnapshot :: TabsHandle -> SealPaths -> Set SessionId -> Set SessionId -> Set SessionId -> IO ListsSnapshotWire
+buildListsSnapshot tabsH paths thinkingSids needsYouSids failedSids = do
   tl <- snapshotTabs tabsH
   let tabsJson = map tabToJson (tlTabs tl)
   recent   <- listSessions paths
@@ -61,4 +62,5 @@ buildListsSnapshot tabsH paths thinkingSids needsYouSids = do
     , lswTabSessions = tabbedJson
     , lswThinkingSessionIds = map sessionIdText (Set.toList thinkingSids)
     , lswNeedsYouSessionIds = map sessionIdText (Set.toList needsYouSids)
+    , lswFailedSessionIds = map sessionIdText (Set.toList failedSids)
     }

@@ -30,6 +30,7 @@ module Seal.Gateway.Broadcast
   , broadcastTurnsStopping
   , broadcastTurnEnded
   , broadcastNeedsYou
+  , broadcastProblemsChanged
   ) where
 
 import Data.Aeson (object, (.=))
@@ -55,7 +56,7 @@ import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, bro
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , needsYouSessions, setNeedsYou, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
+  , failedSessions, needsYouSessions, setFailedSessions, setNeedsYou, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
 
@@ -67,7 +68,8 @@ broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
 broadcastListsSnapshot broker tabsH paths = do
   thinkingSids <- thinkingSessions broker
   needsYouSids <- needsYouSessions broker
-  snap <- buildListsSnapshot tabsH paths thinkingSids needsYouSids
+  failedSids <- failedSessions broker
+  snap <- buildListsSnapshot tabsH paths thinkingSids needsYouSids failedSids
   -- Merge the "type": "lists" tag into the snapshot object so the WS frame
   -- carries the discriminator the frontend's useListsStream dispatches on.
   let snapObj = case A.toJSON snap of
@@ -271,3 +273,16 @@ broadcastNeedsYou mBroker sid questions approvals =
       , "questions" .= questions
       , "approvals" .= approvals
       ]))
+
+-- | Tell every subscriber the Problems list changed, after the change was
+-- saved, and record which sessions now have an unresolved problem. The frame
+-- carries the list's version and counts only, never a problem's details; a
+-- client that sees a version it doesn't have loads @GET /api/problems@ once.
+broadcastProblemsChanged :: StreamBroker -> Int -> Int -> Set SessionId -> IO ()
+broadcastProblemsChanged broker version unresolved failedSids = do
+  setFailedSessions broker failedSids
+  broadcast broker (BeProblems (object
+    [ "type" .= ("problems" :: Text)
+    , "version" .= version
+    , "counts" .= object [ "unresolved" .= unresolved, "resolved" .= (0 :: Int) ]
+    ]))

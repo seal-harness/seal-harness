@@ -248,6 +248,7 @@ streamApp guard broker pending = do
             object
               [ "type" .= ("repos-changed" :: Text)
               ]
+          frameOf (BeProblems v) = v
           -- A session event carries its session's event number.
           sendEvent mSeq ev = sendTextData conn (A.encode (case (mSeq, frameOf ev) of
             (Just n, A.Object o) -> A.Object (KeyMap.insert (Key.fromText "seq") (A.toJSON n) o)
@@ -529,7 +530,7 @@ clampLimit = min 200 . max 1 . fromMaybe 50
 -- | What the server can do, for a client to decide what to show. The same
 -- list is in the @hello@ frame and @GET /api/health@.
 gatewayFeatures :: [Text]
-gatewayFeatures = ["seq", "response-ids", "state"]
+gatewayFeatures = ["seq", "response-ids", "state", "problems"]
 
 -- | The restart id and @afterSeq@ a @focus@ op may carry; 'Nothing' when it
 -- has no @afterSeq@.

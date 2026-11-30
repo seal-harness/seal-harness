@@ -46,6 +46,7 @@ data BrokerEvent
   | BeAgentDefsChanged                 -- ^ agent defs were created/updated/deleted; clients should re-fetch
   | BeSkillsChanged                    -- ^ skills were created/updated/deleted; clients should re-fetch
   | BeReposChanged                     -- ^ the source-control repo registry was mutated; clients should re-fetch /api/repos
+  | BeProblems Value                   -- ^ the Problems list changed: its version and counts only; clients re-fetch /api/problems
   deriving stock (Eq, Show)
 
 -- | The focus op the client sends to change its focused session. Accepts

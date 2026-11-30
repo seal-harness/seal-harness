@@ -2,6 +2,8 @@
 module Seal.Gateway.ProblemsSpec (spec) where
 
 import Control.Monad (forM_)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Set qualified as Set
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -19,6 +21,8 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Config.Paths (SealPaths (..))
+import Seal.Core.Types (mkSessionId)
+import Seal.Gateway.StreamBroker (BrokerEvent (..), failedSessions, newStreamBroker, subscribe)
 import Seal.Cron.Store (memoryCronStore)
 import Seal.Gateway.Problems
 import Seal.Problems (ProblemsHandle, openProblems, problemsLogPath, recordOccurrence)
@@ -113,3 +117,19 @@ spec = describe "Seal.Gateway.Problems" $ do
       withProblems [o] $ \paths h -> do
         v <- list paths h []
         pure (not (marker `T.isInfixOf` TE.decodeUtf8 (BL.toStrict (A.encode v))))
+
+  it "tells every browser about a saved change with only the version and counts" $
+    withSystemTempDirectory "gw-problems" $ \dir -> do
+      broker <- newStreamBroker 8
+      events <- newIORef []
+      let other = either (error . T.unpack) id (mkSessionId "elsewhere")
+          s1 = either (error . T.unpack) id (mkSessionId "s1")
+      _ <- subscribe broker other (\e -> modifyIORef' events (e :)) (pure ())
+      h <- openProblems (problemsLogPath (pathsIn dir)) (announceProblems broker)
+      _ <- recordOccurrence h (failureIn "s1" 0)
+      _ <- recordOccurrence h (failureIn "s1" 0)
+      got <- readIORef events
+      [ v | BeProblems v <- got ] `shouldBe`
+        [ A.object [ "type" A..= ("problems" :: Text), "version" A..= (1 :: Int)
+                   , "counts" A..= A.object [ "unresolved" A..= (1 :: Int), "resolved" A..= (0 :: Int) ] ] ]
+      failedSessions broker `shouldReturn` Set.singleton s1

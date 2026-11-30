@@ -431,6 +431,9 @@ data ProblemsState = ProblemsState
     -- ^ By key ('problemKeyText').
   , _problemsState_records :: !(Set Text)
     -- ^ The source records already counted.
+  , _problemsState_failedSessions :: !(Set Text)
+    -- ^ The sessions with an unresolved problem: every session an
+    -- occurrence points at.
   }
   deriving stock (Eq, Show)
 
@@ -439,6 +442,7 @@ emptyProblemsState = ProblemsState
   { _problemsState_version = 0
   , _problemsState_problems = Map.empty
   , _problemsState_records = Set.empty
+  , _problemsState_failedSessions = Set.empty
   }
 
 -- | Has this source record been counted?
@@ -471,6 +475,8 @@ applyOccurrence o st
       { _problemsState_version = _problemsState_version st + 1
       , _problemsState_problems = Map.alter (Just . maybe fresh merge) key (_problemsState_problems st)
       , _problemsState_records = Set.insert (_occurrence_record o) (_problemsState_records st)
+      , _problemsState_failedSessions =
+          maybe id Set.insert (_occurrence_sessionId o) (_problemsState_failedSessions st)
       }
   where
     key = problemKeyText o

@@ -142,9 +142,9 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
 import Seal.Cron.Types (CronJob (..))
 import Seal.Cron.Store (CronStore (..))
-import Seal.Problems (openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore)
+import Seal.Problems (openProblems, problemsLogPath, readProblemsState, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
-import Seal.Gateway.Problems (ProblemsDeps (..))
+import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems, restoreFailedSessions)
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Control.Concurrent.STM (newTVarIO)
@@ -374,7 +374,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   broker <- newStreamBroker 1024
   -- The Problems list: failures recorded by the turn engine and the
   -- scheduler, written only by this process.
-  problems <- openProblems (problemsLogPath paths) (\_ -> pure ())
+  problems <- openProblems (problemsLogPath paths) (announceProblems broker)
   -- The schedule each running scheduled session belongs to, so its failure
   -- is recorded against the schedule. Removed with the run's completion
   -- handler, after the turn has reported.
@@ -482,6 +482,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                                 <> " saved failure(s) at startup")))
     `catch` (\e -> logIO logger WarningS
                  (ls ("problems: startup scan failed: " <> T.pack (show (e :: SomeException)))))
+  restoreFailedSessions broker =<< readProblemsState problems
   _ <- (do
           now <- getCurrentTime
           n <- reconcileStaleRuns schedulerStore now

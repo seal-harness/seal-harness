@@ -14,9 +14,14 @@ module Seal.Gateway.Problems
   , problemsListJson
   , problemsSources
   , handleProblemsList
+  , announceProblems
+  , restoreFailedSessions
   ) where
 
 import Data.Aeson (Value, object, (.=))
+import Data.Either (rights)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.ByteString (ByteString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -29,7 +34,10 @@ import Text.Read (readMaybe)
 
 import Seal.Config.Paths (SealPaths, sessionsRoot)
 import Seal.Cron.Store (CronStore (..))
+import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Gateway.Broadcast (broadcastProblemsChanged)
+import Seal.Gateway.StreamBroker (StreamBroker, setFailedSessions)
 import Seal.Problems (ProblemsHandle, readProblemsState)
 import Seal.Problems.Model
 
@@ -204,3 +212,19 @@ handleProblemsList deps paths store qs = case parseListQuery qs of
     let page = problemsPage q st
     available <- traverse (sourceExists paths store . _problem_source) (_problemsPage_items page)
     pure (Right (problemsListJson q st page available))
+
+-- | Tell every browser the list changed ('broadcastProblemsChanged'). Used
+-- as the Problems handle's listener, so it runs only after a saved change.
+announceProblems :: StreamBroker -> ProblemsState -> IO ()
+announceProblems broker st =
+  broadcastProblemsChanged broker (_problemsState_version st)
+    (length (problemsNewestFirst st)) (failedSessionIds st)
+
+-- | At start-up, mark the sessions with an unresolved problem, without
+-- telling anyone (nobody is connected yet).
+restoreFailedSessions :: StreamBroker -> ProblemsState -> IO ()
+restoreFailedSessions broker st = setFailedSessions broker (failedSessionIds st)
+
+failedSessionIds :: ProblemsState -> Set SessionId
+failedSessionIds st =
+  Set.fromList (rights (map mkSessionId (Set.toList (_problemsState_failedSessions st))))
