@@ -13,12 +13,14 @@ export type ListPhase = { phase: 'loading' | 'ready' | 'failed'; hasData: boolea
  * The list column. A list that hasn't loaded shows neither a count nor a
  * create button, so a failed load never looks like an empty list.
  */
-export function ListColumn({ title, noun, state, count, action, children }: {
+export function ListColumn({ title, noun, state, count, action, failed, children }: {
   title: string
   noun: string
   state: ListPhase
   count: number
   action?: ReactNode
+  /** Said in place of "List not loaded" when the page knows why. */
+  failed?: ReactNode
   children: ReactNode
 }) {
   const loaded = state.hasData
@@ -30,6 +32,7 @@ export function ListColumn({ title, noun, state, count, action, children }: {
         {loaded ? action : null}
       </div>
       {loaded ? children
+        : state.phase === 'failed' && failed ? failed
         : state.phase === 'failed' ? <div className="row t-meta" style={PAD}><span className="bad" style={{ display: 'flex' }}><Cross /></span>List not loaded</div>
         : <div className="t-meta" style={PAD}>{noun} appear here when they load</div>}
     </section>

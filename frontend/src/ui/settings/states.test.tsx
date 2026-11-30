@@ -17,3 +17,9 @@ it('a loaded list shows its count, its button and its rows', () => {
   expect(screen.getByRole('button', { name: 'New thing' })).toBeInTheDocument()
   expect(screen.getByText('empty')).toBeInTheDocument()
 })
+
+it('a list that failed for a known reason says that reason instead', () => {
+  render(<ListColumn title="Things" noun="Things" state={{ phase: 'failed', hasData: false }} count={0} failed={<p>Not shown: the vault is locked</p>}><p>empty</p></ListColumn>)
+  expect(screen.getByText('Not shown: the vault is locked')).toBeInTheDocument()
+  expect(screen.queryByText('List not loaded')).toBeNull()
+})

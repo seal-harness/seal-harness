@@ -364,3 +364,17 @@ test('providers: a provider whose key sits in a locked vault says so and offers 
   await card.getByRole('button', { name: 'Reopen the vault' }).click()
   await expect.poll(() => reopened).toEqual(['POST'])
 })
+
+test('secrets: a locked vault is not shown as an empty list, and Reopen the vault loads the names again', async ({ page }) => {
+  let locked = true
+  await page.route('**/api/secrets', (route) => (locked && route.request().method() === 'GET'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"VaultLocked"}' })
+    : route.continue()))
+  await page.route('**/api/setup/vault/reopen', (route) => { locked = false; return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
+  await page.goto('/settings/secrets?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Secrets' })
+  await expect(list).toContainText('Not shown: the vault is locked')
+  await expect(list.getByRole('button', { name: 'Add secret' })).toHaveCount(0)
+  await settings(page).getByRole('button', { name: 'Reopen the vault' }).click()
+  await expect(list.getByRole('button', { name: 'E2E_TOKEN' })).toBeVisible()
+})

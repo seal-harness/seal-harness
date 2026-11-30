@@ -1,5 +1,6 @@
 import type { Result } from '../api/client'
 import { addSecret, deleteSecret, listSecretNames, replaceSecret } from '../api/secrets'
+import { reopenVault } from '../api/setup'
 import type { Ports } from '../ports'
 import { createItemList } from './list'
 import { createSelection } from './selection'
@@ -42,6 +43,12 @@ export function createSecretsPage(ports: Ports) {
       if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
       if (exists(n) && !replaceConfirmed) return { ok: false, error: { kind: 'refused', message: `A secret called ${n} already exists.` } }
       return afterWrite(n, await (exists(n) ? replaceSecret(ports, n, value) : addSecret(ports, n, value)))
+    },
+    /** Reopen a locked vault, then load the names again. */
+    async reopenVault(): Promise<Result<unknown>> {
+      const r = await reopenVault(ports)
+      await list.reload()
+      return r
     },
     async remove(name: string): Promise<Result<null>> {
       const r = await deleteSecret(ports, name)
