@@ -33,3 +33,8 @@ export function sessionOrigin(s: SessionInfo): string {
 export function noSessions(l: Lists): boolean {
   return l.tabSessions.length + l.recentSessions.length + l.archivedSessions.length === 0
 }
+
+/** Whether the session is in the Archived group of the lists. */
+export function isArchived(l: Lists, id: string): boolean {
+  return groupSessions(l).archived.some((s) => s.id === id)
+}

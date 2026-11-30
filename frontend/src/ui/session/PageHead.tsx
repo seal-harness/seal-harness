@@ -1,9 +1,11 @@
 import { useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sessionOrigin } from '../../core/sessions/list'
+import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { sessionTitle, type SessionInfo } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
+import { archiveProblem } from './ArchivedNotice'
 
 const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 const Cross = () => (
@@ -18,12 +20,18 @@ function startedBy(s: SessionInfo): string {
 
 export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLButtonElement>; toggle(): void }
 
-export function PageHead({ sessionId, session, status, onStopped, files }: {
+/** Whether the session is archived, and the way to archive it. */
+export type ArchiveControl = { archived: boolean; state: ArchiveState; archive(): void }
+
+const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
+
+export function PageHead({ sessionId, session, status, onStopped, files, archive }: {
   sessionId: string
   session: SessionInfo | undefined
   status: SessionStatus
   onStopped: (turnId: string | null) => void
   files: FilesToggle
+  archive: ArchiveControl
 }) {
   const ports = usePorts()
   const [stop] = useState(() => createAction(async () => {
@@ -33,8 +41,11 @@ export function PageHead({ sessionId, session, status, onStopped, files }: {
   }))
   const stopping = useStore(stop)
   const { state, waiting } = status
+  const archiving = archive.state.phase === 'pending' && archive.state.to
+  const problem = archiveProblem(archive.state)
   const pill =
-    state.s === 'stopping' ? <span className="pill pill-warn"><Warn />Stopping</span>
+    archive.archived ? <span className="pill"><Ring />Archived</span>
+    : state.s === 'stopping' ? <span className="pill pill-warn"><Warn />Stopping</span>
     : waiting > 0 ? <span className="pill pill-warn"><Warn />Waiting for you</span>
     : state.s === 'working' ? <span className="pill pill-acc"><span className="spin" style={{ width: 12, height: 12 }} />Working</span>
     : state.s === 'failed' ? <span className="pill pill-bad"><Cross />Failed</span>
@@ -64,6 +75,13 @@ export function PageHead({ sessionId, session, status, onStopped, files }: {
       >
         Files{files.open ? <span className="t-meta" aria-hidden="true">open</span> : null}
       </button>
+      {!archive.archived && (
+        <button type="button" className="btn btn-sm" disabled={archiving} onClick={archive.archive}>
+          {archiving && <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />}
+          {archiving ? 'Archiving…' : 'Archive'}
+        </button>
+      )}
+      {problem && <span className="t-meta bad" role="status">{problem}</span>}
       {(stopping.phase === 'refused' || stopping.phase === 'failed' || stopping.phase === 'unknown') && (
         <span className="t-meta bad" role="status">{stopping.error.message}</span>
       )}

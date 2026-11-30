@@ -5,7 +5,11 @@ import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import { usePorts, useStore } from '../bind/core'
 
 /** The message box. It owns only its draft, so typing redraws nothing else. */
-export function Composer({ sessionId, drafts, label }: { sessionId: string; drafts: Drafts; label: string }) {
+export function Composer({ sessionId, drafts, label, readOnly = false }: {
+  sessionId: string; drafts: Drafts; label: string
+  /** An archived session takes no messages; its draft is kept. */
+  readOnly?: boolean
+}) {
   const ports = usePorts()
   const draft = useStore(drafts.draft(sessionId))
   const [send] = useState(() => createAction((text: string) => sendMessage(ports, sessionId, text)))
@@ -14,31 +18,33 @@ export function Composer({ sessionId, drafts, label }: { sessionId: string; draf
   const blank = draft.text.trim() === ''
 
   const submit = async () => {
-    if (blank || pending) return
+    if (blank || pending || readOnly) return
     const text = draft.text
     if ((await send.start(text)).phase === 'done') drafts.set(sessionId, '')
   }
 
   const note =
-    state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
+    readOnly ? <span className="muted push nowrap">Archived sessions are read-only. Restore it to send.</span>
+    : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
     : state.phase === 'unknown' ? <span className="t-meta warn push" role="status">Couldn't confirm the message arrived. Check the transcript before sending it again.</span>
     : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
     : isCommand(draft.text) ? <span className="t-meta push">Runs as a command</span>
     : <span className="push" />
 
   return (
-    <div className="composer">
+    <div className={readOnly ? 'composer is-off' : 'composer'}>
       <textarea
         rows={1}
         aria-label={`Message to ${label}`}
-        placeholder={`Message ${label}…`}
+        placeholder={readOnly ? 'Restore this session to write a message' : `Message ${label}…`}
+        disabled={readOnly}
         value={draft.text}
         onChange={(e) => { drafts.set(sessionId, e.target.value); if (state.phase !== 'pending') send.reset() }}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
       />
       <div className="composer-bar">
         {note}
-        <button type="button" className="btn btn-sm btn-primary" disabled={blank || pending} onClick={() => void submit()}>
+        <button type="button" className="btn btn-sm btn-primary" disabled={blank || pending || readOnly} onClick={() => void submit()}>
           {pending && <span className="spin" aria-hidden="true" />}
           {pending ? 'Sending' : 'Send'}
         </button>

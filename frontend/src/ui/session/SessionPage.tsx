@@ -1,11 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Drafts } from '../../core/drafts/drafts'
+import { createArchive, putArchived } from '../../core/sessions/archive'
 import { openAsks } from '../../core/sessions/asks'
+import { isArchived } from '../../core/sessions/list'
 import { createSessionStatus } from '../../core/sessions/status'
 import { openTranscript } from '../../core/transcript/session'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
+import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
 import { DisconnectedNotice, useConnection } from '../shell/Connection'
 import { Composer } from './Composer'
@@ -30,6 +33,11 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
   const filesButton = useRef<HTMLButtonElement>(null)
+  const [archive] = useState(() => createArchive((to) => putArchived(ports, id, to)))
+  const archiveState = useStore(archive)
+  const listedArchived = lists ? isArchived(lists, id) : false
+  useEffect(() => archive.listed(listedArchived), [archive, listedArchived])
+  const archived = archive.shown(listedArchived)
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -38,7 +46,9 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
         status={state}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
+        archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
       />
+      {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <div className="grow" style={{ display: 'flex', flexDirection: 'column' }}>
           <Transcript view={view} agent={agent} onRetry={transcript.retry} />
@@ -48,7 +58,7 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
               {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} />
+          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
       </div>
