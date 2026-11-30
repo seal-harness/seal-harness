@@ -94,3 +94,62 @@ export function scheduleProblem(text: string): string | null {
   }
   return null
 }
+
+/** The plain choices of the schedule helper. */
+export type HelperChoice = {
+  often: 'day' | 'weekdays' | 'week' | 'month' | 'hours'
+  /** 24-hour time, HH:MM. For `hours` only the minutes count. */
+  time: string
+  /** 0 is Sunday. */
+  weekday: number
+  monthDay: number
+  everyHours: number
+}
+
+export const DEFAULT_CHOICE: HelperChoice = { often: 'day', time: '09:00', weekday: 1, monthDay: 1, everyHours: 6 }
+
+const TIME = /^([01]?\d|2[0-3]):([0-5]\d)$/
+
+/** Why the helper's time can't be used, or null. */
+export function timeProblem(time: string): string | null {
+  return TIME.test(time.trim()) ? null : 'Use 24-hour time with a colon, such as 03:00 or 17:30.'
+}
+
+/** The schedule text for the helper's choices, or null while the time is wrong. */
+export function buildSchedule(c: HelperChoice): string | null {
+  const m = TIME.exec(c.time.trim())
+  if (!m) return null
+  const hour = Number(m[1])
+  const minute = Number(m[2])
+  switch (c.often) {
+    case 'day': return `${minute} ${hour} * * *`
+    case 'weekdays': return `${minute} ${hour} * * 1-5`
+    case 'week': return `${minute} ${hour} * * ${c.weekday}`
+    case 'month': return `${minute} ${hour} ${c.monthDay} * *`
+    case 'hours': return `${minute} */${c.everyHours} * * *`
+  }
+}
+
+/** The helper's choices for a schedule it could have written, so it opens where the form is. */
+export function readChoice(text: string): HelperChoice | null {
+  const parts = text.trim().split(/\s+/)
+  if (parts.length !== 5 || parts[3] !== '*') return null
+  const [mi = '', ho = '', dom = '', , dow = ''] = parts
+  const minute = whole(mi, 59)
+  if (minute === null) return null
+  const hours = /^\*\/(\d{1,2})$/.exec(ho)
+  if (hours && dom === '*' && dow === '*') {
+    const n = Number(hours[1])
+    return n >= 1 && n <= 12 ? { ...DEFAULT_CHOICE, often: 'hours', time: `00:${two(minute)}`, everyHours: n } : null
+  }
+  const hour = whole(ho, 23)
+  if (hour === null) return null
+  const base = { ...DEFAULT_CHOICE, time: `${two(hour)}:${two(minute)}` }
+  if (dom === '*' && dow === '*') return { ...base, often: 'day' }
+  if (dom === '*' && dow === '1-5') return { ...base, often: 'weekdays' }
+  const day = whole(dow, 6)
+  if (dom === '*' && day !== null) return { ...base, often: 'week', weekday: day }
+  const date = whole(dom, 31)
+  if (dow === '*' && date !== null && date >= 1) return { ...base, often: 'month', monthDay: date }
+  return null
+}

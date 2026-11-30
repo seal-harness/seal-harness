@@ -1,4 +1,4 @@
-import { describeSchedule, scheduleProblem } from './cron'
+import { buildSchedule, DEFAULT_CHOICE, describeSchedule, readChoice, scheduleProblem, timeProblem, type HelperChoice } from './cron'
 
 it('reads the common schedule shapes in plain words', () => {
   expect(describeSchedule('0 3 * * *')).toBe('Every day at 03:00')
@@ -42,4 +42,27 @@ it('explains a schedule with the wrong shape', () => {
   expect(scheduleProblem('0 5-3 * * *')).toMatch(/runs backwards/)
   expect(scheduleProblem('*/0 * * * *')).toMatch(/1 or more/)
   expect(scheduleProblem('0 3- * * *')).toMatch(/isn't a number/)
+})
+
+it('the helper writes the schedule its words describe', () => {
+  const at = (often: HelperChoice['often'], time: string, more: Partial<HelperChoice> = {}) => buildSchedule({ ...DEFAULT_CHOICE, often, time, ...more })
+  expect(at('day', '03:00')).toBe('0 3 * * *')
+  expect(at('weekdays', '8:30')).toBe('30 8 * * 1-5')
+  expect(at('week', '08:00', { weekday: 0 })).toBe('0 8 * * 0')
+  expect(at('month', '09:15', { monthDay: 31 })).toBe('15 9 31 * *')
+  expect(at('hours', '00:05', { everyHours: 4 })).toBe('5 */4 * * *')
+  expect(at('day', '24:00')).toBeNull()
+  expect(at('day', '3pm')).toBeNull()
+  for (const c of [at('day', '03:00'), at('weekdays', '8:30'), at('week', '08:00', { weekday: 0 }), at('month', '09:15', { monthDay: 31 }), at('hours', '00:05', { everyHours: 4 })]) {
+    expect(describeSchedule(c!)).not.toBeNull()
+    expect(buildSchedule(readChoice(c!)!)).toBe(c)
+  }
+})
+
+it('the helper opens on the form only for schedules it could have written', () => {
+  expect(readChoice('0 3 * * *')).toMatchObject({ often: 'day', time: '03:00' })
+  expect(readChoice('0 3 * 6 *')).toBeNull()
+  expect(readChoice('0 9-17 * * *')).toBeNull()
+  expect(timeProblem('3:00')).toBeNull()
+  expect(timeProblem('25:00')).toMatch(/24-hour/)
 })

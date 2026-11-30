@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { describeSchedule } from '../../core/automation/cron'
 import type { FieldProblems, ScheduleFields } from '../../core/automation/schedules'
 import { FieldError } from './FieldError'
+import { ScheduleHelperDialog } from './ScheduleHelperDialog'
 import { browserZones, withCurrent } from './zones'
 
 /**
@@ -9,18 +10,15 @@ import { browserZones, withCurrent } from './zones'
  * UTC and the default agent can be chosen: once a schedule has a time zone
  * or an agent, Seal can't clear it.
  */
-export function ScheduleFormFields({ f, problems, agents, canBeBlank, onChange, scheduleTools, scheduleHint }: {
+export function ScheduleFormFields({ f, problems, agents, canBeBlank, onChange }: {
   f: ScheduleFields
   problems: FieldProblems
   agents: readonly string[]
   canBeBlank: { timezone: boolean; agentId: boolean }
   onChange: (patch: Partial<ScheduleFields>) => void
-  /** Beside the schedule field, e.g. the helper's button. */
-  scheduleTools?: ReactNode
-  /** Under the schedule field when the text has no plain reading. */
-  scheduleHint?: string
 }) {
   const [zones] = useState(browserZones)
+  const [helping, setHelping] = useState(false)
   const words = describeSchedule(f.schedule)
   const zone = f.timezone || 'UTC'
   const invalid = (k: keyof FieldProblems) => (problems[k] ? { 'aria-invalid': true as const, 'aria-describedby': `${k}Error` } : {})
@@ -35,10 +33,10 @@ export function ScheduleFormFields({ f, problems, agents, canBeBlank, onChange, 
         <label htmlFor="scCron">Schedule</label>
         <div className="row-12">
           <input id="scCron" className={problems.schedule ? 'input mono grow is-bad' : 'input mono grow'} type="text" autoComplete="off" spellCheck={false} value={f.schedule} onChange={(e) => onChange({ schedule: e.target.value })} aria-describedby="scCronWords" {...invalid('schedule')} />
-          {scheduleTools}
+          <button type="button" className="btn" onClick={() => setHelping(true)}>Help me set it up</button>
         </div>
         {problems.schedule ? <FieldError id="scheduleError" text={problems.schedule} />
-          : <span className="hint" id="scCronWords">{words ? `Runs ${words.charAt(0).toLowerCase()}${words.slice(1)}, ${zone}.` : scheduleHint ?? `Five parts: minute, hour, day of the month, month, day of the week. Times are in ${zone}.`}</span>}
+          : <span className="hint" id="scCronWords">{words ? `Runs ${words.charAt(0).toLowerCase()}${words.slice(1)}, ${zone}.` : `Five parts: minute, hour, day of the month, month, day of the week. Times are in ${zone}.`}</span>}
       </div>
       <div className="row-16">
         <div className="field grow">
@@ -61,6 +59,16 @@ export function ScheduleFormFields({ f, problems, agents, canBeBlank, onChange, 
         <textarea id="scMsg" className={problems.message ? 'textarea is-bad' : 'textarea'} rows={3} value={f.message} onChange={(e) => onChange({ message: e.target.value })} aria-describedby="scMsgHint" {...invalid('message')} />
         {problems.message ? <FieldError id="messageError" text={problems.message} /> : <span className="hint" id="scMsgHint">Up to 4,000 characters. It can't start with /.</span>}
       </div>
+      {helping ? (
+        <ScheduleHelperDialog
+          schedule={f.schedule}
+          timezone={f.timezone}
+          zones={zones}
+          zoneCanBeBlank={canBeBlank.timezone}
+          onUse={(schedule, timezone) => { onChange({ schedule, timezone }); setHelping(false) }}
+          onCancel={() => setHelping(false)}
+        />
+      ) : null}
     </>
   )
 }
