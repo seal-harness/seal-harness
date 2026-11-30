@@ -56,3 +56,27 @@ it('token counts read like the design', () => {
     '30 tokens', '999 tokens', '18.4k tokens', '120k tokens',
   ])
 })
+
+const withFiles = (id: string, content: unknown[]): WireEntry => ({
+  ...asked(id, ''),
+  payload: { messages: [{ role: 'user', content }] },
+})
+
+it('a message with files lists each one, with where to show and save it, even without text', () => {
+  const [row] = messageRows('s 1', [withFiles('0', [
+    { type: 'image', attachmentId: 'att_a', name: 'shot.png', mediaType: 'image/png', path: 'uploads/x.png', size: 68 },
+    { type: 'file', attachmentId: 'att_b', name: 'notes.txt', mediaType: 'text/plain', path: 'uploads/y.txt', size: 12 },
+    { type: 'image', name: 'no id' },
+  ])])
+  expect(row).toMatchObject({ from: 'you', text: '' })
+  expect(row?.attachments).toEqual([
+    { key: 'att-0-0', kind: 'image', name: 'shot.png', mediaType: 'image/png', size: 68, view: '/api/sessions/s%201/attachments/att_a', download: '/api/sessions/s%201/attachments/att_a?download=1' },
+    { key: 'att-0-1', kind: 'file', name: 'notes.txt', mediaType: 'text/plain', size: 12, view: '/api/sessions/s%201/attachments/att_b', download: '/api/sessions/s%201/attachments/att_b?download=1' },
+  ])
+})
+
+it('a turn that failed on an image says so in a fixed sentence', () => {
+  const failed: WireEntry = { ...base, id: '5', timestamp: '', direction: 'request', payload: { failure: { headline: 'the model does not accept images', cause: 'images-not-supported', ref: 'r1' } } }
+  const [row] = messageRows('s1', [failed])
+  expect(row).toMatchObject({ from: 'seal', text: '⚠ Turn failed. This model does not accept images.' })
+})

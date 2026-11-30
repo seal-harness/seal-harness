@@ -118,6 +118,35 @@ export interface MessageContent {
   rawJson?: string         // raw JSON, hidden by default, toggleable
   toolCall?: ToolCallInfo  // assistant tool invocation (with matched result when available)
   toolDefs?: ToolDefsBlock // tool definitions, nested inside the System block as a sub-section
+  attachment?: AttachmentBlock // a file the person attached to their message
+}
+
+/** A file attached to a user message, as the transcript names it; never its bytes. */
+export interface AttachmentBlock {
+  kind: 'image' | 'file'
+  attachmentId: string
+  name: string
+  mediaType: string
+  size: number | null
+}
+
+/** The attachment blocks of a message's content, in order. */
+export function extractAttachments(content: unknown): AttachmentBlock[] {
+  if (!Array.isArray(content)) return []
+  const out: AttachmentBlock[] = []
+  for (const b of content as unknown[]) {
+    if (typeof b !== 'object' || b === null) continue
+    const o = b as Record<string, unknown>
+    if ((o.type !== 'image' && o.type !== 'file') || typeof o.attachmentId !== 'string' || o.attachmentId === '') continue
+    out.push({
+      kind: o.type,
+      attachmentId: o.attachmentId,
+      name: typeof o.name === 'string' && o.name ? o.name : 'attachment',
+      mediaType: typeof o.mediaType === 'string' ? o.mediaType : '',
+      size: typeof o.size === 'number' && Number.isFinite(o.size) ? o.size : null,
+    })
+  }
+  return out
 }
 
 export interface Message {
@@ -555,7 +584,8 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
         const thinkingParts = extractThinking(msg.content)
         const toolCalls = extractToolCalls(msg.content, ctx.toolResults)
         if (msg.role === 'user') {
-          if (textParts) {
+          const attachments = extractAttachments(msg.content)
+          if (textParts || attachments.length > 0) {
             messages.push({
               id: e.id + '-user',
               entryId: e.id,
@@ -565,7 +595,10 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
                 : 'You',
               agentStatus: 'completed',
               timestamp: ts,
-              blocks: [{ id: 'u-' + e.id, text: textParts }],
+              blocks: [
+                ...(textParts ? [{ id: 'u-' + e.id, text: textParts }] : []),
+                ...attachments.map((a, i) => ({ id: `att-${e.id}-${i}`, attachment: a })),
+              ],
               meta: parsed.model as string | undefined,
               rawJson,
             })
