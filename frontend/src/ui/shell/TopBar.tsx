@@ -1,6 +1,7 @@
 import type { Route } from '../../core/routes'
 import { format } from '../../core/routes'
 import { Logo } from '../kit/Logo'
+import { ConnectionStatus } from './Connection'
 import { navigate } from './router'
 
 const AREAS: { label: string; route: Route; matches: Route['page'][] }[] = [
@@ -29,6 +30,8 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
           )
         })}
       </nav>
+      <span className="push" />
+      <ConnectionStatus />
     </header>
   )
 }

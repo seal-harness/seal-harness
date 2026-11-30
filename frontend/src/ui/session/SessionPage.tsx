@@ -7,6 +7,7 @@ import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { AskCard } from './AskCard'
+import { DisconnectedNotice, useConnection } from '../shell/Connection'
 import { Composer } from './Composer'
 import { PageHead } from './PageHead'
 import { Transcript } from './Transcript'
@@ -21,14 +22,17 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
   const [status] = useState(() => createSessionStatus(ports, live, id))
   useEffect(() => status.follow(), [status])
   const state = useStore(status)
+  const conn = useConnection()
+  const offline = conn.s === 'reconnecting' || conn.s === 'closed'
   const session = lists && findSession(lists, id)
   const agent = session?.agent ?? 'Seal'
   return (
     <main className="main" aria-label="Session">
       <PageHead sessionId={id} session={session} status={state} onStopped={status.stopRequested} />
       <Transcript view={view} agent={agent} onRetry={transcript.retry} />
-      {open.length > 0 && (
+      {(open.length > 0 || offline) && (
         <div className="dock">
+          <DisconnectedNotice />
           {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
         </div>
       )}

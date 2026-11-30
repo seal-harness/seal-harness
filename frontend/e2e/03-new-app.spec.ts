@@ -274,3 +274,25 @@ test('the session list follows the gateway: new sessions and questions appear wi
   await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()
   void other
 })
+
+test('the top bar says whether live updates arrive, and a lost connection is explained', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'Connection check')
+  let refuse = false
+  let current: { close(): Promise<void> } | null = null
+  await page.routeWebSocket(() => true, (ws) => {
+    if (refuse) { void ws.close(); return }
+    current = ws
+    ws.connectToServer()
+  })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const status = page.locator('.topbar [role=status]')
+  await expect(status).toHaveText('Connected')
+  refuse = true
+  await current!.close()
+  await expect(status).toHaveText('Reconnecting')
+  await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toBeVisible()
+  refuse = false
+  await page.getByRole('button', { name: 'Reconnect now' }).click()
+  await expect(status).toHaveText('Connected')
+  await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toHaveCount(0)
+})
