@@ -15,17 +15,24 @@ module Seal.Problems
   , problemsLogPath
   , recordOccurrence
   , readProblemsState
+  , recordingCronStore
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (SomeException, catch)
+import Control.Monad (void)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
 import Data.Aeson qualified as A
 import Data.ByteString.Lazy qualified as BL
+import Data.Foldable (for_)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import System.FilePath ((</>))
 
 import Seal.Config.Paths (SealPaths (..))
+import Seal.Cron.Scheduler (maxConsecutiveFailures, maxRetainedRuns, reconcileMessage)
+import Seal.Cron.Store (CronStore (..))
+import Seal.Cron.Types (CronRun (..), CronRunStatus (..))
 import Seal.Problems.Model
 import Seal.Util.AppendLog (appendLogLine, readLogLines, repairLogTail)
 
@@ -78,3 +85,35 @@ recordOccurrence h o =
 -- | The list as saved so far.
 readProblemsState :: ProblemsHandle -> IO ProblemsState
 readProblemsState h = readTVarIO (_problemsHandle_state h)
+
+-- | The schedule store the scheduler uses, recording the failures a run row
+-- shows by itself: a run that could not start, a run cut off when Seal
+-- stopped, and the schedule being switched off after repeated failures. A
+-- run whose turn failed is recorded by the turn. Only rows that become
+-- failed through this store are recorded, never older ones. A failure to
+-- record is ignored here: the run row is still the record of what happened.
+recordingCronStore :: ProblemsHandle -> CronStore -> CronStore
+recordingCronStore h store = store
+  { csUpdateRun = \jid f -> do
+      before <- csListRuns store jid maxRetainedRuns
+      csUpdateRun store jid f
+      after <- csListRuns store jid maxRetainedRuns
+      mJob <- csRead store jid
+      let wasFailed = Map.fromList [ (crStartedAt r, crStatus r == CrFailed) | r <- before ]
+          newlyFailed = [ r | r <- after, crStatus r == CrFailed
+                            , not (Map.findWithDefault False (crStartedAt r) wasFailed) ]
+      for_ mJob $ \job -> for_ newlyFailed $ \run ->
+        for_ (runOccurrence reconcileMessage job run) record
+  , csModify = \jid f -> do
+      before <- csRead store jid
+      csModify store jid f
+      after <- csRead store jid
+      runs <- csListRuns store jid maxConsecutiveFailures
+      case (before, after) of
+        (Just b, Just a) ->
+          for_ (switchedOffAfter maxConsecutiveFailures b a runs) $ \run ->
+            record (switchOffOccurrence a run)
+        _ -> pure ()
+  }
+  where
+    record o = void (recordOccurrence h o) `catch` \(_ :: SomeException) -> pure ()

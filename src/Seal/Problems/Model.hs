@@ -46,6 +46,8 @@ module Seal.Problems.Model
   , turnOccurrence
   , noticeOccurrence
   , runOccurrence
+  , switchedOffAfter
+  , switchOffOccurrence
     -- * The list
   , Problem (..)
   , ProblemsState (..)
@@ -294,6 +296,35 @@ runOccurrence interruptedText job run
       , _occurrence_ref = Nothing
       , _occurrence_imported = False
       }
+
+-- | The newest run, when a change from @before@ to @after@ is the schedule
+-- being switched off after @limit@ failed runs in a row: it was on, it is
+-- off, and its newest @limit@ runs all failed. A one-shot schedule switched
+-- off after a good run, or a schedule switched off by hand, is not.
+switchedOffAfter :: Int -> CronJob -> CronJob -> [CronRun] -> Maybe CronRun
+switchedOffAfter limit before after newestRuns
+  | cjEnabled before
+  , not (cjEnabled after)
+  , length recent >= limit
+  , all ((== CrFailed) . crStatus) recent
+  , (newest : _) <- recent = Just newest
+  | otherwise = Nothing
+  where
+    recent = take limit newestRuns
+
+-- | The occurrence for a schedule switched off after its run @run@ failed.
+switchOffOccurrence :: CronJob -> CronRun -> Occurrence
+switchOffOccurrence job run = Occurrence
+  { _occurrence_record = "switch-off:" <> cronJobIdText (cjId job) <> ":" <> T.pack (iso8601Show (crStartedAt run))
+  , _occurrence_at = fromMaybe (crStartedAt run) (crEndedAt run)
+  , _occurrence_code = ScheduleSwitchedOff
+  , _occurrence_source = scheduleSource job
+  , _occurrence_startedBy = StartedSchedule
+  , _occurrence_sessionId = nonEmpty (crSessionId run)
+  , _occurrence_entryId = Nothing
+  , _occurrence_ref = Nothing
+  , _occurrence_imported = False
+  }
 
 scheduleSource :: CronJob -> ProblemSource
 scheduleSource job = ProblemSource

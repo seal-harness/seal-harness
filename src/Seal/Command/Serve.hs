@@ -142,7 +142,7 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
 import Seal.Cron.Types (CronJob (..))
 import Seal.Cron.Store (CronStore (..))
-import Seal.Problems (openProblems, problemsLogPath, recordOccurrence)
+import Seal.Problems (openProblems, problemsLogPath, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
@@ -378,6 +378,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- is recorded against the schedule. Removed with the run's completion
   -- handler, after the turn has reported.
   cronSessionJobs <- newIORef (Map.empty :: Map.Map T.Text CronJob)
+  -- The scheduler's view of the schedule store, which also records the
+  -- failures a run row shows by itself (could not start, cut off, switched
+  -- off). The API and the agent's schedule operation use the plain store.
+  let schedulerStore = recordingCronStore problems (bCronStore backends0)
   let recordTurnProblem notice = do
         let sid = sessionIdText (smId (_turnFailureNotice_meta notice))
         mJob <- Map.lookup sid <$> readIORef cronSessionJobs
@@ -445,11 +449,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             modifyIORef' cronSessionJobs (Map.insert (sessionIdText sid) job)
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
-              csUpdateRun (bCronStore backends0) (cjId job)
+              csUpdateRun schedulerStore (cjId job)
                 (applyRunOutcome now outcome)
               case outcome of
                 Left _ ->
-                  checkAutoDisable (bCronStore backends0) (\_ -> pure ()) now job
+                  checkAutoDisable schedulerStore (\_ -> pure ()) now job
                 Right _ -> pure ()
               unregisterCronHandler (sessionIdText sid)
             void (forkIO (void (handleSend sendDeps sid Nothing (cjPrompt job))))
@@ -468,7 +472,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- here must not prevent the gateway from starting.
   _ <- (do
           now <- getCurrentTime
-          n <- reconcileStaleRuns (bCronStore backends) now
+          n <- reconcileStaleRuns schedulerStore now
           when (n > 0) $
             logIO logger InfoS (ls ("cron: reconciled " <> T.pack (show n)
                                     <> " stale run row(s) at startup"))
@@ -481,7 +485,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- Start the cron scheduler (background thread).
   cronStopSignal <- newTVarIO False
   let cronScheduler = CronScheduler
-        { csStore = bCronStore backends
+        { csStore = schedulerStore
         , csFireDelegate = cronFireDelegate
         , csClock = getCurrentTime
         , csTickInterval = defaultTickInterval

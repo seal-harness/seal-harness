@@ -17,6 +17,8 @@ module Seal.Cron.Scheduler
   , isRunActive
   , cronStaleAfterSeconds
   , reconcileStaleRuns
+  , reconcileMessage
+  , maxRetainedRuns
   , checkAutoDisable
   ) where
 
