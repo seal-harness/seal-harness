@@ -120,6 +120,12 @@ export function reduce(s: SessionStream, f: Frame): SessionStream {
     }
     case 'ask':
       return { ...s, asks: [...s.asks.filter((a) => a.id !== f.ask.id), f.ask] }
+    case 'activity': {
+      // A turn that ended, however it ended, writes nothing more to its reply.
+      const a = f.activity
+      const ended = (a.kind === 'turn' && a.state === 'ended') || a.kind === 'turn-error'
+      return ended && s.live !== null ? { ...s, live: null } : s
+    }
     case 'ask_resolved':
       return s.asks.some((a) => a.id === f.askId) ? { ...s, asks: s.asks.filter((a) => a.id !== f.askId) } : s
     default:

@@ -89,3 +89,19 @@ it('merging older history keeps the live reply; a newer finished response ends i
   s = addEntries(s, [entry('21', 'response', 'Writing done')])
   expect(s.live).toBeNull()
 })
+
+it('a turn that ends, however it ends, ends the live reply', () => {
+  for (const outcome of ['failed', 'stopped', 'interrupted', 'completed']) {
+    const s = run(emptySession('s1'), [done('0', 'request', 'go'), update('Half a rep')])
+    expect(s.live).not.toBeNull()
+    const ended = reduce(s, { type: 'activity', sessionId: 's1', activity: { kind: 'turn', turnId: 't1', state: 'ended', outcome } })
+    expect(ended.live).toBeNull()
+    expect(ended.entries).toBe(s.entries)
+  }
+  const s = run(emptySession('s1'), [update('Half')])
+  const failed = reduce(s, { type: 'activity', sessionId: 's1', activity: { kind: 'turn-error', headline: 'Provider failed', ref: 'r1', timestamp: null } })
+  expect(failed.live).toBeNull()
+  // A turn still running keeps it.
+  const running = reduce(s, { type: 'activity', sessionId: 's1', activity: { kind: 'turn', turnId: 't1', state: 'running', outcome: null } })
+  expect(running).toBe(s)
+})
