@@ -53,7 +53,10 @@ for (const size of SIZES) {
 
     test('every main page fits the width and scrolls as one page', async ({ page }) => {
       const id = await session(page, 'A narrow window session with a fairly long title to wrap or clip')
-      for (const path of ['/', `/sessions/${id}`, '/settings/agents', '/settings/providers', '/settings/skills', '/settings/repositories', '/settings/secrets', '/settings/access', '/automation/schedules', '/automation/channels']) {
+      // A session waiting on a question: the question card, its choices and the step that asked.
+    const asking = await session(page, 'ask: Shall I update the description? | Yes | No')
+    await expect.poll(async () => (await (await page.request.get(`/api/sessions/${asking}/questions`)).json()).length).toBe(1)
+    for (const path of ['/', `/sessions/${id}`, `/sessions/${asking}`, '/settings/agents', '/settings/providers', '/settings/skills', '/settings/repositories', '/settings/secrets', '/settings/access', '/automation/schedules', '/automation/channels']) {
         await page.goto(`${path}?ui=new`)
         await expect(root(page)).toHaveClass(/is-narrow/)
         await expect(root(page)).toHaveClass(/is-slim/)
@@ -203,3 +206,78 @@ test('in a wide window the session list stands beside the page and there is no l
   await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
 })
 
+/**
+ * Every visible box in the app draws with the dark tokens: each background is clear or
+ * a token, and each piece of text is in a token colour, so nothing light-only is left.
+ */
+async function drawsDark(page: Page): Promise<void> {
+  const out = await page.evaluate(() => {
+    const app = document.querySelector('.seal-app')
+    if (!app) return ['no app root']
+    // Every token's value, as the browser writes colours.
+    const probe = document.createElement('span')
+    app.append(probe)
+    const tokens = new Set<string>()
+    for (const t of ['bg', 'surface', 'sunken', 'raised', 'line', 'control', 'focus', 'text', 'muted', 'faint', 'acc', 'acc-text', 'acc-soft', 'on-acc', 'ok', 'ok-soft', 'warn', 'warn-soft', 'bad', 'bad-soft', 'overlay', 'scrim']) {
+      probe.style.color = `var(--${t})`
+      tokens.add(getComputedStyle(probe).color)
+    }
+    probe.remove()
+    const clear = (c: string) => c === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(c)
+    const problems: string[] = []
+    const name = (el: Element) => `${el.tagName.toLowerCase()}.${String(el.className).split(' ').join('.')}`
+    app.querySelectorAll('*').forEach((el) => {
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 || r.height === 0) return
+      const s = getComputedStyle(el)
+      if (s.visibility === 'hidden') return
+      if (!clear(s.backgroundColor) && !tokens.has(s.backgroundColor)) problems.push(`${name(el)} background ${s.backgroundColor}`)
+      const own = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())
+      if (own && !tokens.has(s.color)) problems.push(`${name(el)} text ${s.color}`)
+    })
+    return [...new Set(problems)].slice(0, 12)
+  })
+  expect(out).toEqual([])
+}
+
+test.describe('dark theme', () => {
+  test.use({ colorScheme: 'dark', viewport: { width: 1440, height: 900 } })
+
+  test('every area draws with the dark tokens', async ({ page }) => {
+    const id = await session(page, 'A session drawn in the dark')
+    await expect.poll(async () => {
+      const entries = await (await page.request.get(`/api/sessions/${id}/transcript`)).json()
+      return (entries as { direction: string }[]).some((e) => e.direction === 'response')
+    }).toBe(true)
+    // A session waiting on a question: the question card, its choices and the step that asked.
+    const asking = await session(page, 'ask: Shall I update the description? | Yes | No')
+    await expect.poll(async () => (await (await page.request.get(`/api/sessions/${asking}/questions`)).json()).length).toBe(1)
+    for (const path of ['/', `/sessions/${id}`, `/sessions/${asking}`, '/settings/agents', '/settings/providers', '/settings/skills', '/settings/repositories', '/settings/secrets', '/settings/access', '/automation/schedules', '/automation/channels']) {
+      await page.goto(`${path}?ui=new`)
+      await expect(root(page)).toHaveClass(/seal-dark/)
+      await expect(root(page)).toHaveCSS('background-color', 'rgb(11, 18, 32)')
+      await expect(root(page)).toHaveCSS('color', 'rgb(230, 237, 247)')
+      await expect(page.getByRole('main')).not.toContainText('Loading')
+      await drawsDark(page)
+    }
+  })
+
+  test('dialogs and panels draw with the dark tokens', async ({ page }) => {
+    const id = await session(page, 'Dark dialogs')
+    await page.goto(`/sessions/${id}?ui=new`)
+    await page.getByRole('button', { name: 'Files' }).click()
+    await expect(page.getByRole('complementary')).toBeVisible()
+    await drawsDark(page)
+    await page.keyboard.press('Control+k')
+    const jump = page.getByRole('dialog', { name: 'Jump to' })
+    await expect(jump).toBeVisible()
+    await drawsDark(page)
+    await expect(jump.getByRole('heading', { name: 'Jump to' })).toHaveCSS('color', 'rgb(230, 237, 247)')
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({ width: 700, height: 900 })
+    await page.getByRole('button', { name: 'Session list', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: 'Session list' })
+    await expect(panel.getByRole('heading', { name: 'Sessions' })).toHaveCSS('color', 'rgb(230, 237, 247)')
+    await drawsDark(page)
+  })
+})

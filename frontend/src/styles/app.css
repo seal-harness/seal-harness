@@ -20,3 +20,7 @@ html, body, #root { height: 100%; margin: 0; }
 .seal.is-slim .steps.is-list > :not(.list) { display: none; }
 .seal.is-slim .steps.is-editor > .list { display: none; }
 .seal.is-slim .steps.is-list:has(> .list[data-loaded="false"]) > .editor { display: flex; }
+
+/* The browser draws a dialog's text in its own system colour (pure white in dark, black in light); the
+   design's dialogs are plain boxes in the theme's text colour. */
+.seal dialog { color: inherit; }
