@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
+import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { countNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { TranscriptStore } from '../../core/transcript/session'
-import { endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
+import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
-import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, type ScrollKeeper } from '../platform/scrollDom'
+import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowTop, type ScrollKeeper } from '../platform/scrollDom'
 import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { MessageRow } from './MessageRow'
@@ -45,9 +46,10 @@ function Failed({ message, onRetry }: { message: string; onRetry: () => void }) 
  * The session's messages in one scrolling box. While the reader is at the
  * end it follows a growing reply; once they scroll away, nothing that
  * arrives moves what they are reading. Only the rows near the view are on
- * the page; the rest come back as the reader scrolls to them.
+ * the page; the rest come back as the reader scrolls to them. With `place`
+ * the reading place is remembered and the page opens where it was left.
  */
-export function Transcript({ transcript, agent }: { transcript: TranscriptStore; agent: string }) {
+export function Transcript({ transcript, agent, place: placeKeeper }: { transcript: TranscriptStore; agent: string; place?: PlaceKeeper }) {
   const scrollerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const keeper = useRef<ScrollKeeper | null>(null)
@@ -57,6 +59,9 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
   const seen = useRef<SeenMark | null>(null)
   const shownRows = useRef<readonly Row[]>(NO_ROWS)
   const range = useRef<RowRange>(WHOLE)
+  // The place to go back to once its row is loaded; null when there is none or it was reached.
+  const [initialPlace] = useState(() => placeKeeper?.load() ?? null)
+  const pending = useRef<ReadingPlace | null>(initialPlace?.at === 'row' ? initialPlace : null)
   const [, redraw] = useState(0)
   /** Changes the rows on the page, keeping the reader's place. */
   const showRange = (next: RowRange) => {
@@ -75,6 +80,8 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
       if (now === last) return
       last = now
       seen.current = now === 'reading' ? markSeen(shownRows.current) : null
+      // The reader scrolled before the remembered place could be shown: theirs wins.
+      pending.current = null
       setMode(now)
     })
     keeper.current = k
@@ -82,6 +89,7 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
     // from the page as it was, just before the new rows are drawn.
     const off = transcript.subscribe(() => k.prepare())
     return () => {
+      savePlace()
       off()
       k.detach()
       keeper.current = null
@@ -111,6 +119,7 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
       const near = scroller.scrollTop < scroller.clientHeight && place(keys, range.current).start === 0
       setNearTop(near)
       if (near && older === 'more') transcript.loadOlder()
+      savePlace()
     }
     const onScroll = () => {
       if (raf === 0) raf = requestAnimationFrame(look)
@@ -123,13 +132,47 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
     }
   }, [transcript, older, keys])
 
+  /** Remembers where the reader is, unless a remembered place is still to be shown. */
+  const savePlace = () => {
+    const scroller = scrollerRef.current
+    const content = contentRef.current
+    if (!placeKeeper || pending.current || !scroller || !content || shownRows.current.length === 0) return
+    if (controller.mode() === 'following') return placeKeeper.save({ at: 'end' })
+    const top = rowAtTop(scroller, content)
+    if (top) placeKeeper.save({ at: 'row', ...top })
+  }
+
+  /** Shows the remembered place once its row is on the page, loading earlier messages when it is older. */
+  const goToPlace = () => {
+    const want = pending.current
+    const content = contentRef.current
+    if (!want || want.at !== 'row' || !content || rows.length === 0) return
+    const at = keys.indexOf(want.key)
+    if (at < 0) {
+      if (older === 'more') transcript.loadOlder()
+      else if (older === 'start') pending.current = null
+      return
+    }
+    const top = rowTop(content, want.key)
+    if (top === null) {
+      range.current = { first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) }
+      redraw((n) => n + 1)
+      return
+    }
+    pending.current = null
+    keeper.current?.placeAt(top + want.offset)
+  }
+
   const jump = () => {
     if (range.current.last !== null) showRange(endRange(keys, range.current))
     keeper.current?.jumpToEnd(jumpIsSmooth())
   }
 
   // Every change to the rows is settled before the browser draws it.
-  useLayoutEffect(() => keeper.current?.apply())
+  useLayoutEffect(() => {
+    goToPlace()
+    keeper.current?.apply()
+  })
 
   return (
     <>

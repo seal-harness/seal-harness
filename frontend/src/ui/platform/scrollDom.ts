@@ -50,6 +50,22 @@ export function pinnedKeys(content: HTMLElement): Set<string> {
   return keys
 }
 
+/** The row at the top of the view and how far the view is into it. */
+export function rowAtTop(scroller: HTMLElement, content: HTMLElement): { key: string; offset: number } | null {
+  const top = scroller.scrollTop
+  for (const el of Array.from(content.children) as HTMLElement[]) {
+    const key = el.dataset.scrollKey
+    if (key && el.offsetTop + el.offsetHeight > top) return { key, offset: top - el.offsetTop }
+  }
+  return null
+}
+
+/** The top of the row `key` in the scrolled content, or null when it isn't on the page. */
+export function rowTop(content: HTMLElement, key: string): number | null {
+  for (const el of Array.from(content.children) as HTMLElement[]) if (el.dataset.scrollKey === key) return el.offsetTop
+  return null
+}
+
 export function setScrollTop(scroller: HTMLElement, top: number): void {
   scroller.scrollTop = top
 }
@@ -72,6 +88,8 @@ export type ScrollKeeper = {
    * any scroll by the reader during the animation stops it for good.
    */
   jumpToEnd(smooth?: boolean): void
+  /** Puts the view at `top`, as if the reader had scrolled there. */
+  placeAt(top: number): void
   detach(): void
 }
 
@@ -159,6 +177,12 @@ export function keepScroll(
     prepare: () => controller.prepare(measure(scroller, content)),
     apply,
     jumpToEnd: (smooth = false) => (smooth ? animate() : jumpNow()),
+    placeAt(top) {
+      jump?.stop()
+      setScrollTop(scroller, top)
+      controller.scrolled(measure(scroller, content))
+      onChange()
+    },
     detach() {
       jump?.stop()
       unobserve()

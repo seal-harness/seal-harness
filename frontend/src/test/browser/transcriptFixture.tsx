@@ -4,7 +4,9 @@
  * draws the same page.
  */
 import '../../styles/seal.css'
+import { useState } from 'react'
 import { render } from 'vitest-browser-react'
+import type { PlaceKeeper } from '../../core/scroll/position'
 import { createStore, type WritableStore } from '../../core/store'
 import type { MessageRow } from '../../core/transcript/messages'
 import type { OlderState, TranscriptView } from '../../core/transcript/session'
@@ -60,7 +62,9 @@ export type Mounted = {
   setOlder(older: OlderState): void
   /** Puts `rows` before the first row, as a finished load of earlier messages does. */
   prepend(rows: readonly MessageRow[]): void
-  scroller: HTMLElement
+  readonly scroller: HTMLElement
+  /** Leaves the page and opens it again, like switching to another session and back. */
+  remount(): Promise<void>
   rows(): readonly MessageRow[]
   setRows(rows: readonly MessageRow[]): void
   /** The reply being written grows by `n` words; starts one when there is none. */
@@ -69,22 +73,37 @@ export type Mounted = {
   append(text?: string): void
 }
 
-export async function mountTranscript(rows: readonly MessageRow[], height = 600, older: OlderState = 'start'): Promise<Mounted> {
+export async function mountTranscript(
+  rows: readonly MessageRow[],
+  height = 600,
+  older: OlderState = 'start',
+  place?: PlaceKeeper,
+): Promise<Mounted> {
   let asked = 0
   const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older }), {
     retry: () => {},
     loadOlder: () => void asked++,
   })
-  await render(
-    <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
-      <Transcript transcript={source} agent="seal-coder" />
-    </div>,
-  )
+  let show: (on: boolean) => void = () => {}
+  function Host() {
+    const [on, setOn] = useState(true)
+    show = setOn
+    return (
+      <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
+        {on ? <Transcript transcript={source} agent="seal-coder" place={place} /> : null}
+      </div>
+    )
+  }
+  await render(<Host />)
   await frames(2)
   // The newest transcript on the page is this one.
-  const all = document.querySelectorAll<HTMLElement>('section.transcript')
-  const scroller = all[all.length - 1]
-  if (!scroller) throw new Error('no transcript')
+  const find = () => {
+    const all = document.querySelectorAll<HTMLElement>('section.transcript')
+    const el = all[all.length - 1]
+    if (!el) throw new Error('no transcript')
+    return el
+  }
+  let scroller = find()
   const r = rand(99)
   let appended = 0
   const current = () => {
@@ -98,10 +117,19 @@ export async function mountTranscript(rows: readonly MessageRow[], height = 600,
   const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow() })
   return {
     source,
+    get scroller() {
+      return scroller
+    },
+    async remount() {
+      show(false)
+      await frames(2)
+      show(true)
+      await frames(3)
+      scroller = find()
+    },
     olderAsked: () => asked,
     setOlder: (o) => source.set({ phase: 'ready', rows: current(), older: o }),
     prepend: (more) => source.set({ phase: 'ready', rows: [...more, ...current()], older: 'start' }),
-    scroller,
     rows: current,
     setRows,
     grow(n) {

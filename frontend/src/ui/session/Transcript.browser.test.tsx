@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, toTop, worstGapToEnd } from '../../test/browser/transcriptFixture'
+import { readingPlace } from '../../core/scroll/position'
+import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, toTop, topOf, worstGapToEnd } from '../../test/browser/transcriptFixture'
 
 describe('following a reply', () => {
   it('opens at the end of the session', async () => {
@@ -205,5 +206,50 @@ describe('a bounded number of rows on the page', () => {
     m.scroller.scrollTop = m.scroller.scrollHeight
     await frames(4)
     expect(m.scroller.querySelector('[data-scroll-key="m200"]')).toBeNull()
+  })
+})
+
+describe('the reading place', () => {
+  const memoryPlace = () => {
+    const m = new Map<string, string>()
+    return readingPlace({ get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v), remove: (k) => void m.delete(k) }, 's1')
+  }
+
+  it('a session opened for the first time starts at the end', async () => {
+    const m = await mountTranscript(makeRows(300), 600, 'start', memoryPlace())
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+  })
+
+  it('leaving and coming back returns to exactly the same place', async () => {
+    const m = await mountTranscript(makeRows(300), 600, 'start', memoryPlace())
+    for (let i = 0; i < 6; i++) {
+      m.scroller.scrollTop -= 500
+      await frames(2)
+    }
+    const key = keyAt(m, 0.3)
+    const before = topOf(m, key)
+    await m.remount()
+    expect(Math.abs(topOf(m, key) - before)).toBeLessThanOrEqual(1)
+    expect(gapToEnd(m)).toBeGreaterThan(100)
+  })
+
+  it('following the end is remembered as such', async () => {
+    const m = await mountTranscript(makeRows(300), 600, 'start', memoryPlace())
+    await readAt(m, 0.9)
+    await readAt(m, 1)
+    await m.remount()
+    m.grow(80)
+    await frames(2)
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+  })
+
+  it('a place in messages not loaded yet loads earlier messages first', async () => {
+    const place = memoryPlace()
+    place.save({ at: 'row', key: 'old3', offset: 10 })
+    const m = await mountTranscript(makeRows(60), 600, 'more', place)
+    expect(m.olderAsked()).toBeGreaterThan(0)
+    m.prepend(makeRows(20, 5, 'old'))
+    await frames(3)
+    expect(Math.abs(topOf(m, 'old3') + 10)).toBeLessThanOrEqual(1)
   })
 })
