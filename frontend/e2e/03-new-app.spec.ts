@@ -155,3 +155,28 @@ test('a new message and its reply appear without reloading, and the reply grows 
   expect(seen.replaced).toBe(false)
   expect(loads).toBe(1)
 })
+
+/** A session whose turn is waiting on a question, made through the API. */
+async function sessionAsking(page: Page, ask: string): Promise<string> {
+  const id = await sessionWithTurn(page, ask)
+  await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/questions`)).json()).length).toBe(1)
+  return id
+}
+
+test('an open question shows as a card with its choices', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Which colour should the badge be? | Blue | Green')
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Question' })
+  await expect(card).toContainText('Which colour should the badge be?')
+  await expect(card.getByRole('button', { name: 'Blue' })).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Green' })).toBeVisible()
+})
+
+test('a question asked while the page is open appears without reloading', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+  const id = created.session_id as string
+  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' })).toContainText('No messages yet.')
+  await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'ask: Ship it today? | Yes | No' } })
+  await expect(page.getByRole('region', { name: 'Question' })).toContainText('Ship it today?')
+})
