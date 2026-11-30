@@ -21,17 +21,25 @@ module Seal.Gateway.Health
   , runHealthChecks
   , providerOutcomeOf
   , vaultHeld
+  , HealthNotifier
+  , newHealthNotifier
+  , announceHealthIfChanged
+  , healthSummaryJson
   ) where
 
 import Control.Exception (SomeException, catch)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson.Types (Pair)
 import Data.Text (Text)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, swapTVar)
+import Control.Monad (when)
 import Data.IORef (IORef, readIORef)
 import Data.Maybe (isJust)
 import Data.Time (NominalDiffTime, UTCTime, diffUTCTime)
 import System.Directory (doesFileExist)
 
+import Seal.Gateway.StreamBroker (StreamBroker, broadcast)
+import Seal.Gateway.Types.Stream (BrokerEvent (..))
 import Seal.Problems.Model (problemCodeWire, turnFailureCode)
 import Seal.Security.Vault (VaultHandle)
 import Seal.Security.WebAuthn.Types (AccessMode (..), accessModeText)
@@ -105,7 +113,7 @@ accessCheck = \case
 
 vaultCheck :: (Bool, Bool) -> Check
 vaultCheck (held, fileExists)
-  | held = mk CheckOk "vault_open"
+  | held = mk CheckOk "vault_available"
   | fileExists = mk CheckAttention "vault_locked"
   | otherwise = mk CheckNotApplicable "vault_not_set_up"
   where
@@ -206,3 +214,34 @@ providerOutcomeOf cause at
 -- vault or cause a hardware-key prompt.
 vaultHeld :: IORef (Maybe VaultHandle) -> FilePath -> IO (Bool, Bool)
 vaultHeld ref vaultFile = (,) . isJust <$> readIORef ref <*> doesFileExist vaultFile
+
+-- | Sends the @health@ frame when the summary changes.
+data HealthNotifier = HealthNotifier
+  { _healthNotifier_sources :: HealthSources
+  , _healthNotifier_broker :: StreamBroker
+  , _healthNotifier_last :: TVar (Maybe Value)
+  }
+
+newHealthNotifier :: HealthSources -> StreamBroker -> IO HealthNotifier
+newHealthNotifier src broker = HealthNotifier src broker <$> newTVarIO Nothing
+
+-- | The summary frame: the overall state, how many checks need attention,
+-- and the reasons. Codes and counts only.
+healthSummaryJson :: [Check] -> Value
+healthSummaryJson checks = object
+  [ "type" .= ("health" :: Text)
+  , "overall" .= overall
+  , "attention" .= length (filter ((`elem` [CheckFailed, CheckAttention]) . _check_status) checks)
+  , "reasons" .= reasons
+  ]
+  where
+    (overall, reasons) = overallOf checks
+
+-- | Re-read the checks after something they depend on changed, and tell
+-- every browser when the summary is different from the last one sent.
+announceHealthIfChanged :: HealthNotifier -> IO ()
+announceHealthIfChanged n = do
+  frame <- healthSummaryJson <$> runHealthChecks (_healthNotifier_sources n)
+  previous <- atomically (swapTVar (_healthNotifier_last n) (Just frame))
+  when (previous /= Just frame) $
+    broadcast (_healthNotifier_broker n) (BeHealth frame)

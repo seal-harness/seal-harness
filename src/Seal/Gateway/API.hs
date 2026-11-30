@@ -31,6 +31,7 @@ import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
 import Data.List (isPrefixOf)
+import Data.Foldable (for_)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
 import Data.Map.Strict qualified as Map
@@ -321,10 +322,14 @@ dispatchApi deps req respond =
     -- (see Seal.Gateway.Setup's module header for the trust boundary).
     (m', ["api", "setup"]) | m' == methodGet ->
       respond =<< handleSetupState (setupEnv deps)
-    (m', ["api", "setup", "vault"]) | m' == methodPost ->
-      respond =<< handleVaultCreate (setupEnv deps) req
-    (m', ["api", "setup", "vault", "reopen"]) | m' == methodPost ->
-      respond =<< handleVaultReopen (setupEnv deps)
+    (m', ["api", "setup", "vault"]) | m' == methodPost -> do
+      r <- handleVaultCreate (setupEnv deps) req
+      for_ (adProblems deps) _problemsDeps_healthChanged
+      respond r
+    (m', ["api", "setup", "vault", "reopen"]) | m' == methodPost -> do
+      r <- handleVaultReopen (setupEnv deps)
+      for_ (adProblems deps) _problemsDeps_healthChanged
+      respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
       respond =<< handleProviderTest (setupEnv deps) name req
     -- GET /api/commands -> the slash-command menu as

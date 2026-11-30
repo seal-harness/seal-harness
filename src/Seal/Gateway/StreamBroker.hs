@@ -474,6 +474,7 @@ fanOut broker mSeq event = do
       BeSkillsChanged     -> pure True
       BeReposChanged      -> pure True
       BeProblems _        -> pure True
+      BeHealth _          -> pure True
       BeEntryRecorded sid _ -> matchSession s sid
       BeEntryUpdate sid _   -> matchSession s sid
       BeAsk sid _          -> matchSession s sid
@@ -500,6 +501,7 @@ eventSession = \case
   BeSkillsChanged       -> Nothing
   BeReposChanged        -> Nothing
   BeProblems _          -> Nothing
+  BeHealth _            -> Nothing
 
 -- | Push a refreshed tab/session snapshot to every connection.
 broadcastLists :: StreamBroker -> Value -> IO ()

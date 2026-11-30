@@ -146,7 +146,9 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Problems (openProblems, problemsLogPath, readProblemsState, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
 import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems, restoreFailedSessions)
-import Seal.Gateway.Health (HealthSources (..), ProviderOutcome (..), providerOutcomeOf, vaultHeld)
+import Seal.Gateway.Health
+  ( HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
+  , providerOutcomeOf, vaultHeld )
 import Seal.Transcript.TurnFailure (TurnFailure (..))
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
@@ -391,11 +393,35 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   providerOutcomeVar <- newTVarIO Nothing
   -- When the scheduler last ticked, for the health check.
   lastTickVar <- newTVarIO Nothing
+  -- What the health checks read: memory and local settings only.
+  let healthSources = HealthSources
+        { _healthSources_now = getCurrentTime
+        , _healthSources_access = do
+            mode <- accessControlMode (naHandle access)
+            count <- accessControlCredentialCount (naHandle access)
+            pure (Just (mode, count))
+        , _healthSources_vault = vaultHeld ref (vaultFilePath paths)
+        , _healthSources_provider = readTVarIO providerOutcomeVar
+        , _healthSources_scheduler = do
+            lastTick <- readTVarIO lastTickVar
+            on <- csList (bCronStore backends0) True
+            nexts <- mapM (\j -> computeNextFire (cjSchedule j) (cjTimezone j)
+                             (fromMaybe (cjCreatedAt j) (cjLastFire j))) on
+            pure ( lastTick, fromIntegral defaultTickInterval, length on
+                 , foldr (\x -> Just . maybe x (min x)) Nothing (catMaybes nexts) )
+        , _healthSources_channels =
+            either (const Nothing) (Just . Map.size . rcChannels) <$> loadRuntimeConfig cfgPath
+        }
+  healthNotifier <- newHealthNotifier healthSources broker
+  -- Something a health check reads changed: send the summary if it differs.
+  let healthChanged = announceHealthIfChanged healthNotifier
+        `catch` \(_ :: SomeException) -> pure ()
   let recordTurnProblem notice = do
         let sid = sessionIdText (smId (_turnFailureNotice_meta notice))
             failure = _turnFailureNotice_failure notice
-        for_ (providerOutcomeOf (tfCause failure) (_turnFailureNotice_at notice)) $
-          atomically . writeTVar providerOutcomeVar . Just
+        for_ (providerOutcomeOf (tfCause failure) (_turnFailureNotice_at notice)) $ \o -> do
+          atomically (writeTVar providerOutcomeVar (Just o))
+          healthChanged
         mJob <- Map.lookup sid <$> readIORef cronSessionJobs
         void (recordOccurrence problems (noticeOccurrence mJob notice))
   -- Per-fire completion handlers, keyed by the session id the fire minted.
@@ -416,6 +442,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
           Right () -> do
             now <- getCurrentTime
             atomically (writeTVar providerOutcomeVar (Just (ProviderAnswered now)))
+            healthChanged
           Left _ -> pure ()
         mH <- lookupCronHandler (sessionIdText sid)
         case mH of
@@ -793,24 +820,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adIconCache = Just iconCache
         , adProblems = Just ProblemsDeps
             { _problemsDeps_handle = problems
-            , _problemsDeps_health = HealthSources
-                { _healthSources_now = getCurrentTime
-                , _healthSources_access = do
-                    mode <- accessControlMode (naHandle access)
-                    count <- accessControlCredentialCount (naHandle access)
-                    pure (Just (mode, count))
-                , _healthSources_vault = vaultHeld ref (vaultFilePath paths)
-                , _healthSources_provider = readTVarIO providerOutcomeVar
-                , _healthSources_scheduler = do
-                    lastTick <- readTVarIO lastTickVar
-                    on <- csList (bCronStore backends) True
-                    nexts <- mapM (\j -> computeNextFire (cjSchedule j) (cjTimezone j)
-                                     (fromMaybe (cjCreatedAt j) (cjLastFire j))) on
-                    pure ( lastTick, fromIntegral defaultTickInterval, length on
-                         , foldr (\x -> Just . maybe x (min x)) Nothing (catMaybes nexts) )
-                , _healthSources_channels =
-                    either (const Nothing) (Just . Map.size . rcChannels) <$> loadRuntimeConfig cfgPath
-                }
+            , _problemsDeps_health = healthSources
+            , _problemsDeps_healthChanged = healthChanged
             }
         , adOllamaReadiness = oprReadiness probes
         }

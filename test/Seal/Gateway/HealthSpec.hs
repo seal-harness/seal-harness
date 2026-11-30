@@ -2,7 +2,7 @@
 module Seal.Gateway.HealthSpec (spec) where
 
 import Control.Exception (ErrorCall (..), throwIO)
-import Data.IORef (newIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -10,6 +10,8 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Gateway.Health
+import Seal.Gateway.StreamBroker (BrokerEvent (..), newStreamBroker, subscribe)
+import Seal.Core.Types (mkSessionId)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Security.WebAuthn.Types (AccessMode (..))
 import Seal.Transcript.TurnFailure (FailureCause (..))
@@ -72,3 +74,21 @@ spec = describe "Seal.Gateway.Health" $ do
   it "takes the provider's state only from provider failures" $ do
     providerOutcomeOf CauseProviderTimeout t0 `shouldBe` Just (ProviderFailedWith "provider-timeout" t0)
     providerOutcomeOf CauseNoSpace t0 `shouldBe` Nothing
+
+  it "sends the health frame only when the summary changes" $ do
+    broker <- newStreamBroker 8
+    events <- newIORef []
+    sid <- either (fail . show) pure (mkSessionId "any")
+    _ <- subscribe broker sid (\e -> modifyIORef' events (e :)) (pure ())
+    provider <- newIORef (Just (ProviderAnswered t0))
+    n <- newHealthNotifier sources { _healthSources_provider = readIORef provider } broker
+    announceHealthIfChanged n
+    announceHealthIfChanged n
+    writeIORef provider (Just (ProviderFailedWith "provider-timeout" t0))
+    announceHealthIfChanged n
+    got <- readIORef events
+    length [ () | BeHealth _ <- got ] `shouldBe` 2
+    case got of
+      (BeHealth v : _) -> v `shouldBe` healthSummaryJson
+        [ Check "provider" CheckFailed "provider-timeout" Nothing [] ]
+      _ -> expectationFailure "no health frame"

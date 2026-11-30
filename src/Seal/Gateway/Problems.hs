@@ -47,6 +47,9 @@ data ProblemsDeps = ProblemsDeps
   { _problemsDeps_handle :: ProblemsHandle
   , _problemsDeps_health :: HealthSources
     -- ^ What the health checks read.
+  , _problemsDeps_healthChanged :: IO ()
+    -- ^ Call after something a health check reads changed; sends the
+    -- @health@ frame if the summary is different.
   }
 
 -- | Which list is asked for.

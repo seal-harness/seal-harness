@@ -249,6 +249,7 @@ streamApp guard broker pending = do
               [ "type" .= ("repos-changed" :: Text)
               ]
           frameOf (BeProblems v) = v
+          frameOf (BeHealth v) = v
           -- A session event carries its session's event number.
           sendEvent mSeq ev = sendTextData conn (A.encode (case (mSeq, frameOf ev) of
             (Just n, A.Object o) -> A.Object (KeyMap.insert (Key.fromText "seq") (A.toJSON n) o)
