@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import {
-  AGENTS, appApi, cacheSession, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS,
+  AGENTS, appApi, cacheSession, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
 } from './fixtures.ts'
 import { drawScene, type Scene } from './scene.ts'
 
@@ -21,9 +21,12 @@ const scenes: Scene[] = [
   {
     name: 'WorkFirstSession.light',
     path: '/?ui=new',
-    api: appApi(NO_SESSIONS),
+    api: { ...appApi(NO_SESSIONS), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS },
     stream: quietStream,
-    ready: async (page) => { await expect(page.getByText('No sessions yet.')).toBeVisible() },
+    ready: async (page) => {
+      await expect(page.getByText('No sessions yet.')).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'What should the agent do?' })).toBeVisible()
+    },
   },
   {
     name: 'SetSkills.light',

@@ -146,3 +146,8 @@ export const SIGN_IN_NEEDED = {
   state: 'passkey', authenticated: false, origin: 'https://seal.example.dev', rp_id: 'seal.example.dev',
   usable_credentials: 1, enrollment_via: 'none',
 }
+
+/** The configured provider and its model, as the design's examples name them. */
+export const PROVIDERS = [
+  { name: 'ollama', type: 'ollama', configured: true, isDefault: true, defaultModel: 'gemma4:31b', models: ['gemma4:31b'], baseUrl: null, authStatus: 'keyless', requiresBaseUrl: false, requiresName: false, readiness: 'ready', readinessModels: 1 },
+]
