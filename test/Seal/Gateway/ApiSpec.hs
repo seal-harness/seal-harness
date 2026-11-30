@@ -5186,6 +5186,32 @@ spec = describe "Seal.Gateway.API" $ do
         `shouldReturn` 500
       fmap (fmap rcDefaultProvider) (loadRuntimeConfig cfgPath) `shouldReturn` Right (Just "anthropic")
 
+  it "provider changes are refused while the settings file can't be read" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      BS.writeFile cfgPath "default_provider = [unclosed"
+      original <- BS.readFile cfgPath
+      vault <- makeFakeVaultRuntime [("OPENAI_API_KEY", "sk-old")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      createReq <- testPost ["api", "providers"]
+        (A.encode (A.object [ "name" .= ("anthropic" :: T.Text), "api_key" .= ("sk-new" :: T.Text) ]))
+      runAppStatus app createReq `shouldReturn` 503
+      updateReq <- testPut ["api", "providers", "openai"]
+        (A.encode (A.object [ "api_key" .= ("sk-rotated" :: T.Text) ]))
+      runAppStatus app updateReq `shouldReturn` 503
+      runAppStatus app (testRequest methodDelete ["api", "providers", "openai"]) `shouldReturn` 503
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> do
+          fmap isRight (vhGet vh "ANTHROPIC_API_KEY") `shouldReturn` False
+          vhGet vh "OPENAI_API_KEY" `shouldReturn` Right "sk-old"
+      BS.readFile cfgPath `shouldReturn` original
+
   it "DELETE /api/providers/:name with unknown provider returns 400" $ do
     vault <- makeFakeVaultRuntime []
     deps <- mkProviderTestDeps "/tmp/seal-prov-err" "/tmp/seal-prov-err" vault

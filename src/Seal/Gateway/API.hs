@@ -46,7 +46,7 @@ import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
   , methodPost, methodPut
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501 )
+  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
@@ -3515,9 +3515,7 @@ handleProviderCreate deps body =
             mDefaultModel = parseMaybe (withObject "provider" (.: "default_model")) v
             mModels = parseMaybe (withObject "provider" (.: "models")) v :: Maybe [Text]
             cfgPath = srConfigPath (adSessionRuntime deps)
-        eCfg0 <- loadRuntimeConfig cfgPath
-        let cfg0 = fromRight defaultRuntimeConfig eCfg0
-        case resolveCreateTarget cfg0 name mType mBaseUrl of
+        withReadableConfig cfgPath $ \cfg0 -> case resolveCreateTarget cfg0 name mType mBaseUrl of
           Left (status, msg) -> pure (errJson status msg)
           Right (lbl, typeId, vKey, defModel) -> do
             vaultResult <- storeProviderKey deps vKey mApiKey
@@ -3613,9 +3611,7 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
 handleProviderUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleProviderUpdate deps name body = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg0 <- loadRuntimeConfig cfgPath
-  let cfg0 = fromRight defaultRuntimeConfig eCfg0
-  case resolveExistingTarget cfg0 name of
+  withReadableConfig cfgPath $ \cfg0 -> case resolveExistingTarget cfg0 name of
     Nothing -> pure (errJson status400 ("unknown provider: " <> name))
     Just (lbl, typeId, vKey) -> case A.decode body :: Maybe A.Value of
       Nothing -> pure (errJson status400 "invalid JSON body")
@@ -3661,9 +3657,7 @@ handleProviderUpdate deps name body = do
 handleProviderDelete :: ApiDeps -> Text -> IO Response
 handleProviderDelete deps name = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg0 <- loadRuntimeConfig cfgPath
-  let cfg0 = fromRight defaultRuntimeConfig eCfg0
-  case resolveExistingTarget cfg0 name of
+  withReadableConfig cfgPath $ \cfg0 -> case resolveExistingTarget cfg0 name of
     Nothing -> pure (errJson status400 ("unknown provider: " <> name))
     Just (lbl, _typeId, vKey) -> do
       mh <- readIORef (vrHandleRef (adVault deps))
@@ -3689,6 +3683,17 @@ handleProviderDelete deps name = do
                             ("the credentials were removed, but the provider config could not be updated: " <> e))
                 Right () -> pure noContent
             else pure noContent
+
+-- | Load the settings file and run the handler with it. When the file
+-- exists but can't be read, answer 503 before anything else happens: acting
+-- on the built-in defaults instead would change keys or show "nothing set
+-- up" based on settings that aren't the real ones.
+withReadableConfig :: FilePath -> (RuntimeConfig -> IO Response) -> IO Response
+withReadableConfig cfgPath handler = do
+  eCfg <- loadRuntimeConfig cfgPath
+  case eCfg of
+    Left _    -> pure (errJson status503 "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.")
+    Right cfg -> handler cfg
 
 -- | Delete each key from the vault, stopping at the first failure. A key
 -- that isn't there counts as removed. 'False' when a delete failed.
