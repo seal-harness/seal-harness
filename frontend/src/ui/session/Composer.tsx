@@ -50,7 +50,7 @@ export function Composer({ sessionId, drafts, label, readOnly = false, blocked =
     : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
     : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
     : isCommand(draft.text) ? <span className="t-meta push">Runs as a command</span>
-    : <span className="push" />
+    : <span className="t-meta push">Ctrl Enter sends</span>
 
   return (
     <div className={readOnly ? 'composer is-off' : 'composer'}>

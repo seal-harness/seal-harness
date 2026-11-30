@@ -1061,3 +1061,16 @@ test('without an agent, the session page calls the one answering Seal everywhere
   await page.goto('/settings/agents?ui=new')
   await expect(page.getByRole('main', { name: 'Settings' })).toContainText('Until then, new sessions use Seal without an agent.')
 })
+
+test('the session message box says how to send, and Ctrl Enter sends', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Send hint ${Date.now()}`)
+  await replied(page, id)
+  await page.goto(`/sessions/${id}?ui=new`)
+  const composer = page.locator('.composer')
+  await expect(composer).toContainText('Ctrl Enter sends')
+  const box = page.getByRole('textbox', { name: /Message to/ })
+  await box.fill('Sent with the keys')
+  await box.press('Control+Enter')
+  await expect(box).toHaveValue('')
+  await expect(page.getByRole('region', { name: 'Messages' })).toContainText('Sent with the keys')
+})
