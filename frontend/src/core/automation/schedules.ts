@@ -1,7 +1,7 @@
 import { listAgents, type Agent } from '../api/agents'
 import type { Result } from '../api/client'
-import { listSchedules, updateSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
-import { obj, str } from '../decode'
+import { createSchedule, listSchedules, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
+import { bool, obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from '../settings/drafts'
 import { createItemList } from '../settings/list'
@@ -57,6 +57,10 @@ export function fieldProblems(f: ScheduleFields): FieldProblems {
   return out
 }
 
+const newScheduleFields = obj<NewSchedule>({ name: str, schedule: str, timezone: str, agentId: str, message: str, enabled: bool })
+
+const EMPTY_NEW: NewSchedule = { name: '', schedule: '', timezone: '', agentId: '', message: '', enabled: false }
+
 /** Only the parts that differ from the saved schedule. */
 function changeFrom(saved: ScheduleFields, f: ScheduleFields): ScheduleChange {
   const c: ScheduleChange = {}
@@ -74,12 +78,44 @@ export function createSchedulesPage(ports: Ports) {
   const agents = createItemList(() => listAgents(ports), (a: Agent) => a.id)
   const selection = createSelection(ports.tabStore, 'schedules')
   const drafts = createSettingsDrafts(ports.tabStore, 'schedules', scheduleFields)
+  const newDrafts = createSettingsDrafts(ports.tabStore, 'schedules-new', newScheduleFields)
+  const newForm = () => newDrafts.get().items.form ?? EMPTY_NEW
   const find = (id: string) => (list.get().data ?? []).find((s) => s.id === id)
   return {
     list,
     agents,
     selection,
     drafts,
+    newDrafts,
+    newForm,
+    /** Keep what is typed into the new-schedule form in this tab. */
+    editNew(f: NewSchedule) {
+      const typed = f.name || f.schedule || f.timezone || f.agentId || f.message || f.enabled
+      newDrafts.set('form', typed ? f : null)
+    },
+    /** Leave the new-schedule form; what was typed in it is dropped. */
+    cancelNew() {
+      newDrafts.set('form', null)
+      selection.choose({ kind: 'none' })
+    },
+    /**
+     * Create the schedule in the form, then open it. Nothing is sent while a
+     * field has a problem. With no answer the list reloads and the form stays.
+     */
+    async create(): Promise<Result<Schedule>> {
+      const f = newForm()
+      const problem = Object.values(fieldProblems(f))[0]
+      if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
+      const r = await createSchedule(ports, { ...f, name: f.name.trim(), schedule: f.schedule.trim() })
+      if (r.ok) {
+        list.put(r.value)
+        newDrafts.set('form', null)
+        selection.choose({ kind: 'item', id: r.value.id })
+      } else if (r.error.kind === 'unknown') {
+        void list.reload()
+      }
+      return r
+    },
     /** Keep edited fields as a draft; edits that match the saved schedule are no draft. */
     edit(s: Schedule, f: ScheduleFields) {
       drafts.set(s.id, same(f, fieldsOf(s)) ? null : f)

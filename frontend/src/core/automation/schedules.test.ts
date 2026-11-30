@@ -108,3 +108,30 @@ it('switching on or off sends only that and keeps unsaved edits as a draft', asy
   expect(page.list.get().data![0]!.enabled).toBe(true)
   expect(page.drafts.get().items.n1).toMatchObject({ name: 'renamed' })
 })
+
+it('create sends the form, leaving out an empty time zone and agent, then opens the new schedule', async () => {
+  const g = gateway((req) => req.method === 'GET' ? listOrAgents(req, []) : { status: 201, body: wire('fresh-1', { name: 'fresh', enabled: true }) })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  page.selection.choose({ kind: 'new' })
+  page.editNew({ name: ' fresh ', schedule: '0 3 * * *', timezone: '', agentId: '', message: 'Check things', enabled: true })
+  expect((await page.create()).ok).toBe(true)
+  expect(g.requests.find((r) => r.method === 'POST')).toMatchObject({ path: '/api/cron', body: { name: 'fresh', schedule: '0 3 * * *', prompt: 'Check things', enabled: true } })
+  expect(Object.keys(g.requests.find((r) => r.method === 'POST')!.body as object).sort()).toEqual(['enabled', 'name', 'prompt', 'schedule'])
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'fresh-1' })
+  expect(page.list.get().data!.map((s) => s.id)).toEqual(['fresh-1'])
+  expect(page.newDrafts.get().items).toEqual({})
+})
+
+it('a new schedule with a problem is not sent, and a create with no answer keeps the form', async () => {
+  const g = gateway((req) => req.method === 'GET' ? listOrAgents(req, []) : { status: 201, body: wire('x') })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  page.editNew({ name: 'n', schedule: '0 3 * * *', timezone: 'Europe/Berlin', agentId: '', message: '/compact', enabled: false })
+  expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(g.requests.filter((r) => r.method === 'POST')).toHaveLength(0)
+  page.editNew({ ...page.newForm(), message: 'fine' })
+  g.ports.http = (req) => { g.requests.push(req); return req.method === 'GET' ? Promise.resolve(listOrAgents(req, [])) : Promise.reject(new Error('offline')) }
+  expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'unknown' } })
+  expect(page.newForm()).toMatchObject({ message: 'fine', timezone: 'Europe/Berlin' })
+})

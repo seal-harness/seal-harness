@@ -80,3 +80,20 @@ function wireChange(c: ScheduleChange): Record<string, unknown> {
 /** Change some parts of a schedule; answers with the schedule as stored, with its next run. */
 export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange): Promise<Result<Schedule>> =>
   request(ports, { method: 'PUT', path: path(id), body: wireChange(change) }, schedule)
+
+/** A new schedule. An empty time zone or agent is left out: UTC and the default agent. */
+export type NewSchedule = { name: string; schedule: string; timezone: string; agentId: string; message: string; enabled: boolean }
+
+export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Schedule>> =>
+  request(ports, {
+    method: 'POST',
+    path: '/api/cron',
+    body: {
+      name: n.name,
+      schedule: n.schedule,
+      prompt: n.message,
+      enabled: n.enabled,
+      ...(n.timezone ? { timezone: n.timezone } : {}),
+      ...(n.agentId ? { agent_def_id: n.agentId } : {}),
+    },
+  }, schedule)
