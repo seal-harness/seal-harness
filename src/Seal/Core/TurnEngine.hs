@@ -568,12 +568,14 @@ runSessionTurn td adapter meta mSrc t = do
       -- Reported in its own transcript bracket: the engine's bracket is not
       -- entered, so there is no handle in scope. Best-effort by construction
       -- (§3.6) -- a failure to report must not mask the original failure.
+      -- Written under the session lock, so it never lands beside a running
+      -- turn's entries.
       let failure = TurnFailure
             "the model provider could not be resolved"
             CauseProviderUnresolved
             ""
-      withIndexedTranscript sessionDirPath (\tHandle ->
-         void (reportTurnFailure td tHandle sid paths failure))
+      withSessionLock (tdLocks td) sid (withIndexedTranscript sessionDirPath (\tHandle ->
+         void (reportTurnFailure td tHandle sid paths failure)))
         `catch` \(_ :: SomeException) -> pure ()
       appendSessionLog (Just (sessionLogPath paths sid)) "ERROR" err
       pure (TurnOutcome (Just (renderForUser failure)))

@@ -2347,6 +2347,30 @@ turnFailureSpec = describe "turn-failure visibility" $ do
         [f] -> erCorrelation f `shouldSatisfy` maybe False (not . T.null)
         _   -> expectationFailure "expected exactly one failure entry"
 
+  it "records an unresolved provider only once the session lock is free" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-unresolved"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH }
+          td = mkWebTurnDeps deps
+          failures = filter (\e -> erHarness e == Just "turn-failure")
+            <$> withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      started <- newEmptyMVar
+      finished <- newEmptyMVar
+      withSessionLock (sdLocks deps) sid $ do
+        _ <- forkIO $ do
+          putMVar started ()
+          _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+          putMVar finished ()
+        takeMVar started
+        threadDelay 200000
+        length <$> failures `shouldReturn` 0
+      timeout 5000000 (takeMVar finished) `shouldReturn` Just ()
+      length <$> failures `shouldReturn` 1
+
   it "reports the failure to the caller instead of swallowing it" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
       let paths = tfPaths tmp
