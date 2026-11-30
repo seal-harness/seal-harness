@@ -354,6 +354,7 @@ runTurn env userText = do
                   , crMaxTokens = defaultMaxTokens
                   }
       liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
+      liftIO (ccResponseStart (aeCaps env))
       -- Stream the completion, aggregating events into ContentBlocks. Text
       -- deltas are broadcast live via ccSend (CLI/Telegram/Signal) so the
       -- user sees incremental output. This replaces the blocking

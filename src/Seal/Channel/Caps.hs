@@ -47,6 +47,10 @@ data ChannelCaps = ChannelCaps
   -- channels can leave this as a no-op (the message surfaces via the
   -- transcript + ToolCallBlock rendering); chat channels wire it to
   -- their 'chSend'.
+  , ccResponseStart :: IO ()
+  -- ^ Called by the agent loop before each model call. A channel that
+  -- previews the reply being written (the web stream) starts that preview
+  -- afresh here, so a turn's second reply doesn't repeat the first.
   }
 
 -- | The default 'ChannelCaps': all IO actions are no-ops and streaming is
@@ -61,4 +65,5 @@ instance Default ChannelCaps where
     , ccPromptSecret = \_ -> pure ""
     , ccStreaming    = True
     , ccShowHuman    = \_ -> pure ()
+    , ccResponseStart = pure ()
     }

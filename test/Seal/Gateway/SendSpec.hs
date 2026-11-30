@@ -914,6 +914,21 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       -- interval, and coalesces.)
       length events `shouldBe` 2
 
+    it "a new response's frames carry only that response's text" $ do
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webAskCaps (Just broker) store (mkSid "stream-sid")
+      ccResponseStart caps
+      ccSend caps (T.replicate 100 "A")
+      ccResponseStart caps
+      ccSend caps (T.replicate 100 "B")
+      events <- readIORef ref
+      case events of
+        (BeEntryUpdate _ v : _) -> extractContentText v `shouldBe` Just (T.replicate 100 "B")
+        _ -> expectationFailure ("expected a BeEntryUpdate, got " <> show events)
+
     it "ccSend is a no-op when the broker is Nothing" $ do
       store <- newAskReplyStore 0
       let sid = mkSid "no-broker"

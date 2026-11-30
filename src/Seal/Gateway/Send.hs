@@ -907,7 +907,10 @@ webCallDispatcher deps td sid callOpName val = do
 -- | Build the web 'ChannelCaps' for a per-turn 'AskReplyStore'. 'ccSend'
 -- accumulates streaming text deltas and broadcasts an @entry-update@ WS event
 -- so the web frontend sees the response grow live (token-by-token) instead of
--- appearing only after the full LLM stream completes. 'ccPrompt' drives the
+-- appearing only after the full LLM stream completes. The frame's content is
+-- the current response's text only ('ccResponseStart' starts it afresh); the
+-- whole turn's text rides along as @turnText@ for the chat channels' single
+-- bubble. 'ccPrompt' drives the
 -- full ask/reply primitive: it mints a pending question (carrying the opcode
 -- metadata when provided), broadcasts a 'BeAsk' event so the frontend renders
 -- it, and blocks on the store until the human answers via POST
@@ -920,6 +923,7 @@ webAskCaps
   :: Maybe StreamBroker -> AskReplyStore -> SessionId -> IO ChannelCaps
 webAskCaps mBroker store sid = do
   accRef <- newIORef ("" :: Text)
+  respRef <- newIORef ("" :: Text)
   lastEditRef <- newIORef (Nothing :: Maybe UTCTime)
   lastLenRef <- newIORef (0 :: Int)
   let caps = def
@@ -927,6 +931,7 @@ webAskCaps mBroker store sid = do
             Nothing -> pure ()
             Just broker -> do
               acc <- atomicModifyIORef' accRef (\a -> (a <> delta, a <> delta))
+              resp <- atomicModifyIORef' respRef (\a -> (a <> delta, a <> delta))
               -- Rate-limit the broadcast (issue #198, part 2): gate on
               -- shouldEdit (1500ms interval / 80-codepoint threshold) so
               -- rapid deltas coalesce instead of one BeEntryUpdate per
@@ -951,9 +956,10 @@ webAskCaps mBroker store sid = do
               lastLen <- readIORef lastLenRef
               let newLen = T.length acc - lastLen
               when (shouldEdit streamUpdateConfig now mLast newLen) $ do
-                broadcast broker (BeEntryUpdate sid (streamingEntryJson acc))
+                broadcast broker (BeEntryUpdate sid (streamingEntryJson resp acc))
                 writeIORef lastEditRef (Just now)
                 writeIORef lastLenRef (T.length acc)
+        , ccResponseStart = writeIORef respRef ""
         , ccPrompt = \(AskPrompt q opts kind) -> do
             let notify qid = case mBroker of
                   Nothing -> pure ()
@@ -1004,9 +1010,11 @@ streamUpdateConfig = StreamProgressConfig
 -- recorded to the transcript), the frontend evicts the streaming placeholder
 -- and inserts the real entry. The payload mirrors a response entry's shape so
 -- the frontend's 'transcriptToMessages' renders it as an assistant message.
-streamingEntryJson :: Text -> Value
-streamingEntryJson text = object
+-- @turnText@ carries every reply of the turn so far.
+streamingEntryJson :: Text -> Text -> Value
+streamingEntryJson text turnText = object
   [ "id"        .= ("streaming" :: Text)
+  , "turnText"  .= turnText
   , "timestamp" .= ("" :: Text)
   , "direction" .= ("response" :: Text)
   , "payload"   .= object
