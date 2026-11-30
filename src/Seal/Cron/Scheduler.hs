@@ -170,12 +170,8 @@ fireJob scheduler now job = do
       updateJobAfterFire scheduler now job
       -- One-shot auto-disable
       when (cjOneShot job) $ do
-        mJob <- csRead (csStore scheduler) jid
-        case mJob of
-          Just j -> do
-            now' <- csClock scheduler
-            csSave (csStore scheduler) j { cjEnabled = False, cjUpdatedAt = now' }
-          Nothing -> pure ()
+        now' <- csClock scheduler
+        csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
 
 -- | Is this run still occupying a concurrency slot at @now@?
 --
@@ -255,23 +251,27 @@ reconcileMessage :: Text
 reconcileMessage =
   "reconciled at startup: run did not complete before the previous process exited"
 
--- | Update job's lastFire and runCount after a successful fire.
+-- | Update job's lastFire and runCount after a successful fire. Only those
+-- fields change, on the job as it is stored now.
 updateJobAfterFire :: CronScheduler -> UTCTime -> CronJob -> IO ()
-updateJobAfterFire scheduler now job = do
-  csSave (csStore scheduler) job
+updateJobAfterFire scheduler now job =
+  csModify (csStore scheduler) (cjId job) $ \j -> j
     { cjLastFire = Just now
-    , cjRunCount = cjRunCount job + 1
+    , cjRunCount = cjRunCount j + 1
     , cjUpdatedAt = now
     }
 
 -- | Check if a job should be auto-disabled after consecutive failures.
+-- @job@ may be the copy read when the run started; only the switch-off
+-- fields are changed, on the job as it is stored now, so edits saved during
+-- the run are kept.
 checkAutoDisable :: CronStore -> (Text -> IO ()) -> UTCTime -> CronJob -> IO ()
 checkAutoDisable store notifyHuman now job = do
   runs <- csListRuns store (cjId job) maxConsecutiveFailures
   let recentFailures = length (filter (\r -> crStatus r == CrFailed) runs)
   when (recentFailures >= maxConsecutiveFailures) $ do
     -- Auto-disable the job
-    csSave store job
+    csModify store (cjId job) $ \j -> j
       { cjEnabled = False
       , cjUpdatedAt = now
       , cjConsecutiveFailures = recentFailures

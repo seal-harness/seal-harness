@@ -453,6 +453,21 @@ spec = do
       isRunActive (at (cronStaleAfterSeconds - 1)) old `shouldBe` True
 
   describe "checkAutoDisable" $ do
+    it "keeps an edit saved while the failing run was in progress" $ do
+      store <- memoryCronStore
+      csCreate store sampleJob
+      -- The run captured sampleJob when it started; the user renames the
+      -- job before the run's fifth failure is reported.
+      csSave store sampleJob { cjName = "Renamed" }
+      let failed = CronRun
+            { crJobId = sampleJobId, crSessionId = "s", crStartedAt = sampleTime
+            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e" }
+      mapM_ (const (csRecordRun store sampleJobId failed)) [1 .. 5 :: Int]
+      checkAutoDisable store (\_ -> pure ()) sampleTime sampleJob
+      mJob <- csRead store sampleJobId
+      fmap cjEnabled mJob `shouldBe` Just False
+      fmap cjName mJob `shouldBe` Just "Renamed"
+
     it "disables a job after five consecutive failures and notifies" $ do
       store <- memoryCronStore
       csCreate store sampleJob
