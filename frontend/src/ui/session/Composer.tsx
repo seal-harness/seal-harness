@@ -29,12 +29,23 @@ export function Composer({ sessionId, drafts, label, readOnly = false, blocked =
   const submit = async () => {
     if (blank || pending || readOnly || blocked) return
     const text = draft.text
-    if ((await send.start(text)).phase === 'done') drafts.set(sessionId, '')
+    drafts.sending(sessionId)
+    const done = await send.start(text)
+    if (done.phase === 'done') drafts.sent(sessionId, text)
+    else if (done.phase === 'refused' || done.phase === 'failed') drafts.notSent(sessionId)
   }
+  const dismiss = () => { send.reset(); drafts.dismiss(sessionId) }
+  const unsure = (text: string) => (
+    <>
+      <span className="t-meta warn push" role="status">{text} Check the transcript before sending it again.</span>
+      <button type="button" className="btn btn-sm" onClick={dismiss}>Dismiss</button>
+    </>
+  )
 
   const note =
     readOnly ? <span className="muted push nowrap">Archived sessions are read-only. Restore it to send.</span>
-    : state.phase === 'unknown' ? <span className="t-meta warn push" role="status">Couldn't confirm the message arrived. Check the transcript before sending it again.</span>
+    : state.phase === 'unknown' ? unsure("Couldn't confirm the message arrived.")
+    : draft.unsure && !pending ? unsure('The last Send may not have arrived.')
     : blocked ? <span className="t-meta warn push" role="status">{BLOCKED[blocked]}</span>
     : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
     : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
@@ -49,7 +60,7 @@ export function Composer({ sessionId, drafts, label, readOnly = false, blocked =
         placeholder={readOnly ? 'Restore this session to write a message' : `Message ${label}…`}
         disabled={readOnly}
         value={draft.text}
-        onChange={(e) => { drafts.set(sessionId, e.target.value); if (state.phase !== 'pending') send.reset() }}
+        onChange={(e) => { drafts.set(sessionId, e.target.value); if (state.phase === 'refused' || state.phase === 'failed') send.reset() }}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
       />
       <div className="composer-bar">
