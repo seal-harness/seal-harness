@@ -105,6 +105,9 @@ sessionInfoJson mSnippet facts m = object
   -- response has reported usage. This is what the web status bar shows, so it
   -- must never be derived from a client's loaded chunk window.
   , "tokensUsed" .= sefTokensUsed facts
+  -- Every response's input+output summed over the whole session; null when
+  -- no response reported usage.
+  , "tokensTotal" .= sefTokensTotal facts
   , "sealFrontMatter" .= smSealFrontMatter m
   ]
 

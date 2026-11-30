@@ -1094,6 +1094,27 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         f <- sessionEntryFactsFast paths testSid
         fmap fst (sefNewestEntry f) `shouldBe` Just "1"
 
+    it "totals every response's input+output for the session" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 100 20))
+          , mkE EKRequest 3 Nothing
+          , mkE EKResponse 4 (Just (Usage 0 0))
+          , mkE EKRequest 5 Nothing
+          , mkE EKResponse 6 (Just (Usage 400 50))
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensTotal f `shouldBe` Just 570
+
+    it "has no token total when no response reported usage" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 (Just (Usage 0 0)) ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensTotal f `shouldBe` Nothing
+
     it "is unchanged by a later in-progress request (no completed response yet)" $
       withSystemTempDirectory "seal-facts" $ \stateDir -> do
         let paths = fakePaths stateDir

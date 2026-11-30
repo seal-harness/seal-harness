@@ -1401,6 +1401,8 @@ spec = describe "Seal.Gateway.API" $ do
             (A.Object m : _) -> m
             _ -> error "first session not an object"
       lookupK "tokensUsed" o `shouldBe` Just (A.Number 450)
+      -- tokensTotal is the whole session's sum: (100+20) + (400+50).
+      lookupK "tokensTotal" o `shouldBe` Just (A.Number 570)
 
   it "GET /api/sessions reports lastActive as the newest entry's time, not the creation time" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
@@ -1480,6 +1482,7 @@ spec = describe "Seal.Gateway.API" $ do
             (A.Object m : _) -> m
             _ -> error "first session not an object"
       lookupK "tokensUsed" o `shouldBe` Just A.Null
+      lookupK "tokensTotal" o `shouldBe` Just A.Null
 
   it "GET /api/sessions/archived returns 200 with [] when none archived" $ do
     app <- mkApp

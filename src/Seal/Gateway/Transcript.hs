@@ -1073,6 +1073,9 @@ data SessionEntryFacts = SessionEntryFacts
     -- ^ The newest message entry, by the id the transcript gives it and its
     -- time: a request, a response or a turn failure. Tool steps don't count,
     -- since most of them are not shown.
+  , sefTokensTotal       :: Maybe Int
+    -- ^ The session's total: @input + output@ summed over every response
+    -- that reported usage. 'Nothing' when none did.
   } deriving stock (Eq, Show)
 
 -- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
@@ -1090,7 +1093,7 @@ sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing)
+    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
       let es = parseEntryRecordsLazy raw
@@ -1099,7 +1102,15 @@ sessionEntryFactsFast paths sid = do
         , sefTokensUsed        = lastNonZeroUsageTokens es
         , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
         , sefNewestEntry       = newestMessageEntry es
+        , sefTokensTotal       = totalUsageTokens es
         }
+
+-- | @input + output@ summed over every response that reported usage;
+-- 'Nothing' when the sum is zero (no response reported a measurement).
+totalUsageTokens :: [EntryRecord] -> Maybe Int
+totalUsageTokens es =
+  let total = sum [ uIn + uOut | e <- es, erKind e == EKResponse, Just (Usage uIn uOut) <- [erUsage e] ]
+  in if total > 0 then Just total else Nothing
 
 -- | The id and time of the newest request, response or turn-failure entry.
 -- An entry with an empty id is named by its position, as
