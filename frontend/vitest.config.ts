@@ -3,23 +3,59 @@ import { defineConfig, mergeConfig } from 'vite'
 import { playwright } from '@vitest/browser-playwright'
 import viteConfig from './vite.config'
 
-// Browser tests start real Chromium and WebKit, so their project exists only
-// when asked for by name (`npm run test:browser`). A plain `vitest run`
-// runs the unit tests exactly as before.
+// Named test groups, each with its own per-test limit (a hang or a real-time
+// wait fails fast instead of stretching the run):
+// - core: the new app's core, in Node. Any DOM use there fails the test.
+// - ui: the new app's screens (src/ui, src/app), in jsdom.
+// - old: the old app, in jsdom, until it is deleted. Never extended.
+// - browser: real Chromium and WebKit. Defined only when asked for by name
+//   (`npm run test:browser`), so a plain run never starts a browser.
 const args = process.argv
 const wantsBrowser = args.some(
   (arg, i) => (arg === '--project' && /browser/.test(args[i + 1] ?? '')) || /^--project=.*browser/.test(arg),
 )
 
-const unit = {
-  environment: 'jsdom',
-  globals: true,
-  setupFiles: ['./src/test-setup.ts'],
-  include: ['src/**/*.{test,spec}.{ts,tsx}'],
-  exclude: ['src/**/*.browser.test.tsx', '**/node_modules/**'],
+const browserTests = '**/*.browser.test.tsx'
+
+const core = {
+  extends: true,
+  test: {
+    name: 'core',
+    environment: 'node',
+    globals: true,
+    include: ['src/core/**/*.test.ts'],
+    // Slowest today: a 125 ms property run.
+    testTimeout: 1000,
+  },
 }
 
-const browserProject = {
+const ui = {
+  extends: true,
+  test: {
+    name: 'ui',
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: ['./src/test-setup.ts'],
+    include: ['src/{ui,app}/**/*.test.{ts,tsx}', 'src/chooseUi.test.ts', 'src/styles/**/*.test.ts'],
+    exclude: [browserTests, '**/node_modules/**'],
+    testTimeout: 2000,
+  },
+}
+
+const old = {
+  extends: true,
+  test: {
+    name: 'old',
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: ['./src/test-setup.ts'],
+    include: ['src/{components,hooks,lib,proto,test,__tests__}/**/*.test.{ts,tsx}'],
+    exclude: [browserTests, '**/node_modules/**'],
+    testTimeout: 5000,
+  },
+}
+
+const browser = {
   extends: './vite.config.ts',
   test: {
     name: 'browser',
@@ -41,7 +77,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       passWithNoTests: true,
-      ...(wantsBrowser ? { projects: [{ extends: true, test: { name: 'unit', ...unit } }, browserProject] } : unit),
+      projects: wantsBrowser ? [core, ui, old, browser] : [core, ui, old],
     },
   }),
 )
