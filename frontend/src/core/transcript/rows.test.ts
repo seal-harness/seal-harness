@@ -1,8 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { renderHook } from '@testing-library/react'
-import { useTranscriptMessages, _resetRendererCacheForTests } from '../useTranscriptMessages'
-import { transcriptToMessages } from '../../components/ChatArea'
-import type { TranscriptEntry, Message } from '../../types'
+import { TranscriptRenderer, rendererFor, resetRenderersForTests, type Message, type TranscriptEntry } from './rows'
 
 /** Resolve rawJson provider functions to strings for deep-equal
  *  comparison. Functions can't be compared by toEqual, so we call them
@@ -84,48 +81,64 @@ function threeEntryTranscript(): TranscriptEntry[] {
   ]
 }
 
+/** Feeds entry lists to a session's renderer, the way a transcript view does. */
+function show(entries: TranscriptEntry[], sessionId = 's1') {
+  let current = rendererFor(sessionId).update(entries, sessionId)
+  return {
+    get current() { return current },
+    rerender(next: { entries: TranscriptEntry[]; sid?: string }) {
+      const id = next.sid ?? sessionId
+      current = rendererFor(id).update(next.entries, id)
+    },
+  }
+}
+
+/** The messages a fresh renderer makes from the whole list at once. */
+function oneShot(entries: TranscriptEntry[]): Message[] {
+  return new TranscriptRenderer().update(entries, 'one-shot')
+}
+
 beforeEach(() => {
-  _resetRendererCacheForTests()
+  resetRenderersForTests()
 })
 
-describe('useTranscriptMessages', () => {
-  it('produces the same result as transcriptToMessages for a full transcript', () => {
-    const entries = threeEntryTranscript()
-    const expected = resolveRawJson(transcriptToMessages(entries))
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
-    expect(resolveRawJson(result.current)).toEqual(expected)
+describe('TranscriptRenderer', () => {
+  it('turns a full transcript into the preamble, the user message and the reply with its tool result', () => {
+    const result = show(threeEntryTranscript())
+    expect(result.current.map((m) => [m.id, m.agentName])).toEqual([
+      ['e1-sys', 'System Prompt'],
+      ['e1-user', 'You'],
+      ['e2', 'claude-sonnet-4-20250514'],
+    ])
+    const reply = result.current[2]!
+    expect(reply.blocks.map((b) => b.text ?? b.toolCall?.result)).toEqual(['Let me list the files.', 'file_a.txt\nfile_b.txt'])
+    expect(reply.meta).toBe('10 in / 5 out tokens')
   })
 
-  it('produces the same result when entries are added incrementally', () => {
+  it('gives the same messages when entries are added one by one', () => {
     const entries = threeEntryTranscript()
-    const expected = resolveRawJson(transcriptToMessages(entries))
+    const expected = resolveRawJson(oneShot(entries))
 
     // Start with first entry only.
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: [entries[0]!] } },
-    )
+    const result = show([entries[0]!])
     // Add second entry.
-    rerender({ entries: [entries[0]!, entries[1]!] })
+    result.rerender({ entries: [entries[0]!, entries[1]!] })
     // Add third entry (carries tool_result for e2's tool_use).
-    rerender({ entries })
+    result.rerender({ entries })
 
     expect(resolveRawJson(result.current)).toEqual(expected)
   })
 
   it('matches tool calls with tool_results that arrive in later entries', () => {
     const entries = threeEntryTranscript()
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: [entries[0]!, entries[1]!] } },
-    )
+    const result = show([entries[0]!, entries[1]!])
     // Before e3 arrives, the tool call in e2 has no result.
     let asstRow = result.current.find((m) => m.agentName === 'claude-sonnet-4-20250514')!
     let tcBlock = asstRow.blocks.find((b) => b.toolCall !== undefined)!
     expect(tcBlock.toolCall!.result).toBeUndefined()
 
     // After e3 arrives, the tool call should be matched with the result.
-    rerender({ entries })
+    result.rerender({ entries })
     asstRow = result.current.find((m) => m.agentName === 'claude-sonnet-4-20250514')!
     tcBlock = asstRow.blocks.find((b) => b.toolCall !== undefined)!
     expect(tcBlock.toolCall!.result).toBe('file_a.txt\nfile_b.txt')
@@ -147,15 +160,12 @@ describe('useTranscriptMessages', () => {
       payload: JSON.stringify({ content: [{ type: 'text', text: 'final text' }] }),
     })
 
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: [e1] } },
-    )
+    const result = show([e1])
     expect(result.current[0]!.blocks[0]!.text).toBe('partial')
     expect(result.current[0]!.streaming).toBe(true)
 
     // Replace e1 with the finalized version (same id, different reference).
-    rerender({ entries: [e1Final] })
+    result.rerender({ entries: [e1Final] })
     expect(result.current[0]!.blocks[0]!.text).toBe('final text')
     expect(result.current[0]!.streaming).toBeUndefined()
   })
@@ -173,14 +183,11 @@ describe('useTranscriptMessages', () => {
       }),
     ]
 
-    const { result, rerender } = renderHook(
-      ({ entries, sid }) => useTranscriptMessages(entries, sid),
-      { initialProps: { entries: session1, sid: 's1' } },
-    )
-    expect(result.current).toHaveLength(transcriptToMessages(session1).length)
+    const result = show(session1, 's1')
+    expect(result.current).toHaveLength(oneShot(session1).length)
 
-    rerender({ entries: session2, sid: 's2' })
-    const expected = resolveRawJson(transcriptToMessages(session2))
+    result.rerender({ entries: session2, sid: 's2' })
+    const expected = resolveRawJson(oneShot(session2))
     expect(resolveRawJson(result.current)).toEqual(expected)
   })
 
@@ -197,19 +204,16 @@ describe('useTranscriptMessages', () => {
     ]
 
     // Load session 1.
-    const { result, rerender } = renderHook(
-      ({ entries, sid }) => useTranscriptMessages(entries, sid),
-      { initialProps: { entries: session1, sid: 's1' } },
-    )
+    const result = show(session1, 's1')
     const s1Messages = result.current
-    expect(s1Messages).toHaveLength(transcriptToMessages(session1).length)
+    expect(s1Messages).toHaveLength(oneShot(session1).length)
 
     // Switch to session 2.
-    rerender({ entries: session2, sid: 's2' })
-    expect(result.current).toHaveLength(transcriptToMessages(session2).length)
+    result.rerender({ entries: session2, sid: 's2' })
+    expect(result.current).toHaveLength(oneShot(session2).length)
 
     // Switch back to session 1 — should reuse cached renderer.
-    rerender({ entries: session1, sid: 's1' })
+    result.rerender({ entries: session1, sid: 's1' })
     expect(result.current).toHaveLength(s1Messages.length)
     // The messages should be the same (cached, not re-processed).
     expect(resolveRawJson(result.current)).toEqual(resolveRawJson(s1Messages))
@@ -235,7 +239,7 @@ describe('useTranscriptMessages', () => {
         payload: JSON.stringify({ system: 'sys', tools, messages: [{ role: 'user', content: [{ type: 'text', text: 'second' }] }] }),
       }),
     ]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(1)
     expect(result.current.filter((m) => m.agentName === 'Tools')).toHaveLength(1)
   })
@@ -261,15 +265,12 @@ describe('useTranscriptMessages', () => {
         payload: JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }),
       }),
     ]
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: original } },
-    )
+    const result = show(original)
     // System Prompt block is present on first render.
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(1)
     // Re-fetch: same content but new object references (fresh parse).
     const refetched = original.map((e) => ({ ...e, payload: e.payload }))
-    rerender({ entries: refetched })
+    result.rerender({ entries: refetched })
     // System Prompt block must survive the re-render.
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(1)
   })
@@ -311,7 +312,7 @@ describe('useTranscriptMessages', () => {
         }),
       }),
     ]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     const sysRows = result.current.filter((m) => m.agentName === 'System Prompt')
     // One row, carrying the FIRST request's system prompt.
     expect(sysRows).toHaveLength(1)
@@ -343,7 +344,7 @@ describe('useTranscriptMessages', () => {
         }),
       }),
     ]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     const summaries = result.current.flatMap((m) => m.blocks)
       .flatMap((b) => (b.toolCall ? [b.toolCall] : []))
       .map((tc) => tc.result)
@@ -368,7 +369,7 @@ describe('useTranscriptMessages', () => {
         }),
       }),
     ]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     const summaries = result.current.flatMap((m) => m.blocks)
       .flatMap((b) => (b.toolCall ? [b.toolCall] : []))
       .map((tc) => tc.result)
@@ -399,7 +400,7 @@ describe('useTranscriptMessages', () => {
         }),
       }),
     ]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(1)
   })
 
@@ -418,10 +419,7 @@ describe('useTranscriptMessages', () => {
         }),
       }),
     ]
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: first } },
-    )
+    const result = show(first)
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(1)
 
     // A newer entry arrives that does NOT carry the system prompt: the
@@ -435,7 +433,7 @@ describe('useTranscriptMessages', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'again' }] }],
       }),
     })
-    rerender({ entries: [...first, second] })
+    result.rerender({ entries: [...first, second] })
     const sysRows = result.current.filter((m) => m.agentName === 'System Prompt')
     expect(sysRows).toHaveLength(1)
     expect(sysRows[0]!.blocks[0]!.collapsedText).toBe('sys')
@@ -464,10 +462,7 @@ describe('useTranscriptMessages', () => {
         payload: JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }),
       }),
     ]
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: view } },
-    )
+    const result = show(view)
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(0)
 
     // The new turn's request entry carries the changed system prompt.
@@ -480,7 +475,7 @@ describe('useTranscriptMessages', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'the new message' }] }],
       }),
     })
-    rerender({ entries: [...view, live] })
+    result.rerender({ entries: [...view, live] })
     // No "System Prompt" section pops up at the bottom of the session,
     // and the user's message still renders.
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(0)
@@ -502,10 +497,7 @@ describe('useTranscriptMessages', () => {
         }),
       }),
     ]
-    const { result, rerender } = renderHook(
-      ({ entries }) => useTranscriptMessages(entries, 's1'),
-      { initialProps: { entries: setup } },
-    )
+    const result = show(setup)
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(0)
 
     const first: TranscriptEntry = makeEntry({
@@ -517,17 +509,12 @@ describe('useTranscriptMessages', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
       }),
     })
-    rerender({ entries: [...setup, first] })
+    result.rerender({ entries: [...setup, first] })
     expect(result.current.filter((m) => m.agentName === 'System Prompt')).toHaveLength(1)
   })
 
   it('handles empty entries', () => {
-    const { result } = renderHook(() => useTranscriptMessages([], 's1'))
-    expect(result.current).toEqual([])
-  })
-
-  it('handles null sessionId', () => {
-    const { result } = renderHook(() => useTranscriptMessages([], null))
+    const result = show([])
     expect(result.current).toEqual([])
   })
 
@@ -555,25 +542,22 @@ describe('useTranscriptMessages', () => {
       }),
     ]
 
-    const { result, rerender } = renderHook(
-      ({ entries, sid }) => useTranscriptMessages(entries, sid),
-      { initialProps: { entries: session1, sid: 's1' } },
-    )
+    const result = show(session1, 's1')
     const s1Count = result.current.length
     expect(s1Count).toBeGreaterThan(0)
 
     // Switch to session 2 — same first entry id 'e1', but different session.
     // The renderer MUST detect the session change and reset its cache.
-    rerender({ entries: session2, sid: 's2' })
-    const expected = resolveRawJson(transcriptToMessages(session2))
+    result.rerender({ entries: session2, sid: 's2' })
+    const expected = resolveRawJson(oneShot(session2))
     expect(resolveRawJson(result.current)).toEqual(expected)
   })
 
-  // ── Branch anchor (WU-5 regression guard) ──────────────────────────────
-  // This asserts on the LIVE renderer (useTranscriptMessages) rather than
-  // the test-only transcriptToMessages: the app renders through this hook,
-  // so a convLen added only to ChatArea would leave the production branch
-  // request without an anchor.
+  // ── Branch anchor ──────────────────────────────────────────────────────
+  // This asserts on the live renderer rather than the test-only
+  // transcriptToMessages: the app renders through it, so a convLen added
+  // only to ChatArea would leave the production branch request without an
+  // anchor.
   it('carries convLen onto user and assistant rows (the branch anchor)', () => {
     const entries: TranscriptEntry[] = [
       makeEntry({
@@ -590,7 +574,7 @@ describe('useTranscriptMessages', () => {
         payload: JSON.stringify({ content: [{ type: 'text', text: 'hello' }] }),
       }),
     ]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     const userRow = result.current.find((m) => m.id === 'u1-user')
     const assistantRow = result.current.find((m) => m.id === 'a1')
     expect(userRow?.convLen).toBe(1)
@@ -604,7 +588,7 @@ describe('useTranscriptMessages', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'no anchor' }] }],
       }),
     })]
-    const { result } = renderHook(() => useTranscriptMessages(entries, 's1'))
+    const result = show(entries)
     const userRow = result.current.find((m) => m.id === 'u1-user')
     expect(userRow?.convLen).toBeUndefined()
   })
