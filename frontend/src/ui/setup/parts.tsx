@@ -34,7 +34,7 @@ export function Frame({ subtitle, steps, foot, children }: { subtitle: string; s
     <div className={`seal-app seal seal-${theme} onb${narrow ? ' is-slim' : ''}`}>
       <div className="onb-rail">
         <div className="onb-brand">
-          <Logo theme={theme} />
+          <Logo theme={theme} size={40} />
           <div><div className="t-head">Seal Harness</div><div className="hint">{subtitle}</div></div>
         </div>
         {steps ? <StepList steps={steps} /> : null}

@@ -11,6 +11,6 @@ export function ScheduleStatePill({ schedule, push }: { schedule: Schedule; push
     return <span className={`pill pill-bad${at}`}><Cross size={10} />{st.enabled ? n : `Off after ${n}`}</span>
   }
   return st.kind === 'on'
-    ? <span className={`pill pill-ok${at}`}><Check />On</span>
+    ? <span className={`pill pill-ok${at}`}><Check size={10} />On</span>
     : <span className={`pill${at}`}><Circle />Off</span>
 }

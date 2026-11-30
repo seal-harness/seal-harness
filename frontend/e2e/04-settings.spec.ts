@@ -77,7 +77,7 @@ test('skills are listed by group and one opens with its instructions', async ({ 
   await expect(list).toContainText('e2e-release')
   await list.getByRole('button', { name: /changelog-entry/ }).click()
   await expect(settings(page).getByRole('heading', { name: 'changelog-entry' })).toBeVisible()
-  await expect(page.getByLabel('Name')).toHaveValue('user/e2e-release/changelog-entry')
+  await expect(page.getByLabel('Name')).toHaveValue('changelog-entry')
   await expect(page.getByLabel('Instructions')).toHaveValue('# Changelog\n\nOne line per change.')
   expect(changes).toEqual([])
 })
