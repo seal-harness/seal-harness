@@ -1,0 +1,110 @@
+/**
+ * Fake ports for core tests: a clock moved by hand, frames flushed by hand,
+ * sockets the test drives as the server, and a record of HTTP requests.
+ */
+
+import type { HttpRequest, KeyValuePort, Ports, SocketPort } from '../ports'
+
+export class FakeSocket implements SocketPort {
+  sent: string[] = []
+  closed = false
+  private openFns: (() => void)[] = []
+  private messageFns: ((d: string) => void)[] = []
+  private closeFns: (() => void)[] = []
+  constructor(readonly url: string) {}
+  send(data: string) {
+    if (this.closed) throw new Error('send on a closed socket')
+    this.sent.push(data)
+  }
+  close() {
+    this.closed = true
+  }
+  onOpen(fn: () => void) {
+    this.openFns.push(fn)
+  }
+  onMessage(fn: (d: string) => void) {
+    this.messageFns.push(fn)
+  }
+  onClose(fn: () => void) {
+    this.closeFns.push(fn)
+  }
+  // Server side.
+  open() {
+    this.openFns.forEach((f) => f())
+  }
+  push(frame: unknown) {
+    const text = typeof frame === 'string' ? frame : JSON.stringify(frame)
+    this.messageFns.forEach((f) => f(text))
+  }
+  drop() {
+    this.closed = true
+    this.closeFns.forEach((f) => f())
+  }
+}
+
+export function createFakePorts() {
+  let now = 0
+  let nextId = 0
+  const timers = new Map<number, { at: number; fn: () => void }>()
+  let frameQueue: (() => void)[] = []
+  const sockets: FakeSocket[] = []
+  const requests: HttpRequest[] = []
+  const tab = new Map<string, string>()
+  const tabStore: KeyValuePort = {
+    get: (k) => tab.get(k) ?? null,
+    set: (k, v) => void tab.set(k, v),
+    remove: (k) => void tab.delete(k),
+  }
+  const ports: Ports = {
+    clock: {
+      now: () => now,
+      setTimer(ms, fn) {
+        const id = nextId++
+        timers.set(id, { at: now + Math.max(0, ms), fn })
+        return () => void timers.delete(id)
+      },
+    },
+    frames: {
+      request(fn) {
+        frameQueue.push(fn)
+        return () => {
+          frameQueue = frameQueue.filter((f) => f !== fn)
+        }
+      },
+    },
+    http(req) {
+      requests.push(req)
+      return Promise.resolve({ status: 200, body: null })
+    },
+    openSocket(url) {
+      const s = new FakeSocket(url)
+      sockets.push(s)
+      return s
+    },
+    tabStore,
+  }
+  /** Moves time forward, running each timer that falls due, in order. */
+  const advance = (ms: number) => {
+    const end = now + ms
+    for (;;) {
+      let due: [number, { at: number; fn: () => void }] | undefined
+      for (const t of timers) if (t[1].at <= end && (!due || t[1].at < due[1].at)) due = t
+      if (!due) break
+      timers.delete(due[0])
+      now = due[1].at
+      due[1].fn()
+    }
+    now = end
+  }
+  const flushFrames = () => {
+    const q = frameQueue
+    frameQueue = []
+    q.forEach((f) => f())
+  }
+  const lastSocket = () => {
+    const s = sockets[sockets.length - 1]
+    if (!s) throw new Error('no socket opened')
+    return s
+  }
+  return { ports, advance, flushFrames, sockets, lastSocket, requests, pendingFrames: () => frameQueue.length }
+}
