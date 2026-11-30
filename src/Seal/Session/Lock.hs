@@ -21,6 +21,7 @@ module Seal.Session.Lock
   ( SessionLocks
   , newSessionLocks
   , withSessionLock
+  , tryWithSessionLock
   , sessionTurnInFlight
   , ReplyRegistry
   , newReplyRegistry
@@ -34,9 +35,9 @@ module Seal.Session.Lock
   ) where
 
 import Control.Concurrent.MVar
-  ( MVar, newMVar, tryReadMVar, withMVar )
+  ( MVar, newMVar, putMVar, tryReadMVar, tryTakeMVar, withMVar )
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (IOException, catch)
+import Control.Exception (IOException, catch, finally, mask)
 import Data.Foldable (for_)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
@@ -66,21 +67,38 @@ newSessionLocks = SessionLocks <$> newTVarIO Map.empty
 -- 'MVar' on first use. Different sessions run concurrently; only turns on
 -- the SAME session serialize.
 withSessionLock :: SessionLocks -> SessionId -> IO a -> IO a
-withSessionLock (SessionLocks tv) sid action = do
-  lock <- do
-    m <- readTVarIO tv
-    case Map.lookup sid m of
-      Just l  -> pure l
-      Nothing -> do
-        l <- newMVar ()
-        atomically $ do
-          m' <- readTVar tv
-          case Map.lookup sid m' of
-            Just existing -> pure existing
-            Nothing -> do
-              writeTVar tv (Map.insert sid l m')
-              pure l
+withSessionLock locks sid action = do
+  lock <- sessionLock locks sid
   withMVar lock (const action)
+
+-- | Run the action under the session's lock only if the lock is free right
+-- now; 'Nothing' (and the action never runs) while a turn holds it. Used by
+-- writers that must not add entries beside a running turn. The lock is
+-- released when the action returns or throws.
+tryWithSessionLock :: SessionLocks -> SessionId -> IO a -> IO (Maybe a)
+tryWithSessionLock locks sid action = do
+  lock <- sessionLock locks sid
+  mask $ \restore -> do
+    got <- tryTakeMVar lock
+    case got of
+      Nothing -> pure Nothing
+      Just () -> (Just <$> restore action) `finally` putMVar lock ()
+
+-- | The session's lock 'MVar', created on first use.
+sessionLock :: SessionLocks -> SessionId -> IO (MVar ())
+sessionLock (SessionLocks tv) sid = do
+  m <- readTVarIO tv
+  case Map.lookup sid m of
+    Just l  -> pure l
+    Nothing -> do
+      l <- newMVar ()
+      atomically $ do
+        m' <- readTVar tv
+        case Map.lookup sid m' of
+          Just existing -> pure existing
+          Nothing -> do
+            writeTVar tv (Map.insert sid l m')
+            pure l
 
 -- | Non-blocking check: is a turn currently in flight for this session?
 -- Returns 'True' if the session's lock MVar is empty (held by a running

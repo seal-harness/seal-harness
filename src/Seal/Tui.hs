@@ -46,6 +46,7 @@ import Seal.Security.Policy (AutonomyLevel)
 import Seal.Security.Vault (VaultConfig (..), VaultHandle, openVault)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle, arProbeAndSweep)
 import Seal.SourceControl.Registry (mkRepoRegistryHandle)
+import Seal.Session.Lock (newSessionLocks)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..), initSession)
 import Seal.Tabs (newTabsHandle, insertTabH)
@@ -177,6 +178,7 @@ runTui autonomy logger = do
   arProbeAndSweep agentRegH
   abortReg <- newSessionAbortRegistry
   repeatReg <- newSessionRepeatRegistry
+  locks <- newSessionLocks
   -- The /new command: mints a fresh session and inserts a new tab into
   -- the TabsHandle. The ndInsertTab closure reads the old sid from
   -- srActive BEFORE swapping, inserts a new tab bound to the new session,
@@ -210,7 +212,7 @@ runTui autonomy logger = do
         , ccdTabCloseNotifier = noTabCloseNotifier
         , ccdAbortReg    = abortReg
         , ccdRunRecords  = bRunRecords backends
-        , ccdStopWriter  = mkStopTranscriptWriter paths Nothing
+        , ccdStopWriter  = mkStopTranscriptWriter paths locks Nothing
         , ccdModelWriter = mkModelTranscriptWriter paths Nothing
         , ccdRepoReg     = repoReg
         , ccdRepoSeam    = Nothing
@@ -223,4 +225,4 @@ runTui autonomy logger = do
         )
   harnessReg <- newHarnessRegistry
   tmuxRunner <- mkRealTmuxRunner
-  runCliTui paths rt repoReg agentRegH pr sr registry emptyChain backends tabsH autonomy askReply logger harnessReg tmuxRunner abortReg repeatReg
+  runCliTui paths rt repoReg agentRegH pr sr registry emptyChain backends tabsH autonomy askReply logger harnessReg tmuxRunner abortReg repeatReg locks

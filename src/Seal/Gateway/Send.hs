@@ -807,7 +807,7 @@ runSlash deps meta mSrc fullLine = do
         (skillCommandSpec sessionSkills perRequestCallDispatcher)
         (callCommandSpec perRequestCallDispatcher)
         (stopCommandSpecForSession (sdAbortReg deps) (bRunRecords (sdBackends deps)) sid
-           (mkStopTranscriptWriter (sdPaths deps) (sdBroker deps)))
+           (mkStopTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
         (modelCommandSpecForSession (sdProvider deps) (sdPaths deps) (pure sid)
            (mkModelTranscriptWriter (sdPaths deps) (sdBroker deps)))
   -- Snapshot the active-session ref BEFORE the action runs. The web

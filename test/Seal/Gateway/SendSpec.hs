@@ -72,7 +72,7 @@ import Seal.Security.Vault (VaultHandle)
 import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
-import Seal.Session.Lock (newReplyRegistry, newSessionLocks, sessionTurnInFlight)
+import Seal.Session.Lock (newReplyRegistry, newSessionLocks, sessionTurnInFlight, withSessionLock)
 import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, isAborted, setSessionAbort)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
@@ -1444,7 +1444,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let targetSid = mkSid "20260819-130000-stop-transcript"
         seedSession paths targetSid
         let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid
-                         (mkStopTranscriptWriter paths Nothing)
+                         (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
             sendDeps = baseDeps
               { sdTabsHandle = tabsH
               , sdRegistry = mkRegistry [stopSpec]
@@ -1465,6 +1465,29 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             (t : _) -> t `shouldSatisfy` ("stopped" `T.isInfixOf`)
             []      -> expectationFailure "last assistant message has no text"
           []      -> expectationFailure "no assistant message in the transcript — /stop did not write to the transcript"
+
+    it "writes no stop entry beside a turn that holds the session lock" $
+      withSystemTempDirectory "stop-locked" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef []
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let targetSid = mkSid "20260819-140000-stop-locked"
+        seedSession paths targetSid
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid
+                         (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
+            sendDeps = baseDeps
+              { sdTabsHandle = tabsH
+              , sdRegistry = mkRegistry [stopSpec]
+              }
+        _ <- withSessionLock (sdLocks sendDeps) targetSid $
+          handleSend sendDeps targetSid Nothing "/stop"
+        targetFlag <- lookupOrCreateAbortFlag (sdAbortReg sendDeps) targetSid
+        isAborted targetFlag `shouldReturn` True
+        entries <- withIndexedTranscript (sessionDir paths targetSid) itwReadEntries
+        entries `shouldBe` []
 
     it "/stop -h renders full help (regression: stopParserInfo must include helper)" $ do
       -- On main, stopParserInfo omitted optparse's `helper`, so /stop -h

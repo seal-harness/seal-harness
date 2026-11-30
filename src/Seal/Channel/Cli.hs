@@ -69,7 +69,7 @@ import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
 import Seal.Agent.Def.Types (agentDefIdText)
 import Seal.Routing.Route qualified
 import Seal.Session.ExecCache (newSessionExecCache)
-import Seal.Session.Lock (newReplyRegistry, newSessionLocks)
+import Seal.Session.Lock (SessionLocks, newReplyRegistry)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.Security.Policy (AutonomyLevel (..))
@@ -148,11 +148,10 @@ runCliTui
   :: SealPaths -> VaultRuntime -> RepoRegistryHandle -> AgentRegistryHandle -> ProviderRuntime -> SessionRuntime
   -> Registry -> PreprocessChain -> Backends -> TabsHandle -> AutonomyLevel
   -> AskReplyStore -> SealLogger -> HarnessRegistry -> TmuxRunner
-  -> SessionAbortRegistry -> SessionRepeatRegistry -> IO ()
-runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy askReply logger harnessReg tmuxRunner abortReg repeatReg = do
+  -> SessionAbortRegistry -> SessionRepeatRegistry -> SessionLocks -> IO ()
+runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy askReply logger harnessReg tmuxRunner abortReg repeatReg locks = do
   approvals <- newApprovalCache
   replies <- newReplyRegistry
-  locks <- newSessionLocks
   execCache <- newSessionExecCache
   active0 <- readIORef (srActive sr)
   eSecCfg <- loadSecurityConfig (securityFilePath paths)

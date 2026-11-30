@@ -31,6 +31,7 @@ module Seal.Command.Stop
   , mkStopTranscriptWriter
   ) where
 
+import Control.Monad (void)
 import Data.IORef (readIORef)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
@@ -47,6 +48,7 @@ import Seal.Agent.Runtime.RunRecord (RunRecordRegistry, cancelRunsForParent)
 import Seal.Gateway.StreamBroker (StreamBroker)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
 import Seal.Providers.Class (pattern Message, Role (..), ContentBlock (..))
+import Seal.Session.Lock (SessionLocks, tryWithSessionLock)
 import Seal.Session.Store (SessionRuntime (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, setSessionAbort)
@@ -67,15 +69,19 @@ noStopTranscriptWriter = StopTranscriptWriter Nothing
 -- | Build a 'StopTranscriptWriter' from the shared dependencies. Opens
 -- the session's transcript, writes the stop message as an assistant
 -- 'EKResponse' entry, and broadcasts the new entry via the broker.
-mkStopTranscriptWriter :: SealPaths -> Maybe StreamBroker -> StopTranscriptWriter
-mkStopTranscriptWriter paths mBroker =
+--
+-- The write happens only when no turn holds the session's lock. A running
+-- turn records its own @(stopped)@ when it sees the abort, and a second
+-- writer beside it would interleave with the turn's entries.
+mkStopTranscriptWriter :: SealPaths -> SessionLocks -> Maybe StreamBroker -> StopTranscriptWriter
+mkStopTranscriptWriter paths locks mBroker =
   StopTranscriptWriter $ Just $ \sid stopMsg -> do
     let dir = sessionDir paths sid
     mMeta <- loadSessionMeta paths sid
     now <- getCurrentTime
     let model = maybe "" smModel mMeta
         createdAt = maybe now smCreatedAt mMeta
-    withIndexedTranscript dir $ \h -> do
+    void $ tryWithSessionLock locks sid $ withIndexedTranscript dir $ \h -> do
       let assistantMsg = Message Assistant [CbText stopMsg]
           entry = EntryRecord
             { erId = ""
