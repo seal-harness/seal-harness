@@ -1,14 +1,7 @@
-import { useState } from 'react'
-import { getLists } from '../../core/api/sessions'
-import { createResource } from '../../core/resources/resource'
-import { findSession, sessionTitle } from '../../core/wire/session'
-import { usePorts, useStore } from '../bind/core'
+import { findSession, sessionTitle, type Lists } from '../../core/wire/session'
 
-export function SessionPage({ id }: { id: string }) {
-  const ports = usePorts()
-  const [lists] = useState(() => createResource(() => getLists(ports)))
-  const state = useStore(lists)
-  const session = state.data && findSession(state.data, id)
+export function SessionPage({ id, lists }: { id: string; lists: Lists | undefined }) {
+  const session = lists && findSession(lists, id)
   return (
     <main className="main" aria-label="Session">
       <div className="page-head">

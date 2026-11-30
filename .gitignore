@@ -19,6 +19,7 @@ frontend/dist/
 
 # Stray session dirs from test runs (shouldn't be created, but safety net)
 sessions/
+!frontend/src/core/sessions/
 workdirs/
 *.log
 

@@ -1,0 +1,11 @@
+const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
+
+export const ChevronRight = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><path d="M6 3 L11 8 L6 13" /></svg>
+)
+export const ChevronDown = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><path d="M3 6 L8 11 L13 6" /></svg>
+)
+export const IdleDot = () => (
+  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
+)

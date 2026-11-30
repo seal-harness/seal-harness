@@ -17,3 +17,14 @@ test('a session opens by its address and shows its title', async ({ page }) => {
   await page.goto(`/sessions/${id}?ui=new`)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cache the provider model list')
 })
+
+test('the session list shows sessions and opens the one clicked', async ({ page }) => {
+  const first = await sessionWithTurn(page, 'Write the release notes')
+  await sessionWithTurn(page, 'Fix the flaky cron test')
+  await page.goto(`/sessions/${first}?ui=new`)
+  const rail = page.getByRole('navigation', { name: 'Sessions' })
+  await expect(rail.locator('[aria-current=page]')).toContainText('Write the release notes')
+  await rail.getByRole('link', { name: /Fix the flaky cron test/ }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Fix the flaky cron test')
+  await expect(page).toHaveURL(/\/sessions\//)
+})
