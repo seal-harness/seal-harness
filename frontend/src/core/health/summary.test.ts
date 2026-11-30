@@ -91,5 +91,9 @@ it('words each check from its code; a check that was not run never reads as work
   expect(rows[1]).toMatchObject({ status: 'attention', title: 'Vault is locked' })
   expect(rows[2]).toMatchObject({ status: 'not_checked', title: 'Not checked' })
   expect(rows[3]).toMatchObject({ status: 'not_checked', title: 'Not checked' })
+  const provider = (status: 'ok' | 'failed', code: string) =>
+    checkRows({ ...checks, checks: [{ id: 'provider', status, code, checkedAt: '2026-11-30T13:58:00Z', data: {} }] }, () => 'today 13:58')[0]
+  expect(provider('ok', 'provider_answered')!.detail).toBe('The provider answered the last request today 13:58.')
+  expect(provider('failed', 'provider-error')).toMatchObject({ title: 'The last request failed', detail: "The provider's last answer today 13:58 was a failure. It is listed under Problems." })
   expect(liveRow({ s: 'reconnecting', attempt: 1, nextTryAt: 0 })).toMatchObject({ status: 'attention', title: 'Reconnecting' })
 })

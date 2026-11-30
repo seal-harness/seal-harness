@@ -47,7 +47,7 @@ export function createHealthChecks(ports: Ports, live: LiveConnection): Store<Ch
   }
 }
 
-/** One row of the health page, in words. `time` formats a server time for the reader. */
+/** One row of the health page, in words. `time` formats a server time for the reader: "today 14:03". */
 export type CheckRow = {
   id: string
   label: string
@@ -78,7 +78,7 @@ function detailFor(c: HealthCheck, time: (iso: string) => string): { title: stri
     case 'vault_locked': return { title: 'Vault is locked', detail: "Secrets can't be used until it is unlocked." }
     case 'vault_not_set_up': return { title: null, detail: 'No vault is set up.' }
     case 'provider_not_used_yet': return { title: 'Not checked', detail: 'No turn has used the provider since Seal started.' }
-    case 'provider_answered': return { title: null, detail: `The provider answered the last request${at ? `, at ${at}` : ''}.` }
+    case 'provider_answered': return { title: null, detail: `The provider answered the last request${at ? ` ${at}` : ''}.` }
     case 'no_schedules_on': return { title: null, detail: 'No schedules are on.' }
     case 'scheduler_running': {
       const on = n(c.data.on)
@@ -91,7 +91,7 @@ function detailFor(c: HealthCheck, time: (iso: string) => string): { title: stri
     case 'check_failed': return { title: "Couldn't check", detail: 'This check could not be read.' }
   }
   // A provider failure carries the turn's cause code.
-  if (c.id === 'provider' && c.status === 'failed') return { title: 'The last request failed', detail: `The provider's last answer was a failure${at ? `, at ${at}` : ''}. It is listed under Problems.` }
+  if (c.id === 'provider' && c.status === 'failed') return { title: 'The last request failed', detail: `The provider's last answer${at ? ` ${at}` : ''} was a failure. It is listed under Problems.` }
   return { title: c.status === 'ok' ? null : 'Unknown', detail: 'This app does not know this result.' }
 }
 
