@@ -4,7 +4,7 @@ export type Route =
   | { page: 'session'; id: string }
   | { page: 'automation'; section?: 'schedules' | 'channels' }
   | { page: 'settings'; section?: SettingsSection }
-  | { page: 'problems' }
+  | { page: 'problems'; section?: 'health' }
 
 export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access'
 
@@ -44,7 +44,10 @@ export function parse(path: string): Route {
     const section = SETTINGS.find((s) => s === second)
     if (section) return { page: 'settings', section }
   }
-  if (first === 'problems' && !second) return { page: 'problems' }
+  if (first === 'problems' && rest.length === 0) {
+    if (!second) return { page: 'problems' }
+    if (second === 'health') return { page: 'problems', section: 'health' }
+  }
   return OLD_SECTIONS[first] ?? { page: 'start' }
 }
 
@@ -55,6 +58,6 @@ export function format(route: Route): string {
     case 'session': return `/sessions/${encodeURIComponent(route.id)}`
     case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
-    case 'problems': return '/problems'
+    case 'problems': return route.section ? `/problems/${route.section}` : '/problems'
   }
 }

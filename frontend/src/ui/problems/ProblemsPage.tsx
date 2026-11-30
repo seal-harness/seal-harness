@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import type { ProblemItem } from '../../core/api/problems'
 import { createProblemsPage, PAGE, type Filter, type ProblemsView } from '../../core/problems/list'
 import { notCoveredText, sourcesText } from '../../core/problems/words'
+import { format } from '../../core/routes'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { useConnection } from '../shell/Connection'
+import { navigate } from '../shell/router'
 import { badgeCount } from './context'
 import { Cross } from './icons'
 import { ProblemCard } from './ProblemCard'
@@ -101,6 +103,7 @@ export function ProblemsPage() {
   const isLive = conn.s === 'live'
   // While disconnected the list may be out of date: say since when.
   useEffect(() => { setAsOf(isLive ? null : ports.clock.now()) }, [isLive, ports])
+  const health = { page: 'problems', section: 'health' } as const
   const sources = v.sources ?? []
   const nothingAtAll = v.phase === 'ready' && v.counts.unresolved === 0 && v.counts.resolved === 0
   const meta = v.counts.unresolved === null ? null
@@ -114,6 +117,7 @@ export function ProblemsPage() {
           ? <span className="result is-working" role="status"><span className="spin" aria-hidden="true" style={SPIN} />Loading…</span>
           : meta && <span className="t-meta">{meta}</span>}
         {asOf !== null && <span className="t-meta" role="status">As of {clockText(asOf)}, may be out of date</span>}
+        <a href={format(health)} className="btn btn-sm push" onClick={(e) => { e.preventDefault(); navigate(health) }}>System health</a>
       </div>
       <div className="editor-body">
         <div className="col-16" style={COLUMN}>

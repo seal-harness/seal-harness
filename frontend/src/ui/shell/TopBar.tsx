@@ -3,7 +3,7 @@ import { format } from '../../core/routes'
 import type { Lists } from '../../core/wire/session'
 import { Logo } from '../kit/Logo'
 import { badgeCount, useProblemsSummary } from '../problems/context'
-import { ConnectionStatus } from './Connection'
+import { HealthButton } from '../problems/HealthButton'
 import { JumpTo } from './JumpTo'
 import { useLayout } from './layout'
 import { navigate } from './router'
@@ -58,7 +58,7 @@ export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' |
         <div className="topbar-line">
           <SessionListButton />
           {brand}
-          <span className="push"><ConnectionStatus /></span>
+          <span className="push"><HealthButton /></span>
         </div>
       ) : brand}
       <nav className="nav" aria-label="Main">
@@ -79,7 +79,7 @@ export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' |
         <ProblemsItem active={route.page === 'problems'} />
       </nav>
       <JumpTo lists={lists} openId={route.page === 'session' ? route.id : undefined} />
-      {narrow ? null : <ConnectionStatus />}
+      {narrow ? null : <HealthButton />}
     </header>
   )
 }

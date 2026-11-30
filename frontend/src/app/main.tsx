@@ -9,6 +9,7 @@ import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createSessionCache } from '../core/sessions/cache'
 import { lastSeenFor } from '../core/sessions/lastSeen'
+import { createHealthSummary } from '../core/health/summary'
 import { createProblemsSummary } from '../core/problems/summary'
 import { createLiveLists } from '../core/sessions/liveLists'
 import { createUnread } from '../core/sessions/unread'
@@ -20,6 +21,7 @@ import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { ProblemsProvider, type ProblemsStores } from '../ui/problems/context'
+import { HealthPage } from '../ui/problems/HealthPage'
 import { ProblemsPage } from '../ui/problems/ProblemsPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
@@ -43,7 +45,9 @@ function App() {
   const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
   const [summary] = useState(() => createProblemsSummary(ports, live))
   useEffect(() => summary.follow(), [summary])
-  const [problems] = useState<ProblemsStores>(() => ({ summary }))
+  const [health] = useState(() => createHealthSummary(ports, live))
+  useEffect(() => health.follow(), [health])
+  const [problems] = useState<ProblemsStores>(() => ({ summary, health }))
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
   const shown = useRef(activeId)
@@ -59,7 +63,7 @@ function App() {
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
-        {route.page === 'problems' ? <ProblemsPage /> : null}
+        {route.page === 'problems' ? (route.section === 'health' ? <HealthPage /> : <ProblemsPage />) : null}
       </AppShell>
     </ProblemsProvider>
   )
