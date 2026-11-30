@@ -44,7 +44,14 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
 
   // ── Done: the check list, then into the app without sending ──────────
   await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByRole('list', { name: 'Setup check' })).toContainText('Passkey registered')
+  const check = page.getByRole('list', { name: 'Setup check' })
+  await expect(check).toContainText('Passkey registered')
+  // The stand-in lists only its own model, and none was chosen: no other model is named as ready.
+  // Soft, so the signed-in state is still saved for the specs after this one.
+  const model = check.getByRole('listitem').filter({ has: page.getByText('Model', { exact: true }) })
+  await expect.soft(model).toContainText('None chosen')
+  await expect.soft(model).not.toContainText('Ready')
+  await expect.soft(check).not.toContainText('llama3.2')
   await page.getByRole('button', { name: 'Open Seal without sending' }).click()
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('list', { name: 'Setup steps' })).toHaveCount(0)

@@ -13,8 +13,9 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
   const vault = stepOf(data, 'vault')
   const provider = stepOf(data, 'provider')
   const tested = connect.phase === 'connected'
-  // The server's provider line reads "<provider> · <model>": the model new sessions use.
-  const model = card?.default_model ?? (provider?.status === 'ready' ? plain(provider.detail).split(' · ')[1]?.split(' ')[0] : undefined)
+  // Only a model chosen for the provider is named. The server's provider line names the model it falls
+  // back to, which the provider may not have, so it is never shown as ready.
+  const model = card?.default_model ?? null
   const list: Row[] = [
     { name: 'Access', ok: isProtected, text: isProtected ? 'Passkey registered for this address' : 'Not protected: anyone who can reach this address can use Seal' },
     { name: 'Vault', ok: vault?.status === 'ready', text: vault?.status === 'ready' ? `Open. ${plain(vault.detail)}` : plain(vault?.detail) || 'Not ready' },
@@ -26,7 +27,10 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
         : `${providerName(card)} is saved, not tested`,
     },
   ]
-  return model ? [...list, { name: 'Model', ok: true, text: `${model} is used for new sessions` }] : list
+  if (!card) return list
+  return [...list, model
+    ? { name: 'Model', ok: true, text: `${model} is used for new sessions` }
+    : { name: 'Model', ok: false, text: 'None chosen. Choose the model for new sessions in Settings, Providers.' }]
 }
 
 export function DoneStep({ rail, data, isProtected, card, connect, onSend, onOpen }: {
