@@ -5,6 +5,7 @@ import { openAsks } from '../../core/sessions/asks'
 import { isArchived } from '../../core/sessions/list'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
+import { lastSeenFor } from '../../core/sessions/lastSeen'
 import { openTranscript } from '../../core/transcript/session'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
@@ -23,6 +24,10 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
   const live = useLive()
   const [transcript] = useState(() => openTranscript(ports, id, live))
   const [place] = useState(() => readingPlace(ports.tabStore, id))
+  const [seen] = useState(() => {
+    const record = lastSeenFor(ports.sharedStore)
+    return { before: record.lastSeen(id), mark: (entry: string) => record.markSeen(id, entry) }
+  })
   const [asks] = useState(() => openAsks(ports, id, live))
   const open = useStore(asks)
   const [status] = useState(() => createSessionStatus(ports, live, id))
@@ -53,7 +58,7 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} />
           <WorkingLine agent={agent} status={state} />
           {(open.length > 0 || offline) && (
             <div className="dock">

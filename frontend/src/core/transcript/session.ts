@@ -48,7 +48,7 @@ const LOADING: TranscriptView = { phase: 'loading' }
 
 function liveRow(live: LiveReply): MessageRow {
   const e = live.entry
-  return { key: live.key, from: 'agent', sender: e.harness, at: e.timestamp, model: e.model, tokens: null, text: live.text, streaming: true }
+  return { key: live.key, entry: null, from: 'agent', sender: e.harness, at: e.timestamp, model: e.model, tokens: null, text: live.text, streaming: true }
 }
 
 function sameRows(a: readonly MessageRow[], b: readonly MessageRow[]): boolean {

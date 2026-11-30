@@ -32,8 +32,8 @@ it('lists who wrote each message, when, and its text; setup rows and bare tool c
     replied('2', [{ type: 'text', text: '**Received:** hello' }], { input_tokens: 18000, output_tokens: 400 }),
   ])
   expect(rows).toEqual([
-    { key: '0-user', from: 'you', sender: 'You', at: '2026-11-30T14:02:00Z', model: null, tokens: null, text: 'hello there', streaming: false },
-    { key: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, text: '**Received:** hello', streaming: false },
+    { key: '0-user', entry: '0', from: 'you', sender: 'You', at: '2026-11-30T14:02:00Z', model: null, tokens: null, text: 'hello there', streaming: false },
+    { key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, text: '**Received:** hello', streaming: false },
   ])
 })
 

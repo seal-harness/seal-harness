@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
@@ -54,8 +54,37 @@ function Failed({ message, onRetry }: { message: string; onRetry: () => void }) 
  * arrives moves what they are reading. Only the rows near the view are on
  * the page; the rest come back as the reader scrolls to them. With `place`
  * the reading place is remembered and the page opens where it was left.
+ * With `seen`, a line marks the first message newer than the last time this
+ * browser showed the session at the end.
  */
-export function Transcript({ transcript, agent, place: placeKeeper }: { transcript: TranscriptStore; agent: string; place?: PlaceKeeper }) {
+function NewSince() {
+  return (
+    <div className="row-12" role="separator" aria-label="New since you last looked">
+      <span className="divider grow" />
+      <span className="t-meta">New since you last looked</span>
+      <span className="divider grow" />
+    </div>
+  )
+}
+
+export type SeenRecord = {
+  /** The newest entry shown at the end when the session was last open here. */
+  before: string | null
+  /** The session is being shown at the end, up to this entry. */
+  mark(entryId: string): void
+}
+
+export function Transcript({
+  transcript,
+  agent,
+  place: placeKeeper,
+  seen: seenRecord,
+}: {
+  transcript: TranscriptStore
+  agent: string
+  place?: PlaceKeeper
+  seen?: SeenRecord
+}) {
   const scrollerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const keeper = useRef<ScrollKeeper | null>(null)
@@ -132,6 +161,10 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
         redraw((n) => n + 1)
       }
       savePlace()
+      if (seenRecord && controller.mode() === 'following') {
+        const newest = [...shownRows.current].reverse().find((r) => r.entry !== null)
+        if (newest?.entry) seenRecord.mark(newest.entry)
+      }
     }
     const onScroll = () => {
       if (raf === 0) raf = requestAnimationFrame(look)
@@ -191,6 +224,16 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
   const [current, setCurrent] = useState<string | null>(null)
   const tabStop = current !== null && keys.includes(current) ? current : (keys[keys.length - 1] ?? null)
   const helpId = useId()
+  // The first row newer than what was seen before; fixed while the page is open.
+  const [seenBefore] = useState(() => seenRecord?.before ?? null)
+  const newSince = useMemo(() => {
+    if (seenBefore === null) return null
+    let at = -1
+    rows.forEach((r, i) => {
+      if (r.entry === seenBefore) at = i
+    })
+    return at >= 0 ? (rows[at + 1]?.key ?? null) : null
+  }, [rows, seenBefore])
 
   /** Puts the row on the page when it isn't, then gives it focus. */
   const focusRow = (key: string) => {
@@ -280,7 +323,12 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
             ) : view.rows.length === 0 ? (
               <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
             ) : (
-              rows.slice(start, end).map((row) => <MessageRow key={row.key} row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />)
+              rows.slice(start, end).map((row) => (
+              <Fragment key={row.key}>
+                {row.key === newSince ? <NewSince /> : null}
+                <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />
+              </Fragment>
+            ))
             )}
           </div>
         </section>

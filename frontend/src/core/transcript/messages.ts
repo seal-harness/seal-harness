@@ -10,6 +10,8 @@ import { rendererFor, type Message } from './rows'
 export type MessageRow = {
   /** Stable while the message is the same message. */
   key: string
+  /** The entry it was made from; null for the reply being written. */
+  entry: string | null
   from: 'you' | 'agent' | 'seal'
   /** Who wrote it; null on a reply from the session's agent. */
   sender: string | null
@@ -45,12 +47,12 @@ function toRow(m: Message, e: WireEntry): MessageRow | null {
   const at = e.timestamp
   if (m.id === `${e.id}-user`) {
     const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
-    return { key: m.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false }
+    return { key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false }
   }
   if (m.id === e.id || m.id === `${e.id}-asst`) {
-    return { key: m.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false }
+    return { key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false }
   }
-  return { key: m.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false }
+  return { key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false }
 }
 
 /** The message rows for a session's entries, oldest first. */

@@ -323,3 +323,26 @@ describe('keyboard reading', () => {
     dock.remove()
   })
 })
+
+describe('new since you last looked', () => {
+  const line = () => document.querySelector('[role="separator"][aria-label="New since you last looked"]')
+
+  it('marks the first message newer than what was seen at the end last time', async () => {
+    const marks: string[] = []
+    await mountTranscript(makeRows(40), 600, 'start', undefined, { before: 'm30', mark: (e) => void marks.push(e) })
+    await frames(2)
+    expect(line()?.nextElementSibling?.getAttribute('data-scroll-key')).toBe('m31')
+    expect(marks[marks.length - 1]).toBe('m39')
+  })
+
+  it('shows nothing the first time, nor when nothing is new, and marks nothing while reading', async () => {
+    const marks: string[] = []
+    const m = await mountTranscript(makeRows(40), 600, 'start', undefined, { before: null, mark: (e) => void marks.push(e) })
+    expect(line()).toBeNull()
+    await readAt(m, 0.2)
+    marks.length = 0
+    m.append()
+    await frames(3)
+    expect(marks).toEqual([])
+  })
+})

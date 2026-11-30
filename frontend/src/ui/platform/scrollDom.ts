@@ -25,7 +25,7 @@ export function measureEdges(scroller: HTMLElement, content: HTMLElement): Edges
   const screen = scroller.clientHeight
   const top = scroller.scrollTop
   // Row offsets are measured from the scrolling box, the rows' positioned parent.
-  const rows = Array.from(content.children) as HTMLElement[]
+  const rows = (Array.from(content.children) as HTMLElement[]).filter((el) => el.dataset.scrollKey)
   let farAbove = 0
   while (farAbove < rows.length - 1 && rows[farAbove]!.offsetTop + rows[farAbove]!.offsetHeight < top - 2 * screen) farAbove++
   let farBelow = 0

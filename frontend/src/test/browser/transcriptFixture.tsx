@@ -10,7 +10,7 @@ import type { PlaceKeeper } from '../../core/scroll/position'
 import { createStore, type WritableStore } from '../../core/store'
 import type { MessageRow } from '../../core/transcript/messages'
 import type { OlderState, TranscriptView } from '../../core/transcript/session'
-import { Transcript } from '../../ui/session/Transcript'
+import { Transcript, type SeenRecord } from '../../ui/session/Transcript'
 import { startSampler, worstDrift } from './sampler'
 
 export const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
@@ -43,6 +43,7 @@ export function makeRows(count: number, seed = 1, prefix = 'm'): MessageRow[] {
     const text = Array.from({ length: paragraphs }, () => words(r, 5 + Math.floor(r() * 60))).join('\n\n')
     rows.push({
       key: `${prefix}${i}`,
+      entry: `${prefix}${i}`,
       from: i % 2 === 0 ? 'you' : 'agent',
       sender: i % 2 === 0 ? 'You' : null,
       at: '2026-11-30T14:02:00Z',
@@ -78,6 +79,7 @@ export async function mountTranscript(
   height = 600,
   older: OlderState = 'start',
   place?: PlaceKeeper,
+  seen?: SeenRecord,
 ): Promise<Mounted> {
   let asked = 0
   const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older }), {
@@ -90,7 +92,7 @@ export async function mountTranscript(
     show = setOn
     return (
       <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
-        {on ? <Transcript transcript={source} agent="seal-coder" place={place} /> : null}
+        {on ? <Transcript transcript={source} agent="seal-coder" place={place} seen={seen} /> : null}
       </div>
     )
   }
@@ -136,12 +138,12 @@ export async function mountTranscript(
       const all = current()
       const last = all[all.length - 1]
       if (last?.streaming) setRows([...all.slice(0, -1), { ...last, text: `${last.text} ${words(r, n)}` }])
-      else setRows([...all, { key: `live-${all.length}`, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
+      else setRows([...all, { key: `live-${all.length}`, entry: null, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
     },
     append(text) {
       const all = current()
       appended++
-      setRows([...all, { key: `new-${appended}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: text ?? words(r, 20), streaming: false }])
+      setRows([...all, { key: `new-${appended}`, entry: `new-${appended}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: text ?? words(r, 20), streaming: false }])
     },
   }
 }

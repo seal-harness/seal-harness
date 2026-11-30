@@ -3,7 +3,7 @@ import type { MessageRow } from './messages'
 import { countNew, firstNew, markSeen, newBelowText } from './newBelow'
 
 const row = (key: string, streaming = false): MessageRow => ({
-  key, from: 'agent', sender: null, at: '', model: null, tokens: null, text: key, streaming,
+  key, entry: streaming ? null : key, from: 'agent', sender: null, at: '', model: null, tokens: null, text: key, streaming,
 })
 
 describe('new messages below', () => {
