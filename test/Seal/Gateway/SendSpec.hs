@@ -42,7 +42,7 @@ import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Config.Paths (SealPaths (..), sessionDir, sessionWorkdir, sshAgentsDir)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), mkSessionId, SessionId, sessionIdText)
+import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
@@ -1442,7 +1442,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- stopCommandSpecForSession closing over the request's sid. Simulate
         -- that here: the registry carries the per-request stop spec for
         -- targetSid, so the command aborts targetSid (not srActive).
-        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid noStopTranscriptWriter
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ()) noStopTranscriptWriter
             sendDeps = baseDeps
               { sdTabsHandle = tabsH
               , sdRegistry = mkRegistry [stopSpec]
@@ -1472,7 +1472,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         tabsH <- newTabsHandle
         let targetSid = mkSid "20260819-130000-stop-transcript"
         seedSession paths targetSid
-        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ())
                          (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
             sendDeps = baseDeps
               { sdTabsHandle = tabsH
@@ -1505,7 +1505,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         tabsH <- newTabsHandle
         let targetSid = mkSid "20260819-140000-stop-locked"
         seedSession paths targetSid
-        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ())
                          (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
             sendDeps = baseDeps
               { sdTabsHandle = tabsH
@@ -1518,12 +1518,41 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         entries <- withIndexedTranscript (sessionDir paths targetSid) itwReadEntries
         entries `shouldBe` []
 
+    it "closes the question a running turn waits on, and the turn ends as stopped" $
+      withSystemTempDirectory "stop-ask" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-170000-stop-ask"
+            askCall = CbToolUse (ToolCallId "t1") (OpName "ASK_HUMAN")
+                        (A.object ["question" .= ("which branch?" :: Text)])
+        providerRef <- newIORef [CompletionResponse [askCall] StopToolUse (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) sid (\_ -> pure ()) noStopTranscriptWriter
+            deps = baseDeps
+              { sdTabsHandle = tabsH
+              , sdRegistry = mkRegistry [stopSpec]
+              , sdTurnComplete = \_ r -> putMVar done r
+              }
+        seedSession paths sid
+        handleSend deps sid Nothing "hello" `shouldReturn` SendAssistant
+        eventually 500 (not . null <$> pendingForSession (sdAskReply deps) sid)
+        _ <- handleSend deps sid Nothing "/stop"
+        timeout 1000000 (takeMVar done) `shouldReturn` Just (Right ())
+        pendingForSession (sdAskReply deps) sid `shouldReturn` []
+        conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
+        case reverse conv of
+          (m : _) -> [ t | CbText t <- msgContent m ] `shouldBe` ["(stopped)"]
+          []      -> expectationFailure "empty conversation"
+
     it "/stop -h renders full help (regression: stopParserInfo must include helper)" $ do
       -- On main, stopParserInfo omitted optparse's `helper`, so /stop -h
       -- printed "Invalid option '--help'". With the fix, -h/--help renders
       -- the full help (Usage + description + the -h,--help line).
       let targetSid = mkSid "20260825-120000-stop-help"
-      let stopSpec = stopCommandSpecForSession undefined undefined targetSid noStopTranscriptWriter
+      let stopSpec = stopCommandSpecForSession undefined undefined targetSid (\_ -> pure ()) noStopTranscriptWriter
           -- undefined SessionAbortRegistry is never forced: -h short-circuits
           -- to help before the action runs.
       case Opt.execParserPure Opt.defaultPrefs (csParserInfo stopSpec) ["-h"] of

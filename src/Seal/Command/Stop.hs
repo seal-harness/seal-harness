@@ -104,38 +104,41 @@ mkStopTranscriptWriter paths locks mBroker =
 -- 'StopTranscriptWriter'; the action reads @srActive@ at dispatch time
 -- to resolve the target session. The command takes no arguments.
 stopCommandSpec :: SessionAbortRegistry -> RunRecordRegistry -> SessionRuntime -> StopTranscriptWriter -> CommandSpec
-stopCommandSpec abortReg runRecords sr = stopCommandSpecWith abortReg runRecords (smId <$> readIORef (srActive sr))
+stopCommandSpec abortReg runRecords sr = stopCommandSpecWith abortReg runRecords (smId <$> readIORef (srActive sr)) (\_ -> pure ())
 
 -- | The @\/stop@ command spec for the multi-session web gateway. Closes
 -- over the 'SessionAbortRegistry' + an explicit 'SessionId' (the
 -- request's sid from the URL, threaded in via the per-request registry
--- rebuild in 'Seal.Gateway.Send.runSlash') + 'StopTranscriptWriter'.
-stopCommandSpecForSession :: SessionAbortRegistry -> RunRecordRegistry -> SessionId -> StopTranscriptWriter -> CommandSpec
+-- rebuild in 'Seal.Gateway.Send.runSlash') + 'StopTranscriptWriter'. The
+-- @closeQuestions@ action runs right after the abort is set, so a turn
+-- waiting on a question it can't get answered ends too.
+stopCommandSpecForSession :: SessionAbortRegistry -> RunRecordRegistry -> SessionId -> (SessionId -> IO ()) -> StopTranscriptWriter -> CommandSpec
 stopCommandSpecForSession abortReg runRecords sid = stopCommandSpecWith abortReg runRecords (pure sid)
 
 -- | The core spec builder, parameterized by the session-id resolution
 -- action + the transcript writer. Both public constructors delegate here.
-stopCommandSpecWith :: SessionAbortRegistry -> RunRecordRegistry -> IO SessionId -> StopTranscriptWriter -> CommandSpec
-stopCommandSpecWith abortReg runRecords resolveSid writer = CommandSpec
+stopCommandSpecWith :: SessionAbortRegistry -> RunRecordRegistry -> IO SessionId -> (SessionId -> IO ()) -> StopTranscriptWriter -> CommandSpec
+stopCommandSpecWith abortReg runRecords resolveSid closeQuestions writer = CommandSpec
   { csName         = CommandName "stop"
   , csAliases      = []
   , csGroup        = GroupSession
   , csSynopsis     = "Abort the active session's in-flight tool call"
-  , csParserInfo   = stopParserInfo abortReg runRecords resolveSid writer
+  , csParserInfo   = stopParserInfo abortReg runRecords resolveSid closeQuestions writer
   , csAvailability = InteractiveOnly
   }
 
-stopParserInfo :: SessionAbortRegistry -> RunRecordRegistry -> IO SessionId -> StopTranscriptWriter -> ParserInfo CommandAction
-stopParserInfo abortReg runRecords resolveSid writer =
-  info (pure (stopAction abortReg runRecords resolveSid writer) <**> helper)
+stopParserInfo :: SessionAbortRegistry -> RunRecordRegistry -> IO SessionId -> (SessionId -> IO ()) -> StopTranscriptWriter -> ParserInfo CommandAction
+stopParserInfo abortReg runRecords resolveSid closeQuestions writer =
+  info (pure (stopAction abortReg runRecords resolveSid closeQuestions writer) <**> helper)
     (  progDesc "Abort the active session's in-flight tool call"
     <> header   "stop — abort the active session's in-flight tool call"
     )
 
-stopAction :: SessionAbortRegistry -> RunRecordRegistry -> IO SessionId -> StopTranscriptWriter -> CommandAction
-stopAction abortReg runRecords resolveSid (StopTranscriptWriter mWriter) = commandAction $ \caps -> do
+stopAction :: SessionAbortRegistry -> RunRecordRegistry -> IO SessionId -> (SessionId -> IO ()) -> StopTranscriptWriter -> CommandAction
+stopAction abortReg runRecords resolveSid closeQuestions (StopTranscriptWriter mWriter) = commandAction $ \caps -> do
   sid <- resolveSid
   setSessionAbort abortReg sid
+  closeQuestions sid
   -- Cascade cancellation (WU-4): cancel all pending child runs recursively.
   now <- getCurrentTime
   _ <- cancelRunsForParent runRecords sid now "killed"

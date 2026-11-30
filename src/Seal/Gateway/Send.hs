@@ -26,6 +26,7 @@ module Seal.Gateway.Send
   , handleAnswerTextDelivery
   , parseAnswerBody
   , handleAskCancel
+  , cancelSessionQuestions
   , webCallDispatcher
   , mkWebTurnDeps
   , webAskCaps
@@ -37,6 +38,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar, tryTakeMVa
 import Control.Concurrent.STM (TVar, newTVarIO, readTVar, readTVarIO, writeTVar, atomically)
 import Control.Exception (finally)
 import Control.Monad (unless, void, when)
+import Data.Foldable (for_)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -79,7 +81,8 @@ import Seal.Handles.AskReply
   , AskReply (..), AskReplyStore
   , askGate, askHumanWithOptions, askIdText, cancelAsk, deliverAnswer
   , gateDeliveryWord, lookupAskKind, parseAskId, sentinelCancelled, sentinelTimedOut
-  , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope )
+  , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope
+  , cancelSessionAsks, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Handles.Transcript (pendingCompletionCount)
 import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
@@ -816,6 +819,7 @@ runSlash deps meta mSrc fullLine = do
         (skillCommandSpec sessionSkills perRequestCallDispatcher)
         (callCommandSpec perRequestCallDispatcher)
         (stopCommandSpecForSession (sdAbortReg deps) (bRunRecords (sdBackends deps)) sid
+           (cancelSessionQuestions deps)
            (mkStopTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
         (modelCommandSpecForSession (sdProvider deps) (sdPaths deps) (pure sid)
            (mkModelTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
@@ -1015,6 +1019,14 @@ streamingEntryJson text = object
   , "internal"  .= (Nothing :: Maybe Bool)
   , "raw"       .= ("" :: Text)
   ]
+
+-- | Close every open question of a session as cancelled and tell
+-- subscribers, so a turn waiting on one ends. Used by Stop.
+cancelSessionQuestions :: SendDeps -> SessionId -> IO ()
+cancelSessionQuestions deps sid = do
+  open <- pendingForSession (sdAskReply deps) sid
+  cancelSessionAsks (sdAskReply deps) sid
+  for_ open $ \q -> broadcastAskResolved (sdBroker deps) sid (pqiId q) "cancelled"
 
 -- | Notify the broker that a pending question was resolved (answered or
 -- cancelled) so the frontend dismisses it. 'Nothing' broker (tests) is a

@@ -107,7 +107,7 @@ import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
   ( SendDeps (..), handleSend, mkWebMessageSource, parseSendBody
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
-  , handleAskCancel, handleSetupRepo, sendOutcomeJson )
+  , handleAskCancel, handleSetupRepo, sendOutcomeJson, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
@@ -398,6 +398,9 @@ dispatchApi deps req respond =
          Left e   -> respond (errJson status400 ("invalid session id: " <> e))
          Right sId -> do
            setSessionAbort (adAbortReg deps) sId
+           -- Close the session's open questions, so a turn waiting on one
+           -- (possibly on a channel that can't answer) ends too.
+           forM_ (adSend deps) $ \sendDeps -> cancelSessionQuestions sendDeps sId
            -- Cascade cancellation (WU-4): when a session is stopped, cancel
            -- all pending child runs recursively. The RunRecordRegistry is
            -- accessed via the wired SendDeps (Nothing in tests without the
