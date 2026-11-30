@@ -1069,6 +1069,10 @@ data SessionEntryFacts = SessionEntryFacts
   , sefLastEntryAt       :: Maybe UTCTime
     -- ^ Time of the newest entry of any kind: when the session last did
     -- something.
+  , sefNewestEntry       :: Maybe (Text, UTCTime)
+    -- ^ The newest message entry, by the id the transcript gives it and its
+    -- time: a request, a response or a turn failure. Tool steps don't count,
+    -- since most of them are not shown.
   } deriving stock (Eq, Show)
 
 -- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
@@ -1086,7 +1090,7 @@ sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure (SessionEntryFacts Nothing Nothing Nothing)
+    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
       let es = parseEntryRecordsLazy raw
@@ -1094,7 +1098,25 @@ sessionEntryFactsFast paths sid = do
         { sefLastUserMessageAt = lastRequestTs es
         , sefTokensUsed        = lastNonZeroUsageTokens es
         , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
+        , sefNewestEntry       = newestMessageEntry es
         }
+
+-- | The id and time of the newest request, response or turn-failure entry.
+-- An entry with an empty id is named by its position, as
+-- 'reconEntryToFrontend' names it.
+newestMessageEntry :: [EntryRecord] -> Maybe (Text, UTCTime)
+newestMessageEntry es =
+  listToMaybe
+    [ (if T.null (erId e) then T.pack (show i) else erId e, erTimestamp e)
+    | (i, e) <- reverse (zip [0 :: Int ..] es)
+    , isMessage e
+    ]
+  where
+    isMessage e = case erKind e of
+      EKRequest -> True
+      EKResponse -> True
+      EKHarness -> Map.member "failure" (erMeta e)
+      EKCompaction -> False
 
 -- | Walk the entry list and return @input + output@ for the most recent
 -- 'EKResponse' whose usage was non-zero.

@@ -16,12 +16,13 @@ module Seal.Gateway.SessionJson
 
 import Data.Aeson (Value, object, (.=))
 import Data.Text (Text)
+import Data.Text qualified as T
 
 import Seal.Agent.Def.Types (agentDefIdText)
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (sessionIdText)
 import Seal.Gateway.Transcript
-  (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..))
+  (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
 import Seal.Handles.Tab (TabKind (..), tabIndexToInt)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Tabs.Types (Tab (..), TabRef (..), TabStatus (..))
@@ -95,6 +96,10 @@ sessionInfoJson mSnippet facts m = object
   , "channel" .= smChannel m
   , "channelUserId" .= (Nothing :: Maybe Text)
   , "lastUserMessageAt" .= sefLastUserMessageAt facts
+  -- The newest message entry (request, response or turn failure): its id as
+  -- the transcript names it, and its time. Null for a session with none.
+  , "lastEntryId" .= (fst <$> sefNewestEntry facts)
+  , "lastEntryAt" .= (T.pack . showIso . snd <$> sefNewestEntry facts)
   -- Context occupancy of the most recent completed response (input+output),
   -- derived server-side from the whole session's entries.jsonl. Null when no
   -- response has reported usage. This is what the web status bar shows, so it

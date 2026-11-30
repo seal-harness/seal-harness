@@ -1431,6 +1431,33 @@ spec = describe "Seal.Gateway.API" $ do
       (lookupK "lastActive" o >>= asTime) `shouldBe` Just expected
       (lookupK "createdAt" o >>= asTime) `shouldBe` Just (UTCTime (fromGregorian 2026 7 1) 0)
 
+  it "GET /api/lists gives each session its newest entry's id and time" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-042"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+      saveSessionMeta paths meta
+      BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
+        [ "{\"id\":\"r1\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
+        , "{\"id\":\"a1\",\"ts\":\"2026-07-01T12:00:01.234Z\",\"kind\":\"response\",\"convLen\":2}"
+        , "{\"id\":\"h1\",\"ts\":\"2026-07-01T12:00:02.000Z\",\"kind\":\"harness\",\"convLen\":0}"
+        ]
+      deps <- mkDepsFor paths
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      let o = case A.decode body :: Maybe A.Value of
+            Just (A.Object top) -> case lookupK "recentSessions" top of
+              Just (A.Array xs) | [A.Object m] <- foldr (:) [] xs -> m
+              other -> error ("unexpected recentSessions: " ++ show other)
+            other -> error ("unexpected lists body: " ++ show other)
+      lookupK "lastEntryId" o `shouldBe` Just (A.String "a1")
+      lookupK "lastEntryAt" o `shouldBe` Just (A.String "2026-07-01T12:00:01.234Z")
+
   it "GET /api/sessions returns null tokensUsed when no response reported usage" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }

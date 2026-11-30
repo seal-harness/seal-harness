@@ -1072,6 +1072,28 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         sefTokensUsed f `shouldBe` Nothing
         sefLastUserMessageAt f `shouldSatisfy` (/= Nothing)
 
+    it "names the newest message entry, skipping tool steps but not a turn failure" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            named i k = (mkE k 1 Nothing) { erId = i }
+            failure = (named "f1" EKHarness)
+              { erHarness = Just "turn-failure", erMeta = Map.fromList [("failure", A.Null)] }
+        writeEntries paths testSid
+          [ named "r1" EKRequest, named "a1" EKResponse, named "h1" EKHarness ]
+        f <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry f) `shouldBe` Just "a1"
+        writeEntries paths testSid
+          [ named "r1" EKRequest, failure, named "h1" EKHarness ]
+        g <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry g) `shouldBe` Just "f1"
+
+    it "names an entry without an id by its position, as the transcript does" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 Nothing ]
+        f <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry f) `shouldBe` Just "1"
+
     it "is unchanged by a later in-progress request (no completed response yet)" $
       withSystemTempDirectory "seal-facts" $ \stateDir -> do
         let paths = fakePaths stateDir
