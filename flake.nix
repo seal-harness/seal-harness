@@ -90,9 +90,14 @@
             };
           })
           (final: _prev: {
-            sealHarnessProject =
+            sealHarnessProject = final.mkSealHarnessProject projectSrc;
+            # The dev shell needs only the cabal files to choose its packages,
+            # so editing sources, or a broken frontend build, never rebuilds
+            # or blocks it.
+            sealHarnessShellProject = final.mkSealHarnessProject shellSrc;
+            mkSealHarnessProject = src:
               final.haskell-nix.cabalProject' {
-                src = projectSrc;
+                inherit src;
                 # Concrete patch version that haskell.nix prebuilds and pushes to
                 # cache.iog.io (see nixConfig above). The bare "ghc912" alias
                 # resolved to an uncached GHC, forcing a source build in CI.
@@ -252,6 +257,11 @@
                  | sha256sum > .seal-manifest )
             runHook postInstall
           '';
+        };
+
+        shellSrc = nixpkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = nixpkgs.lib.fileset.unions [ ./cabal.project ./seal-harness.cabal ];
         };
 
         # The flake source with the built dist spliced in, so that the splice
@@ -421,6 +431,6 @@
         # `nix build .#checks` runs the test suite.
         checks = flake.checks;
 
-        devShells.default = flake.devShells.default;
+        devShells.default = pkgs.sealHarnessShellProject.shell;
       });
 }
