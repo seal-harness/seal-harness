@@ -1,4 +1,4 @@
-import { useState, type Ref } from 'react'
+import { useRef, useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sessionOrigin } from '../../core/sessions/list'
 import type { ArchiveState } from '../../core/sessions/archive'
@@ -6,6 +6,7 @@ import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { sessionTitle, type SessionInfo } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { archiveProblem } from './ArchivedNotice'
+import { StopArchiveDialog } from './StopArchiveDialog'
 
 const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 const Cross = () => (
@@ -40,6 +41,11 @@ export function PageHead({ sessionId, session, status, onStopped, files, archive
     return r
   }))
   const stopping = useStore(stop)
+  const [asking, setAsking] = useState(false)
+  const archiveButton = useRef<HTMLButtonElement>(null)
+  const closeDialog = () => { setAsking(false); archiveButton.current?.focus() }
+  // Archived only once Seal took the Stop.
+  const stopThenArchive = async () => { if ((await stop.start(undefined)).phase === 'done') archive.archive() }
   const { state, waiting } = status
   const archiving = archive.state.phase === 'pending' && archive.state.to
   const problem = archiveProblem(archive.state)
@@ -76,7 +82,7 @@ export function PageHead({ sessionId, session, status, onStopped, files, archive
         Files{files.open ? <span className="t-meta" aria-hidden="true">open</span> : null}
       </button>
       {!archive.archived && (
-        <button type="button" className="btn btn-sm" disabled={archiving} onClick={archive.archive}>
+        <button ref={archiveButton} type="button" className="btn btn-sm" disabled={archiving} onClick={() => (state.s === 'working' ? setAsking(true) : archive.archive())}>
           {archiving && <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />}
           {archiving ? 'Archiving…' : 'Archive'}
         </button>
@@ -84,6 +90,14 @@ export function PageHead({ sessionId, session, status, onStopped, files, archive
       {problem && <span className="t-meta bad" role="status">{problem}</span>}
       {(stopping.phase === 'refused' || stopping.phase === 'failed' || stopping.phase === 'unknown') && (
         <span className="t-meta bad" role="status">{stopping.error.message}</span>
+      )}
+      {asking && (
+        <StopArchiveDialog
+          title={session ? sessionTitle(session) : 'This session'}
+          onCancel={closeDialog}
+          onStop={() => { closeDialog(); void stop.start(undefined) }}
+          onStopAndArchive={() => { closeDialog(); void stopThenArchive() }}
+        />
       )}
     </div>
   )
