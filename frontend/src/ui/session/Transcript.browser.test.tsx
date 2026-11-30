@@ -152,6 +152,29 @@ describe('earlier messages', () => {
     await toTop(m)
     expect(topline()).toBe('Start of session')
   })
+
+  it('says while missed updates load, and when they failed, with Try again, without moving the reader', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'start')
+    await readAt(m, 0.5)
+    const key = keyAt(m, 0.3)
+    const at = m.scroller.scrollTop
+    let retried = 0
+    m.source.retryGap = () => void retried++
+    const showGap = (gap: 'none' | 'loading' | 'failed') => m.source.set({ phase: 'ready', rows: m.rows(), older: 'start', gap })
+    showGap('loading')
+    await frames(1)
+    expect(topline()).toBe('Some updates were missed. Loading them…')
+    showGap('failed')
+    await frames(1)
+    expect(topline()).toBe('Some updates are missing, so this session may be out of date. Your draft and reading position are kept.Try again')
+    document.querySelector<HTMLButtonElement>('.topline button')!.click()
+    expect(retried).toBe(1)
+    expect(m.scroller.scrollTop).toBe(at)
+    expect(keyAt(m, 0.3)).toBe(key)
+    showGap('none')
+    await frames(1)
+    expect(document.querySelector('.topline')).toBeNull()
+  })
 })
 
 describe('a bounded number of rows on the page', () => {

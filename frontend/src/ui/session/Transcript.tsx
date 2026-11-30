@@ -5,6 +5,7 @@ import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/keys'
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
+import type { GapState } from '../../core/stream/reduce'
 import type { TranscriptStore } from '../../core/transcript/session'
 import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
@@ -30,6 +31,32 @@ const Cross = () => (
     <path d="M4 4 L12 12 M12 4 L4 12" />
   </svg>
 )
+
+const Warn = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <path d="M8 1.5 L15 14 H1 Z" />
+  </svg>
+)
+
+/** The line above the transcript while updates the stream missed are loading, or failed to load. */
+function GapLine({ gap, onRetry }: { gap: Exclude<GapState, 'none'>; onRetry: () => void }) {
+  if (gap === 'loading') {
+    return (
+      <div className="topline" role="status">
+        <span className="spin" aria-hidden="true" style={SPIN} />
+        <span>Some updates were missed. Loading them…</span>
+      </div>
+    )
+  }
+  return (
+    <div className="topline" role="status">
+      <span className="warn" role="img" aria-label="Attention" style={{ display: 'flex' }}><Warn /></span>
+      <span>Some updates are missing, so this session may be out of date. Your draft and reading position are kept.</span>
+      <span className="push" />
+      <button type="button" className="btn btn-xs" aria-label="Try loading the missed updates again" onClick={onRetry}>Try again</button>
+    </div>
+  )
+}
 
 function Failed({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
@@ -144,6 +171,7 @@ export function Transcript({
   const rows = view.phase === 'ready' ? view.rows : NO_ROWS
   shownRows.current = rows
   const older = view.phase === 'ready' ? view.older : 'start'
+  const gap = view.phase === 'ready' ? view.gap : 'none'
   const [nearTop, setNearTop] = useState(false)
   const keys = useMemo(() => rows.map((r) => r.key), [rows])
   const { start, end } = place(keys, range.current)
@@ -327,7 +355,11 @@ export function Transcript({
 
   return (
     <>
-      <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
+      {gap === 'none' ? (
+        <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
+      ) : (
+        <GapLine gap={gap} onRetry={transcript.retryGap} />
+      )}
       <div className="tarea">
         <section
           ref={sectionRef}
