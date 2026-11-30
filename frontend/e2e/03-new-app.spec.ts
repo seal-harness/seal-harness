@@ -293,15 +293,17 @@ test('the top bar says whether live updates arrive, and a lost connection is exp
     ws.connectToServer()
   })
   await page.goto(`/sessions/${id}?ui=new`)
-  const status = page.locator('.topbar [role=status]')
-  await expect(status).toHaveText('Connected')
+  // Once connected, the top bar shows the server's health in place of "Connected".
+  const status = page.locator('.topbar .health')
+  const connected = /^(Connected|All systems ready|Health unknown.*|Vault is locked|\d+ things? needs? attention)$/
+  await expect(status).toHaveText(connected)
   refuse = true
   await current!.close()
   await expect(status).toHaveText('Reconnecting')
   await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toBeVisible()
   refuse = false
   await page.getByRole('button', { name: 'Reconnect now' }).click()
-  await expect(status).toHaveText('Connected')
+  await expect(status).toHaveText(connected)
   await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toHaveCount(0)
 })
 
