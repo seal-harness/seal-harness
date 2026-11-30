@@ -20,6 +20,7 @@ import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { ProblemsProvider, type ProblemsStores } from '../ui/problems/context'
+import { ProblemsPage } from '../ui/problems/ProblemsPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
@@ -58,6 +59,7 @@ function App() {
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
+        {route.page === 'problems' ? <ProblemsPage /> : null}
       </AppShell>
     </ProblemsProvider>
   )
