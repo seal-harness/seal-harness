@@ -86,7 +86,7 @@ import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Exec.WorkdirFs (StubEntry (..), mkInMemWorkdirFs)
 import Seal.Security.Vault (VaultHandle (vhGet))
-import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVaultRuntime)
+import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
   ( SessionRuntime (..), listSessions, newSession, saveSessionMeta )
@@ -5172,6 +5172,19 @@ spec = describe "Seal.Gateway.API" $ do
         Just vh -> do
           fmap isRight (vhGet vh "ANTHROPIC_OAUTH_TOKENS") `shouldReturn` True
           fmap isRight (vhGet vh "OPENAI_API_KEY") `shouldReturn` False
+
+  it "DELETE /api/providers/:name reports a key that can't be removed and changes nothing" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath (defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" })
+      vault <- vaultRuntimeFromHandle . Just =<< makeLockedVault
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "anthropic"])
+        `shouldReturn` 500
+      fmap (fmap rcDefaultProvider) (loadRuntimeConfig cfgPath) `shouldReturn` Right (Just "anthropic")
 
   it "DELETE /api/providers/:name with unknown provider returns 400" $ do
     vault <- makeFakeVaultRuntime []

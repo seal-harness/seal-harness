@@ -3656,7 +3656,8 @@ handleProviderUpdate deps name body = do
 -- @default_provider@ / @default_model@ if set to this provider. A custom
 -- OpenAI-compatible instance also has its config section removed. Returns 204
 -- (idempotent — missing keys are not an error). 500 when the vault is not
--- configured or locked.
+-- configured or locked, or a key can't be removed; the configuration is then
+-- left unchanged.
 handleProviderDelete :: ApiDeps -> Text -> IO Response
 handleProviderDelete deps name = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
@@ -3669,13 +3670,14 @@ handleProviderDelete deps name = do
       case mh of
         Nothing -> pure (errJson status500 "vault not configured \x2014 run /vault setup")
         Just vh -> do
-          _ <- vhDelete vh vKey
           -- The OAuth sign-in belongs to Anthropic alone.
-          when (parseProvider name == Just AnthropicProvider) $
-            void (vhDelete vh anthropicOAuthKey)
+          let keys = vKey : [ anthropicOAuthKey | parseProvider name == Just AnthropicProvider ]
+          removed <- removeVaultKeys vh keys
           let isCustom = isNothing (parseProvider name)
               removeSection c = if isCustom then deleteProvider lbl c else c
-          if isCustom || rcDefaultProvider cfg0 == Just lbl
+          if not removed
+            then pure (errJson status500 "the provider's key could not be removed from the vault; nothing was changed")
+          else if isCustom || rcDefaultProvider cfg0 == Just lbl
             then do
               eSaved <- updateRuntimeConfig cfgPath $ \c ->
                 let c1 = removeSection c
@@ -3687,6 +3689,17 @@ handleProviderDelete deps name = do
                             ("the credentials were removed, but the provider config could not be updated: " <> e))
                 Right () -> pure noContent
             else pure noContent
+
+-- | Delete each key from the vault, stopping at the first failure. A key
+-- that isn't there counts as removed. 'False' when a delete failed.
+removeVaultKeys :: VaultHandle -> [Text] -> IO Bool
+removeVaultKeys _ [] = pure True
+removeVaultKeys vh (k : ks) = do
+  r <- vhDelete vh k
+  case r of
+    Right ()                  -> removeVaultKeys vh ks
+    Left (VaultKeyNotFound _) -> removeVaultKeys vh ks
+    Left _                    -> pure False
 
 -- | Handle GET /api/providers/:name/icon — proxy the provider's favicon.
 -- Looks up the provider's base URL from config, derives the root page URL,
