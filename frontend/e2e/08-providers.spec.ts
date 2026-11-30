@@ -244,8 +244,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     }, { timeout: 20_000, intervals: [50] }).toBeGreaterThan(2)
   })
 
-  // Fails only late in a full run (the question card never shows); being investigated.
-  test.fixme('a tool call from the provider asks the person, and the answer goes back', async ({ page }) => {
+  test('a tool call from the provider asks the person, and the answer goes back', async ({ page }) => {
     const name = await provider(page)
     const id = await startSession(page, name, `ask: Which branch should I use? | main | develop ${Date.now()}`)
     await gatewayRecorded(page, `/api/sessions/${id}/questions`, 'Which branch should I use?', 'the question')
