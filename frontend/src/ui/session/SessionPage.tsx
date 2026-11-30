@@ -14,6 +14,7 @@ import { DisconnectedNotice, useConnection } from '../shell/Connection'
 import { Composer } from './Composer'
 import { FilesPanel } from './FilesPanel'
 import { PageHead } from './PageHead'
+import { StatusBar, WorkingLine } from './StatusBar'
 import { Transcript } from './Transcript'
 
 export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | undefined; drafts: Drafts }) {
@@ -52,6 +53,7 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <div className="grow" style={{ display: 'flex', flexDirection: 'column' }}>
           <Transcript view={view} agent={agent} onRetry={transcript.retry} />
+          <WorkingLine agent={agent} status={state} />
           {(open.length > 0 || offline) && (
             <div className="dock">
               <DisconnectedNotice />
@@ -59,6 +61,7 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
             </div>
           )}
           <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} />
+          <StatusBar session={session} status={state} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
       </div>

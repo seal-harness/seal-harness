@@ -502,3 +502,26 @@ test('Archive while working asks first: Cancel changes nothing, Stop and archive
   expect(writes.slice(0, 2)).toEqual([`POST /api/sessions/${id}/stop`, `PUT /api/sessions/${id}/archived`])
   await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/state`)).json()).turn, { timeout: 15_000 }).toBeNull()
 })
+
+test('while a turn runs, a working line and "Working since" show; both go when it ends', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Status bar check ${Date.now()}`)
+  await replied(page, id)
+  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(page.locator('.statusbar')).not.toContainText('Working since')
+  await page.getByRole('textbox', { name: /Message to/ }).fill('slow: write a long report')
+  await page.getByRole('button', { name: 'Send' }).click()
+  let startedAt = ''
+  await expect.poll(async () => {
+    const { turn } = await (await page.request.get(`/api/sessions/${id}/state`)).json() as { turn: { startedAt: string } | null }
+    startedAt = turn?.startedAt ?? ''
+    return startedAt
+  }).not.toBe('')
+  const at = new Date(startedAt)
+  const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  await expect(page.locator('.statusbar')).toContainText(`Working since ${hhmm}`)
+  await expect(page.getByText(/is working\. You can stop this turn at any time\./)).toBeVisible()
+  await page.locator('.page-head').getByRole('button', { name: 'Stop this turn' }).click()
+  await expect(page.getByText(/is working\. You can stop this turn at any time\./)).toHaveCount(0)
+  await expect(page.locator('.page-head .pill')).toHaveCount(0, { timeout: 15_000 })
+  await expect(page.locator('.statusbar')).not.toContainText('Working since')
+})
