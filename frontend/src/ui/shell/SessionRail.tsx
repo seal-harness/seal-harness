@@ -6,6 +6,7 @@ import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/sess
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
 import { useLayout } from './layout'
 import { navigate } from './router'
+import { useSessionKeys } from './useSessionKeys'
 
 type Kind = 'needs-you' | 'working' | 'idle'
 
@@ -112,6 +113,8 @@ export function SessionRail(props: {
   lists: Lists | undefined; activeId?: string; starting?: boolean; now: number
 }) {
   const layout = useLayout()
+  // Here, not in the list: the keys work while the narrow list is closed too.
+  useSessionKeys(props.lists, props.activeId)
   if (!layout.narrow) return <RailList {...props} />
   if (!layout.railOpen) return null
   return <RailPanel onClose={layout.hideRail}><RailList {...props} style={IN_PANEL} /></RailPanel>
