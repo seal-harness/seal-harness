@@ -55,6 +55,7 @@ spec = do
   turnSpec
   healthSpec
   stateSpec
+  errorCodeSpec
 
 -- | The original deploy-key suite: clone + push through the gateway API in
 -- both modes.
@@ -414,3 +415,18 @@ stateSpec = describe "Seal.Gateway.ApiIntegration (session state)" $
       Just (A.Number n) -> n `shouldSatisfy` (> 0)
       other -> expectationFailure ("expected seq, got " <> show other)
     field "bootId" st `shouldBe` (A.String . sbBootId <$> adBroker (ateDeps env))
+
+-- | Legacy error replies carry a code derived from their status.
+errorCodeSpec :: Spec
+errorCodeSpec = describe "Seal.Gateway.ApiIntegration (error codes)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    let code = \case
+          Just (A.Object o) -> KeyMap.lookup (Key.fromText "code") o
+          _ -> Nothing
+    (agentsSt, agentsBody) <- getApiJson env ["api", "sessions", "20990101-000000-nope", "agents"]
+    agentsSt `shouldBe` 404
+    code agentsBody `shouldBe` Just (A.String "not_found")
+    (sendSt, sendBody) <- postApiJson env ["api", "sessions", "20990101-000000-nope", "send"]
+      (object ["message" .= ("hi" :: Text)])
+    sendSt `shouldBe` 404
+    code sendBody `shouldBe` Just (A.String "not_found")

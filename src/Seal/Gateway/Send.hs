@@ -59,6 +59,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
+import Network.HTTP.Types (mkStatus)
 
 import Seal.Agent.Def.Types (AgentDef)
 import Seal.Channels.Chat.RateLimit (StreamProgressConfig (..), shouldEdit)
@@ -102,6 +103,7 @@ import Seal.Providers.Class
 import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
+import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
 import Seal.Gateway.Broadcast
   ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
   , broadcastTurnStarting, broadcastTurnsStopping )
@@ -558,7 +560,7 @@ sendOutcomeJson = \case
     -- turn was started (nothing more will arrive on the stream), and the
     -- @response@ line is a ready-made chat-channel confirmation.
     (200, object [ "kind" .= ("answer" :: Text), "response" .= ("✓ " <> a) ])
-  SendError c m  -> (c, object [ "error" .= m ])
+  SendError c m  -> (c, apiErrorJson (codeForStatus (mkStatus c "")) m)
 
 -- | 'sendOutcomeJson' for a send whose turn got the given id: a started
 -- turn's reply also carries its @turnId@.

@@ -1,0 +1,10 @@
+[
+  "bad_request",
+  "unauthenticated",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "not_implemented",
+  "internal",
+  "session_not_found"
+]

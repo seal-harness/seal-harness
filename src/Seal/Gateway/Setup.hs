@@ -67,6 +67,7 @@ import System.FilePath (takeDirectory)
 
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
+import Seal.Gateway.ApiError (codeForStatus)
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
@@ -480,12 +481,12 @@ setupJsonNoStore :: Status -> Value -> Response
 setupJsonNoStore st =
   responseLBS st [jsonHeader, noStoreHeader, noSniffHeader] . A.encode
 
--- | The shared error envelope: @{"error": …, "hint": …?}@. The hint is a
--- copy-pasteable next step (a command, a path to repair); it never carries key
--- material or an identity file's contents.
+-- | The shared error envelope: @{"error": …, "code": …, "hint": …?}@. The
+-- hint is a copy-pasteable next step (a command, a path to repair); it never
+-- carries key material or an identity file's contents.
 setupErr :: Status -> Text -> Maybe Text -> Response
 setupErr st err mHint = setupJson st $ object $
-  ["error" .= err] <> maybe [] (\h -> ["hint" .= h]) mHint
+  ["error" .= err, "code" .= codeForStatus st] <> maybe [] (\h -> ["hint" .= h]) mHint
 
 jsonHeader :: Header
 jsonHeader = (mkHN "Content-Type", "application/json")

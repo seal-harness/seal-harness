@@ -110,6 +110,7 @@ import Seal.Gateway.Send
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastTurnsStopping)
+import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson, codeForStatus)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
@@ -3315,8 +3316,7 @@ handleSessionState deps sid = do
   let paths = srPaths (adSessionRuntime deps)
   exists <- doesFileExist (sessionMetaPath paths sid)
   if not exists
-    then pure (jsonLBS status404 (A.encode (object
-      [ "error" .= ("session not found" :: Text), "code" .= ("session_not_found" :: Text) ])))
+    then pure (jsonLBS status404 (A.encode (apiErrorJson ErrSessionNotFound "session not found")))
     else do
       background <- case adSend deps of
         Just sendDeps -> do
@@ -4155,10 +4155,11 @@ jsonLBS st = responseLBS st [jsonHeader]
 noContent :: Response
 noContent = responseLBS status204 [] ""
 
--- | A JSON error response with a status code.
+-- | A JSON error response with a status code: the message as @error@ and
+-- the status's stable @code@.
 errJson :: Status -> Text -> Response
 errJson st msg = responseLBS st [jsonHeader]
-  (A.encode (object ["error" .= msg]))
+  (A.encode (apiErrorJson (codeForStatus st) msg))
 
 ----------------------------------------------------------------------------
 -- Deploy-key generation endpoints (W5)

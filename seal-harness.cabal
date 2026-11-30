@@ -258,6 +258,7 @@ library
         Seal.Media.Tts
          Seal.Gateway.Config
           Seal.Gateway.AccessControl
+        Seal.Gateway.ApiError
          Seal.Gateway.OriginGuard
          Seal.Gateway.Setup
          Seal.Gateway.Audit
@@ -491,6 +492,7 @@ test-suite tests
         Seal.Gateway.OriginGuardSpec
         Seal.Gateway.MutationGuardSpec
         Seal.Gateway.AuditSpec
+        Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
         Seal.Gateway.ApiSpec
         Seal.Gateway.ApiFilesSpec
