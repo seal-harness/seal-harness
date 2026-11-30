@@ -3,6 +3,7 @@ import type { ProblemItem } from '../../core/api/problems'
 import { createProblemsPage, PAGE, type Filter, type ProblemsView } from '../../core/problems/list'
 import { notCoveredText, sourcesText } from '../../core/problems/words'
 import { format } from '../../core/routes'
+import { findSession, sessionTitle, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { useConnection } from '../shell/Connection'
@@ -90,8 +91,13 @@ function ShowMore({ v, onMore }: { v: ProblemsView; onMore: () => void }) {
   )
 }
 
+function titleOf(lists: Lists | undefined, item: ProblemItem): string | undefined {
+  const s = lists && item.source.kind === 'session' ? findSession(lists, item.source.id) : undefined
+  return s ? sessionTitle(s) : undefined
+}
+
 /** Failures from every source the server records, in one place. */
-export function ProblemsPage() {
+export function ProblemsPage({ lists }: { lists?: Lists }) {
   const ports = usePorts()
   const live = useLive()
   const conn = useConnection()
@@ -135,6 +141,7 @@ export function ProblemsPage() {
               key={item.id}
               item={item}
               now={ports.clock.now()}
+              sessionTitle={titleOf(lists, item)}
               actions={<button type="button" className="btn btn-sm" onClick={() => setReporting(item)}>Copy report</button>}
             />
           ))}

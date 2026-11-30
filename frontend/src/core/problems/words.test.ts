@@ -23,6 +23,7 @@ it('names only the kinds of failure the server records', () => {
   expect(sourcesText(['session', 'schedule'], 'or')).toBe('sessions or schedules')
   expect(sourcesText(['schedule', 'session', 'channel', 'mystery'])).toBe('sessions, schedules and channels')
   expect(notCoveredText(['session', 'schedule'])).toBe('Channel failures, repository clone failures and failures inside background agents')
+  expect(notCoveredText(['session', 'schedule', 'channel'])).toBe('Repository clone failures and failures inside background agents')
 })
 
 it('never says "happened 1 times"', () => {

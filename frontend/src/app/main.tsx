@@ -63,7 +63,7 @@ function App() {
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
-        {route.page === 'problems' ? (route.section === 'health' ? <HealthPage /> : <ProblemsPage />) : null}
+        {route.page === 'problems' ? (route.section === 'health' ? <HealthPage /> : <ProblemsPage lists={lists} />) : null}
       </AppShell>
     </ProblemsProvider>
   )

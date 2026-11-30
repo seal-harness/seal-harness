@@ -4,7 +4,7 @@ import { ProblemCard } from './ProblemCard'
 
 const item = (over: Partial<ProblemItem> = {}): ProblemItem => ({
   id: 'p1',
-  source: { kind: 'session', id: 's1', label: 'Fix the build', available: true },
+  source: { kind: 'session', id: 's1', label: null, available: true },
   cause: { code: 'provider-error', headline: 'raw server words' },
   startedBy: 'web',
   firstAt: '2026-11-30T10:00:00Z',
@@ -20,7 +20,7 @@ const item = (over: Partial<ProblemItem> = {}): ProblemItem => ({
 const now = Date.parse('2026-11-30T12:00:00Z')
 
 it('says the fixed sentence, what failed and how it started; never "1 times"', () => {
-  render(<ProblemCard item={item()} now={now} />)
+  render(<ProblemCard item={item()} now={now} sessionTitle="Fix the build" />)
   expect(screen.getByRole('heading')).toHaveTextContent('The provider returned an error')
   expect(document.body).not.toHaveTextContent('raw server words')
   expect(document.body).toHaveTextContent('Session: Fix the build')

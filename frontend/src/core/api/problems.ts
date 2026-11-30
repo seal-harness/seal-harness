@@ -7,7 +7,8 @@ export type StartedBy = 'web' | 'schedule' | 'channel' | 'background' | 'unknown
 /** One problem: failures of the same kind from the same source, grouped. */
 export type ProblemItem = {
   id: string
-  source: { kind: string; id: string; label: string; available: boolean }
+  /** `label`: the schedule's name; sessions have none. */
+  source: { kind: string; id: string; label: string | null; available: boolean }
   cause: { code: string; headline: string }
   startedBy: StartedBy
   firstAt: string
@@ -37,7 +38,7 @@ const startedBy: Decoder<StartedBy> = (v) => STARTED.find((s) => s === v) ?? 'un
 
 const item: Decoder<ProblemItem> = obj({
   id: str,
-  source: obj({ kind: str, id: str, label: str, available: bool }),
+  source: obj({ kind: str, id: str, label: nullable(str), available: bool }),
   cause: obj({ code: str, headline: str }),
   startedBy,
   firstAt: str,

@@ -63,14 +63,19 @@ export function sourcesText(sources: readonly string[], word = 'and'): string {
 
 /** The kinds of failure the server doesn't record, background agents always among them. */
 export function notCoveredText(sources: readonly string[]): string {
-  const missing = ALL_SOURCES.filter((s) => !sources.includes(s)).map((s) => `${s === 'clone' ? 'repository clone' : s.replace(/^./, (c) => c.toUpperCase())} failures`)
-  return joinAnd([...missing, 'failures inside background agents'])
+  const missing = ALL_SOURCES.filter((s) => !sources.includes(s)).map((s) => `${s === 'clone' ? 'repository clone' : s} failures`)
+  return joinAnd([...missing, 'failures inside background agents']).replace(/^./, (c) => c.toUpperCase())
 }
 
-/** What failed, as the card names it: "Session: Fix the build". The page may show names; a report may not. */
-export function sourceText(item: ProblemItem): string {
+/**
+ * What failed, as the card names it: "Schedule: nightly", or "Session: Fix
+ * the build" with the session's title from the session list. The page may
+ * show names; a report may not.
+ */
+export function sourceText(item: ProblemItem, sessionTitle?: string): string {
   const kind = item.source.kind === 'schedule' ? 'Schedule' : item.source.kind === 'session' ? 'Session' : 'Source'
-  return item.source.label ? `${kind}: ${item.source.label}` : kind
+  const name = item.source.label ?? (item.source.kind === 'session' ? sessionTitle : undefined)
+  return name ? `${kind}: ${name}` : kind
 }
 
 /** "happened 3 times"; nothing for a failure that happened once. */

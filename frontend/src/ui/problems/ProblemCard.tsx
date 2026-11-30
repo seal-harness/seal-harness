@@ -22,9 +22,9 @@ function OpenSession({ item }: { item: ProblemItem }) {
 }
 
 /** One unresolved problem: its fixed sentence, what failed and when, and how it started. */
-export function ProblemCard({ item, now, actions }: { item: ProblemItem; now: number; actions?: ReactNode }) {
+export function ProblemCard({ item, now, sessionTitle, actions }: { item: ProblemItem; now: number; sessionTitle?: string; actions?: ReactNode }) {
   const started = startedByText(item.startedBy)
-  const line = [sourceText(item), whenText(item.lastAt, now), timesText(item.count)].filter(Boolean).join(' · ')
+  const line = [sourceText(item, sessionTitle), whenText(item.lastAt, now), timesText(item.count)].filter(Boolean).join(' · ')
   return (
     <article className="card card-pad" aria-label={causeSentence(item.cause.code)}>
       <div className="row-12" style={{ alignItems: 'flex-start' }}>
