@@ -50,9 +50,14 @@ frontend-install: frontend/node_modules/.package-lock.json ## Install frontend n
 frontend/node_modules/.package-lock.json: frontend/package-lock.json
 	$(NIX) npm --prefix frontend ci --ignore-scripts
 
-dev-backend: ## Run the gateway from GHCi; it reloads and restarts on every save
+# The dev gateway gets a fresh home, apart from your real ~/.seal, so setup
+# runs from scratch. It survives restarts and is removed when make exits.
+dev-backend: ## Run the gateway from GHCi with a fresh home; it reloads and restarts on every save
+	@home=$$(mktemp -d -t seal-dev-XXXXXX); \
+	trap 'rm -rf "$$home"' EXIT INT TERM; \
+	echo "dev gateway home: $$home"; \
 	$(NIX) ghcid --command "cabal repl lib:seal-harness" \
-	  --test 'System.Environment.withArgs ["serve"] Seal.AppMain.appMain'
+	  --test "System.Environment.setEnv \"HOME\" \"$$home\" >> System.Environment.withArgs [\"serve\"] Seal.AppMain.appMain"
 
 dev-frontend: frontend-install ## Run the web UI with hot reload, forwarding /api to the gateway (SEAL_ORIGIN=<your gateway address>)
 	$(NIX) npm --prefix frontend run dev -- --port 5173 --strictPort
