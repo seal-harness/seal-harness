@@ -127,6 +127,7 @@ import Seal.Gateway.StreamBroker
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Problems (ProblemsDeps, handleProblemsList)
+import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -342,6 +343,15 @@ dispatchApi deps req respond =
     -- via 'partitionSessions'. The bare 'ListsSnapshotWire' (no @type@
     -- field — the WS @lists@ frame wraps it with @{"type": "lists", ...}@).
     -- The frontend's primary source (WS) and REST fallback (this endpoint).
+    -- GET /api/version -> this build's version, commit and system, for the
+    -- Copy report. Behind sign-in, unlike /api/health: the exact build is
+    -- not told to whoever can reach the port.
+    (m', ["api", "version"]) | m' == methodGet ->
+      respond (jsonOk (object
+        [ "version" .= sealVersion
+        , "commit" .= sealCommit
+        , "system" .= sealSystem
+        ]))
     -- GET /api/problems -> the Problems list ('Seal.Gateway.Problems').
     (m', ["api", "problems"]) | m' == methodGet -> case adProblems deps of
       Nothing -> respond (errJson status503 "the Problems list is not available")

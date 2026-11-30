@@ -60,6 +60,7 @@ import Seal.Core.Types
   , ToolCallId (..), OpName (..) )
 import Seal.Gateway.API
 import Seal.Gateway.Setup (stubSetupDeps)
+import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking)
@@ -2068,6 +2069,14 @@ spec = describe "Seal.Gateway.API" $ do
         Just (A.Object o) ->
           lookupK "needsYouSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
         other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/version reports this build's version, commit and system" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      deps <- mkDepsFor fakePaths { spState = stateDir }
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "version"])
+      status `shouldBe` 200
+      A.decode body `shouldBe` Just (A.object
+        [ "version" A..= sealVersion, "commit" A..= sealCommit, "system" A..= sealSystem ])
 
   it "GET /api/lists lists the sessions with an unresolved problem" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do

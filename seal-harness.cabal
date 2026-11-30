@@ -342,6 +342,11 @@ library
         Seal.Logging.Global
         Seal.Audit.Log
         Seal.Audit.Predicate
+        Seal.Version
+    other-modules:
+        Paths_seal_harness
+    autogen-modules:
+        Paths_seal_harness
     -- The local untrusted executor is omitted under -f remote-only-untrusted
     -- (the hardened build: untrusted execution can only run remotely).
     if !flag(remote-only-untrusted)
@@ -554,6 +559,7 @@ test-suite tests
         Seal.ProblemsSpec
         Seal.Problems.ModelSpec
         Seal.Gateway.ProblemsSpec
+        Seal.VersionSpec
         Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec
