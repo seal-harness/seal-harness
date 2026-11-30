@@ -25,7 +25,7 @@ import Data.ByteString.Base64 qualified as B64
 import Data.Char (isControl)
 import Data.ByteString.Lazy qualified as BL
 import Control.Exception (SomeException, try)
-import Control.Monad (void, replicateM, when, forM_)
+import Control.Monad (void, replicateM, unless, when, forM_)
 import Control.Applicative ((<|>))
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
@@ -72,7 +72,7 @@ import Seal.Core.ChannelKind (ChannelKind (..), channelKindToText)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, mkSystemSessionId, sessionIdText)
 import Seal.Core.MessageSource (MessageSource (..), mkUserId)
 import Seal.Skills.Backend (SkillBackend (..))
-import Seal.Skills.Types (Skill (..), SkillId (..), mkSkillId, skillIdText)
+import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
 import Seal.Config.Paths
@@ -2098,14 +2098,24 @@ handleSkillUpdate deps sidTxt body =
             Just (Right newSid) | newSid /= sid -> do
               s <- stampSkill newSid v (Just existing)
               sbUpdate (adSkills deps) s
-              sbDelete (adSkills deps) sid
+              removeOldSkillFile existing s
               broadcastSkillsChanged (adBroker deps)
               pure (jsonOk (skillInfoJson s))
             _ -> do
               s <- stampSkill sid v (Just existing)
               sbUpdate (adSkills deps) s
+              removeOldSkillFile existing s
               broadcastSkillsChanged (adBroker deps)
               pure (jsonOk (skillInfoJson s))
+  where
+    -- After a rename or a group change the old file is removed, by the
+    -- existing skill's own (group-qualified) id. When the new skill was
+    -- written to the same file, nothing is removed.
+    removeOldSkillFile existing s =
+      unless (sameSkillFile existing s) $ sbDelete (adSkills deps) (skId existing)
+    sameSkillFile a b =
+      fmap T.strip (skGroup a) == fmap T.strip (skGroup b)
+        && bareSkillIdText (skId a) == bareSkillIdText (skId b)
 
 -- | Parse an optional @new_id@ field for rename-on-PUT of a skill.
 -- 'Nothing' when absent/null/empty; @Just (Left err)@ on a malformed

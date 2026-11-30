@@ -96,7 +96,7 @@ import Seal.Session.Lock (newSessionLocks, newReplyRegistry, replySubscribe)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, newSessionAbortRegistry)
 import Seal.Tools.Exec.FileExplorer (mkFailClosedFileExplorer)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry, newSessionRepeatRegistry)
-import Seal.Skills.Backend qualified as Skill (noneBackend, sbCreate)
+import Seal.Skills.Backend qualified as Skill (markdownSkillBackend, noneBackend, sbCreate)
 import Seal.Skills.Types (Skill (..), mkSkillId)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..), mkRepoRegistryHandle)
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHandle)
@@ -2968,6 +2968,28 @@ spec = describe "Seal.Gateway.API" $ do
       (A.encode (A.object [ "description" .= ("a new description" :: T.Text) ]))
     runAppStatus (apiApp deps) req `shouldReturn` 200
     fmap adAllowSpawn <$> adbRead (adAgentDefs deps) aid `shouldReturn` Just (Just False)
+
+  it "PUT /api/skills/:id moving a skill to another group leaves one file" $
+    withSystemTempDirectory "seal-skill-move" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          skillsDir = cfgRoot </> "skills"
+          t0 = UTCTime (fromGregorian 2026 1 1) 0
+          sid = case mkSkillId "x" of Right i -> i; Left _ -> error "sid"
+      ensureConfigRepo cfgRoot
+      skills <- Skill.markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
+      Skill.sbCreate skills (Skill sid "d" "b" (Just "A") t0 t0 (mkSystemSessionId "manual"))
+      deps0 <- mkDepsFor fakePaths
+      let deps = deps0 { adSkills = skills }
+      req <- testPut ["api", "skills", "user/A/x"]
+        (A.encode (A.object [ "group" .= ("B" :: T.Text), "description" .= ("d" :: T.Text) ]))
+      runAppStatus (apiApp deps) req `shouldReturn` 200
+      doesFileExist (skillsDir </> "A" </> "x.md") `shouldReturn` False
+      doesFileExist (skillsDir </> "B" </> "x.md") `shouldReturn` True
+      -- A rename that keeps the same file must not delete it.
+      req2 <- testPut ["api", "skills", "user/B/x"]
+        (A.encode (A.object [ "new_id" .= ("B/x" :: T.Text), "description" .= ("d" :: T.Text) ]))
+      runAppStatus (apiApp deps) req2 `shouldReturn` 200
+      doesFileExist (skillsDir </> "B" </> "x.md") `shouldReturn` True
 
   it "PUT /api/agents/:id on a missing def returns 404" $ do
     app <- mkApp
