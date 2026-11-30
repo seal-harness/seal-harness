@@ -10,6 +10,7 @@
 -- 'mkDelegateWorker' that the wiring layers call.
 module Seal.Agent.Runtime.Delegation.Worker
   ( mkDelegateWorker
+  , childCcPrompt
   , delegationBlocklist
   , childBlocklist
   , effectiveRole
@@ -50,11 +51,11 @@ import Seal.Agent.Runtime.Delegation
   , RepoSpec (..)
   , catchChildSync
   )
-import Seal.Channel.Caps (ChannelCaps (..))
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
 import Seal.Config.Paths (SealPaths, agentSessionDir, sessionDir)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
-import Seal.Handles.AskReply (ApprovalCache)
+import Seal.Handles.AskReply (ApprovalCache, AskKind (..), noPromptReply)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
 import Seal.ISA.Dispatch (dispatch, recordSetupRepoResult)
 import Seal.ISA.Opcode (localBackend)
@@ -276,6 +277,16 @@ data DelegationWorkerDeps = DelegationWorkerDeps
     -- and the delegation depth is 0.
   }
 
+-- | The child's prompt capability: children cannot prompt the human —
+-- prompting would deadlock the parent. A gate prompt returns the
+-- no-prompt sentinel, which the loop maps to an immediate truthful
+-- \"denied by policy\" (never a fabricated human rejection); an ASK_HUMAN
+-- prompt returns no reply (today's behavior).
+childCcPrompt :: AskPrompt -> IO Text
+childCcPrompt ap = case apKind ap of
+  AkGate -> pure noPromptReply
+  AkAskHuman -> pure ""
+
 -- | Build the 'AgentWorkerBuilder' the AGENT_START opcode closes over. This
 -- is the shared delegation worker: open the child transcript, build the
 -- child env, run 'runTurn' with the goal as the first user message, capture
@@ -318,6 +329,7 @@ mkDelegateWorker deps agentDef childSid task _hooks = do
         let capturingCaps = def
               { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
               , ccStreaming    = False  -- children: capture final summary, no per-delta sends
+              , ccPrompt       = childCcPrompt
               }
         -- The child's full lineage, self first: the child's own id
         -- prepended to the parent's baked chain. Passed into the

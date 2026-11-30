@@ -42,8 +42,15 @@ module Seal.Handles.AskReply
   , approvalScopeText
   , parseApprovalScope
   , newAskReplyStore
+  , AskKind (..)
   , askHuman
-  , askHumanWithMeta
+  , askGate
+  , parseGateReply
+  , gateDeliveryWord
+  , sentinelTimedOut
+  , sentinelCancelled
+  , noPromptReply
+  , lookupAskKind
   , deliverAnswer
   , deliverNextAnswer
   , deliverNextAnswerAny
@@ -160,6 +167,70 @@ parseApprovalScope t = case T.toLower t of
   "rejected"    -> Right ScopeRejected
   _             -> Left ("unknown approval scope: " <> t)
 
+-- | What kind of ask a pending question is. Delivery text is routed by
+-- kind: gate asks are answered by explicit scope words on button-less
+-- surfaces (and by buttons on button surfaces — never by text); ASK_HUMAN
+-- asks are answered by the human's typed reply.
+data AskKind
+  = AkAskHuman
+  | AkGate
+  deriving stock (Eq, Show)
+
+-- | Wire encoding for 'AskKind' — the WS @ask@ event and the questions
+-- payload carry it so clients can route replies by kind. Additive: old
+-- clients ignore the extra field; new clients default it when absent.
+instance ToJSON AskKind where
+  toJSON AkAskHuman = toJSON ("ask_human" :: Text)
+  toJSON AkGate     = toJSON ("gate" :: Text)
+
+-- | The gate-reply grammar accepted by the loop — the union of surfaces:
+-- the interactive readline button-equivalents (@y@\/@yes@\/@n@\/@no@), the
+-- explicit scope words, and the wire forms. 'Nothing' on unrecognized
+-- text — a non-answer, which is NEVER a rejection (the loop re-prompts).
+parseGateReply :: Text -> Maybe ApprovalScope
+parseGateReply t = case T.toLower (T.strip t) of
+    "y"   -> Just ScopeOnce
+    "yes" -> Just ScopeOnce
+    "n"   -> Just ScopeRejected
+    "no"  -> Just ScopeRejected
+    _     -> gateDeliveryWord t
+
+-- | The delivery-path gate grammar (button-less surfaces — chat channels,
+-- the CLI @\/bg@ REPL — and the qid REST text route on gate asks):
+-- explicit scope words only. Bare @y@\/@yes@\/@n@\/@no@ are deliberately
+-- NOT delivery words — they answer pending ASK_HUMAN asks (or route as
+-- normal messages), so an ordinary reply can never silently resolve an
+-- approval gate.
+gateDeliveryWord :: Text -> Maybe ApprovalScope
+gateDeliveryWord t = case T.toLower (T.strip t) of
+    "once"              -> Just ScopeOnce
+    "allow once"        -> Just ScopeOnce
+    "for_session"       -> Just ScopeForSession
+    "for session"       -> Just ScopeForSession
+    "allow for session" -> Just ScopeForSession
+    "always"            -> Just ScopeAlways
+    "allow always"      -> Just ScopeAlways
+    "reject"            -> Just ScopeRejected
+    "rejected"          -> Just ScopeRejected
+    _                   -> Nothing
+
+-- | Sentinel reply texts: exact-match constants the channel caps return
+-- for non-human outcomes, which the loop maps to truthful denials. A human
+-- typing one of these at a gate receives the same truthful outcome — never
+-- a fabricated decision.
+sentinelTimedOut :: Text
+sentinelTimedOut = "timed out"
+
+-- | Sentinel for a cancelled ask (session close; future \/stop wiring).
+sentinelCancelled :: Text
+sentinelCancelled = "cancelled"
+
+-- | Sentinel returned by child agents' no-op 'ccPrompt': children cannot
+-- prompt the human, so every gated opcode in a child denies truthfully by
+-- policy instead of fabricating a human rejection.
+noPromptReply :: Text
+noPromptReply = "child agents cannot prompt"
+
 -- | The structured reply to a pending question. For @ASK_HUMAN@, 'arScope' is
 -- 'ScopeOnce' and 'arText' is the human's typed reply. For the confirmation
 -- gate, 'arScope' is the chosen button and 'arText' is a display label
@@ -260,6 +331,10 @@ formatQuestionWithOptions question opts =
 -- cancel/timeout, 'Right' on a delivered answer.
 data PendingAsk = PendingAsk
   { paId        :: AskId
+  , paKind      :: AskKind
+  -- ^ 'AkGate' for the confirmation gate, 'AkAskHuman' for ASK_HUMAN.
+  -- Routes delivery text: gates answer only to explicit scope words on
+  -- button-less surfaces (buttons otherwise); ASK_HUMAN to any reply.
   , paSession   :: SessionId
   , paQuestion  :: Text
   , paCreatedAt :: UTCTime
@@ -273,6 +348,7 @@ data PendingAsk = PendingAsk
 -- event carries the same fields). Does /not/ expose the answer slot.
 data PendingQuestionInfo = PendingQuestionInfo
   { pqiId        :: !AskId
+  , pqiKind      :: !AskKind
   , pqiSession   :: !SessionId
   , pqiQuestion  :: !Text
   , pqiCreatedAt :: !UTCTime
@@ -350,24 +426,25 @@ askHuman
   -> (AskId -> IO ())  -- ^ the medium-specific notify callback
   -> IO (Either AskOutcome Text)
 askHuman store sid question notify = do
-  r <- askHumanCore store sid question Nothing [] notify
+  r <- askHumanCore store sid AkAskHuman question Nothing [] notify
   pure (case r of
     Left o   -> Left o
     Right ar -> Right (arText ar))
 
--- | Like 'askHuman' but carries optional metadata (opcode name + input for
--- the confirmation gate) in the 'PendingAsk'. The metadata is surfaced in the
--- WS @ask@ event so the frontend can display the opcode name + input alongside
--- the question. Returns the full 'AskReply' (scope + text).
-askHumanWithMeta
+-- | Like 'askHuman' but for the confirmation gate: mints an 'AkGate' ask
+-- carrying the question text (@"Allow <NAME> <JSON>? [y/N] "@) and optional
+-- metadata (opcode name + input). Gate asks are answered by explicit scope
+-- words on button-less surfaces and by approval buttons elsewhere — never
+-- by arbitrary text. Returns the full 'AskReply' (scope + wire-form text).
+askGate
   :: AskReplyStore
   -> SessionId
   -> Text          -- ^ the question text
   -> Maybe Value   -- ^ optional metadata (opcode name + input)
   -> (AskId -> IO ())  -- ^ the medium-specific notify callback
   -> IO (Either AskOutcome AskReply)
-askHumanWithMeta store sid question meta =
-  askHumanCore store sid question meta []
+askGate store sid question meta =
+  askHumanCore store sid AkGate question meta []
 
 -- | Like 'askHuman' but carries the offered 'QuestionOption's in the
 -- 'PendingAsk'. The options are surfaced in the WS @ask@ event + the
@@ -383,7 +460,7 @@ askHumanWithOptions
   -> (AskId -> IO ())  -- ^ the medium-specific notify callback
   -> IO (Either AskOutcome Text)
 askHumanWithOptions store sid question opts notify = do
-  r <- askHumanCore store sid question Nothing opts notify
+  r <- askHumanCore store sid AkAskHuman question Nothing opts notify
   pure (case r of
     Left o   -> Left o
     Right ar -> Right (arText ar))
@@ -392,16 +469,17 @@ askHumanWithOptions store sid question opts notify = do
 askHumanCore
   :: AskReplyStore
   -> SessionId
+  -> AskKind             -- ^ the ask kind ('AkGate' vs 'AkAskHuman')
   -> Text              -- ^ the question text
   -> Maybe Value       -- ^ optional metadata (opcode name + input)
   -> [QuestionOption]  -- ^ offered options (empty for open-ended + the confirmation gate)
   -> (AskId -> IO ())  -- ^ the medium-specific notify callback
   -> IO (Either AskOutcome AskReply)
-askHumanCore store sid question meta opts notify = do
+askHumanCore store sid kind question meta opts notify = do
   qid <- newAskId
   slot <- newEmptyTMVarIO
   now <- getCurrentTime
-  let pa = PendingAsk { paId = qid, paSession = sid, paQuestion = question
+  let pa = PendingAsk { paId = qid, paKind = kind, paSession = sid, paQuestion = question
                       , paCreatedAt = now, paMeta = meta, paOptions = opts, paSlot = slot }
   atomically (modifyTVar' (arsPending store) (Map.insert qid pa))
   notify qid
@@ -437,50 +515,80 @@ deliverAnswer store qid reply = do
           else pure Nothing
   pure (case mPa of Just _ -> True; Nothing -> False)
 
--- | Deliver an answer to the /oldest/ pending question for a session. Used by
--- | inbox-driven async channels (Signal, Telegram) where the human's reply
--- | arrives as the next inbound message from the peer — there is no ask-id in
--- | the transport, so the FIFO queue of pending questions is matched in order.
--- | Returns 'True' if a pending question was found and answered, 'False' if
--- | the session has no pending questions (the answer is a spurious / unsolicited
--- | inbound message the caller may route as a plain turn instead).
+-- | What surface a delivery request comes from. Button surfaces (the web
+-- composer) resolve gates via their own approval buttons, so free text
+-- never answers a gate there; button-less surfaces (chat channels, the
+-- CLI @\/bg@ REPL) accept explicit gate scope words.
+data DeliverySurface
+  = DsButtons    -- ^ approval buttons exist — text answers ASK_HUMAN asks only
+  | DsButtonless -- ^ no buttons — explicit gate scope words answer gates
+  deriving stock (Eq, Show)
+
+-- | The kind-partitioned routing shared by the FIFO delivery family: a
+-- gate-grammar word targets the oldest pending 'AkGate' ask (on button-less
+-- surfaces only, falling back to the oldest 'AkAskHuman' when no gate is
+-- pending — the word may be that question's answer); every other text
+-- targets the oldest pending 'AkAskHuman' ask. 'Nothing' when no ask
+-- matches (the caller routes the text as a normal message). Pure — the
+-- caller performs the delivery in one STM transaction.
+routeInMap
+  :: DeliverySurface
+  -> (SessionId -> Bool)
+  -> Text
+  -> Map AskId PendingAsk
+  -> Maybe (PendingAsk, AskReply)
+routeInMap surface matches body m =
+  case surface of
+    DsButtons -> askHumanTarget
+    DsButtonless ->
+      case gateDeliveryWord body of
+        Just scope ->
+          case oldestBy isGate of
+            Just pa -> Just (pa, AskReply scope (approvalScopeText scope))
+            Nothing -> askHumanTarget
+        Nothing -> askHumanTarget
+  where
+    oldestBy p = case filter p (sortByCreatedAt (Map.elems m)) of
+      pa : _ -> Just pa
+      []     -> Nothing
+    isGate pa  = matches (paSession pa) && paKind pa == AkGate
+    isHuman pa = matches (paSession pa) && paKind pa == AkAskHuman
+    askHumanTarget = case oldestBy isHuman of
+      Just pa -> Just (pa, AskReply ScopeOnce (resolveOptionIndex body (paOptions pa)))
+      Nothing -> Nothing
+
+-- | Deliver one inbound text per 'routeInMap', in a single STM transaction.
+-- Removes the chosen ask from the pending map whether the delivery won the
+-- answer slot or lost a concurrent resolution (matching the historical FIFO
+-- behavior). Returns the ask id, the delivered reply, and whether the
+-- delivery was accepted.
+deliverRouted
+  :: DeliverySurface -> (SessionId -> Bool) -> AskReplyStore -> Text
+  -> IO (Maybe (AskId, AskReply, Bool))
+deliverRouted surface matches store body =
+  atomically $ do
+    m <- readTVar (arsPending store)
+    case routeInMap surface matches body m of
+      Nothing -> pure Nothing
+      Just (pa, reply) -> do
+        won <- tryPutTMVar (paSlot pa) (Right reply)
+        writeTVar (arsPending store) (Map.delete (paId pa) m)
+        pure (Just (paId pa, reply, won))
+
+-- | Deliver an answer to the /oldest/ pending ask for a session, routed by
+-- kind. Used by inbox-driven async channels (Signal, Telegram) where the
+-- human's reply arrives as the next inbound message from the peer. Explicit
+-- gate scope words answer the oldest pending gate (falling back to an
+-- ASK_HUMAN when no gate is pending); any other text answers the oldest
+-- pending ASK_HUMAN. Returns 'True' if an ask was found and answered,
+-- 'False' if nothing matched (the caller may route the text as a plain
+-- turn instead).
 deliverNextAnswer :: AskReplyStore -> SessionId -> Text -> IO Bool
 deliverNextAnswer store sid ans = do
-  let reply = AskReply ScopeOnce ans
-  mQid <- atomically $ do
-    m <- readTVar (arsPending store)
-    let matching = filter (\pa -> paSession pa == sid)
-                  $ sortByCreatedAt (Map.elems m)
-    case matching of
-      [] -> pure Nothing
-      pa : _ ->
-        let slot = paSlot pa in do
-          won <- tryPutTMVar slot (Right reply)
-          if won
-            then writeTVar (arsPending store) (Map.delete (paId pa) m)
-                 >> pure (Just (paId pa))
-            else
-              writeTVar (arsPending store) (Map.delete (paId pa) m)
-              >> pure Nothing
-  case mQid of
-    Just _  -> pure True
-    Nothing ->
-      do
-        mQid2 <- atomically $ do
-          m <- readTVar (arsPending store)
-          let matching = filter (\pa -> paSession pa == sid)
-                        $ sortByCreatedAt (Map.elems m)
-          case matching of
-            [] -> pure Nothing
-            pa : _ ->
-              let slot = paSlot pa in do
-                won <- tryPutTMVar slot (Right reply)
-                if won
-                  then writeTVar (arsPending store) (Map.delete (paId pa) m)
-                       >> pure (Just (paId pa))
-                  else writeTVar (arsPending store) (Map.delete (paId pa) m)
-                       >> pure Nothing
-        pure (case mQid2 of Just _ -> True; Nothing -> False)
+  mR <- deliverRouted DsButtonless (== sid) store ans
+  case mR of
+    Just (_, _, won) -> pure won
+    Nothing          -> pure False
 
 -- | Sort pending questions oldest-first by 'paCreatedAt'. 'Map.elems' is
 -- unsorted (keyed by 'AskId'), so an explicit sort is needed for FIFO
@@ -488,35 +596,21 @@ deliverNextAnswer store sid ans = do
 sortByCreatedAt :: [PendingAsk] -> [PendingAsk]
 sortByCreatedAt = sortBy (\a b -> compare (paCreatedAt a) (paCreatedAt b))
 
--- | Deliver an inbound line as the answer to the oldest pending question
--- across /all/ sessions (FIFO by 'paCreatedAt'). Returns 'True' if a
--- pending question was found and answered, 'False' if none exists (the
--- caller may route the line as a normal turn).
---
--- This is the session-agnostic counterpart of 'deliverNextAnswer': it serves
--- channels with a single shared input stream that may answer questions for
--- more than one session (e.g. the CLI TUI, where a @/bg@ turn forks a
--- background session whose confirmation prompts must be answerable from the
--- same @>@ prompt that serves the active session). Inbox-driven channels
--- (Signal/Telegram) use the per-session 'deliverNextAnswer' because each
--- conversation has its own inbound stream and cursor.
+-- | Deliver an inbound line as the answer to the oldest pending ask across
+-- /all/ sessions (FIFO by 'paCreatedAt'), routed by kind exactly like
+-- 'deliverNextAnswer'. This is the session-agnostic counterpart that serves
+-- channels with a single shared input stream answering questions for more
+-- than one session (the CLI TUI's REPL, where a @/bg@ turn forks a
+-- background session whose confirmation prompts must be answerable from
+-- the same @>@ prompt that serves the active session). Returns 'True' if an
+-- ask was found and answered, 'False' if none exists (the caller may route
+-- the line as a normal turn).
 deliverNextAnswerAny :: AskReplyStore -> Text -> IO Bool
 deliverNextAnswerAny store ans = do
-  let reply = AskReply ScopeOnce ans
-  mQid <- atomically $ do
-    m <- readTVar (arsPending store)
-    case sortByCreatedAt (Map.elems m) of
-      [] -> pure Nothing
-      pa : _ ->
-        let slot = paSlot pa in do
-          won <- tryPutTMVar slot (Right reply)
-          if won
-            then writeTVar (arsPending store) (Map.delete (paId pa) m)
-                 >> pure (Just (paId pa))
-            else
-              writeTVar (arsPending store) (Map.delete (paId pa) m)
-              >> pure Nothing
-  pure (case mQid of Just _ -> True; Nothing -> False)
+  mR <- deliverRouted DsButtonless (const True) store ans
+  case mR of
+    Just (_, _, won) -> pure won
+    Nothing          -> pure False
 
 -- | Resolve a 1-based numeric index into the pending ask's 'paOptions'.
 -- If the body (after 'T.strip') is a decimal 'Int' in @[1..length opts]@,
@@ -539,12 +633,14 @@ resolveOptionIndex body opts =
 -- and asks with no options are delivered as-is ("Other"). Returns
 -- @(deliveredText, accepted)@. Use 'deliverNextAnswerResolvedId' when the
 -- caller also needs the answered question's 'AskId'.
+-- Button-less routing: this is NOT the web-composer path — see
+-- 'deliverNextAnswerResolvedId'.
 deliverNextAnswerResolved :: AskReplyStore -> SessionId -> Text -> IO (Text, Bool)
 deliverNextAnswerResolved store sid body = do
-  mResult <- deliverNextAnswerResolvedId store sid body
-  pure (case mResult of
-    Just (_, resolved, accepted) -> (resolved, accepted)
-    Nothing                      -> (body, False))
+  mR <- deliverRouted DsButtonless (== sid) store body
+  case mR of
+    Just (_, reply, won) -> pure (arText reply, won)
+    Nothing              -> pure (body, False)
 
 -- | 'deliverNextAnswerResolved' plus the 'AskId' of the question that was
 -- resolved. The gateway's @POST \/api\/sessions\/:id\/send@ path needs the id
@@ -557,26 +653,19 @@ deliverNextAnswerResolved store sid body = do
 -- answer. 'Just' carries @(question id, resolved text, accepted)@: on a
 -- concurrent resolution the question is dropped and @accepted@ is 'False'
 -- (the text was not delivered).
+--
+-- This is the WEB-COMPOSER delivery — a button surface: free text NEVER
+-- answers a confirmation gate (approval buttons and the kind-aware cancel
+-- route resolve gates); text answers the oldest pending ASK_HUMAN only.
+-- Nothing is delivered to gates, including gate scope words — an ordinary
+-- message can never silently resolve an approval.
 deliverNextAnswerResolvedId
   :: AskReplyStore -> SessionId -> Text -> IO (Maybe (AskId, Text, Bool))
 deliverNextAnswerResolvedId store sid body =
-  atomically $ do
-    m <- readTVar (arsPending store)
-    let matching = filter (\pa -> paSession pa == sid)
-                  $ sortByCreatedAt (Map.elems m)
-    case matching of
-      [] -> pure Nothing
-      pa : _ ->
-        let resolved = resolveOptionIndex body (paOptions pa)
-            slot = paSlot pa
-            reply' = AskReply ScopeOnce resolved
-        in do
-          won <- tryPutTMVar slot (Right reply')
-          if won
-            then writeTVar (arsPending store) (Map.delete (paId pa) m)
-                 >> pure (Just (paId pa, resolved, True))
-            else writeTVar (arsPending store) (Map.delete (paId pa) m)
-                 >> pure (Just (paId pa, resolved, False))
+  deliverRouted DsButtons (== sid) store body >>= \mR ->
+    pure (case mR of
+            Just (qid, reply, won) -> Just (qid, arText reply, won)
+            Nothing                -> Nothing)
 
 -- | The session-agnostic counterpart of 'deliverNextAnswerResolved' (mirrors
 -- 'deliverNextAnswerAny'). Finds the oldest pending ask across /all/ sessions
@@ -584,27 +673,15 @@ deliverNextAnswerResolvedId store sid body =
 -- (same 'resolveOptionIndex' logic), delivers, returns @(deliveredText,
 -- accepted)@. Used by the CLI TUI's foreground REPL
 -- ('Seal.Channel.Cli':716) where one input stream serves the active session
--- plus any @/bg@ background sessions.
+-- plus any @/bg@ background sessions. Button-less routing: explicit gate
+-- scope words answer the oldest pending gate; any other text the oldest
+-- pending ASK_HUMAN.
 deliverNextAnswerResolvedAny :: AskReplyStore -> Text -> IO (Text, Bool)
 deliverNextAnswerResolvedAny store body = do
-  mResult <- atomically $ do
-    m <- readTVar (arsPending store)
-    case sortByCreatedAt (Map.elems m) of
-      [] -> pure Nothing
-      pa : _ ->
-        let resolved = resolveOptionIndex body (paOptions pa)
-            slot = paSlot pa
-            reply' = AskReply ScopeOnce resolved
-        in do
-          won <- tryPutTMVar slot (Right reply')
-          if won
-            then writeTVar (arsPending store) (Map.delete (paId pa) m)
-                 >> pure (Just (resolved, True))
-            else writeTVar (arsPending store) (Map.delete (paId pa) m)
-                 >> pure (Just (resolved, False))
-  pure (case mResult of
-    Just (resolved, accepted) -> (resolved, accepted)
-    Nothing                   -> (body, False))
+  mR <- deliverRouted DsButtonless (const True) store body
+  case mR of
+    Just (_, reply, won) -> pure (arText reply, won)
+    Nothing              -> pure (body, False)
 
 -- | 'True' if the question was pending and is now cancelled.
 cancelAsk :: AskReplyStore -> AskId -> IO Bool
@@ -645,6 +722,7 @@ pendingForSession
 pendingForSession store sid =
   map (\pa -> PendingQuestionInfo
               { pqiId = paId pa
+              , pqiKind = paKind pa
               , pqiSession = paSession pa
               , pqiQuestion = paQuestion pa
               , pqiCreatedAt = paCreatedAt pa
@@ -678,3 +756,11 @@ lookupAsk store qid = do
       case mRes of
         Just _  -> pure Nothing
         Nothing -> pure (Just (paSession pa, paQuestion pa))
+
+-- | Look up a pending ask's kind by id — the cancel and answer-text routes
+-- route by kind (a gate rejection is a human decision; an ASK_HUMAN cancel
+-- is a dismissal). 'Nothing' if the id is unknown or already resolved.
+lookupAskKind :: AskReplyStore -> AskId -> IO (Maybe AskKind)
+lookupAskKind store qid = do
+  m <- readTVarIO (arsPending store)
+  pure (paKind <$> Map.lookup qid m)

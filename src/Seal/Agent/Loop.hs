@@ -5,6 +5,7 @@
 module Seal.Agent.Loop
   ( runTurn
   , defaultMaxTokens
+  , gateRePromptLimit
   , ChildStopKind (..)
   , childStopKind
   , aggregateStreamEvents
@@ -42,7 +43,8 @@ import Seal.Core.MessageSource
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), TrustLevel (..))
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply
-  ( ApprovalScope (..), checkApproval, parseApprovalScope, recordApproval )
+  ( ApprovalScope (..), AskKind (..), checkApproval, recordApproval
+  , noPromptReply, parseGateReply, sentinelCancelled, sentinelTimedOut )
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..))
 import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
@@ -110,6 +112,29 @@ childStopKind t
 -- the frequency. The provider will clamp to its own model-specific limit.
 defaultMaxTokens :: Int
 defaultMaxTokens = 65536
+
+-- | How many times the confirmation gate re-prompts on an unrecognized
+-- reply before denying the call with a truthful \"no answer given\". A
+-- non-answer is never recorded or cached as a human rejection.
+gateRePromptLimit :: Int
+gateRePromptLimit = 3
+
+-- | Why a gated call was denied WITHOUT a human decision. The recorded
+-- evidence distinguishes these from an explicit human rejection, and none
+-- of them is cached in the approval cache.
+data DenialReason
+  = DrNoAnswer      -- ^ re-prompts exhausted without a recognizable reply
+  | DrTimedOut      -- ^ the approval prompt timed out
+  | DrCancelled     -- ^ the approval prompt was cancelled (session teardown)
+  | DrChildNoPrompt -- ^ a child agent cannot prompt; denied by policy
+  deriving stock (Eq, Show)
+
+-- | The wire text recorded in the denial-evidence entry's @denial.reason@.
+denialReasonText :: DenialReason -> Text
+denialReasonText DrNoAnswer      = "no_answer"
+denialReasonText DrTimedOut      = "timed_out"
+denialReasonText DrCancelled     = "cancelled"
+denialReasonText DrChildNoPrompt = "child_no_prompt"
 
 -- | Hard timeout for a single provider streaming call, in microseconds.
 -- 5 minutes gives generous headroom for large contexts on remote models
@@ -696,7 +721,7 @@ runTurn env userText = do
                       case mCached of
                         Just ScopeRejected -> do
                           recordApprovalEvidence opName' input' ScopeRejected
-                          pure (Left ("SHELL_EXEC denied by human" <> suffixFor opName'))
+                          pure (Left (deniedByHumanText opName'))
                         Just ScopeForSession -> do
                           recordApprovalEvidence opName' input' ScopeForSession
                           pure (Right ())
@@ -716,33 +741,59 @@ runTurn env userText = do
                           -- sent to the channel. ccPrompt no longer sends
                           -- (the model already streamed ASK_HUMAN text), so
                           -- we send here.
-                          liftIO (ccSend (aeCaps env) prompt)
-                          reply <- liftIO (ccPrompt (aeCaps env) (AskPrompt prompt []))
-                          let scope = parseScopeReply reply
-                          liftIO (recordApproval (aeApprovals env) (aeSession env) opName' scope)
-                          recordApprovalEvidence opName' input' scope
-                          case scope of
-                            ScopeRejected -> pure (Left ("SHELL_EXEC denied by human" <> suffixFor opName'))
-                            _ -> pure (Right ())
+                          mScope <- gatePromptLoop opName' input' gateRePromptLimit prompt
+                          case mScope of
+                            Left denyMsg -> pure (Left denyMsg)
+                            Right scope -> do
+                              liftIO (recordApproval (aeApprovals env) (aeSession env) opName' scope)
+                              recordApprovalEvidence opName' input' scope
+                              case scope of
+                                ScopeRejected -> pure (Left (deniedByHumanText opName'))
+                                _ -> pure (Right ())
                     _ -> pure (Right ())
-        -- | Parse the 'ccPrompt' reply into an 'ApprovalScope'. The web
-        -- returns the scope's wire form (@once@, @for_session@, @always@,
-        -- @rejected@). The CLI returns free text (@y@/@yes@ → 'ScopeOnce',
-        -- anything else → 'ScopeRejected').
-        parseScopeReply :: Text -> ApprovalScope
-        parseScopeReply reply =
-          case parseApprovalScope reply of
-            Right scope -> scope
-            Left _ ->
-              let lower = T.toLower (T.strip reply) in
-              if lower == "y" || lower == "yes"
-                then ScopeOnce
-                else ScopeRejected
+        -- | The deny text for an explicit human rejection, naming the
+        -- actual opcode — no hardcoded opcode prefix.
+        deniedByHumanText :: OpName -> Text
+        deniedByHumanText (OpName n) = n <> " rejected by human"
+        -- | Prompt the human for the confirmation gate up to @n@ times.
+        -- The channel caps return sentinel texts for non-human outcomes
+        -- (a child agent's no-prompt capability, timeout, cancellation);
+        -- each maps to an immediate truthful denial recorded with its own
+        -- reason — never as a human rejection, never cached. An
+        -- unrecognized reply is a non-answer: re-prompt, and after the
+        -- limit deny truthfully with \"no answer given\".
+        gatePromptLoop :: OpName -> Value -> Int -> Text -> App (Either Text ApprovalScope)
+        gatePromptLoop opName' input' remaining prompt
+          | remaining <= 0 = do
+              recordDenialEvidence opName' input' DrNoAnswer
+              pure (Left (deniedByHumanText' opName' "no answer given after "
+                          <> T.pack (show gateRePromptLimit) <> " prompts"))
+          | otherwise = do
+              liftIO (ccSend (aeCaps env) prompt)
+              reply <- liftIO (ccPrompt (aeCaps env) (AskPrompt prompt [] AkGate))
+              case reply of
+                r | r == noPromptReply ->
+                     denyNow DrChildNoPrompt
+                         (opColonText opName' "child agents cannot prompt — denied by policy")
+                  | r == sentinelTimedOut ->
+                      denyNow DrTimedOut (deniedByHumanText' opName' "timed out waiting for approval")
+                  | r == sentinelCancelled ->
+                      denyNow DrCancelled (deniedByHumanText' opName' "cancelled")
+                  | otherwise ->
+                      case parseGateReply r of
+                        Just scope -> pure (Right scope)
+                        Nothing -> gatePromptLoop opName' input' (remaining - 1) prompt
+          where
+            denyNow reason denyText = do
+              recordDenialEvidence opName' input' reason
+              pure (Left denyText)
+            -- "<OP> <text>" — the opcode-named truthful denial shape.
+            deniedByHumanText' (OpName n) t = n <> " " <> t
+            -- "<OP>: <text>" — the child-policy denial shape.
+            opColonText (OpName n) t = n <> ": " <> t
         buildConfirmationPrompt :: OpName -> Value -> Text
         buildConfirmationPrompt (OpName n) inp =
           "Allow " <> n <> " " <> T.pack (BLC.unpack (A.encode inp)) <> "? [y/N] "
-        suffixFor :: OpName -> Text
-        suffixFor (OpName n) = " (" <> n <> ")"
         -- | Record an EKHarness entry in the transcript carrying the opcode
         -- name, input, and approval scope as evidence of the human's
         -- decision. This is separate from the dispatcher's own entry (which
@@ -772,6 +823,32 @@ runTurn env userText = do
                     [ ("op", object ["name" .= opName'])
                     , ("input", input')
                     , ("approval", object ["scope" .= scope])
+                    ]
+                }
+          itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite [] entry)
+          aeOnEntry env
+        -- | Record an EKHarness entry carrying the opcode name, input, and
+        -- the denial reason — evidence of a NON-human denial. Distinct from
+        -- 'recordApprovalEvidence': no approval scope is written, so the
+        -- transcript never attributes these denials to a human decision.
+        recordDenialEvidence :: OpName -> Value -> DenialReason -> App ()
+        recordDenialEvidence opName' input' reason = liftIO $ do
+          now <- getCurrentTime
+          let entry = EntryRecord
+                { erId = ""
+                , erTimestamp = now
+                , erKind = EKHarness
+                , erConvLen = 0
+                , erEnvelope = Nothing
+                , erUsage = Nothing
+                , erStop = Nothing
+                , erDurationMs = Nothing
+                , erHarness = Nothing
+                , erCorrelation = Nothing
+                , erMeta = Map.fromList
+                    [ ("op", object ["name" .= opName'])
+                    , ("input", input')
+                    , ("denial", object ["reason" .= denialReasonText reason])
                     ]
                 }
           itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite [] entry)

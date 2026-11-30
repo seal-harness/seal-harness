@@ -15,6 +15,7 @@ import Seal.Core.Types (mkSessionId)
 import qualified Seal.Core.Types as CT (SessionId)
 import Seal.Handles.AskReply
   ( ApprovalScope (..), AskOutcome (..), AskReply (..), askHuman, askIdText
+  , AskKind (..), askGate, parseGateReply, gateDeliveryWord
   , cancelAsk, cancelSessionAsks, deliverAnswer, deliverNextAnswer, lookupAsk
   , newAskReplyStore, parseAskId, pendingForSession
   , QuestionOption (..), validateOptions
@@ -509,3 +510,234 @@ spec = describe "Seal.Handles.AskReply" $ do
       (delivered, accepted) <- deliverNextAnswerResolvedAny store "2"
       accepted `shouldBe` False
       delivered `shouldBe` "2"
+
+  -- ── WU1: ask kinds, the gate delivery grammar, web-surface isolation ──
+  -- (plan: docs/superpowers/plans/2026-11-28-approval-gate-core-fix-plan.md)
+
+  describe "askGate / ask kinds" $ do
+    it "askGate mints a pending ask tagged AkGate; the reply carries the scope" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow FILE_WRITE {}? [y/N] " Nothing
+               (\_ -> putMVar registered ())
+        putMVar done r
+      takeMVar registered
+      ps <- pendingForSession store sid
+      case ps of
+        [info] -> pqiKind info `shouldBe` AkGate
+        _      -> expectationFailure
+          ("expected exactly one pending ask, got " <> show (length ps))
+      case ps of
+        (info : _) -> do
+          _ <- deliverAnswer store (pqiId info) (AskReply ScopeOnce "once")
+          takeMVar done `shouldReturn` Right (AskReply ScopeOnce "once")
+        [] -> pure ()
+
+    it "askHumanWithOptions mints a pending ask tagged AkAskHuman" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        _r <- askHumanWithOptions store sid "which branch?" []
+                (\_ -> putMVar registered ())
+        putMVar done ()
+      takeMVar registered
+      ps <- pendingForSession store sid
+      case ps of
+        [info] -> do
+          pqiKind info `shouldBe` AkAskHuman
+          _ <- deliverAnswer store (pqiId info) (AskReply ScopeOnce "main")
+          takeMVar done
+        _ -> expectationFailure
+          ("expected exactly one pending ask, got " <> show (length ps))
+
+  describe "parseGateReply / gateDeliveryWord (pure grammar)" $ do
+    it "parseGateReply maps the loop-side union reply set" $ do
+      parseGateReply "y" `shouldBe` Just ScopeOnce
+      parseGateReply " yes " `shouldBe` Just ScopeOnce
+      parseGateReply "Y" `shouldBe` Just ScopeOnce
+      parseGateReply "N" `shouldBe` Just ScopeRejected
+      parseGateReply "no" `shouldBe` Just ScopeRejected
+      parseGateReply "once" `shouldBe` Just ScopeOnce
+      parseGateReply "ALLOW ONCE" `shouldBe` Just ScopeOnce
+      parseGateReply "for_session" `shouldBe` Just ScopeForSession
+      parseGateReply " for session " `shouldBe` Just ScopeForSession
+      parseGateReply "allow for session" `shouldBe` Just ScopeForSession
+      parseGateReply "always" `shouldBe` Just ScopeAlways
+      parseGateReply "allow always" `shouldBe` Just ScopeAlways
+      parseGateReply "reject" `shouldBe` Just ScopeRejected
+      parseGateReply "rejected" `shouldBe` Just ScopeRejected
+      parseGateReply "go ahead" `shouldBe` Nothing
+      parseGateReply "" `shouldBe` Nothing
+
+    it "gateDeliveryWord excludes bare y/yes/n/no (button-less grammar only)" $ do
+      gateDeliveryWord "y" `shouldBe` Nothing
+      gateDeliveryWord "yes" `shouldBe` Nothing
+      gateDeliveryWord "n" `shouldBe` Nothing
+      gateDeliveryWord "no" `shouldBe` Nothing
+      gateDeliveryWord "allow once" `shouldBe` Just ScopeOnce
+      gateDeliveryWord " once " `shouldBe` Just ScopeOnce
+      gateDeliveryWord "for_session" `shouldBe` Just ScopeForSession
+      gateDeliveryWord "allow always" `shouldBe` Just ScopeAlways
+      gateDeliveryWord "reject" `shouldBe` Just ScopeRejected
+      gateDeliveryWord "rejected" `shouldBe` Just ScopeRejected
+      gateDeliveryWord "ok" `shouldBe` Nothing
+      gateDeliveryWord "" `shouldBe` Nothing
+
+  describe "web-surface delivery isolation (deliverNextAnswerResolvedId)" $ do
+    -- The web composer is a button surface: NO text ever answers a gate —
+    -- not arbitrary text, not grammar words. Gates resolve via the
+    -- {scope} REST route (approve buttons) or the kind-aware cancel route
+    -- (Reject). Any text still answers a pending ASK_HUMAN.
+    it "never delivers any text to a pending gate" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow FILE_WRITE {}? [y/N] " Nothing
+               (\_ -> putMVar registered ())
+        putMVar done r
+      takeMVar registered
+      deliverNextAnswerResolvedId store sid "go ahead" `shouldReturn` Nothing
+      deliverNextAnswerResolvedId store sid "allow once" `shouldReturn` Nothing
+      deliverNextAnswerResolvedId store sid "reject" `shouldReturn` Nothing
+      deliverNextAnswerResolvedId store sid "yes" `shouldReturn` Nothing
+      -- The gate is still pending, untouched.
+      ps <- pendingForSession store sid
+      case ps of
+        (info : _) -> do
+          length ps `shouldBe` 1
+          pqiKind info `shouldBe` AkGate
+          -- Unblock the parked thread.
+          _ <- deliverAnswer store (pqiId info) (AskReply ScopeRejected "rejected")
+          takeMVar done `shouldReturn` Right (AskReply ScopeRejected "rejected")
+        [] -> expectationFailure "expected the gate to still be pending"
+
+    it "delivers ordinary text to a pending ASK_HUMAN even while a gate pends" $ do
+      store <- newAskReplyStore 0
+      gateRegistered <- newEmptyMVar
+      humanRegistered <- newEmptyMVar
+      gateDone <- newEmptyMVar
+      humanDone <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow SHELL_EXEC {}? [y/N] " Nothing
+               (\_ -> putMVar gateRegistered ())
+        putMVar gateDone r
+      _ <- forkIO $ do
+        _r <- askHumanWithOptions store sid "what next?" []
+                (\_ -> putMVar humanRegistered ())
+        putMVar humanDone ()
+      takeMVar gateRegistered
+      takeMVar humanRegistered
+      mAnswered <- deliverNextAnswerResolvedId store sid "the blue one"
+      case mAnswered of
+        Just (_, delivered, accepted) -> do
+          accepted `shouldBe` True
+          delivered `shouldBe` "the blue one"
+        Nothing -> expectationFailure "expected the ASK_HUMAN to be answered"
+      takeMVar humanDone
+      -- The gate is still pending.
+      ps <- pendingForSession store sid
+      case [ i | i <- ps, pqiKind i == AkGate ] of
+        (info : _) -> do
+          _ <- deliverAnswer store (pqiId info) (AskReply ScopeOnce "once")
+          takeMVar gateDone `shouldReturn` Right (AskReply ScopeOnce "once")
+        [] -> expectationFailure "expected the gate to still be pending"
+
+  describe "button-less delivery (deliverNextAnswerResolvedAny grammar)" $ do
+    -- CLI /bg REPL + channel-client surfaces: explicit scope words answer
+    -- the oldest pending gate; any other text answers the oldest pending
+    -- ASK_HUMAN; bare y/yes/no are NOT gate words.
+    it "delivers 'allow once' to a pending gate, resolving ScopeOnce" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow FILE_WRITE {}? [y/N] " Nothing
+               (\_ -> putMVar registered ())
+        putMVar done r
+      takeMVar registered
+      (delivered, accepted) <- deliverNextAnswerResolvedAny store "allow once"
+      accepted `shouldBe` True
+      delivered `shouldBe` "once"
+      takeMVar done `shouldReturn` Right (AskReply ScopeOnce "once")
+
+    it "delivers 'reject' to a pending gate, resolving ScopeRejected" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow FILE_WRITE {}? [y/N] " Nothing
+               (\_ -> putMVar registered ())
+        putMVar done r
+      takeMVar registered
+      (delivered, accepted) <- deliverNextAnswerResolvedAny store " reject "
+      accepted `shouldBe` True
+      delivered `shouldBe` "rejected"
+      takeMVar done `shouldReturn` Right (AskReply ScopeRejected "rejected")
+
+    it "does NOT deliver bare yes/no or arbitrary text to a gate-only session" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow FILE_WRITE {}? [y/N] " Nothing
+               (\_ -> putMVar registered ())
+        putMVar done r
+      takeMVar registered
+      (d1, a1) <- deliverNextAnswerResolvedAny store "yes"
+      a1 `shouldBe` False
+      d1 `shouldBe` "yes"
+      (d2, a2) <- deliverNextAnswerResolvedAny store "go ahead"
+      a2 `shouldBe` False
+      d2 `shouldBe` "go ahead"
+      -- Gate still pending.
+      ps <- pendingForSession store sid
+      case ps of
+        (info : _) -> do
+          _ <- deliverAnswer store (pqiId info) (AskReply ScopeOnce "once")
+          takeMVar done `shouldReturn` Right (AskReply ScopeOnce "once")
+        [] -> expectationFailure "expected the gate to still be pending"
+
+    it "routes gate grammar to the gate and plain text to the ASK_HUMAN when both pend" $ do
+      store <- newAskReplyStore 0
+      gateRegistered <- newEmptyMVar
+      humanRegistered <- newEmptyMVar
+      gateDone <- newEmptyMVar
+      humanDone <- newEmptyMVar
+      _ <- forkIO $ do
+        r <- askGate store sid "Allow FILE_WRITE {}? [y/N] " Nothing
+               (\_ -> putMVar gateRegistered ())
+        putMVar gateDone r
+      _ <- forkIO $ do
+        _r <- askHumanWithOptions store sid "what next?" []
+                (\_ -> putMVar humanRegistered ())
+        putMVar humanDone ()
+      takeMVar gateRegistered
+      takeMVar humanRegistered
+      -- Plain text answers the ASK_HUMAN, not the gate.
+      (d1, a1) <- deliverNextAnswerResolvedAny store "sure thing"
+      a1 `shouldBe` True
+      d1 `shouldBe` "sure thing"
+      takeMVar humanDone
+      -- Grammar answers the gate.
+      (d2, a2) <- deliverNextAnswerResolvedAny store "always"
+      a2 `shouldBe` True
+      d2 `shouldBe` "always"
+      takeMVar gateDone `shouldReturn` Right (AskReply ScopeAlways "always")
+
+    it "answers a pending ASK_HUMAN with bare 'yes' (not a gate word)" $ do
+      store <- newAskReplyStore 0
+      registered <- newEmptyMVar
+      done <- newEmptyMVar
+      _ <- forkIO $ do
+        _r <- askHumanWithOptions store sid "proceed?" []
+                (\_ -> putMVar registered ())
+        putMVar done ()
+      takeMVar registered
+      (delivered, accepted) <- deliverNextAnswerResolvedAny store "yes"
+      accepted `shouldBe` True
+      delivered `shouldBe` "yes"
+      takeMVar done

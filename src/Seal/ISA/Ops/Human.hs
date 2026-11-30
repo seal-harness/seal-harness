@@ -16,7 +16,7 @@ import Data.Text (Text)
 
 import Seal.Channel.Caps
 import Seal.Core.Types
-import Seal.Handles.AskReply (QuestionOption (..), validateOptions)
+import Seal.Handles.AskReply (AskKind (..), QuestionOption (..), validateOptions)
 import Seal.ISA.Opcode
 import Seal.Providers.Class
 
@@ -133,6 +133,6 @@ askHumanOp caps = TrustedOpcode
           opts = case parseOptions v of
             Just (Just os) -> os
             _ -> []
-      ans <- liftIO (ccPrompt caps (AskPrompt q opts))
+      ans <- liftIO (ccPrompt caps (AskPrompt q opts AkAskHuman))
       pure (OpResult [TrpText ans] False Null)
   }

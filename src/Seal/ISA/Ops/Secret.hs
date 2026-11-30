@@ -29,6 +29,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types
 import Seal.ISA.Opcode
 import Seal.Providers.Class
@@ -189,7 +190,7 @@ handleDelete :: VaultRuntime -> ChannelCaps -> Value -> App OpResult
 handleDelete rt caps v = do
   let key = fromMaybe "" (nameField v)
       prompt = "Delete vault secret \"" <> key <> "\"? This cannot be undone."
-  ans <- liftIO (ccPrompt caps (AskPrompt prompt []))
+  ans <- liftIO (ccPrompt caps (AskPrompt prompt [] AkAskHuman))
   -- The confirmation gate (web UI) returns "once"/"for_session"/"always"
   -- for approval and "rejected" for denial. The CLI returns typed text.
   -- Treat any non-empty, non-rejection response as approval.

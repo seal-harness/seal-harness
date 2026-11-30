@@ -30,6 +30,7 @@ import Seal.Channels.Chat.RateLimit (defaultStreamProgressConfig)
 import Seal.Channels.Chat.Types
   ( ChatMessageId (..)
   , SessionMap
+  , PendingAskKind (..)
   , ConversationKey (..)
   , newSessionMap
   , newStreamingState
@@ -1832,7 +1833,7 @@ spec = do
       bg <- newBgSessions
       let otherSid = mkSid "other"
       writeIORef (smQuestionQueue seams)
-        [Right [PendingQuestionJson "q-1" "Which branch?" []]]
+        [Right [PendingQuestionJson "q-1" PakAskHuman "Which branch?" []]]
       handleWatchToggle chan watchState key "/watch on"
       _ <- getSends chan
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker
@@ -1866,8 +1867,8 @@ spec = do
       bg <- newBgSessions
       let otherSid = mkSid "other"
       writeIORef (smQuestionQueue seams)
-        [ Right [PendingQuestionJson "q-1" "Which branch?" []]
-        , Right [PendingQuestionJson "q-1" "Which branch?" []]
+        [ Right [PendingQuestionJson "q-1" PakAskHuman "Which branch?" []]
+        , Right [PendingQuestionJson "q-1" PakAskHuman "Which branch?" []]
         ]
       handleWatchToggle chan watchState key "/watch on"
       _ <- getSends chan
@@ -1908,7 +1909,7 @@ spec = do
       mgr <- newManager defaultManagerSettings
       let cfg = stubCfg mgr seams
       writeIORef (smQuestionQueue seams)
-        [Right [PendingQuestionJson "q-1" "Which branch?" []]]
+        [Right [PendingQuestionJson "q-1" PakAskHuman "Which branch?" []]]
       handleWatchToggle chan watchState key "/watch on"
       _ <- getSends chan
       let fire = handleServerEvent cfg chan key wsConns pendingAsks bg
@@ -3445,7 +3446,7 @@ spec = do
     it "renders a pending question with the answer footer" $ do
       r <- lastRig
       writeIORef (lrEntries r) [ respEntry [ textBlk "hi" ] ]
-      writeIORef (lrQs r) [ PendingQuestionJson "q1" "Which database?" [] ]
+      writeIORef (lrQs r) [ PendingQuestionJson "q1" PakAskHuman "Which database?" [] ]
       lastRun r "/last 1"
       sends <- getSends (lrChan r)
       sends `shouldSatisfy` any (T.isInfixOf "Which database?")
