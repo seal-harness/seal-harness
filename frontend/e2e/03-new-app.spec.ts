@@ -41,3 +41,20 @@ test('each session keeps its own draft, also after a reload', async ({ page }) =
   await expect(page.getByRole('textbox', { name: /Message to/ })).toHaveValue('half a thought')
   void b
 })
+
+test('Send posts the message once and clears the box', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'First message')
+  const sends: string[] = []
+  page.on('request', (r) => { if (r.url().endsWith('/send')) sends.push(r.postData() ?? '') })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const box = page.getByRole('textbox', { name: /Message to/ })
+  await box.fill('Second message')
+  const send = page.getByRole('button', { name: 'Send' })
+  await send.click()
+  await send.click({ force: true }).catch(() => {})
+  await expect(box).toHaveValue('')
+  expect(sends).toHaveLength(1)
+  expect(JSON.parse(sends[0]!)).toEqual({ message: 'Second message', mode: 'queue' })
+  await expect.poll(async () => JSON.stringify(await (await page.request.get(`/api/sessions/${id}/transcript`)).json()))
+    .toContain('Second message')
+})

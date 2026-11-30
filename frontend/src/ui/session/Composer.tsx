@@ -1,9 +1,30 @@
+import { useState } from 'react'
+import { createAction } from '../../core/actions/runner'
+import { sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
-import { useStore } from '../bind/core'
+import { usePorts, useStore } from '../bind/core'
 
 /** The message box. It owns only its draft, so typing redraws nothing else. */
 export function Composer({ sessionId, drafts, label }: { sessionId: string; drafts: Drafts; label: string }) {
+  const ports = usePorts()
   const draft = useStore(drafts.draft(sessionId))
+  const [send] = useState(() => createAction((text: string) => sendMessage(ports, sessionId, text)))
+  const state = useStore(send)
+  const pending = state.phase === 'pending'
+  const blank = draft.text.trim() === ''
+
+  const submit = async () => {
+    if (blank || pending) return
+    const text = draft.text
+    if ((await send.start(text)).phase === 'done') drafts.set(sessionId, '')
+  }
+
+  const note =
+    state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
+    : state.phase === 'unknown' ? <span className="t-meta warn push" role="status">Couldn't confirm the message arrived. Check the transcript before sending it again.</span>
+    : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
+    : <span className="push" />
+
   return (
     <div className="composer">
       <textarea
@@ -11,13 +32,16 @@ export function Composer({ sessionId, drafts, label }: { sessionId: string; draf
         aria-label={`Message to ${label}`}
         placeholder={`Message ${label}…`}
         value={draft.text}
-        onChange={(e) => drafts.set(sessionId, e.target.value)}
+        onChange={(e) => { drafts.set(sessionId, e.target.value); if (state.phase !== 'pending') send.reset() }}
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
       />
-      {!draft.saved && (
-        <div className="composer-bar">
-          <span className="t-meta warn" role="status">This draft can't be kept if the page reloads.</span>
-        </div>
-      )}
+      <div className="composer-bar">
+        {note}
+        <button type="button" className="btn btn-sm btn-primary" disabled={blank || pending} onClick={() => void submit()}>
+          {pending && <span className="spin" aria-hidden="true" />}
+          {pending ? 'Sending' : 'Send'}
+        </button>
+      </div>
     </div>
   )
 }
