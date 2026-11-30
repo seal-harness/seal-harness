@@ -178,6 +178,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteCronGet       :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
   RouteCronUpdate    :: SealRoute '[CronJobIdOrErr] '[] (Body Req) Resp
   RouteCronDelete    :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
+  RouteProblemsList  :: SealRoute '[] '[] Bodyless Resp
 
 -- | The 'Meta' table — one arm per 'SealRoute' constructor. Uses @./@ for
 -- path building, @end@ for path termination, @capture@ for path captures.
@@ -272,6 +273,7 @@ routeMeta = \case
   RouteCronGet -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteCronUpdate -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteCronDelete -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteProblemsList -> Meta (match "problems" ./ end) qend bodyless (resp (one respCodec)) M.get
 
 -- | All routes, listed as 'Constructed' values (existential 'SealRoute').
 -- The order controls literal-vs-capture matching at the FIRST segment only
@@ -360,6 +362,7 @@ allRoutes =
   , Constructed RouteCronGet
   , Constructed RouteCronUpdate
   , Constructed RouteCronDelete
+  , Constructed RouteProblemsList
   ]
 
 -- | The 'Router' for 'SealRoute', built from 'allRoutes' + 'routeMeta'.

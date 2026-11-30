@@ -258,6 +258,7 @@ mkApp canonicalOrigin = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adProblems = Nothing
     }
 
 testAbortReg :: SessionAbortRegistry

@@ -126,6 +126,7 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
+import Seal.Gateway.Problems (ProblemsDeps, handleProblemsList)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -254,6 +255,9 @@ data ApiDeps = ApiDeps
   , adIconCache :: Maybe IconCache
     -- ^ In-memory cache of resolved favicons. 'Nothing' in tests;
     -- 'Just cache' in production.
+  , adProblems :: Maybe ProblemsDeps
+    -- ^ The Problems list. 'Nothing' in tests that don't use it: its
+    -- routes then answer 503.
   }
 
 -- | The REST API as a WAI Application.
@@ -338,6 +342,12 @@ dispatchApi deps req respond =
     -- via 'partitionSessions'. The bare 'ListsSnapshotWire' (no @type@
     -- field — the WS @lists@ frame wraps it with @{"type": "lists", ...}@).
     -- The frontend's primary source (WS) and REST fallback (this endpoint).
+    -- GET /api/problems -> the Problems list ('Seal.Gateway.Problems').
+    (m', ["api", "problems"]) | m' == methodGet -> case adProblems deps of
+      Nothing -> respond (errJson status503 "the Problems list is not available")
+      Just pd -> do
+        r <- handleProblemsList pd (adPaths deps) (adCronStore deps) (queryString req)
+        respond (either (errJson status400) jsonOk r)
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker

@@ -591,6 +591,7 @@ buildTestEnv tmp mode mRepo opts = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adProblems = Nothing
         }
       app = apiApp deps
   pure ApiTestEnv

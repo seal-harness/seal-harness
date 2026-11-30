@@ -1,0 +1,115 @@
+{-# LANGUAGE OverloadedStrings #-}
+module Seal.Gateway.ProblemsSpec (spec) where
+
+import Control.Monad (forM_)
+import Data.Aeson (Value (..))
+import Data.Aeson qualified as A
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString.Lazy qualified as BL
+import Data.ByteString (ByteString)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
+import System.Directory (createDirectoryIfMissing, getFileSize)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Hspec
+import Test.QuickCheck
+
+import Seal.Config.Paths (SealPaths (..))
+import Seal.Cron.Store (memoryCronStore)
+import Seal.Gateway.Problems
+import Seal.Problems (ProblemsHandle, openProblems, problemsLogPath, recordOccurrence)
+import Seal.Problems.Model
+import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), classifyProviderError)
+
+t0 :: UTCTime
+t0 = UTCTime (fromGregorian 2026 11 1) 0
+
+pathsIn :: FilePath -> SealPaths
+pathsIn dir = SealPaths
+  { spHome = dir, spState = dir </> "state", spConfig = dir </> "config"
+  , spKeys = dir </> "keys", spCache = dir </> "cache" }
+
+-- | One failure in its own session, @minutes@ after t0.
+failureIn :: Text -> Int -> Occurrence
+failureIn sid minutes = turnOccurrence Nothing StartedWeb sid "e1"
+  (addUTCTime (fromIntegral minutes * 60) t0)
+  TurnFailure { tfHeadline = "h", tfCause = CauseNoSpace, tfRef = "r" }
+
+withProblems :: [Occurrence] -> (SealPaths -> ProblemsHandle -> IO a) -> IO a
+withProblems occs act = withSystemTempDirectory "gw-problems" $ \dir -> do
+  let paths = pathsIn dir
+  h <- openProblems (problemsLogPath paths) (\_ -> pure ())
+  forM_ occs (recordOccurrence h)
+  act paths h
+
+list :: SealPaths -> ProblemsHandle -> [(ByteString, Maybe ByteString)] -> IO Value
+list paths h qs = do
+  store <- memoryCronStore
+  r <- handleProblemsList (ProblemsDeps h) paths store qs
+  either (fail . T.unpack) pure r
+
+field :: Text -> Value -> Maybe Value
+field k (Object o) = KeyMap.lookup (Key.fromText k) o
+field _ _ = Nothing
+
+ids :: Value -> [Text]
+ids v = case field "items" v of
+  Just (Array xs) -> [ t | x <- foldr (:) [] xs, Just (String t) <- [field "id" x] ]
+  _ -> []
+
+spec :: Spec
+spec = describe "Seal.Gateway.Problems" $ do
+  it "returns only problems after since, counts them, and saves nothing" $
+    withProblems [failureIn "s1" 0, failureIn "s2" 10, failureIn "s3" 20] $ \paths h -> do
+      size <- getFileSize (problemsLogPath paths)
+      v <- list paths h [("since", Just (TE.encodeUtf8 "2026-11-01T00:05:00Z"))]
+      length (ids v) `shouldBe` 2
+      (field "counts" v >>= field "unresolvedSince") `shouldBe` Just (Number 2)
+      (field "counts" v >>= field "unresolved") `shouldBe` Just (Number 3)
+      getFileSize (problemsLogPath paths) `shouldReturn` size
+
+  it "pages with before through every problem once, newest first" $
+    withProblems [ failureIn (T.pack ("s" <> show i)) (i `div` 2) | i <- [1 .. 5 :: Int] ] $ \paths h -> do
+      let go cursor acc = do
+            v <- list paths h (("limit", Just "2") : maybe [] (\c -> [("before", Just (TE.encodeUtf8 c))]) cursor)
+            case field "nextBefore" v of
+              Just (String c) -> go (Just c) (acc <> ids v)
+              _ -> pure (acc <> ids v)
+      all' <- go Nothing []
+      everything <- ids <$> list paths h []
+      all' `shouldBe` everything
+      length all' `shouldBe` 5
+
+  it "with limit=0 returns the version, counts and sources only" $
+    withProblems [failureIn "s1" 0] $ \paths h -> do
+      v <- list paths h [("limit", Just "0")]
+      field "items" v `shouldBe` Nothing
+      field "version" v `shouldBe` Just (Number 1)
+      field "sources" v `shouldBe` Just (A.toJSON ["session", "schedule" :: Text])
+
+  it "marks a problem whose session is gone as unavailable" $
+    withProblems [failureIn "gone" 0, failureIn "here" 1] $ \paths h -> do
+      createDirectoryIfMissing True (spState paths </> "sessions" </> "here")
+      v <- list paths h []
+      let avail = case field "items" v of
+            Just (Array xs) -> [ (field "id" x, field "source" x >>= field "available") | x <- foldr (:) [] xs ]
+            _ -> []
+      map snd avail `shouldBe` [Just (Bool True), Just (Bool False)]
+
+  it "refuses a query it can't read" $ do
+    parseListQuery [("limit", Just "500")] `shouldSatisfy` either (const True) (const False)
+    parseListQuery [("state", Just "open")] `shouldSatisfy` either (const True) (const False)
+    parseListQuery [("before", Just "junk")] `shouldSatisfy` either (const True) (const False)
+
+  it "never carries a failure's own text" $ property $
+    forAll (T.pack <$> resize 30 arbitrary) $ \junk -> ioProperty $ do
+      let marker = "MARKER" <> T.filter (/= '|') junk
+          failure = TurnFailure { tfHeadline = marker, tfCause = classifyProviderError marker, tfRef = "r" }
+          o = turnOccurrence Nothing StartedWeb "s1" "e1" t0 failure
+      withProblems [o] $ \paths h -> do
+        v <- list paths h []
+        pure (not (marker `T.isInfixOf` TE.decodeUtf8 (BL.toStrict (A.encode v))))

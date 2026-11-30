@@ -484,6 +484,7 @@ mkDepsWithCache cacheRoot fe enabled = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adProblems = Nothing
     }
 
 -- | Build a GET request with path segments and query params.

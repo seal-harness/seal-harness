@@ -459,6 +459,7 @@ harnessAppWith config paths ref calls = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adProblems = Nothing
         }
   pure (apiApp deps)
 

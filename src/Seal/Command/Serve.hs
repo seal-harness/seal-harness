@@ -144,6 +144,7 @@ import Seal.Cron.Types (CronJob (..))
 import Seal.Cron.Store (CronStore (..))
 import Seal.Problems (openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
+import Seal.Gateway.Problems (ProblemsDeps (..))
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Control.Concurrent.STM (newTVarIO)
@@ -768,6 +769,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adMediaPreviewBytes   = mediaPreviewBytes
         , adHttpManager = Just mgr
         , adIconCache = Just iconCache
+        , adProblems = Just ProblemsDeps { _problemsDeps_handle = problems }
         , adOllamaReadiness = oprReadiness probes
         }
   -- The WS stream server is MOUNTED in the HTTP application (same port),
