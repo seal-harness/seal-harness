@@ -10,14 +10,14 @@ export function clockTime(ms: number): string {
 }
 
 /** The failure card between the form and the action bar when a save was refused or failed. */
-export function SaveFailed({ state, at }: { state: ActionState; at: number }) {
+export function SaveFailed({ state, at, title = 'Your changes were not saved' }: { state: ActionState; at: number; title?: string }) {
   if (state.phase !== 'refused' && state.phase !== 'failed') return null
   return (
     <div className="editor-result" role="alert">
       <div className="fail" style={CARD}>
         <div className="fail-head">
           <span className="mark mark-bad" role="img" aria-label="Failed"><Cross size={10} /></span>
-          <span className="t-head">Your changes were not saved</span>
+          <span className="t-head">{title}</span>
           <span className="t-meta push">Tried at {clockTime(at)}</span>
         </div>
         <div className="fail-body">

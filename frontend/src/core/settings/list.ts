@@ -3,7 +3,8 @@ import type { Resource } from '../resources/resource'
 import { createStore, type Store } from '../store'
 
 export type ItemList<T> = Store<Resource<T[]>> & {
-  reload(): void
+  /** Load again; resolves once the answer is shown (or a newer load took over). */
+  reload(): Promise<void>
   /** Replace the item with the same id, or add it at the end. */
   put(item: T): void
   remove(id: string): void
@@ -28,14 +29,14 @@ export function createItemList<T>(load: () => Promise<Result<T[]>>, idOf: (item:
     const changesAtStart = changes
     const data = store.get().data
     store.set(data === undefined ? { phase: 'loading' } : { phase: 'loading', data })
-    void load().then((r) => {
+    return load().then((r) => {
       if (mine !== latestLoad) return
       const now = store.get().data
       if (!r.ok) store.set({ phase: 'failed', error: r.error, data: now })
       else store.set({ phase: 'ready', data: changes === changesAtStart ? r.value : (now ?? r.value) })
     })
   }
-  reload()
+  void reload()
   return {
     get: store.get,
     subscribe: store.subscribe,

@@ -1,5 +1,5 @@
 import type { Result } from '../api/client'
-import { listSkills, updateSkill, type Skill } from '../api/skills'
+import { createSkill, listSkills, updateSkill, type Skill } from '../api/skills'
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from './drafts'
@@ -41,11 +41,36 @@ export const fieldsOf = (s: Skill): SkillFields => ({ description: s.description
 
 const same = (a: SkillFields, b: SkillFields) => a.description === b.description && a.body === b.body
 
+/** The form for a new skill. */
+export type NewSkillFields = { name: string; description: string; body: string }
+
+const newSkillFields = obj<NewSkillFields>({ name: str, description: str, body: str })
+
+const EMPTY_NEW: NewSkillFields = { name: '', description: '', body: '' }
+
+const lastPart = (id: string) => id.slice(id.lastIndexOf('/') + 1)
+
+/**
+ * Why a new skill can't be created yet, or null. A name another skill
+ * already ends with is refused: the gateway would replace that skill, and
+ * deleting either would delete both.
+ */
+export function newSkillProblem(f: NewSkillFields, skills: readonly Skill[]): string | null {
+  const name = f.name.trim()
+  if (!name || !f.description.trim() || !f.body.trim()) return 'Add a name, description and instructions.'
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) return 'A name uses only letters, digits, dashes and underscores.'
+  const taken = skills.find((s) => lastPart(s.id) === name)
+  if (taken) return `Another skill is already called ${name}${taken.group ? ` (group ${taken.group})` : ''}. Pick a different name.`
+  return null
+}
+
 /** The Skills page: the list, the chosen skill and unsaved edits. Opening it only reads. */
 export function createSkillsPage(ports: Ports) {
   const list = createItemList(() => listSkills(ports), (s: Skill) => s.id)
   const selection = createSelection(ports.tabStore, 'skills')
   const drafts = createSettingsDrafts(ports.tabStore, 'skills', skillFields)
+  const newDrafts = createSettingsDrafts(ports.tabStore, 'skills-new', newSkillFields)
+  const newForm = () => newDrafts.get().items.form ?? EMPTY_NEW
   return {
     list,
     selection,
@@ -60,6 +85,34 @@ export function createSkillsPage(ports: Ports) {
      * the gateway read it back, and the draft goes unless it changed while
      * saving. Otherwise the draft stays; with no answer the list reloads.
      */
+    newDrafts,
+    newForm,
+    editNew(f: NewSkillFields) {
+      newDrafts.set('form', f.name || f.description || f.body ? f : null)
+    },
+    /** Leave the new-skill form; what was typed in it is dropped. */
+    cancelNew() {
+      newDrafts.set('form', null)
+      selection.choose({ kind: 'none' })
+    },
+    /** Create the skill in the form, then open it. Nothing is sent while the form has a problem. */
+    async create(): Promise<Result<unknown>> {
+      const f = newForm()
+      const problem = newSkillProblem(f, list.get().data ?? [])
+      if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
+      const name = f.name.trim()
+      const r = await createSkill(ports, { id: name, description: f.description, body: f.body })
+      if (r.ok || r.error.kind === 'unknown') {
+        await list.reload()
+        const made = (list.get().data ?? []).find((s) => s.group === null && lastPart(s.id) === name)
+        if (made) {
+          newDrafts.set('form', null)
+          selection.choose({ kind: 'item', id: made.id })
+          return { ok: true, value: made }
+        }
+      }
+      return r
+    },
     async save(id: string): Promise<Result<Skill>> {
       const sent = drafts.get().items[id]
       if (!sent) return { ok: false, error: { kind: 'refused', message: 'There is nothing to save.' } }
@@ -69,7 +122,7 @@ export function createSkillsPage(ports: Ports) {
         const now = drafts.get().items[id]
         if (now && same(now, sent)) drafts.set(id, null)
       } else if (r.error.kind === 'unknown') {
-        list.reload()
+        void list.reload()
       }
       return r
     },

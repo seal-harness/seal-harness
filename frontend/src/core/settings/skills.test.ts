@@ -1,7 +1,7 @@
 import type { Skill } from '../api/skills'
 import { createFakePorts } from '../connection/fakePorts'
 import type { Ports } from '../ports'
-import { createSkillsPage, groupSkills, shortName } from './skills'
+import { createSkillsPage, groupSkills, newSkillProblem, shortName } from './skills'
 
 const stored = (id: string, description = 'd', body = 'b'): Skill => ({ id, description, group: null, body, updatedAt: null })
 
@@ -85,4 +85,32 @@ it('a refused save keeps the draft; a save with no answer keeps it too and reloa
   expect(await page.save('user/a')).toMatchObject({ ok: false, error: { kind: 'unknown' } })
   expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'mine' })
   expect(g.requests.filter((r) => r.method === 'GET')).toHaveLength(2)
+})
+
+it('a new skill whose name another skill already has is refused before anything is sent', async () => {
+  const g = gateway(() => ({ status: 200, body: [wire('user/release/notes', 'd', 'b')] }))
+  const page = createSkillsPage(g.ports)
+  await tick()
+  page.editNew({ name: 'notes', description: 'x', body: 'y' })
+  expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(g.requests.map((r) => r.method)).toEqual(['GET'])
+  expect(newSkillProblem({ name: 'a b', description: 'x', body: 'y' }, [])).toMatch(/letters, digits/)
+  expect(newSkillProblem({ name: 'ok', description: ' ', body: 'y' }, [])).toMatch(/Add a name/)
+})
+
+it('create sends the name, description and instructions, then opens the new skill', async () => {
+  let listed: unknown[] = []
+  const g = gateway((req) => {
+    if (req.method === 'GET') return { status: 200, body: listed }
+    listed = [{ id: 'user/fresh', description: 'x', group: null, body: 'y', updated_at: null }]
+    return { status: 201, body: { id: 'fresh', description: 'x', group: null, body: 'y', updated_at: null } }
+  })
+  const page = createSkillsPage(g.ports)
+  await tick()
+  page.selection.choose({ kind: 'new' })
+  page.editNew({ name: 'fresh', description: 'x', body: 'y' })
+  expect((await page.create()).ok).toBe(true)
+  expect(g.requests[1]).toMatchObject({ method: 'POST', path: '/api/skills', body: { id: 'fresh', description: 'x', body: 'y' } })
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'user/fresh' })
+  expect(page.newDrafts.get().items).toEqual({})
 })
