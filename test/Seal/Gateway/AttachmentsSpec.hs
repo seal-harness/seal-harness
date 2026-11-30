@@ -3,6 +3,7 @@
 -- idempotency, limits, wrong session and the cross-site guard.
 module Seal.Gateway.AttachmentsSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Monad (void)
 import Data.Aeson qualified as A
@@ -25,7 +26,7 @@ import System.FilePath ((</>))
 import Test.Hspec
 
 import Seal.Attachment (maxAttachmentBytes)
-import Seal.Config.Paths (sessionWorkdir)
+import Seal.Config.Paths (sessionConversationPath, sessionWorkdir)
 import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.TestHelpers.ApiTestHarness
@@ -73,6 +74,12 @@ upload env sid name uploadId bytes = do
 field :: Text -> Maybe A.Value -> Maybe A.Value
 field k (Just (A.Object o)) = KeyMap.lookup (Key.fromText k) o
 field _ _ = Nothing
+
+sendWith :: ApiTestEnv -> Text -> Text -> [A.Value] -> IO (Int, Maybe A.Value)
+sendWith env sid msg ids = do
+  req <- postChunks ["api", "sessions", sid, "send"] [] []
+    [BL.toStrict (A.encode (A.object ["message" A..= msg, "attachments" A..= ids]))]
+  run (ateApp env) req
 
 newSession :: ApiTestEnv -> IO Text
 newSession env = callApiNewTab env "ollama" "llama3.2"
@@ -134,3 +141,52 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     req <- postChunks ["api", "sessions", sid, "attachments"]
       [("name", Just "a.txt"), ("uploadId", Just "u1")] [("Origin", "https://evil.example")] ["x"]
     fmap fst (run guarded req) `shouldReturn` 403
+
+  describe "send a file with a message" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sid <- newSession env
+    (_, up) <- upload env sid "notes.txt" "u1" "hello"
+    aid <- maybe (fail "no attachmentId") pure (field "attachmentId" up)
+    (st, _) <- sendWith env sid "please read" [aid]
+    st `shouldBe` 200
+    sId <- either (fail . T.unpack) pure (mkSessionId sid)
+    _ <- waitForTranscript env sid (\es -> "done" `T.isInfixOf` T.pack (show es))
+    conv <- BS.readFile (sessionConversationPath (atePaths env) sId)
+    conv `shouldSatisfy` BS.isInfixOf "CbAttachment"
+    conv `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 (attachmentIdText aid))
+    -- Sent once only.
+    (st2, again) <- sendWith env sid "again" [aid]
+    st2 `shouldBe` 409
+    field "reason" again `shouldBe` Just "already-sent"
+
+  describe "an image to a model that takes none fails the turn clearly" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sid <- newSession env
+    (_, up) <- upload env sid "cat.png" "u1" pngBytes
+    aid <- maybe (fail "no attachmentId") pure (field "attachmentId" up)
+    (st, _) <- sendWith env sid "what is this" [aid]
+    st `shouldBe` 200
+    assertTranscriptContains env sid "images-not-supported"
+
+  describe "attachments are refused for another session, in bulk, or with a command" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sidA <- newSession env
+    -- Session ids are minted per millisecond.
+    threadDelay 5000
+    (_, made) <- postApiJson env ["api", "sessions", "new"] (A.object [])
+    sidB <- case field "session_id" made of
+      Just (A.String t) -> pure t
+      _ -> fail "no session_id"
+    sidB `shouldNotBe` sidA
+    (_, up) <- upload env sidA "a.txt" "u1" "x"
+    aid <- maybe (fail "no attachmentId") pure (field "attachmentId" up)
+    (st, body) <- sendWith env sidB "hi" [aid]
+    st `shouldBe` 404
+    field "reason" body `shouldBe` Just "unknown-attachment"
+    (st2, body2) <- sendWith env sidA "hi" (replicate 11 aid)
+    st2 `shouldBe` 400
+    field "reason" body2 `shouldBe` Just "too-many"
+    fmap fst (sendWith env sidA "/help" [aid]) `shouldReturn` 400
+    -- Still unsent after the refusals: it can go with a plain message.
+    fmap fst (sendWith env sidA "hi" [aid]) `shouldReturn` 200
+  where
+    attachmentIdText = \case
+      A.String t -> t
+      _ -> ""

@@ -47,7 +47,7 @@ import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
   , methodPost, methodPut
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501, status503 )
+  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501, status502, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
@@ -110,7 +110,7 @@ import Seal.Gateway.SessionSearch (parseSearchRequest, runSessionSearch)
 import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSendTurn, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
+  ( SendDeps (..), handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastTurnsStopping)
@@ -438,10 +438,13 @@ dispatchApi deps req respond =
                   mSrc = case mSrc0 of
                     Just src -> Just (augmentMessageSource src passkey ip)
                     Nothing  -> mkWebMessageSource sId passkey ip
-              tid <- newTurnId
-              outcome <- handleSendTurn sendDeps tid (parseSendMode body) sId mSrc msg
-              let (code, val) = sendOutcomeJsonForTurn tid outcome
-              respond (jsonLBS (statusFromInt code) (A.encode val))
+              case parseSendAttachments body of
+                Left e -> respond (errJson status400 e)
+                Right attachmentIds -> do
+                  tid <- newTurnId
+                  outcome <- handleSendTurnWithAttachments sendDeps tid (parseSendMode body) sId mSrc msg attachmentIds
+                  let (code, val) = sendOutcomeJsonForTurn tid outcome
+                  respond (jsonLBS (statusFromInt code) (A.encode val))
     -- POST /api/sessions/:id/stop — abort the session's in-flight tool call
     -- (and any future tool call until the next turn starts). Returns 200
     -- {aborted: true, pending: bool} where pending=true means no turn was
@@ -1321,6 +1324,9 @@ statusFromInt :: Int -> Status
 statusFromInt 200 = status200
 statusFromInt 400 = status400
 statusFromInt 404 = status404
+statusFromInt 409 = status409
+statusFromInt 413 = status413
+statusFromInt 502 = status502
 statusFromInt 500 = status500
 statusFromInt _   = status500
 

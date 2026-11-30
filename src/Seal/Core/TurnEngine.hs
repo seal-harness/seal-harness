@@ -20,6 +20,7 @@ module Seal.Core.TurnEngine
   , TurnAdapter (..)
   , TurnOutcome (..)
   , runSessionTurn
+  , runSessionTurnWithAttachments
   , shouldAutoTab
   , callDispatcher
   , buildStartWiring
@@ -49,7 +50,8 @@ import System.Random (randomRIO)
 import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Types (adSystem, adModel, adProvider, AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
-import Seal.Agent.Loop (runTurn, defaultMaxTokens)
+import Seal.Agent.Loop (runTurnWithAttachments, defaultMaxTokens)
+import Seal.Attachment (AttachmentRef)
 import Seal.Agent.PromptParts (injectAvailableAgents, injectStaticGuidance, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
   (ChildTask (..), ctContext, fromFileConfig, resolveDelegationConfig)
@@ -559,7 +561,14 @@ newtype TurnOutcome = TurnOutcome { toError :: Maybe Text }
 -- channel paths; the CLI converges to the same guarantee.
 runSessionTurn
   :: TurnDeps -> TurnAdapter -> SessionMeta -> Maybe MessageSource -> Text -> IO TurnOutcome
-runSessionTurn td adapter meta mSrc t = do
+runSessionTurn td adapter meta mSrc t = runSessionTurnWithAttachments td adapter meta mSrc t []
+
+-- | 'runSessionTurn' for a message that carries attachments (already stored
+-- in the session's working copy and checked by the gateway).
+runSessionTurnWithAttachments
+  :: TurnDeps -> TurnAdapter -> SessionMeta -> Maybe MessageSource -> Text -> [AttachmentRef]
+  -> IO TurnOutcome
+runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
   let paths = tdPaths td
       sid   = smId meta
       sessionDirPath = sessionDir paths sid
@@ -672,7 +681,7 @@ runSessionTurn td adapter meta mSrc t = do
             --
             -- CP1 still lives inside, and returns a 'Left' rather than
             -- throwing, so this outer handler cannot double-report.
-            runTurnBody td adapter meta mSrc t sid paths prov model
+            runTurnBody td adapter meta mSrc t attachments sid paths prov model
               stopFanoutDoneRef tHandle
               `catch` \(e :: SomeException) -> do
                      -- A prologue throw. Report it, then rethrow so the
@@ -732,11 +741,11 @@ metaCacheEnvFor td paths eSecCfg = do
   pure mEnv
 
 runTurnBody
-  :: TurnDeps -> TurnAdapter -> SessionMeta -> Maybe MessageSource -> Text
+  :: TurnDeps -> TurnAdapter -> SessionMeta -> Maybe MessageSource -> Text -> [AttachmentRef]
   -> SessionId -> SealPaths
   -> SomeProvider -> ModelId -> IORef Bool -> IndexedTranscriptHandle
   -> IO (Maybe Text)
-runTurnBody td adapter meta mSrc t sid paths prov model stopFanoutDoneRef tHandle = do
+runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDoneRef tHandle = do
   appEnv <- mkEnv (tdLogger td) defaultConfig
   eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
   eSecCfg <- loadSecurityConfig (securityFilePath paths)
@@ -882,7 +891,7 @@ runTurnBody td adapter meta mSrc t sid paths prov model stopFanoutDoneRef tHandl
           }
     recordHandoff tHandle (IndexedTranscriptWrite fullMsgs entry)
   eResult <- withExceptionLoggingRef (tdLogger td) (Just (sessionLogPath paths sid)) "turn" $
-    runApp appEnv (runTurn env t)
+    runApp appEnv (runTurnWithAttachments env t attachments)
   -- [completion-diag] A completion still sitting in the sidecar when the
   -- turn ends may have no delivery scheduled: the idle wake-up was skipped
   -- because a turn was in flight, and nothing may pick the message up until

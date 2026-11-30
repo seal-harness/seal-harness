@@ -15,6 +15,8 @@ module Seal.Gateway.Send
   , sendOutcomeJsonForTurn
   , handleSend
   , handleSendTurn
+  , handleSendTurnWithAttachments
+  , parseSendAttachments
   , newTurnId
   , mkSendMessageSource
   , mkWebMessageSource
@@ -44,7 +46,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar, tryTakeMVa
 import Control.Concurrent.STM (TVar, newTVarIO, readTVar, readTVarIO, writeTVar, atomically)
 import Control.Exception (finally, onException)
 import Control.Monad (unless, void, when)
-import Data.Foldable (for_)
+import Data.Foldable (for_, toList)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -59,7 +61,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
-import Network.HTTP.Types (mkStatus)
+import Network.HTTP.Types (mkStatus, statusCode)
 
 import Seal.Agent.Def.Types (AgentDef)
 import Seal.Channels.Chat.RateLimit (StreamProgressConfig (..), shouldEdit)
@@ -77,7 +79,7 @@ import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..)
 import Seal.Config.Paths (SealPaths, sessionLogPath)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..),
-   TurnOutcome (..), runSessionTurn, sessionSkillBackend, shouldAutoTab)
+   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.ChannelKind (channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
@@ -105,7 +107,10 @@ import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
 import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
-import Seal.Gateway.Attachments (AttachmentStore)
+import Seal.Attachment (AttachmentRef)
+import Seal.Gateway.Attachments
+  ( AttachmentError (..), AttachmentStore, attachmentErrorJson, attachmentErrorStatus
+  , takeAttachments )
 import Seal.Gateway.Broadcast
   ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
   , broadcastTurnStarting, broadcastTurnsStopping )
@@ -549,6 +554,8 @@ data SendOutcome
     -- a number, otherwise their text) so the wire @response@ can confirm it
     -- to a chat channel.
   | SendError Int Text  -- ^ HTTP status code + message (400/404/500)
+  | SendAttachmentError AttachmentError
+    -- ^ the message's attachments were refused; no turn was started
   deriving stock (Eq, Show)
 
 -- | Encode a 'SendOutcome' as the JSON the frontend's @SendResult@ parses.
@@ -570,6 +577,8 @@ sendOutcomeJson = \case
     -- @response@ line is a ready-made chat-channel confirmation.
     (200, object [ "kind" .= ("answer" :: Text), "response" .= ("✓ " <> a) ])
   SendError c m  -> (c, apiErrorJson (codeForStatus (mkStatus c "")) m)
+  SendAttachmentError e ->
+    (statusCode (attachmentErrorStatus e), attachmentErrorJson e)
 
 -- | 'sendOutcomeJson' for a send whose turn got the given id: a started
 -- turn's reply also carries its @turnId@.
@@ -637,6 +646,20 @@ parseSendBody body =
     messageText (Just (A.String t)) = t
     messageText _                   = ""
 
+-- | The attachment ids of a POST /send body: @attachments@, an array of
+-- strings. Missing means none; anything else is refused.
+parseSendAttachments :: BL.ByteString -> Either Text [Text]
+parseSendAttachments body = case A.decode body :: Maybe Value of
+  Just (A.Object o) -> case KeyMap.lookup (Key.fromText "attachments") o of
+    Nothing -> Right []
+    Just A.Null -> Right []
+    Just (A.Array xs) -> traverse asId (toList xs)
+    Just _ -> Left "attachments must be a list of attachment ids"
+  _ -> Right []
+  where
+    asId (A.String t) = Right t
+    asId _ = Left "attachments must be a list of attachment ids"
+
 -- | Whether a plain message may answer the session's open question.
 data SendMode
   = SendAnswersQuestion
@@ -678,10 +701,28 @@ handleSend deps sid mSrc rawText = do
 -- | 'handleSend' with the id a started turn gets, and whether the text may
 -- answer an open question.
 handleSendTurn :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
-handleSendTurn deps tid mode sid mSrc rawText = do
+handleSendTurn deps tid mode sid mSrc rawText =
+  handleSendTurnWithAttachments deps tid mode sid mSrc rawText []
+
+-- | 'handleSendTurn' for a message that names uploaded attachments by id.
+-- Attachments go only with a plain message, and such a message always
+-- starts a turn: it is never taken as the answer to an open question. The
+-- attachments are checked and marked sent together (each belongs to this
+-- session and is sent once) before the turn starts.
+handleSendTurnWithAttachments
+  :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> [Text]
+  -> IO SendOutcome
+handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
   mMeta <- loadSessionMeta (sdPaths deps) sid
   case mMeta of
     Nothing -> pure (SendError 404 "session not found")
+    Just meta | not (null attachmentIds) -> case route rawText of
+      Right (Plain t) -> do
+        taken <- takeAttachments (sdAttachments deps) (smId meta) attachmentIds
+        case taken of
+          Left e -> pure (SendAttachmentError e)
+          Right refs -> startPlainTurnWith deps tid meta mSrc t refs
+      _ -> pure (SendAttachmentError (AttBadRequest "attachments can only be sent with a plain message"))
     Just meta -> case route rawText of
       Left (ParseError e) -> pure (SendSlash e Nothing)
       Right (Plain t) -> do
@@ -751,7 +792,11 @@ handleSendTurn deps tid mode sid mSrc rawText = do
 -- Split out of 'handleSend' so the ask-answer branch (which starts NO turn)
 -- stays readable.
 startPlainTurn :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Text -> IO SendOutcome
-startPlainTurn deps tid meta mSrc t = do
+startPlainTurn deps tid meta mSrc t = startPlainTurnWith deps tid meta mSrc t []
+
+-- | 'startPlainTurn' with the message's attachments.
+startPlainTurnWith :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Text -> [AttachmentRef] -> IO SendOutcome
+startPlainTurnWith deps tid meta mSrc t attachments = do
   let sid' = smId meta
       endTurn = broadcastTurnEnded (sdBroker deps) sid' tid
   -- Read the stop count now, before the turn waits for the session: a Stop
@@ -761,7 +806,7 @@ startPlainTurn deps tid meta mSrc t = do
   broadcastTurnStarting (sdBroker deps) sid' tid
   void (forkIOLogged (sdLogger deps) "plainTurn" (do
     er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn"
-            (plainTurnAccepted deps tid meta mSrc (Just stops) t)
+            (plainTurnAccepted deps tid meta mSrc (Just stops) t attachments)
           `onException` endTurn TurnFailed
     -- A turn that returns normally after a Stop reached it was stopped.
     stopsNow <- stopCount abortFlag
@@ -844,19 +889,19 @@ loadSessionMeta = readSessionMeta
 plainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO (Either Text ())
 plainTurn deps meta mSrc t = do
   tid <- newTurnId
-  plainTurnAccepted deps tid meta mSrc Nothing t
+  plainTurnAccepted deps tid meta mSrc Nothing t []
 
 -- | 'plainTurn' for the turn with the given id, accepted when the session's
 -- stop count was the given value ('startPlainTurn').
-plainTurnAccepted :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> IO (Either Text ())
-plainTurnAccepted deps tid meta mSrc mStops t = do
+plainTurnAccepted :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> [AttachmentRef] -> IO (Either Text ())
+plainTurnAccepted deps tid meta mSrc mStops t attachments = do
   let td = mkWebTurnDeps deps
   caps <- webTurnCaps (sdBroker deps) (sdAskReply deps) (smId meta) (Just tid)
   let adapter = (mkWebTurnAdapter deps td caps)
         { taAcceptedStops = mStops
         , taOnTurnStart = broadcastTurnPhase (sdBroker deps) (smId meta) tid TurnRunning
         }
-  outcome <- runSessionTurn td adapter meta mSrc t
+  outcome <- runSessionTurnWithAttachments td adapter meta mSrc t attachments
   pure (case toError outcome of
           Just err -> Left err
           Nothing  -> Right ())
