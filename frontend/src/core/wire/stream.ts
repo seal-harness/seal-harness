@@ -34,6 +34,8 @@ export type ListsFrame = {
   thinkingSessionIds: string[]
   /** Sessions with an unresolved problem; missing from older servers. */
   failedSessionIds: string[]
+  /** Sessions waiting for a person; missing from older servers. */
+  needsYouSessionIds: string[]
 }
 
 /** A session event's number: counts that session's events since the server started. */
@@ -291,10 +293,15 @@ function decodeLists(v: Obj): Decoded<ListsFrame> {
   const tabSessions = sessions(v.tabSessions)
   const thinking = v.thinkingSessionIds ?? []
   const failed = v.failedSessionIds ?? []
+  const needsYou = v.needsYouSessionIds ?? []
   if (!Array.isArray(v.tabs) || !recentSessions || !archivedSessions || !tabSessions) return fail('lists')
   if (!Array.isArray(thinking) || !thinking.every((t) => typeof t === 'string')) return fail('lists thinking')
   if (!isStrings(failed)) return fail('lists failed')
-  return ok({ type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions, thinkingSessionIds: thinking, failedSessionIds: failed })
+  if (!isStrings(needsYou)) return fail('lists needs you')
+  return ok({
+    type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions,
+    thinkingSessionIds: thinking, failedSessionIds: failed, needsYouSessionIds: needsYou,
+  })
 }
 
 function isStrings(v: unknown): v is string[] {

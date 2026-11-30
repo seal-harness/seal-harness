@@ -147,3 +147,10 @@ it('decodes what the server offers, the Problems count and the health summary', 
   expect(decodeFrame(j({ type: 'health', overall: 'fine', attention: 0, reasons: [] }))).toBeNull()
   expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: 'problems' }))).toBeNull()
 })
+
+it('keeps which sessions need a person in a lists frame', () => {
+  const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [], needsYouSessionIds: ['s1'] }))
+  expect(f).toMatchObject({ type: 'lists', needsYouSessionIds: ['s1'] })
+  const old = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [] }))
+  expect(old).toMatchObject({ type: 'lists', needsYouSessionIds: [] })
+})
