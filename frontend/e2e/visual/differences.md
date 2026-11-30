@@ -73,6 +73,17 @@ column) match pixel for pixel once they are in the same place.
 27. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
 28. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
 
+## Narrow windows (WorkNarrow, WorkNarrowList, SetNarrowList, SetNarrowEditor)
+
+29. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+30. **At 600 px the top bar has two lines, not three.** Without "Report a problem" (item 2) the second line holds the menu and "Jump to", so everything below moves up 40 px.
+31. **Agents are read only, so the editor step shows the read-only agent form,** without Save, Revert, Delete or the unsaved note; the list shows the one example agent and no "New agent" button.
+
+## Dark theme (*.dark scenes)
+
+The same scenes with the system set to dark, against the dark references derived from the light screens
+(not yet approved). Their differences are the light scene's, item for item; no difference is particular to dark.
+
 ## Bugs
 
 Differences that look like styling mistakes in the new app rather than

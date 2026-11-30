@@ -22,7 +22,7 @@ type ManifestPage = { file: string; title: string; width: number; height: number
 const manifest = JSON.parse(readFileSync(join(here, 'reference', 'manifest.json'), 'utf8')) as { browser: string; pages: ManifestPage[] }
 
 export type Scene = {
-  /** The reference's name, e.g. WorkSession.light */
+  /** The reference's name, e.g. WorkSession.light; a .dark name is drawn with the system set to dark. */
   name: string
   /** The app address the scene opens. */
   path: string
@@ -74,6 +74,7 @@ export async function drawScene(page: Page, scene: Scene): Promise<SceneResult> 
   if (!ref) throw new Error(`${scene.name} is not in reference/manifest.json`)
   const expected = reference(scene.name)
   await page.setViewportSize({ width: ref.width, height: ref.height })
+  await page.emulateMedia({ colorScheme: scene.name.endsWith('.dark') ? 'dark' : 'light' })
   await page.clock.setFixedTime(new Date(NOW))
   const served = await serve(page, scene.api, scene.stream)
   await page.goto(`${ORIGIN}${scene.path}`)

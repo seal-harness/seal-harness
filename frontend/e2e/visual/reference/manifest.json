@@ -75,6 +75,12 @@
    "height": 900
   },
   {
+   "file": "AutoSchedules.dark.html",
+   "title": "Schedules",
+   "width": 1440,
+   "height": 900
+  },
+  {
    "file": "AutoSchedules.light.html",
    "title": "Schedules",
    "width": 1440,
@@ -243,6 +249,12 @@
    "height": 1240
   },
   {
+   "file": "OnbSignIn.dark.html",
+   "title": "Sign in",
+   "width": 1200,
+   "height": 760
+  },
+  {
    "file": "OnbSignIn.light.html",
    "title": "Sign in",
    "width": 1200,
@@ -327,8 +339,20 @@
    "height": 900
   },
   {
+   "file": "SetNarrowEditor.dark.html",
+   "title": "600 px — step 2, edit (the whole page scrolls)",
+   "width": 600,
+   "height": 900
+  },
+  {
    "file": "SetNarrowEditor.light.html",
    "title": "600 px — step 2, edit (the whole page scrolls)",
+   "width": 600,
+   "height": 900
+  },
+  {
+   "file": "SetNarrowList.dark.html",
+   "title": "600 px — step 1, choose an agent",
    "width": 600,
    "height": 900
   },
@@ -401,6 +425,12 @@
   {
    "file": "SetSkillNew.light.html",
    "title": "Create — skill",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSkills.dark.html",
+   "title": "Skills — saved",
    "width": 1440,
    "height": 900
   },
@@ -489,6 +519,12 @@
    "height": 900
   },
   {
+   "file": "WorkFirstSession.dark.html",
+   "title": "First session on a fresh install",
+   "width": 1440,
+   "height": 900
+  },
+  {
    "file": "WorkFirstSession.light.html",
    "title": "First session on a fresh install",
    "width": 1440,
@@ -522,6 +558,12 @@
    "file": "WorkLongContent.light.html",
    "title": "Long titles, names and text; full row text on focus; message box at its tallest",
    "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkNarrow.dark.html",
+   "title": "Narrow window (800 px)",
+   "width": 800,
    "height": 900
   },
   {
@@ -641,6 +683,12 @@
   {
    "file": "WorkSendSafe.light.html",
    "title": "Not delivered, safe to send again",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSession.dark.html",
+   "title": "Session — waiting for your answer",
    "width": 1440,
    "height": 900
   },

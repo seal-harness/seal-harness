@@ -51,6 +51,39 @@ const scenes: Scene[] = [
   },
 ]
 
+// The narrow layouts: under 1,100 px the session list opens from the top bar; under 800 px list and editor are two steps.
+const agentsApi = { ...appApi(), 'GET /api/agents': AGENTS }
+scenes.push(
+  { ...scenes[0]!, name: 'WorkNarrow.light' },
+  {
+    ...scenes[0]!,
+    name: 'WorkNarrowList.light',
+    act: async (page) => { await page.getByRole('button', { name: 'Session list', exact: true }).click() },
+    ready: async (page) => { await expect(page.getByRole('dialog', { name: 'Session list' }).getByText('Cache provider model list')).toBeVisible() },
+  },
+  {
+    name: 'SetNarrowList.light',
+    path: '/settings/agents?ui=new',
+    api: agentsApi,
+    stream: quietStream,
+    ready: async (page) => { await expect(page.getByRole('region', { name: 'Agents' }).getByRole('button', { name: /seal-coder/ })).toBeVisible() },
+  },
+  {
+    name: 'SetNarrowEditor.light',
+    path: '/settings/agents?ui=new',
+    api: agentsApi,
+    stream: quietStream,
+    act: async (page) => { await page.getByRole('region', { name: 'Agents' }).getByRole('button', { name: /seal-coder/ }).click() },
+    ready: heading('seal-coder'),
+  },
+)
+
+// The dark theme: the same scenes with the system set to dark, against the derived dark references.
+for (const name of ['WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules', 'OnbSignIn', 'WorkNarrow', 'SetNarrowList', 'SetNarrowEditor']) {
+  const light = scenes.find((s) => s.name === `${name}.light`)
+  if (light) scenes.push({ ...light, name: `${name}.dark` })
+}
+
 for (const scene of scenes) {
   test(scene.name, async ({ page }) => {
     const r = await drawScene(page, scene)
