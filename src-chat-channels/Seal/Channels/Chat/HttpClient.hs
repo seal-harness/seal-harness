@@ -220,21 +220,23 @@ httpRebindNew mgr apiBase sid body = do
 
 -- | The request body for @POST \/api\/sessions\/:id\/new@. Absent overrides
 -- are omitted entirely — never sent as JSON @null@.
-rebindBody :: Maybe Text -> Maybe Text -> Maybe Text -> Value
-rebindBody mProvider mModel mChannel = A.object (catMaybes
+rebindBody :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Value
+rebindBody mProvider mModel mChannel mMachine = A.object (catMaybes
   [ ("provider" .=) <$> mProvider
   , ("model" .=) <$> mModel
   , ("channel" .=) <$> mChannel
+  , ("machine" .=) <$> nonBlank mMachine
   ])
 
 -- | The request body for @POST \/api\/sessions\/new@ on the @\/new@ path
--- (no prior session): provider\/model overrides only. The gateway labels
--- such a session @"web"@.
-mintBody :: Maybe Text -> Maybe Text -> Maybe Text -> Value
-mintBody mProvider mModel mChannel = A.object (catMaybes
+-- (no prior session): provider\/model\/machine overrides only. The gateway
+-- labels such a session @"web"@.
+mintBody :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Value
+mintBody mProvider mModel mChannel mMachine = A.object (catMaybes
   [ ("provider" .=) <$> mProvider
   , ("model" .=) <$> mModel
   , ("channel" .=) <$> mChannel
+  , ("machine" .=) <$> nonBlank mMachine
   ])
 
 -- | The request body of @POST \/api\/sessions\/:id\/setup-repo@:

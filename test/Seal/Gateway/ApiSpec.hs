@@ -55,7 +55,7 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Seal.Config.Paths
   ( SealPaths (..), sessionConversationPath, sessionDir, sessionMetaPath
   , sessionWorkdir, sshAgentsDir )
-import Seal.Config.Machines (mkMachineName)
+import Seal.Config.Machines (machineNameText, mkMachineName)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.Types
@@ -482,6 +482,49 @@ postSessionNewMeta body = withSystemTempDirectory "seal-api-new-session" $ \d ->
   case mMeta of
     Just m  -> pure m
     Nothing -> error ("expected session.json on disk for " <> T.unpack sid)
+
+-- | Run a body against a fresh state tree that also carries a
+-- @machines.toml@ with a default (@arrakis@) and a second machine
+-- (@tokyo@). 'ApiDeps' is built from that tree so 'resolveMachineFromBody'
+-- resolves against the SAME registry the test wrote — the machine-selection
+-- tests need the real file, not a stub.
+withMachineSessionEnv :: (ApiDeps -> SealPaths -> IO ()) -> IO ()
+withMachineSessionEnv body = withSystemTempDirectory "seal-machine-session" $ \tmp -> do
+  createDirectoryIfMissing True (tmp </> "sessions")
+  let paths = fakePaths { spState = tmp, spHome = tmp }
+  TIO.writeFile (tmp </> "machines.toml") $ T.unlines
+    [ "default = \"arrakis\""
+    , ""
+    , "[machines]"
+    , "  [machines.arrakis]"
+    , "    host = \"10.0.0.1\""
+    , "    user = \"zoe\""
+    , "    workspace = \"/home/zoe\""
+    , "  [machines.tokyo]"
+    , "    host = \"10.0.0.2\""
+    , "    user = \"doug\""
+    , "    workspace = \"/home/doug\""
+    ]
+  deps <- mkDepsFor paths
+  body deps paths
+
+-- | The recorded machine of the session a @POST /api/sessions/new@ minted,
+-- read back from disk. Fails the test on a non-200 or a missing id.
+machineOfNewSession :: ApiDeps -> SealPaths -> A.Value -> IO (Maybe T.Text)
+machineOfNewSession deps paths reqBody = do
+  req <- testPost ["api", "sessions", "new"] (A.encode reqBody)
+  (status, respBody) <- runAppBody (apiApp deps) req
+  status `shouldBe` 200
+  sidTxt <- case A.decode respBody :: Maybe A.Value of
+    Just (A.Object o) -> case lookupK "session_id" o of
+      Just (A.String s) -> pure s
+      _ -> error ("expected session_id, got: " <> show respBody)
+    _ -> error ("expected JSON object, got: " <> show respBody)
+  sid <- case mkSessionId sidTxt of
+    Right s -> pure s
+    Left e  -> error ("invalid session id: " <> T.unpack e)
+  meta <- readSessionMeta paths sid
+  pure (machineNameText <$> smMachine meta)
 
 -- | A fake 'RepoRegistryHandle' whose @rrhList@ always returns an empty
 -- registry and whose @rrhMutate@ always succeeds (no disk I/O). Used by
@@ -962,6 +1005,80 @@ spec = describe "Seal.Gateway.API" $ do
         newSid <- sidFromRebindResponse body
         _ <- readSessionMeta paths newSid
         pure ()
+
+  -- ── /new -x on the chat-channel (HTTP API) path ──────────────────────
+  -- The chat-channel loop calls these two endpoints, not the registry /new
+  -- command. Both must thread the `machine` through, and reject an unknown
+  -- name BEFORE minting, or `-x tokyo` silently created an unpinned session
+  -- that ran on the default machine (the reported bug).
+  describe "session machine selection (chat-channel /new -x)" $ do
+
+    it "POST /api/sessions/new persists the requested machine" $
+      withMachineSessionEnv $ \deps paths -> do
+        m <- machineOfNewSession deps paths
+               (A.object [ "channel" .= ("telegram" :: T.Text)
+                         , "machine" .= ("tokyo" :: T.Text) ])
+        m `shouldBe` Just "tokyo"
+
+    it "POST /api/sessions/new records nothing when machine is omitted" $
+      withMachineSessionEnv $ \deps paths -> do
+        m <- machineOfNewSession deps paths (A.object [ "channel" .= ("telegram" :: T.Text) ])
+        m `shouldBe` Nothing
+
+    it "POST /api/sessions/new rejects an unknown machine with 400 and mints nothing" $
+      withMachineSessionEnv $ \deps paths -> do
+        beforeSessions <- listSessions paths
+        req <- testPost ["api", "sessions", "new"]
+          (A.encode (A.object [ "machine" .= ("nope" :: T.Text) ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 400
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "error" o of
+            Just (A.String e) -> do
+              "unknown execution machine \"nope\"" `T.isInfixOf` e `shouldBe` True
+              "tokyo" `T.isInfixOf` e `shouldBe` True
+            _ -> expectationFailure ("expected an error string, got: " <> show body)
+          _ -> expectationFailure ("expected a JSON object, got: " <> show body)
+        afterSessions <- listSessions paths
+        length afterSessions `shouldBe` length beforeSessions
+
+    it "POST /api/sessions/:id/new persists the machine override" $
+      withMachineSessionEnv $ \deps paths -> do
+        oldMeta <- newSession paths "anthropic" "claude-sonnet-4" "telegram" Nothing Nothing
+        threadDelay 5000
+        req <- testPost ["api", "sessions", sessionIdText (smId oldMeta), "new"]
+          (A.encode (A.object [ "machine" .= ("tokyo" :: T.Text) ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 200
+        newSid <- sidFromRebindResponse body
+        meta <- readSessionMeta paths newSid
+        (machineNameText <$> smMachine meta) `shouldBe` Just "tokyo"
+
+    it "POST /api/sessions/:id/new rejects an unknown machine with 400 before minting" $
+      withMachineSessionEnv $ \deps paths -> do
+        oldMeta <- newSession paths "anthropic" "claude-sonnet-4" "telegram" Nothing Nothing
+        beforeSessions <- listSessions paths
+        req <- testPost ["api", "sessions", sessionIdText (smId oldMeta), "new"]
+          (A.encode (A.object [ "machine" .= ("nope" :: T.Text) ]))
+        status <- runAppStatus (apiApp deps) req
+        status `shouldBe` 400
+        afterSessions <- listSessions paths
+        length afterSessions `shouldBe` length beforeSessions
+
+    it "GET /api/sessions shows an unpinned session's resolved default, not local" $
+      -- The second half of the reported bug: a session with no recorded
+      -- machine showed the hardcoded `local` even though local is forbidden.
+      -- The sidebar must show the machine the session actually resolves to.
+      withMachineSessionEnv $ \deps paths -> do
+        _ <- newSession paths "anthropic" "claude-sonnet-4" "web" Nothing Nothing
+        (status, body) <- runAppBody (apiApp deps)
+          (testRequest methodGet ["api", "sessions"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe [A.Value] of
+          Just [A.Object o] ->
+            lookupK "machine" o `shouldBe` Just (A.String "arrakis")
+          other -> expectationFailure
+            ("expected exactly one session row, got: " <> show other)
 
   -- The rebind-failure branch is not reliably inducible over HTTP (it needs
   -- an out-of-range race or a same-millisecond sid collision), so it is

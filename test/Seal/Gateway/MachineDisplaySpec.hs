@@ -34,26 +34,33 @@ spec = describe "WU-11 machine display surfaces" $ do
   describe "sessionInfoJson (T-STR-12)" $ do
 
     it "emits the recorded machine" $
-      machineField (sessionInfoJson Nothing Nothing Nothing (meta (Just alpha)))
+      machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta (Just alpha)))
         `shouldBe` Just (machineNameText alpha)
 
     it "never emits null — a legacy session reports a machine, not a blank" $ do
       -- Design §5.6: "resolved name (never null on upgrade)". A blank column for
       -- every pre-feature session would make the sidebar look broken, and a JSON
       -- null would force every consumer to branch.
-      case machineField (sessionInfoJson Nothing Nothing Nothing (meta Nothing)) of
+      case machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta Nothing)) of
         Nothing -> expectationFailure "machine field absent"
         Just t  -> T.null t `shouldBe` False
 
     it "agrees with the raw record, so the two surfaces cannot drift" $
-      machineField (sessionInfoJson Nothing Nothing Nothing (meta (Just alpha)))
+      machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta (Just alpha)))
         `shouldBe` (machineNameText <$> smMachine (meta (Just alpha)))
 
-    it "an unrecorded session reports `local`" $ do
-      -- The documented fallback: `local` is the implicit machine a pre-feature
-      -- install resolves to, so it is the honest value to show rather than an
-      -- invented one.
-      machineField (sessionInfoJson Nothing Nothing Nothing (meta Nothing))
+    it "an unrecorded session uses the resolved fallback, not a hardcoded local" $ do
+      -- The reported bug: `allow_localhost = false` and a remote default, yet
+      -- the sidebar showed `local`. The fallback must be the machine the
+      -- session actually resolves to (the registry default), supplied by the
+      -- caller that can read machines.toml.
+      machineField (sessionInfoJson (Just alpha) Nothing Nothing Nothing (meta Nothing))
+        `shouldBe` Just (machineNameText alpha)
+
+    it "an unrecorded session reports `local` only when no fallback is known" $ do
+      -- A caller with no registry (e.g. this unit test) has no better answer;
+      -- `local` is the documented legacy value rather than a blank.
+      machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta Nothing))
         `shouldBe` Just "local"
 
 -- ---------------------------------------------------------------------------

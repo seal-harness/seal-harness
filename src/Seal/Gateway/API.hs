@@ -125,7 +125,7 @@ import Seal.Gateway.ProviderIcon
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHardeningCsp)
 import Seal.Gateway.SessionJson
-  ( sessionInfoJsonWithSnippet, tabToJson )
+  ( resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson )
 import Seal.Gateway.Stream (StreamHealth (..), streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Gateway.Setup
@@ -383,14 +383,18 @@ dispatchApi deps req respond =
     -- filters those out, and 'listArchivedSessions' returns them via
     -- @/api/sessions/archived@.
     (m', ["api", "sessions"]) | m' == methodGet -> do
-      metas <- listSessions (srPaths (adSessionRuntime deps))
-      infos <- mapM (sessionInfoJsonWithSnippet (srPaths (adSessionRuntime deps))) metas
+      let paths = srPaths (adSessionRuntime deps)
+      metas <- listSessions paths
+      machineFallback <- resolveFallbackMachine paths
+      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
     -- GET /api/sessions/archived -> the archived sessions (those carrying an
     -- @archived@ marker file). Same shape as /api/sessions.
     (m', ["api", "sessions", "archived"]) | m' == methodGet -> do
-      metas <- listArchivedSessions (srPaths (adSessionRuntime deps))
-      infos <- mapM (sessionInfoJsonWithSnippet (srPaths (adSessionRuntime deps))) metas
+      let paths = srPaths (adSessionRuntime deps)
+      metas <- listArchivedSessions paths
+      machineFallback <- resolveFallbackMachine paths
+      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
     -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
     -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are
@@ -1459,6 +1463,47 @@ parseMachineField v =
           Right nm -> Just nm
           Left _   -> Nothing
 
+-- | Validate an optional @machine@ field from a session-creation body against
+-- the LIVE machine registry, so the chat-channel @/new@ path fails exactly as
+-- the registry @/new@ path does: an unknown or forbidden name is a @400@ here,
+-- before any session is minted, rather than a session that resolves to the
+-- default machine on its first turn.
+--
+-- 'Right Nothing' means the field was absent or blank — the session records no
+-- machine and the configured default keeps deciding.
+resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineName))
+resolveMachineFromBody deps v = case lookupMachineText v of
+  Nothing -> pure (Right Nothing)
+  Just raw -> do
+    let paths = srPaths (adSessionRuntime deps)
+    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    pure $ case eReg of
+      Left err -> Left ("could not read machines.toml: " <> err)
+      Right reg
+        | raw == "local" ->
+            if Map.member localMachineName (regMachines reg)
+              then Right (Just localMachineName)
+              else Left (unknownMachineMsg raw reg)
+        | otherwise -> case mkMachineName raw of
+            Right nm
+              | Map.member nm (regMachines reg) -> Right (Just nm)
+            _ -> Left (unknownMachineMsg raw reg)
+  where
+    unknownMachineMsg raw reg =
+      "unknown execution machine \"" <> raw <> "\". Selectable machines: "
+        <> T.intercalate ", "
+             [ machineNameText nm | nm <- Map.keys (regMachines reg) ]
+        <> "."
+
+-- | Read the raw optional @machine@ text from a request body. Absent, blank,
+-- or non-string yields 'Nothing'.
+lookupMachineText :: A.Value -> Maybe Text
+lookupMachineText v = case v of
+  A.Object o -> case KeyMap.lookup (Key.fromText "machine") o of
+    Just (A.String t) | not (T.null (T.strip t)) -> Just (T.strip t)
+    _ -> Nothing
+  _ -> Nothing
+
 -- | Parse the optional @branch_conv_len@ field: a non-negative
 -- conversation length. Absent, non-numeric, or negative ⇒ 'Nothing'.
 parseBranchConvLen :: A.Value -> Maybe Int
@@ -1524,21 +1569,25 @@ parseLabelBody body =
 -- identical for both.
 handleSessionNew :: ApiDeps -> A.Value -> IO Response
 handleSessionNew deps v = do
-  let paths = srPaths (adSessionRuntime deps)
-      cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg <- loadRuntimeConfig cfgPath
-  let cfg = fromRight defaultRuntimeConfig eCfg
-  (mDefAgent, mDefProv, mDefModel) <- resolveDefaultAgent (adAgentDefs deps) cfg
-  let (cfgProv, cfgModel) = defaultSessionSelection cfg
-      provider = fromMaybe (fromMaybe cfgProv mDefProv) (lookupBodyStr "provider")
-      model    = fromMaybe (fromMaybe cfgModel mDefModel) (lookupBodyStr "model")
-      mAgent = case lookupBodyStr "agent" of
-        Just t  -> eitherToMaybe (mkAgentDefId t)
-        Nothing -> mDefAgent
-      channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
-  meta <- newSession paths provider model channel mAgent Nothing
-  triggerBroadcast deps
-  pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))
+  eMachine <- resolveMachineFromBody deps v
+  case eMachine of
+    Left err -> pure (errJson status400 err)
+    Right mMachine -> do
+      let paths = srPaths (adSessionRuntime deps)
+          cfgPath = srConfigPath (adSessionRuntime deps)
+      eCfg <- loadRuntimeConfig cfgPath
+      let cfg = fromRight defaultRuntimeConfig eCfg
+      (mDefAgent, mDefProv, mDefModel) <- resolveDefaultAgent (adAgentDefs deps) cfg
+      let (cfgProv, cfgModel) = defaultSessionSelection cfg
+          provider = fromMaybe (fromMaybe cfgProv mDefProv) (lookupBodyStr "provider")
+          model    = fromMaybe (fromMaybe cfgModel mDefModel) (lookupBodyStr "model")
+          mAgent = case lookupBodyStr "agent" of
+            Just t  -> eitherToMaybe (mkAgentDefId t)
+            Nothing -> mDefAgent
+          channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
+      meta <- newSession paths provider model channel mAgent mMachine
+      triggerBroadcast deps
+      pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))
   where
     objOf (A.Object o) = Just o
     objOf _            = Nothing
@@ -1577,38 +1626,45 @@ handleSessionRebindNew deps sidTxt body =
   case mkSessionId sidTxt of
     Left e  -> pure (errJson status400 ("invalid session id: " <> e))
     Right oldSid -> do
-      let paths = srPaths (adSessionRuntime deps)
-          mp = sessionMetaPath paths oldSid
-      exists <- doesFileExist mp
-      if not exists
-        then pure (errJson status404 "session not found")
-        else do
-          mOldMeta <- decodeFileStrict mp :: IO (Maybe SessionMeta)
-          case mOldMeta of
-            Nothing -> pure (errJson status404 "session not found")
-            Just oldMeta -> do
-              eCfg <- loadRuntimeConfig (srConfigPath (adSessionRuntime deps))
-              let cfg = fromRight defaultRuntimeConfig eCfg
-              (mDefAgent, _, _) <- resolveDefaultAgent (adAgentDefs deps) cfg
-              let provider = fromMaybe (smProvider oldMeta) (bodyStr "provider" body)
-                  model    = fromMaybe (smModel oldMeta) (bodyStr "model" body)
-                  channel  = fromMaybe "web" (bodyStr "channel" body)
-              meta <- newSession paths provider model channel mDefAgent Nothing
-              let newSid = smId meta
-                  newSidTxt = sessionIdText newSid
-              snap <- snapshotTabs (adTabsHandle deps)
-              case [ t | t <- tlTabs snap, tRef t == BoundSession oldSid ] of
-                []       -> do
-                  triggerBroadcast deps
-                  pure (jsonOk (rebindNewResponse
-                    newSidTxt Nothing False Nothing provider model))
-                (tab : _) -> do
-                  let idx = tabIndexToInt (tIndex tab)
-                  r <- rebindTabH (adTabsHandle deps) (tIndex tab) (BoundSession newSid)
-                  triggerBroadcast deps
-                  pure (jsonOk $ case r of
-                    Left e   -> rebindNewResponse newSidTxt (Just idx) False (Just e) provider model
-                    Right () -> rebindNewResponse newSidTxt (Just idx) True Nothing provider model)
+      -- Validate the optional machine BEFORE minting: an unknown or forbidden
+      -- name must fail at /new time with the valid choices, exactly as the
+      -- registry /new path does, rather than mint a session that cannot run.
+      eMachine <- resolveMachineFromBody deps body
+      case eMachine of
+        Left err -> pure (errJson status400 err)
+        Right mMachine -> do
+          let paths = srPaths (adSessionRuntime deps)
+              mp = sessionMetaPath paths oldSid
+          exists <- doesFileExist mp
+          if not exists
+            then pure (errJson status404 "session not found")
+            else do
+              mOldMeta <- decodeFileStrict mp :: IO (Maybe SessionMeta)
+              case mOldMeta of
+                Nothing -> pure (errJson status404 "session not found")
+                Just oldMeta -> do
+                  eCfg <- loadRuntimeConfig (srConfigPath (adSessionRuntime deps))
+                  let cfg = fromRight defaultRuntimeConfig eCfg
+                  (mDefAgent, _, _) <- resolveDefaultAgent (adAgentDefs deps) cfg
+                  let provider = fromMaybe (smProvider oldMeta) (bodyStr "provider" body)
+                      model    = fromMaybe (smModel oldMeta) (bodyStr "model" body)
+                      channel  = fromMaybe "web" (bodyStr "channel" body)
+                  meta <- newSession paths provider model channel mDefAgent mMachine
+                  let newSid = smId meta
+                      newSidTxt = sessionIdText newSid
+                  snap <- snapshotTabs (adTabsHandle deps)
+                  case [ t | t <- tlTabs snap, tRef t == BoundSession oldSid ] of
+                    []       -> do
+                      triggerBroadcast deps
+                      pure (jsonOk (rebindNewResponse
+                        newSidTxt Nothing False Nothing provider model))
+                    (tab : _) -> do
+                      let idx = tabIndexToInt (tIndex tab)
+                      r <- rebindTabH (adTabsHandle deps) (tIndex tab) (BoundSession newSid)
+                      triggerBroadcast deps
+                      pure (jsonOk $ case r of
+                        Left e   -> rebindNewResponse newSidTxt (Just idx) False (Just e) provider model
+                        Right () -> rebindNewResponse newSidTxt (Just idx) True Nothing provider model)
 
 -- | The response body of @POST \/api\/sessions\/:id\/new@. Pure, so the
 -- rebind-failure branch (reachable only via an out-of-range race or a
