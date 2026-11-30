@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { MessageRow as Row } from '../../core/transcript/messages'
+import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/keys'
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { TranscriptStore } from '../../core/transcript/session'
 import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
@@ -17,6 +18,11 @@ const EMPTY = { justifyContent: 'flex-start', padding: 0 }
 // The rows keep the transcript's own spacing inside the measured content box.
 const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
 const NO_ROWS: readonly Row[] = []
+// Read by assistive technology only.
+const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
+
+const isTyping = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
 
 const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -181,6 +187,64 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
     keeper.current?.toRow(key, jumpIsSmooth())
   }
 
+  // The message that is the transcript's tab stop.
+  const [current, setCurrent] = useState<string | null>(null)
+  const tabStop = current !== null && keys.includes(current) ? current : (keys[keys.length - 1] ?? null)
+  const helpId = useId()
+
+  /** Puts the row on the page when it isn't, then gives it focus. */
+  const focusRow = (key: string) => {
+    const content = contentRef.current
+    if (!content) return
+    if (rowTop(content, key) === null) {
+      const at = keys.indexOf(key)
+      showRange({ first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) })
+    }
+    flushSync(() => setCurrent(key))
+    content.querySelector<HTMLElement>(`[data-scroll-key="${CSS.escape(key)}"]`)?.focus()
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const action = readingKey(e.key, { ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey }, isTyping(e.target))
+    const scroller = scrollerRef.current
+    if (!action || !scroller) return
+    const onRow = (e.target as HTMLElement).closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey ?? null
+    const go = (key: string | null | undefined) => key && focusRow(key)
+    switch (action) {
+      case 'next':
+      case 'previous':
+        go(stepRow(keys, onRow ?? tabStop, action === 'next' ? 1 : -1))
+        break
+      case 'first':
+        go(keys[0])
+        break
+      case 'last':
+        keeper.current?.jumpToEnd()
+        go(keys[keys.length - 1])
+        break
+      case 'pageUp':
+      case 'pageDown':
+        scroller.scrollTop += (action === 'pageDown' ? 1 : -1) * scroller.clientHeight * 0.9
+        break
+      case 'question': {
+        const card = document.querySelector('.dock .ask')
+        const target = card?.querySelector<HTMLElement>('button, textarea, input, [tabindex]')
+        if (!target) return
+        target.focus()
+        break
+      }
+      case 'mine':
+        go([...rows].reverse().find((r) => r.from === 'you')?.key)
+        break
+    }
+    e.preventDefault()
+  }
+
+  const onFocus = (e: { target: EventTarget }) => {
+    const key = (e.target as HTMLElement).closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
+    if (key && key !== current) setCurrent(key)
+  }
+
   const jump = () => {
     if (range.current.last !== null) showRange(endRange(keys, range.current))
     keeper.current?.jumpToEnd(jumpIsSmooth())
@@ -196,7 +260,15 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
     <>
       <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
       <div className="tarea">
-        <section ref={scrollerRef} className="transcript" aria-label="Messages" aria-busy={view.phase === 'loading' || undefined}>
+        <section
+          ref={scrollerRef}
+          className="transcript"
+          aria-label="Messages"
+          aria-describedby={helpId}
+          aria-busy={view.phase === 'loading' || undefined}
+          onKeyDown={onKeyDown}
+          onFocus={onFocus}
+        >
           <div ref={contentRef} style={ROWS}>
             {view.phase === 'loading' ? (
               <span className="result is-working" role="status">
@@ -208,10 +280,11 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
             ) : view.rows.length === 0 ? (
               <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
             ) : (
-              rows.slice(start, end).map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
+              rows.slice(start, end).map((row) => <MessageRow key={row.key} row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />)
             )}
           </div>
         </section>
+        <span id={helpId} style={UNSEEN}>{READING_KEYS_HELP}</span>
         {mode === 'reading' && rows.length > 0 ? (
           <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onFresh={toFirstNew} onJump={jump} />
         ) : null}

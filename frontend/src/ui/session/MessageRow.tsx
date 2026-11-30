@@ -5,11 +5,11 @@ import { Markdown } from './Markdown'
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 
-/** One message: who wrote it, when, and its formatted text. */
-export const MessageRow = memo(function MessageRow({ row, agent }: { row: Row; agent: string }) {
+/** One message: who wrote it, when, and its formatted text. `tabIndex` 0 makes it the transcript's one tab stop. */
+export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1 }: { row: Row; agent: string; tabIndex?: number }) {
   const time = clockTime(row.at)
   return (
-    <article className="msg" data-scroll-key={row.key} aria-label={`Message from ${row.sender ?? agent}`}>
+    <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${row.sender ?? agent}`}>
       <div className="msg-meta">
         <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
           {row.sender ?? agent}

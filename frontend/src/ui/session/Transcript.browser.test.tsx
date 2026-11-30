@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { readingPlace } from '../../core/scroll/position'
 import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, toTop, topOf, worstGapToEnd } from '../../test/browser/transcriptFixture'
 
@@ -265,5 +266,60 @@ describe('the reading place', () => {
     m.prepend(makeRows(20, 5, 'old'))
     await frames(3)
     expect(Math.abs(topOf(m, 'old3') + 10)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('keyboard reading', () => {
+  const focusedKey = () => (document.activeElement as HTMLElement | null)?.dataset.scrollKey ?? null
+  const tabStops = (m: Awaited<ReturnType<typeof mountTranscript>>) =>
+    Array.from(m.scroller.querySelectorAll<HTMLElement>('[data-scroll-key][tabindex="0"]'), (el) => el.dataset.scrollKey)
+
+  it('is a labelled region that describes its keys, with one message as its tab stop', async () => {
+    const m = await mountTranscript(makeRows(40))
+    expect(m.scroller.getAttribute('aria-label')).toBe('Messages')
+    const help = document.getElementById(m.scroller.getAttribute('aria-describedby')!)
+    expect(help?.textContent).toContain('Up and Down arrows move between messages')
+    expect(tabStops(m)).toEqual(['m39'])
+  })
+
+  it('Up and Down move focus between messages, and the tab stop follows', async () => {
+    const m = await mountTranscript(makeRows(40))
+    m.scroller.querySelector<HTMLElement>('[data-scroll-key="m39"]')!.focus()
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expect(focusedKey()).toBe('m37')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(focusedKey()).toBe('m38')
+    expect(tabStops(m)).toEqual(['m38'])
+  })
+
+  it('Home goes to the first message, End back to the last and the end', async () => {
+    const m = await mountTranscript(makeRows(300))
+    m.scroller.querySelector<HTMLElement>('[data-scroll-key="m299"]')!.focus()
+    await userEvent.keyboard('{Home}')
+    await frames(2)
+    expect(focusedKey()).toBe('m0')
+    expect(topOf(m, 'm0')).toBeGreaterThanOrEqual(-1)
+    await userEvent.keyboard('{End}')
+    await frames(2)
+    expect(focusedKey()).toBe('m299')
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+  })
+
+  it('Page Up scrolls by about a screen; Y goes to your last message; Q to the open question', async () => {
+    const m = await mountTranscript(makeRows(40))
+    m.scroller.querySelector<HTMLElement>('[data-scroll-key="m39"]')!.focus()
+    const at = m.scroller.scrollTop
+    await userEvent.keyboard('{PageUp}')
+    await frames(2)
+    expect(at - m.scroller.scrollTop).toBeGreaterThan(m.scroller.clientHeight * 0.8)
+    await userEvent.keyboard('y')
+    expect(focusedKey()).toBe('m38')
+    const dock = document.createElement('div')
+    dock.className = 'dock'
+    dock.innerHTML = '<div class="ask"><button type="button">Yes</button></div>'
+    document.body.append(dock)
+    await userEvent.keyboard('q')
+    expect(document.activeElement?.textContent).toBe('Yes')
+    dock.remove()
   })
 })
