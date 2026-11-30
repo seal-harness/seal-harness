@@ -3,7 +3,10 @@ html, body, #root { height: 100%; margin: 0; }
 
 /* In a narrow window the top bar has two lines, as drawn: list button, brand and status on the first,
    the menu and Jump to on the second. */
-.seal .topbar-line { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; }
+.seal .topbar-line { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* On a phone the brand gives way, so the list button and the connection state stay whole. */
+.seal .topbar-line .brand { min-width: 0; overflow: hidden; white-space: nowrap; flex-shrink: 1; }
+.seal .topbar-line > :not(.brand) { flex-shrink: 0; }
 
 /* The session page: the conversation column, and the files panel beside it. */
 .seal .session-split { flex: 1; min-height: 0; display: flex; }

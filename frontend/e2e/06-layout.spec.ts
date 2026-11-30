@@ -283,3 +283,24 @@ test.describe('dark theme', () => {
     await drawsDark(page)
   })
 })
+
+test.describe('390 px phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('the top bar fits: nothing in it runs past the right edge', async ({ page }) => {
+    const id = await session(page, 'A phone width session')
+    for (const path of [`/sessions/${id}`, '/settings/providers']) {
+      await page.goto(`${path}?ui=new`)
+      await expect(page.locator('.topbar [role=status]')).toBeVisible()
+      const out = await page.evaluate(() => {
+        const width = document.documentElement.clientWidth
+        return [...document.querySelectorAll('.topbar *')].flatMap((el) => {
+          const r = el.getBoundingClientRect()
+          return r.width > 0 && r.right > width + 1 ? [`${el.tagName}.${el.className} ends at ${Math.round(r.right)} of ${width}`] : []
+        })
+      })
+      expect(out).toEqual([])
+      await expect(page.locator('.topbar [role=status]')).toBeInViewport({ ratio: 1 })
+    }
+  })
+})
