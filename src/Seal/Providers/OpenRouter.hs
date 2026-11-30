@@ -44,14 +44,16 @@ module Seal.Providers.OpenRouter
   , httpTransportErrorText
   , chatCompletionTimeoutMicro
   , decodeModelIds
+  , modelAcceptsImages
   ) where
 
 import Control.Exception (try)
-import Data.Aeson (Value, Value (Null), eitherDecode, encode, withObject, (.:))
+import Data.Aeson (Value, Value (Null), decode, eitherDecode, encode, withObject, (.:))
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
 import Data.ByteString.Base64 qualified as B64
 import Data.ByteString.Lazy qualified as BL
+import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -81,7 +83,7 @@ import Seal.Providers.Class
   , attachmentPart
   , Message
   , pattern Message
-  , Provider (complete, listModels)
+  , Provider (complete, listModels, supportsImages)
   , Role (Assistant, User)
   , StopReason (StopEnd, StopMaxTokens, StopOther, StopToolUse)
   , ToolChoice (ToolAuto, ToolNone)
@@ -381,6 +383,16 @@ instance Provider OpenRouter where
       withApiKey key $ \bytes ->
         listModelsHttp (orManager prov) (orBaseUrl prov) (bearerHeaders bytes)
 
+  -- Read from the endpoint's model list when it says (OpenRouter lists each
+  -- model's input modalities). An endpoint that does not say is tried: the
+  -- image goes out, and a refusal comes back as the endpoint's own error.
+  supportsImages prov model = case orApiKey prov of
+    Nothing -> pure True
+    Just key ->
+      withApiKey key $ \bytes -> do
+        r <- modelListBody (orManager prov) (orBaseUrl prov) (bearerHeaders bytes)
+        pure (either (const True) (fromMaybe True . modelAcceptsImages model) r)
+
   complete prov cr = case orApiKey prov of
     Nothing ->
       pure (Left ("the endpoint " <> orBaseUrl prov
@@ -391,7 +403,11 @@ instance Provider OpenRouter where
 
 -- | @GET {base}\/models@ — the OpenAI-compatible model-list endpoint.
 listModelsHttp :: Manager -> Text -> RequestHeaders -> IO (Either Text [ModelId])
-listModelsHttp mgr baseUrl hdrs = do
+listModelsHttp mgr baseUrl hdrs = (>>= decodeModelIds) <$> modelListBody mgr baseUrl hdrs
+
+-- | The raw body of @GET {base}\/models@, or an error sentence.
+modelListBody :: Manager -> Text -> RequestHeaders -> IO (Either Text BL.ByteString)
+modelListBody mgr baseUrl hdrs = do
   initReq <- parseRequest (T.unpack (trimTrailingSlash baseUrl <> "/models"))
   let httpReq = initReq { requestHeaders = hdrs }
   result <- try (httpLbs httpReq mgr)
@@ -402,7 +418,7 @@ listModelsHttp mgr baseUrl hdrs = do
     Right resp ->
       let code = statusCode (responseStatus resp)
       in if code >= 200 && code <= 299
-           then pure (decodeModelIds (responseBody resp))
+           then pure (Right (responseBody resp))
            else pure (Left (httpErrorText code
                              (TE.decodeUtf8With TEE.lenientDecode
                                (BL.toStrict (responseBody resp)))))
@@ -421,6 +437,18 @@ decodeModelIds body = case eitherDecode body of
                            (traverse entryId (entries :: [Value]))
   where
     entryId v = ModelId <$> parseMaybe (withObject "model" (.: "id")) v
+
+-- | Whether the model list says this model takes image input: @Just@ from
+-- its @architecture.input_modalities@, @Nothing@ when the list does not say.
+modelAcceptsImages :: ModelId -> BL.ByteString -> Maybe Bool
+modelAcceptsImages (ModelId model) body = do
+  value <- decode body
+  entries <- parseMaybe (withObject "model list" (.: "data")) value :: Maybe [Value]
+  case [ e | e <- entries, parseMaybe (withObject "model" (.: "id")) e == Just model ] of
+    (entry : _) -> elem ("image" :: Text) <$> (parseMaybe
+      (withObject "model" (\o -> o .: "architecture" >>= withObject "architecture" (.: "input_modalities")))
+      entry :: Maybe [Text])
+    [] -> Nothing
 
 -- Helpers --------------------------------------------------------------------
 

@@ -26,6 +26,11 @@ fileRef = AttachmentRef "att_file" "notes.pdf"
 
 spec :: Spec
 spec = describe "Seal.Providers.Ollama" $ do
+  it "reads image support from the model's vision capability" $ do
+    showHasVision (object ["capabilities" .= (["completion", "vision"] :: [String])]) `shouldBe` True
+    showHasVision (object ["capabilities" .= (["completion", "tools"] :: [String])]) `shouldBe` False
+    showHasVision (object []) `shouldBe` False
+
   it "sends attached images in the images field and files as text" $ do
     let msg = Message User
           [ CbAttachment imageRef (ImageData (Just "PNG"))

@@ -18,6 +18,7 @@ module Seal.Providers.Ollama
   , unreachableMsg
   , ollamaHttpExceptionMsg
   , encodeRequest
+  , showHasVision
   , encodeStreamRequest
   , decodeResponse
   , decodeStreamChunk
@@ -32,7 +33,7 @@ import Control.Monad (void, unless)
 import Data.Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Aeson.Types (Parser, parseEither)
+import Data.Aeson.Types (Parser, parseEither, parseMaybe)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -420,6 +421,28 @@ listTags mgr base hdrs = do
         else pure $ Left $ ollamaErrorText code
           (TE.decodeUtf8With TEE.lenientDecode (BL.toStrict (responseBody resp)))
 
+-- | POST {base}/api/show for the model: does it list the @vision@
+-- capability? Any failure counts as no (fail-closed).
+showSupportsImages :: Manager -> Text -> ModelId -> RequestHeaders -> IO Bool
+showSupportsImages mgr base (ModelId model) hdrs = do
+  result <- try $ do
+    initReq <- parseRequest (T.unpack ("POST " <> stripTrailingSlash base <> "/api/show"))
+    httpLbs initReq
+      { requestHeaders = hdrs
+      , requestBody = RequestBodyLBS (encode (object ["model" .= model]))
+      } mgr
+  pure $ case result of
+    Left (_ :: HttpException) -> False
+    Right resp
+      | statusCode (responseStatus resp) /= 200 -> False
+      | otherwise -> maybe False showHasVision (decode (responseBody resp))
+
+-- | Whether an @/api/show@ reply lists the @vision@ capability.
+showHasVision :: Value -> Bool
+showHasVision v = case parseMaybe (withObject "show" (.: "capabilities")) v of
+  Just caps -> ("vision" :: Text) `elem` (caps :: [Text])
+  Nothing -> False
+
 parseTags :: Value -> Either Text [ModelId]
 parseTags = mapLeft T.pack . parseEither p
   where
@@ -432,6 +455,7 @@ parseTags = mapLeft T.pack . parseEither p
 
 instance Provider Ollama where
   listModels o = withHeaders o (listTags (olManager o) (olBaseUrl o))
+  supportsImages o model = withHeaders o (showSupportsImages (olManager o) (olBaseUrl o) model)
   complete o cr =
     withHeaders o (\hdrs -> sendChat o hdrs cr)
   streamComplete o cr k =

@@ -301,6 +301,12 @@ instance FromJSON CompletionResponse where parseJSON = stripPrefixParseJSON
 class Provider p where
   complete   :: p -> CompletionRequest -> IO (Either Text CompletionResponse)
   listModels :: p -> IO (Either Text [ModelId])
+  -- | Whether this provider's model accepts images in a user message. Asked
+  -- only when a request carries an image; 'False' makes the turn fail with
+  -- a fixed cause instead of sending (or dropping) the image. Fail-closed
+  -- default: a provider that does not say otherwise takes no images.
+  supportsImages :: p -> ModelId -> IO Bool
+  supportsImages _ _ = pure False
   -- | Stream a completion request, invoking the callback for each 'StreamEvent'
   -- as it arrives. The callback returns 'True' to continue streaming or 'False'
   -- to abort early (e.g. the consumer is no longer interested). The final

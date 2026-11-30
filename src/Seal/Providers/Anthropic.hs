@@ -230,6 +230,8 @@ httpErrorText code body =
 
 instance Provider Anthropic where
   listModels a = pure (Right [anModel a])
+  -- Every model served through the Messages API takes images.
+  supportsImages _ _ = pure True
   complete a cr = case anAuth a of
     AuthApiKey key ->
       withApiKey key $ \keyBytes ->

@@ -33,7 +33,7 @@ import Seal.Providers.Class
   , pattern Message, Provider (..), Role (..), StopReason (..), ToolChoice (..)
   , ToolResultPart (..), Usage (..), textMsg )
 import Seal.Providers.OpenRouter
-  ( bearerHeaders, decodeModelIds, decodeResponse, encodeRequest
+  ( bearerHeaders, decodeModelIds, decodeResponse, encodeRequest, modelAcceptsImages
   , mapFinishReason, mkOpenRouter, defaultOpenRouterBaseUrl
   , sendChatCompletion, httpTransportErrorText, chatCompletionTimeoutMicro )
 
@@ -129,6 +129,16 @@ fileRef = AttachmentRef "att_file" "notes.pdf"
 
 spec :: Spec
 spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
+  it "reads image support from the model list when it says, and only then" $ do
+    let body = encode (object ["data" .=
+          [ object ["id" .= ("a/vision" :: Text), "architecture" .= object ["input_modalities" .= (["text", "image"] :: [Text])]]
+          , object ["id" .= ("a/text" :: Text), "architecture" .= object ["input_modalities" .= (["text"] :: [Text])]]
+          , object ["id" .= ("a/plain" :: Text)] ]])
+    modelAcceptsImages (ModelId "a/vision") body `shouldBe` Just True
+    modelAcceptsImages (ModelId "a/text") body `shouldBe` Just False
+    modelAcceptsImages (ModelId "a/plain") body `shouldBe` Nothing
+    modelAcceptsImages (ModelId "a/missing") body `shouldBe` Nothing
+
   it "sends an attached image as an image_url data URL and a file as text" $ do
     let cr = minimalReq
           { crMessages = [ Message User
