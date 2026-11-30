@@ -45,6 +45,7 @@ import Seal.SourceControl.Repo (RepoCredential (..), srUrl)
 import Seal.TestHelpers.ApiTestHarness
 import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.Stream (gatewayFeatures)
 import Seal.Gateway.StreamBroker (StreamBroker (..))
 
 spec :: Spec
@@ -362,7 +363,7 @@ turnSpec = describe "Seal.Gateway.ApiIntegration (turn ids on send and stop)" $
 
 -- | The health route names the gateway's restart id.
 healthSpec :: Spec
-healthSpec = describe "Seal.Gateway.ApiIntegration (restart id on health)" $
+healthSpec = describe "Seal.Gateway.ApiIntegration (restart id and features on health)" $
   runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     (st, body) <- getApiJson env ["api", "health"]
     st `shouldBe` 200
@@ -371,6 +372,9 @@ healthSpec = describe "Seal.Gateway.ApiIntegration (restart id on health)" $
     (case body of
        Just (A.Object o) -> KeyMap.lookup (Key.fromText "bootId") o
        _ -> Nothing) `shouldBe` expected
+    (case body of
+       Just (A.Object o) -> KeyMap.lookup (Key.fromText "features") o
+       _ -> Nothing) `shouldBe` Just (A.toJSON gatewayFeatures)
 
 -- | The session state route: what a session is doing right now.
 stateSpec :: Spec

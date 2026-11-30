@@ -117,7 +117,7 @@ import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHardeningCsp)
 import Seal.Gateway.SessionJson
   ( sessionInfoJsonWithSnippet, tabToJson )
-import Seal.Gateway.Stream (StreamHealth (..), streamHealthMessage, streamHealthStatus)
+import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), handleProviderTest, handleSetupState
@@ -307,6 +307,7 @@ dispatchApi deps req respond =
           , "wsStatus" .= streamHealthStatus wsHealth
           , "wsMessage" .= streamHealthMessage wsHealth
           , "bootId" .= fmap sbBootId (adBroker deps)
+          , "features" .= gatewayFeatures
           ]))
     -- The first-run setup wizard (issue #303). These four live ahead of every
     -- capture arm; the literal "setup" segment cannot be confused with a

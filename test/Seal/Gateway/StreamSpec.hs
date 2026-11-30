@@ -15,7 +15,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status404)
 import Network.Wai (Application, responseLBS)
 import Network.Wai.Handler.Warp (run)
-import Network.WebSockets (ClientApp, Connection, runClient, receiveData, ConnectionException)
+import Network.WebSockets (ClientApp, Connection, runClient, receiveData, sendTextData, ConnectionException)
 import Test.Hspec
 
 import Seal.Config.Paths (SealPaths(..))
@@ -117,6 +117,7 @@ spec = describe "Seal.Gateway.Stream" $ do
           jsonField "type" v `shouldBe` Just (A.String "hello")
           jsonField "protocolVersion" v `shouldBe` Just (A.String "v1")
           jsonField "bootId" v `shouldBe` Just (A.String (sbBootId broker))
+          jsonField "features" v `shouldBe` Just (A.toJSON gatewayFeatures)
           case jsonField "serverStartedAt" v of
             Just (A.String _) -> pure ()
             other -> expectationFailure ("expected serverStartedAt string, got " <> show other)
@@ -206,6 +207,33 @@ spec = describe "Seal.Gateway.Stream" $ do
       case frame of
         Just v -> jsonField "type" v `shouldBe` Just (A.String "heartbeat")
         Nothing -> expectationFailure "expected a {\"type\":\"heartbeat\"} frame"
+
+  it "answers a focus that carries afterSeq with a sync frame" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+        boot = sbBootId broker
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      _lists <- receiveData conn :: IO BL.ByteString
+      let sendFocus afterN mBoot = sendTextData conn $ A.encode $ object
+            ([ "op" .= ("focus" :: T.Text), "sessionId" .= ("s1" :: T.Text), "afterSeq" .= (afterN :: Int) ]
+              <> maybe [] (\b -> ["bootId" .= b]) mBoot)
+          nextSync = do
+            raw <- receiveData conn :: IO BL.ByteString
+            case A.decode raw :: Maybe A.Value of
+              Just v | jsonField "type" v == Just (A.String "sync") -> pure (jsonField "seq" v, jsonField "resync" v)
+              _ -> nextSync
+      sendFocus 0 (Just boot)
+      nextSync `shouldReturn` (Just (A.Number 0), Just (A.Bool False))
+      sid <- either (fail . T.unpack) pure (mkSessionId "s1")
+      broadcast broker (BeEntryRecorded sid (object []))
+      sendFocus 0 (Just boot)
+      nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool True))
+      sendFocus 1 (Just boot)
+      nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool False))
+      sendFocus 1 (Just ("b_other" :: T.Text))
+      nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool True))
 
   it "sends error frames with a code the channel client can read" $
     decodeServerEvent (A.encode (errorFrameJson SecInvalidOp "unknown op"))

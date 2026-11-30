@@ -36,6 +36,8 @@ module Seal.Gateway.Stream
   , handleRequestEntriesCore
   , sendErrorFrame
   , errorFrameJson
+  , gatewayFeatures
+  , syncFrameJson
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -45,6 +47,8 @@ import Control.Monad (forM_, forever)
 import Data.Maybe (fromMaybe)
 import Data.Aeson (object, (.=))
 import Data.Aeson qualified as A
+import Data.Aeson.Types (parseMaybe, (.:), (.:?))
+import Data.ByteString.Lazy qualified as BL
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.CaseInsensitive qualified as CI
@@ -67,7 +71,8 @@ import Seal.Core.Types (mkSessionId, sessionIdText, SessionId)
 import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Gateway.Broadcast (broadcastListsSnapshot)
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession )
+  ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession
+  , withSessionSendLock )
 import Seal.Gateway.Transcript (readTranscriptEntriesTimed, ttEntryCount, showIso, ReadLimit (..))
 import Seal.Gateway.AccessControl
   ( AccessControlHandle, AuthDecision (..), accessControlAuthorize )
@@ -197,6 +202,7 @@ streamApp guard broker pending = do
         , "protocolVersion" .= ("v1" :: Text)
         , "serverStartedAt" .= T.pack (showIso startedAt)
         , "bootId" .= sbBootId broker
+        , "features" .= gatewayFeatures
         ]))
       let frameOf (BeEntryRecorded sid v) =
             object
@@ -277,6 +283,14 @@ streamApp guard broker pending = do
                         -- entries broadcast during the WS gap are recovered.
                         forM_ (foSince focusOp) $ \sinceId ->
                           replayEntriesSince conn (sgPaths guard) s sinceId
+                        -- A client that already holds this session up to
+                        -- event @afterSeq@ learns whether it missed any. The
+                        -- reply is sent under the session's send lock, so it
+                        -- comes before the session's next event.
+                        forM_ (focusSyncRequest msg) $ \(mBoot, afterSeq) ->
+                          withSessionSendLock broker s $ \current ->
+                            sendTextData conn (A.encode
+                              (syncFrameJson (sbBootId broker) s current mBoot afterSeq))
                       Left _e  -> sendErrorFrame conn SecInvalidFrame "invalid session id"
                   Just (CmRequestEntries reqOp) ->
                     handleRequestEntries conn (sgPaths guard) reqOp
@@ -511,6 +525,31 @@ entriesBeforeId beforeId = go
 -- | Clamp the limit to [1, 200], defaulting to 50.
 clampLimit :: Maybe Int -> Int
 clampLimit = min 200 . max 1 . fromMaybe 50
+
+-- | What the server can do, for a client to decide what to show. The same
+-- list is in the @hello@ frame and @GET /api/health@.
+gatewayFeatures :: [Text]
+gatewayFeatures = ["seq", "response-ids", "state"]
+
+-- | The restart id and @afterSeq@ a @focus@ op may carry; 'Nothing' when it
+-- has no @afterSeq@.
+focusSyncRequest :: BL.ByteString -> Maybe (Maybe Text, Int)
+focusSyncRequest raw = do
+  o <- A.decode raw
+  parseMaybe (\obj -> (,) <$> obj .:? "bootId" <*> obj .: "afterSeq") o
+
+-- | The @sync@ reply to a @focus@ with @afterSeq@. @resync@ is false only
+-- when the client's restart id is this server's and it has every event up
+-- to the session's current @seq@; otherwise the client reloads the
+-- session's state.
+syncFrameJson :: Text -> SessionId -> Int -> Maybe Text -> Int -> A.Value
+syncFrameJson bootId sid current mClientBoot afterSeq = object
+  [ "type" .= ("sync" :: Text)
+  , "sessionId" .= sessionIdText sid
+  , "bootId" .= bootId
+  , "seq" .= current
+  , "resync" .= not (mClientBoot == Just bootId && afterSeq == current)
+  ]
 
 -- | Send an error frame to the WS peer: its stable code and a message.
 -- Extracted from the inline pattern in 'readerLoop' for reuse.
