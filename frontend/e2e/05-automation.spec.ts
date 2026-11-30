@@ -213,3 +213,46 @@ test('the schedule helper writes the schedule from plain choices, and Cancel cha
   await expect(automation(page).getByRole('button', { name: 'Save changes' })).toBeEnabled()
   expect(changes).toEqual([])
 })
+
+/** A channel made through the API. */
+async function channel(page: Page, data: Record<string, unknown>): Promise<void> {
+  const made = await page.request.post('/api/channels', { data })
+  expect(made.ok()).toBe(true)
+}
+
+test('channels are listed with who may write, open without a token, and a failed load never looks empty', async ({ page }) => {
+  await channel(page, { id: 'e2e-oncall', kind: 'signal', label: 'e2e on-call', account: '+447700900001', allow_from: ['+447700900117', '+447700900163'] })
+  const changes = writes(page)
+  await page.goto('/automation/channels?ui=new')
+  const list = automation(page).getByRole('region', { name: 'Channels' })
+  await expect(list.getByRole('button', { name: /Signal: e2e on-call/ })).toContainText('2 people may write')
+  await list.getByRole('button', { name: /Signal: e2e on-call/ }).click()
+  await expect(automation(page).getByRole('heading', { name: 'Signal: e2e on-call' })).toBeVisible()
+  await expect(automation(page).getByRole('list', { name: 'Who may write' })).toContainText('+447700900117')
+
+  let fail = true
+  await page.route('**/api/channels', (route) => (fail ? route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"config unreadable"}' }) : route.continue()))
+  await page.reload()
+  await expect(list).toContainText('List not loaded')
+  const card = automation(page).getByRole('alert')
+  await expect(card).toContainText('Could not load your channels')
+  fail = false
+  await card.getByRole('button', { name: 'Try again' }).click()
+  await expect(list.getByRole('button', { name: /Signal: e2e on-call/ })).toBeVisible()
+  expect(changes).toEqual([])
+})
+
+test('with the vault locked, a Telegram channel shows why in place of a form that could be saved', async ({ page }) => {
+  await page.route('**/api/channels', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify([{ id: 'team', kind: 'telegram', label: 'team bot', account: null, textChunkLimit: null, allowFrom: ['100000001'], authStatus: 'vault-locked' }]),
+  }))
+  await page.goto('/automation/channels?ui=new')
+  await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: /Telegram: team bot/ }).click()
+  const card = automation(page).getByRole('alert')
+  await expect(card).toContainText("Seal cannot read the channel's token")
+  await expect(card).toContainText('A channel that is already running may keep working')
+  await expect(automation(page).getByRole('button', { name: /Save/ })).toHaveCount(0)
+  await expect(automation(page).getByRole('textbox')).toHaveCount(0)
+})

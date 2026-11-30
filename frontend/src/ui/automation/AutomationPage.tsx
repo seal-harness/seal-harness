@@ -1,5 +1,5 @@
-import { EditorEmpty } from '../settings/states'
 import { AutomationNav, type AutomationSection } from './AutomationNav'
+import { ChannelsPage } from './ChannelsPage'
 import { SchedulesPage } from './SchedulesPage'
 
 const ROW = { flexDirection: 'row' } as const
@@ -9,7 +9,7 @@ export function AutomationPage({ section = 'schedules' }: { section?: Automation
   return (
     <main className="main" style={ROW} aria-label="Automation">
       <AutomationNav active={section} />
-      {section === 'schedules' ? <SchedulesPage /> : <EditorEmpty text="" />}
+      {section === 'channels' ? <ChannelsPage /> : <SchedulesPage />}
     </main>
   )
 }
