@@ -1,7 +1,9 @@
 import type { Route } from '../../core/routes'
 import { format } from '../../core/routes'
+import type { Lists } from '../../core/wire/session'
 import { Logo } from '../kit/Logo'
 import { ConnectionStatus } from './Connection'
+import { JumpTo } from './JumpTo'
 import { navigate } from './router'
 
 const AREAS: { label: string; route: Route; matches: Route['page'][] }[] = [
@@ -10,7 +12,7 @@ const AREAS: { label: string; route: Route; matches: Route['page'][] }[] = [
   { label: 'Settings', route: { page: 'settings' }, matches: ['settings'] },
 ]
 
-export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark' }) {
+export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' | 'dark'; lists?: Lists }) {
   return (
     <header className="topbar">
       <div className="brand"><Logo theme={theme} />Seal Harness</div>
@@ -30,7 +32,7 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
           )
         })}
       </nav>
-      <span className="push" />
+      <JumpTo lists={lists} />
       <ConnectionStatus />
     </header>
   )

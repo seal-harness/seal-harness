@@ -296,3 +296,42 @@ test('the top bar says whether live updates arrive, and a lost connection is exp
   await expect(status).toHaveText('Connected')
   await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toHaveCount(0)
 })
+
+test('Jump to: Ctrl K opens a search in a dialog, Esc closes it and focus goes back', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'Jump back target')
+  await page.goto(`/sessions/${id}?ui=new`)
+  const button = page.getByRole('button', { name: 'Jump to' })
+  await button.focus()
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog', { name: 'Jump to' })
+  await expect(dialog).toBeVisible()
+  const search = dialog.getByRole('combobox', { name: 'Search sessions and settings' })
+  await expect(search).toBeFocused()
+  // Focus stays inside the dialog: the page behind is inert.
+  for (let i = 0; i < 6; i++) await page.keyboard.press('Tab')
+  expect(await page.evaluate(() => document.activeElement?.closest('dialog') !== null)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(button).toBeFocused()
+})
+
+test('Jump to filters sessions by title and opens the chosen one, without writing anything', async ({ page }) => {
+  await sessionWithTurn(page, 'Palette alpha notes')
+  await sessionWithTurn(page, 'Palette beta notes')
+  const other = await sessionWithTurn(page, 'Unrelated session')
+  await page.goto(`/sessions/${other}?ui=new`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Unrelated session')
+  const writes: string[] = []
+  page.on('request', (r) => { if (r.method() !== 'GET') writes.push(r.url()) })
+  await page.getByRole('button', { name: 'Jump to' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Jump to' })
+  await dialog.getByRole('combobox').fill('palette b')
+  await expect(dialog.getByRole('option')).toHaveCount(1)
+  await expect(dialog.getByRole('option')).toContainText('Palette beta notes')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Palette beta notes')
+  await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
+  expect(writes).toEqual([])
+})
+

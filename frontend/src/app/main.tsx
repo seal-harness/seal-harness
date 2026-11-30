@@ -32,7 +32,7 @@ function App() {
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
   return (
-    <AppShell route={route} theme={theme}>
+    <AppShell route={route} theme={theme} lists={lists}>
       <SessionRail lists={lists} activeId={activeId} now={ports.clock.now()} />
       {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} /> : null}
       {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
