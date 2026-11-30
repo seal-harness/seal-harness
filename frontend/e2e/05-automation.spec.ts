@@ -164,3 +164,23 @@ test('a new schedule is created only by Create schedule, is kept after reloading
   const all = (await (await page.request.get('/api/cron')).json()) as { name: string; timezone: string | null }[]
   expect(all.find((s) => s.name === 'e2e-created')).toMatchObject({ timezone: 'Europe/London' })
 })
+
+test('Delete asks first, Cancel sends nothing, and only the chosen schedule goes', async ({ page }) => {
+  const doomed = await schedule(page, 'e2e-doomed')
+  await schedule(page, 'e2e-kept')
+  const changes = writes(page)
+  await page.goto('/automation/schedules?ui=new')
+  const list = automation(page).getByRole('region', { name: 'Schedules' })
+  await list.getByRole('button', { name: /e2e-doomed/ }).click()
+  await automation(page).getByRole('button', { name: 'Delete schedule' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Delete e2e-doomed?' })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  expect(changes).toEqual([])
+  await automation(page).getByRole('button', { name: 'Delete schedule' }).click()
+  await dialog.getByRole('button', { name: 'Delete schedule' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(list.getByRole('button', { name: /e2e-doomed/ })).toHaveCount(0)
+  await expect(list.getByRole('button', { name: /e2e-kept/ })).toHaveCount(1)
+  expect(changes).toEqual([`DELETE /api/cron/${doomed}`])
+})

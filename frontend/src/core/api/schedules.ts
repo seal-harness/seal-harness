@@ -97,3 +97,6 @@ export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Sch
       ...(n.agentId ? { agent_def_id: n.agentId } : {}),
     },
   }, schedule)
+
+export const deleteSchedule = (ports: Ports, id: string): Promise<Result<null>> =>
+  request(ports, { method: 'DELETE', path: path(id) }, () => null)

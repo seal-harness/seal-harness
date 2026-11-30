@@ -3,6 +3,7 @@ import { createAction } from '../../core/actions/runner'
 import type { Schedule } from '../../core/api/schedules'
 import { fieldProblems, fieldsOf, type SchedulesPage } from '../../core/automation/schedules'
 import { usePorts, useStore } from '../bind/core'
+import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { ActionFailed } from './ActionFailed'
 import { ScheduleFigures } from './ScheduleFigures'
@@ -31,6 +32,14 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
     return r
   }))
   const toggling = useStore(toggle)
+  const [asking, setAsking] = useState(false)
+  const [remove] = useState(() => createAction(async () => {
+    const r = await page.remove(schedule.id)
+    setAt(ports.clock.now())
+    setAsking(false)
+    return r
+  }))
+  const removing = useStore(remove)
   const edit = (patch: Partial<typeof f>) => page.edit(schedule, { ...f, ...patch })
   const quiet = saving.phase === 'idle' || (saving.phase === 'done' && draft !== undefined)
   return (
@@ -62,17 +71,32 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
         </div>
       </div>
       {draft ? <SaveFailed state={saving} at={at} /> : null}
+      <ActionFailed state={removing} at={at} title="The schedule was not deleted" />
       <ActionFailed state={toggling} at={at} title={schedule.enabled ? 'The schedule was not switched off' : 'The schedule was not switched on'} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {!quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the schedule" />
+          {removing.phase === 'unknown' ? <span className="warn">No answer from Seal. The schedule is still listed, so it was probably not deleted.</span>
+            : !quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the schedule" />
             : draft && blocked ? <span className="unsaved" id="scSaveWhy">Not saved. Fix the {Object.keys(problems).length > 1 ? 'fields marked above' : problems.schedule ? 'schedule' : problems.name ? 'name' : 'message'} first.</span>
             : draft ? <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
             : null}
         </div>
         <button type="button" className="btn btn-primary" disabled={!draft || blocked || saving.phase === 'pending'} aria-describedby={draft && blocked ? 'scSaveWhy' : undefined} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(schedule.id)}>Revert</button> : null}
+        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete schedule</button>
       </div>
+      {asking ? (
+        <ConfirmDialog
+          title={<>Delete {schedule.name}?</>}
+          confirm="Delete schedule"
+          busy={removing.phase === 'pending'}
+          onConfirm={() => void remove.start(undefined)}
+          onCancel={() => setAsking(false)}
+        >
+          <p className="muted">The schedule stops and is removed from Seal. Sessions it already opened are kept. This cannot be undone.</p>
+          {draft ? <p className="muted">Your unsaved edits to this schedule are dropped too.</p> : null}
+        </ConfirmDialog>
+      ) : null}
     </div>
   )
 }

@@ -135,3 +135,23 @@ it('a new schedule with a problem is not sent, and a create with no answer keeps
   expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'unknown' } })
   expect(page.newForm()).toMatchObject({ message: 'fine', timezone: 'Europe/Berlin' })
 })
+
+it('delete removes only that schedule once Seal confirms; a failed delete keeps it listed', async () => {
+  let listed = [wire('a1'), wire('b1')]
+  let answer = { status: 500, body: { error: 'disk full' } as unknown }
+  const g = gateway((req) => {
+    if (req.method === 'GET') return listOrAgents(req, listed)
+    if (answer.status === 204) listed = listed.filter((s) => `/api/cron/${s.id}` !== req.path)
+    return answer
+  })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  page.edit(page.list.get().data![0]!, { ...fieldsOf(page.list.get().data![0]!), name: 'draft' })
+  expect(await page.remove('a1')).toMatchObject({ ok: false, error: { kind: 'failed', message: 'disk full' } })
+  expect(page.list.get().data!.map((s) => s.id)).toEqual(['a1', 'b1'])
+  answer = { status: 204, body: null }
+  expect((await page.remove('a1')).ok).toBe(true)
+  expect(g.requests.filter((r) => r.method === 'DELETE').map((r) => r.path)).toEqual(['/api/cron/a1', '/api/cron/a1'])
+  expect(page.list.get().data!.map((s) => s.id)).toEqual(['b1'])
+  expect(page.drafts.get().items).toEqual({})
+})

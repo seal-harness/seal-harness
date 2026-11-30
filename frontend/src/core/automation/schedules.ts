@@ -1,6 +1,6 @@
 import { listAgents, type Agent } from '../api/agents'
 import type { Result } from '../api/client'
-import { createSchedule, listSchedules, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
+import { createSchedule, deleteSchedule, listSchedules, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
 import { bool, obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from '../settings/drafts'
@@ -115,6 +115,21 @@ export function createSchedulesPage(ports: Ports) {
         void list.reload()
       }
       return r
+    },
+    /**
+     * Delete one schedule, then load the list again so it shows what Seal
+     * really has. A refused or failed delete changes nothing here.
+     */
+    async remove(id: string): Promise<Result<null>> {
+      const r = await deleteSchedule(ports, id)
+      if (!r.ok && r.error.kind !== 'unknown') return r
+      await list.reload()
+      if ((list.get().data ?? []).some((s) => s.id === id)) {
+        return r.ok ? { ok: false, error: { kind: 'failed', message: 'Seal still lists this schedule.' } } : r
+      }
+      drafts.set(id, null)
+      selection.choose({ kind: 'none' })
+      return { ok: true, value: null }
     },
     /** Keep edited fields as a draft; edits that match the saved schedule are no draft. */
     edit(s: Schedule, f: ScheduleFields) {
