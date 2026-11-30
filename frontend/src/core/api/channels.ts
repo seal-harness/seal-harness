@@ -33,3 +33,22 @@ export const channel: Decoder<Channel> = obj({
 
 export const listChannels = (ports: Ports): Promise<Result<Channel[]>> =>
   request(ports, { method: 'GET', path: '/api/channels' }, arr(channel))
+
+const path = (id: string) => `/api/channels/${encodeURIComponent(id)}`
+
+/** The parts of a channel that can be changed; a part left out stays as it is. The kind can't change. */
+export type ChannelChange = Partial<{ label: string; account: string; token: string; textChunkLimit: number; allowFrom: string[] }>
+
+function wireChange(c: ChannelChange): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (c.label !== undefined) out.label = c.label
+  if (c.account !== undefined) out.account = c.account
+  if (c.token !== undefined) out.token = c.token
+  if (c.textChunkLimit !== undefined) out.text_chunk_limit = c.textChunkLimit
+  if (c.allowFrom !== undefined) out.allow_from = c.allowFrom
+  return out
+}
+
+/** Change some parts of a channel. A token, when given, replaces the stored one in the vault. */
+export const updateChannel = (ports: Ports, id: string, change: ChannelChange): Promise<Result<Channel>> =>
+  request(ports, { method: 'PUT', path: path(id), body: wireChange(change) }, channel)
