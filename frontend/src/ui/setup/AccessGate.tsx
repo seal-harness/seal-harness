@@ -23,10 +23,10 @@ export function AccessGate({ gate, support, children }: {
   useEffect(() => {
     const stop = watchEnrolLink((token) => gate.useLink(token))
     void gate.refresh()
-    // Coming back after making a link in the terminal checks again.
-    const onFocus = () => { if (gate.get().busy === null) void gate.refresh() }
-    window.addEventListener('focus', onFocus)
-    return () => { stop(); window.removeEventListener('focus', onFocus); gate.dispose() }
+    // Checked again only when a request or the stream says sign-in was lost;
+    // the screens have a "check again" button for everything else.
+    const unfollow = gate.follow()
+    return () => { stop(); unfollow(); gate.dispose() }
   }, [gate])
 
   switch (screen.kind) {

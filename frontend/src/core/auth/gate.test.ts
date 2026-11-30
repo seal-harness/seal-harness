@@ -1,6 +1,7 @@
 import type { AuthStatus } from '../api/auth'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
+import { reportSignedOut } from './signedOut'
 import { createGate, gateScreen, type DeviceResult, type GateState, type PasskeyDevice } from './gate'
 
 const status = (p: Partial<AuthStatus> = {}): AuthStatus => ({
@@ -100,4 +101,40 @@ it('registering with a link spends the token and re-reads the status', async () 
   expect(t.seen).toContain('POST /api/auth/register/verify token=abc')
   expect(t.gate.get().token).toBeNull()
   expect(gateScreen(t.gate.get())).toEqual({ kind: 'pass', protected: true })
+})
+
+it('a 401 from any request, or a refused stream, checks sign-in once; nothing else re-checks', async () => {
+  let signedIn = true
+  const { gate, seen } = setup((req) => {
+    if (req.path === '/api/auth/status') return { status: 200, body: status({ authenticated: signedIn }) }
+    return { status: 401, body: null }
+  })
+  const unfollow = gate.follow()
+  await gate.refresh()
+  expect(gateScreen(gate.get())).toEqual({ kind: 'pass', protected: true })
+  const checks = () => seen.filter((s) => s === 'GET /api/auth/status').length
+  expect(checks()).toBe(1)
+
+  signedIn = false
+  reportSignedOut()
+  // A second hint while the check runs does not start another.
+  reportSignedOut()
+  await vi.waitFor(() => expect(gate.get().checking).toBe(false))
+  expect(checks()).toBe(2)
+  expect(gateScreen(gate.get())).toEqual({ kind: 'sign-in' })
+
+  unfollow()
+  reportSignedOut()
+  expect(checks()).toBe(2)
+})
+
+it('a hint during a sign-in is left to the sign-in', async () => {
+  const { gate, seen } = setup((req) => (req.path === '/api/auth/status' ? { status: 200, body: status() } : null))
+  const unfollow = gate.follow()
+  await gate.refresh()
+  void gate.signIn()
+  expect(gate.get().busy).toBe('sign-in')
+  reportSignedOut()
+  expect(seen.filter((s) => s === 'GET /api/auth/status')).toHaveLength(1)
+  unfollow()
 })

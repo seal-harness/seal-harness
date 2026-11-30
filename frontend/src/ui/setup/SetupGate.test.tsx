@@ -46,3 +46,12 @@ it('a key whose test did not pass is not called connected, and setup can only co
   expect(screen.getByLabelText('API key')).toHaveValue('')
   expect(fake.seen.some((r) => r.path === '/api/providers' && JSON.stringify(r.body).includes('sk-secret'))).toBe(true)
 })
+
+it('coming back to the window does not read the setup state again', async () => {
+  const fake = show(() => ({ status: 200, body: setupBody(false) }))
+  expect(await screen.findByRole('button', { name: 'Continue with Anthropic' })).toBeInTheDocument()
+  const reads = () => fake.seen.filter((r) => r.path === '/api/setup').length
+  const before = reads()
+  fireEvent.focus(window)
+  expect(reads()).toBe(before)
+})

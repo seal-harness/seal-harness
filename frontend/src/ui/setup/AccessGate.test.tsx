@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { getLists } from '../../core/api/sessions'
 import { createGate, type PasskeyDevice } from '../../core/auth/gate'
 import { AccessGate } from './AccessGate'
 import { portsAnswering, stubMatchMedia } from './testing'
@@ -31,4 +32,26 @@ it('over plain HTTP the passkey button is off and the page says why', async () =
   expect(await screen.findByRole('heading', { name: 'Protect this page' })).toBeInTheDocument()
   expect(screen.getByText('Passkeys are not available at this address')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Register a passkey' })).toBeDisabled()
+})
+
+it('coming back to the window checks nothing; a 401 from a request shows the sign-in screen', async () => {
+  let signedIn = true
+  const fake = portsAnswering((req) => {
+    if (req.path === '/api/auth/status') return { status: 200, body: { ...signedOut, authenticated: signedIn } }
+    return { status: 401, body: { error: 'sign in' } }
+  })
+  const gate = createGate(fake.ports, device)
+  render(<AccessGate gate={gate} support="ok">{() => <p>the app</p>}</AccessGate>)
+  expect(await screen.findByText('the app')).toBeInTheDocument()
+  const checks = () => fake.seen.filter((r) => r.path === '/api/auth/status').length
+  expect(checks()).toBe(1)
+
+  fireEvent.focus(window)
+  expect(checks()).toBe(1)
+
+  signedIn = false
+  await act(async () => { await getLists(fake.ports) })
+  expect(await screen.findByRole('heading', { name: 'Sign in to Seal Harness' })).toBeInTheDocument()
+  expect(screen.queryByText('the app')).toBeNull()
+  expect(checks()).toBe(2)
 })

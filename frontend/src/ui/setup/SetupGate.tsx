@@ -22,13 +22,8 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
   const [flow] = useState(() => createSetupFlow(ports))
   const s = useStore(flow)
 
-  useEffect(() => {
-    void flow.reload()
-    // Coming back after starting Ollama in a terminal shows its new state.
-    const onFocus = () => void flow.reload()
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [flow])
+  // Read once; the steps have a "check again" button (no reload on window focus).
+  useEffect(() => { void flow.reload() }, [flow])
 
   if (s.open) return <>{children}</>
   if (s.page === null || s.data === null) {

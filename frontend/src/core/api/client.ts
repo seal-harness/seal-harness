@@ -1,4 +1,5 @@
 import { DecodeError, type Decoder } from '../decode'
+import { reportSignedOut } from '../auth/signedOut'
 import type { HttpRequest, Ports } from '../ports'
 
 /**
@@ -35,7 +36,10 @@ function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback
 
 /** The error a status stands for, or null for a good answer. */
 function failureFor(status: number, body: unknown): ApiError | null {
-  if (status === 401) return { kind: 'signed-out', status: 401, message: 'Sign in again.' }
+  if (status === 401) {
+    reportSignedOut()
+    return { kind: 'signed-out', status: 401, message: 'Sign in again.' }
+  }
   if (status >= 400 && status < 500) return refusal('refused', status, body, 'Seal refused the request.')
   if (status >= 500) return refusal('failed', status, body, 'Seal failed to answer.')
   return null

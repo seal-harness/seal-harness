@@ -6,6 +6,7 @@
  * pings are invisible to page code). Everything goes through `Ports`.
  */
 
+import { reportSignedOut } from '../auth/signedOut'
 import type { Ports, SocketPort } from '../ports'
 import { createStore, type Store } from '../store'
 import { decodeFrame, type Frame } from '../wire/stream'
@@ -132,7 +133,10 @@ export function createStreamSocket(
       frameFns.forEach((fn) => fn(frame))
     })
     s.onClose(() => {
-      if (sock === s) retryLater()
+      if (sock !== s) return
+      // Closed before it opened: the gateway may have refused this browser's sign-in.
+      if (!isOpen) reportSignedOut()
+      retryLater()
     })
   }
 

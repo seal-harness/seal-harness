@@ -1,5 +1,6 @@
 import { createFakePorts } from './fakePorts'
 import { createStreamSocket } from './socket'
+import { onSignedOut } from '../auth/signedOut'
 
 const heartbeat = { type: 'heartbeat' }
 
@@ -85,4 +86,17 @@ it('stays closed after close', () => {
   t.sockets[0]!.drop()
   t.advance(600_000)
   expect(t.sockets).toHaveLength(1)
+})
+
+it('a socket closed before it opened hints that sign-in may be lost; a drop after opening does not', () => {
+  let hints = 0
+  const stop = onSignedOut(() => hints++)
+  const t = setup()
+  t.lastSocket().drop()
+  expect(hints).toBe(1)
+  t.advance(60_000)
+  t.lastSocket().open()
+  t.lastSocket().drop()
+  expect(hints).toBe(1)
+  stop()
 })

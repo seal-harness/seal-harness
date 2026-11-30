@@ -6,6 +6,7 @@ import {
 import { backoffDelay } from '../connection/backoff'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
+import { onSignedOut } from './signedOut'
 import type { CreationOptionsJSON, RequestOptionsJSON } from './passkey'
 
 /** Whether this page can show a passkey prompt at all. */
@@ -118,6 +119,8 @@ export type Gate = Store<GateState> & {
   signIn(): Promise<void>
   register(): Promise<void>
   waive(): Promise<void>
+  /** Checks sign-in again once whenever a request or the stream hints at a lost sign-in. */
+  follow(): () => void
   dispose(): void
 }
 
@@ -213,6 +216,10 @@ export function createGate(ports: Ports, passkeys: PasskeyDevice): Gate {
       const r = await api(waiveAccess(ports, store.get().token))
       if (r.ok) forgetToken()
       return r
+    }),
+    follow: () => onSignedOut(() => {
+      const s = store.get()
+      if (s.busy === null && !s.checking) void refresh()
     }),
     dispose() {
       cancelRetry?.()
