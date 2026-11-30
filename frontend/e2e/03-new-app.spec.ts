@@ -1096,3 +1096,151 @@ test('message times are the same live and after a reload', async ({ page }) => {
   await expect(messages).toHaveCount(4)
   expect(await times()).toEqual(live)
 })
+
+// ── Attachments ─────────────────────────────────────────────────────────
+
+test.describe('attaching files to a message', () => {
+  /** A 1×1 PNG: real image bytes, so Seal takes it as an image. */
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const box = (page: Page) => page.locator('.composer')
+  const chips = (page: Page) => page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+
+  /** Drops files made in the page onto the message box, as a person dragging them from the desktop would. */
+  async function drop(page: Page, files: { name: string; type: string; base64?: string; text?: string; size?: number }[]): Promise<void> {
+    const dt = await page.evaluateHandle((specs) => {
+      const t = new DataTransfer()
+      for (const f of specs) {
+        const bytes = f.base64 !== undefined ? Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0))
+          : f.size !== undefined ? new Uint8Array(f.size) : new TextEncoder().encode(f.text ?? '')
+        t.items.add(new File([bytes], f.name, { type: f.type }))
+      }
+      return t
+    }, files)
+    await box(page).dispatchEvent('dragenter', { dataTransfer: dt })
+    await expect(box(page).locator('.drop-zone')).toContainText('Drop files to attach them')
+    await box(page).dispatchEvent('drop', { dataTransfer: dt })
+    await expect(box(page).locator('.drop-zone')).toHaveCount(0)
+  }
+
+  async function emptySession(page: Page): Promise<string> {
+    const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+    return created.session_id as string
+  }
+
+  test('dropped image and text file go with the message and show in the transcript; a model without images fails the turn plainly', async ({ page }) => {
+    const id = await emptySession(page)
+    const sends: string[] = []
+    page.on('request', (r) => { if (r.url().endsWith('/send')) sends.push(r.postData() ?? '') })
+    await page.goto(`/sessions/${id}?ui=new`)
+    await drop(page, [{ name: 'dot.png', type: 'image/png', base64: PNG }, { name: 'notes.txt', type: 'text/plain', text: 'remember the milk' }])
+    await expect(chips(page)).toHaveCount(2)
+    await expect(chips(page).nth(0)).toContainText('dot.png')
+    await expect(chips(page).nth(0)).toContainText(/Image · Ready/)
+    await expect(chips(page).nth(1)).toContainText(/17 B · File · Ready/)
+    await expect(box(page)).toContainText('Images go to ollama.')
+    await page.getByRole('textbox', { name: /Message to/ }).fill('Look at these')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(chips(page)).toHaveCount(0)
+    const body = JSON.parse(sends[0]!) as { message: string; attachments: string[] }
+    expect(body.message).toBe('Look at these')
+    expect(body.attachments).toHaveLength(2)
+
+    const mine = page.getByRole('region', { name: 'Messages' }).getByRole('article').filter({ hasText: 'Look at these' })
+    const thumb = mine.getByRole('img', { name: 'dot.png' })
+    await expect(thumb).toBeVisible()
+    await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1)
+    const preview = await page.request.get(await thumb.getAttribute('src') ?? '')
+    expect(preview.headers()['content-type']).toBe('image/png')
+    expect(preview.headers()['x-content-type-options']).toBe('nosniff')
+    await expect(mine.locator('[data-attachment=file]')).toContainText('notes.txt')
+    const download = mine.getByRole('link', { name: 'Download notes.txt' })
+    const saved = await page.request.get(await download.getAttribute('href') ?? '')
+    expect(await saved.text()).toBe('remember the milk')
+
+    // The stand-in Ollama model has no vision, so the turn fails with a fixed sentence once it is recorded.
+    await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/transcript`)).text()).includes('"failure"'), { timeout: 20_000 }).toBe(true)
+    await page.reload()
+    await expect(page.getByRole('region', { name: 'Messages' })).toContainText('This model does not accept images.')
+  })
+
+  test('a pasted image becomes an attachment', async ({ page }) => {
+    const id = await emptySession(page)
+    await page.goto(`/sessions/${id}?ui=new`)
+    const text = page.getByRole('textbox', { name: /Message to/ })
+    await text.evaluate((el, b64) => {
+      const t = new DataTransfer()
+      t.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'image.png', { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, bubbles: true, cancelable: true }))
+    }, PNG)
+    await expect(chips(page)).toHaveCount(1)
+    await expect(chips(page).first()).toContainText(/image\.png.*Image · Ready/)
+    await expect(text).toHaveValue('')
+  })
+
+  test('a file over the limit is refused before any upload, and the box says why', async ({ page }) => {
+    const id = await emptySession(page)
+    const uploads: string[] = []
+    page.on('request', (r) => { if (r.url().includes('/attachments')) uploads.push(r.url()) })
+    await page.goto(`/sessions/${id}?ui=new`)
+    await drop(page, [{ name: 'huge.bin', type: 'application/octet-stream', size: 20 * 1024 * 1024 + 1 }])
+    await expect(box(page)).toContainText('huge.bin is larger than 20 MB, so it was not added.')
+    await expect(chips(page)).toHaveCount(0)
+    expect(uploads).toEqual([])
+  })
+
+  test('an upload whose answer is lost is retried under the same upload id and stored once', async ({ page }) => {
+    const id = await emptySession(page)
+    const seen: { uploadId: string; answer: string }[] = []
+    let first = true
+    await page.route(`**/api/sessions/${id}/attachments?*`, async (route) => {
+      const uploadId = new URL(route.request().url()).searchParams.get('uploadId') ?? ''
+      const res = await route.fetch()
+      const answer = ((await res.json()) as { attachmentId: string }).attachmentId
+      seen.push({ uploadId, answer })
+      if (first) { first = false; await route.abort('connectionreset') } else await route.fulfill({ response: res })
+    })
+    await page.goto(`/sessions/${id}?ui=new`)
+    await drop(page, [{ name: 'once.txt', type: 'text/plain', text: 'only once' }])
+    await expect(chips(page).first()).toContainText('Not confirmed')
+    await expect(box(page)).toContainText("Couldn't confirm the upload. Retry is safe: the file is not stored twice.")
+    await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await page.getByRole('button', { name: 'Retry once.txt' }).click()
+    await expect(chips(page).first()).toContainText('Ready')
+    expect(seen).toHaveLength(2)
+    expect(seen[1]!.uploadId).toBe(seen[0]!.uploadId)
+    expect(seen[1]!.answer).toBe(seen[0]!.answer)
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(chips(page)).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Messages' }).locator('[data-attachment=file]')).toHaveCount(1)
+  })
+
+  test('an image attached on the start page reaches an OpenAI-compatible provider as a data URL', async ({ page }) => {
+    const openai = process.env.SEAL_E2E_OPENAI_URL
+    if (!openai) throw new Error('SEAL_E2E_OPENAI_URL is not set; run through playwright test')
+    const mock = openai.replace(/\/v1$/, '')
+    const name = `vision-${Date.now().toString(36)}`
+    const made = await page.request.post('/api/providers', {
+      data: { name, type: 'openai-compatible', base_url: openai, api_key: 'good-key', default_model: 'mock-gpt', models: ['mock-gpt'] },
+    })
+    expect(made.status()).toBe(201)
+    const before = ((await (await page.request.get(`${mock}/_mock/requests`)).json()) as unknown[]).length
+    await page.goto('/?ui=new')
+    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/mock-gpt`)
+    const title = `Describe this picture ${Date.now()}`
+    await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
+    await page.locator('input[type=file]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') })
+    await expect(chips(page).first()).toContainText(/dot\.png.*Uploads on start/)
+    await expect(box(page)).toContainText(`Images go to ${name}.`)
+    await page.getByRole('button', { name: 'Start session' }).click()
+    await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
+    // The first message of a session started here shows only once the page loads the transcript again
+    // (it does not arrive over live updates, with or without files), so wait for the reply and reload.
+    await expect(page.getByRole('region', { name: 'Messages' })).toContainText('The OpenAI-compatible stand-in answered this turn.', { timeout: 20_000 })
+    await page.reload()
+    await expect(page.getByRole('region', { name: 'Messages' }).getByRole('img', { name: 'dot.png' })).toBeVisible()
+    await expect.poll(async () => {
+      const seen = ((await (await page.request.get(`${mock}/_mock/requests`)).json()) as { path: string; images?: string[] }[]).slice(before)
+      return seen.filter((r) => r.path === '/v1/chat/completions').flatMap((r) => r.images ?? [])
+    }, { timeout: 20_000 }).toContainEqual(expect.stringMatching(/^data:image\/png;base64,iVBORw0KGgo/))
+  })
+})

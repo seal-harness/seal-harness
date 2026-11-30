@@ -60,7 +60,23 @@ type ChatMessage = { role: string; content?: unknown; tool_calls?: unknown[] }
 type ChatRequest = { model?: string; stream?: boolean; messages?: ChatMessage[] }
 
 /** What the mock saw, for tests that want to check the request itself. */
-export type SeenRequest = { method: string; path: string; key: string | null; stream: boolean | null; model: string | null }
+export type SeenRequest = {
+  method: string; path: string; key: string | null; stream: boolean | null; model: string | null
+  /** The start of each image's data URL in the request (`data:image/png;base64,iVBO…`), oldest message first. */
+  images: string[]
+}
+
+/** The image parts of a chat request, each cut to its first 40 characters. */
+function imagesOf(messages: ChatMessage[] | undefined): string[] {
+  const out: string[] = []
+  for (const m of messages ?? []) {
+    if (!Array.isArray(m.content)) continue
+    for (const p of m.content as { type?: unknown; image_url?: { url?: unknown } }[]) {
+      if (p?.type === 'image_url' && typeof p.image_url?.url === 'string') out.push(p.image_url.url.slice(0, 40))
+    }
+  }
+  return out
+}
 
 const textOf = (content: unknown): string => {
   if (typeof content === 'string') return content
@@ -222,7 +238,7 @@ export function startFakeOpenAI(port = 0, slowMs = Number(process.env.SEAL_E2E_O
     try { body = raw ? (JSON.parse(raw) as ChatRequest) : {} } catch { body = {} }
     // The record a test reads back. Keys here are scenario names, never real secrets.
     if (path.startsWith('/v1/')) {
-      seen.push({ method: req.method ?? '', path, key, stream: typeof body.stream === 'boolean' ? body.stream : null, model: body.model ?? null })
+      seen.push({ method: req.method ?? '', path, key, stream: typeof body.stream === 'boolean' ? body.stream : null, model: body.model ?? null, images: imagesOf(body.messages) })
       if (seen.length > 200) seen.shift()
     }
     if (req.method === 'GET' && path === '/_mock/requests') {
