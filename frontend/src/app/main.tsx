@@ -11,6 +11,7 @@ import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { SessionPage } from '../ui/session/SessionPage'
+import { SettingsPage } from '../ui/settings/SettingsPage'
 import { AppShell } from '../ui/shell/AppShell'
 import { normaliseAddress, useRoute } from '../ui/shell/router'
 import { SessionRail } from '../ui/shell/SessionRail'
@@ -28,6 +29,7 @@ function App() {
     <AppShell route={route} theme={theme}>
       <SessionRail lists={lists} activeId={activeId} now={ports.clock.now()} />
       {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} /> : null}
+      {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
     </AppShell>
   )
 }
