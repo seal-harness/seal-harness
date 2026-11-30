@@ -46,6 +46,7 @@ import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageS
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Problems.Model (TurnFailureNotice (..))
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
@@ -305,6 +306,7 @@ mkSendDepsWith paths resolveStub = do
   mgr <- newManager defaultManagerSettings
   cntRef <- newIORef 0
   execCache <- newSessionExecCache
+  attachmentStore <- newAttachmentStore
   agentRegH <- mkAgentRegistryHandle (sshAgentsDir paths)
   let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
       pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
@@ -338,6 +340,7 @@ mkSendDepsWith paths resolveStub = do
         , sdExecCache   = execCache
         , sdRemoteRunner = Nothing
         , sdHostKeyAdoption = Nothing
+        , sdAttachments = attachmentStore
         , sdMkWorker    = Nothing
         , sdResolveProviderOverride = Nothing
         , sdMkWorkerStubDepth = 2

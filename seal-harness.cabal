@@ -272,6 +272,7 @@ library
          Seal.Gateway.SessionSearch
          Seal.Gateway.ListsSnapshot
          Seal.Gateway.MediaType
+         Seal.Gateway.Attachments
          Seal.Attachment
          Seal.Gateway.Broadcast
          Seal.Gateway.Server
@@ -511,6 +512,7 @@ test-suite tests
         Seal.Gateway.ApiSpec
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec
+        Seal.Gateway.AttachmentsSpec
         Seal.AttachmentSpec
         Seal.Gateway.ApiIntegrationSpec
         Seal.Gateway.AgentIntegrationSpec

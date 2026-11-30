@@ -61,6 +61,7 @@ import Seal.Core.Types
 import Seal.Gateway.API
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking)
@@ -6494,6 +6495,7 @@ spec = describe "Seal.Gateway.API" $ do
       activeRef <- newIORef fakeMeta
       uiState <- newUiStateHandle (fakePaths { spState = tmp })
       execCache404 <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let sr = SessionRuntime { srPaths = fakePaths { spState = tmp }, srConfigPath = "", srActive = activeRef }
           sendDeps = SendDeps
             { sdPaths      = fakePaths { spState = tmp }
@@ -6524,6 +6526,7 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache404
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
@@ -6603,6 +6606,7 @@ spec = describe "Seal.Gateway.API" $ do
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           paths = SealPaths
@@ -6644,6 +6648,7 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
@@ -6774,6 +6779,7 @@ spec = describe "Seal.Gateway.API" $ do
       testLocks <- newSessionLocks
       testLog <- testSealLogger
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let sid = case mkSessionId "e2e-fanout" of Right s -> s; Left _ -> error "sid"
           meta0 = fakeMeta { smId = sid, smChannel = "telegram" }
           paths = SealPaths
@@ -6826,6 +6832,7 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
             , sdResolveProviderOverride = Nothing
             , sdMkWorkerStubDepth = 2
@@ -6931,6 +6938,7 @@ spec = describe "Seal.Gateway.API" $ do
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
@@ -6964,6 +6972,7 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
@@ -7071,6 +7080,7 @@ spec = describe "Seal.Gateway.API" $ do
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
@@ -7104,6 +7114,7 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2

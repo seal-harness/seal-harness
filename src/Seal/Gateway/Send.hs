@@ -105,6 +105,7 @@ import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
 import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
+import Seal.Gateway.Attachments (AttachmentStore)
 import Seal.Gateway.Broadcast
   ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
   , broadcastTurnStarting, broadcastTurnsStopping )
@@ -233,6 +234,9 @@ data SendDeps = SendDeps
     -- API integration tests inject a recording fake so the composed ssh
     -- argv — the fully-rendered remote command — is observable without a
     -- live SSH host.
+  , sdAttachments :: AttachmentStore
+    -- ^ Files and images uploaded to a session and not yet sent
+    -- ('Seal.Gateway.Attachments').
   , sdHostKeyAdoption :: Maybe HostKeyAdoption
     -- ^ Optional TOFU host-key adoption capability (mirrors
     -- 'TurnDeps.tdHostKeyAdoption'). 'Nothing' in tests / when no

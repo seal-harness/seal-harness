@@ -95,6 +95,7 @@ import Seal.Config.Security
 import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.Setup (stubSetupDeps)
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker)
@@ -507,6 +508,7 @@ buildTestEnv tmp mode mRepo opts = do
 
   logger <- testSealLogger
   execCache <- newSessionExecCache
+  attachmentStore <- newAttachmentStore
   -- Fake remote runner (remote mode + atoFakeRemoteRunner): enforces the
   -- same observable contract the local-mode gh shim does — the clone only
   -- succeeds if GH_TOKEN/GIT_TERMINAL_PROMPT are scoped to the trailing
@@ -548,6 +550,7 @@ buildTestEnv tmp mode mRepo opts = do
         , sdExecCache = execCache
         , sdRemoteRunner = mRunner
         , sdHostKeyAdoption = Nothing
+        , sdAttachments = attachmentStore
         , sdMkWorker = atoChildWorker opts
         , sdMkWorkerStubDepth = atoStubWorkerFromDepth opts
         , sdWakeMutex = wakeMutex

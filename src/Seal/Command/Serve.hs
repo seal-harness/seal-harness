@@ -72,6 +72,7 @@ import Seal.Command.Repo (RepoTestSeam (..))
 import Seal.Command.Shutdown (handleServeInterrupt)
 import Seal.Command.Stop (mkStopTranscriptWriter)
 import Seal.Command.Spec (mkRegistry)
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), handleSend, handleSetupRepo, newSessionWakeMutex)
 import Seal.Logging.Logger (SealLogger, logIO)
 import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
@@ -621,6 +622,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   chanDeps <- newChannelDeps
         paths rt repoRegH agentRegH pr backends autonomy (Just broker)
         reg tmuxR (Just mgr) approvals loadCfg isRemoteExec tabsH logger cursorsH
+  attachmentStore <- newAttachmentStore
   let sr = SessionRuntime
              { srPaths      = paths
              , srConfigPath = cfgPath
@@ -708,6 +710,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdRemoteRunner = Nothing
           -- ^ ONE shared instance: turns (web + channels), /call dispatches,
           -- and GET /api/sessions/:id/agents all hit the same cache.
+        , sdAttachments = attachmentStore
         , sdHostKeyAdoption = Nothing
           -- ^ TOFU host-key adoption for the web channel. Not wired here
           -- (the web's ASK_HUMAN is session-scoped, but host-key adoption

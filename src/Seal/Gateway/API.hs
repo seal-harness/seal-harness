@@ -52,7 +52,7 @@ import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
-  , requestHeaders )
+  , requestHeaders, requestBodyLength, RequestBodyLength (..) )
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
@@ -87,6 +87,7 @@ import Seal.Tools.Exec.Untrusted
   ( UntrustedExecConfig (..), UntrustedExecMode (..) )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir (mkSessionExec, remoteSessionWorkdirPath, SessionExec (..))
+import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.SourceControl.Clone (CloneDeps (..))
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.Security.Path (lexicalCollapse, blockedSegment)
@@ -122,8 +123,10 @@ import Seal.Gateway.SessionJson
   ( sessionInfoJsonWithSnippet, tabToJson )
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
+import Seal.Gateway.Attachments
+  ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload )
 import Seal.Gateway.Setup
-  ( SetupDeps (..), SetupEnv (..), handleProviderTest, handleSetupState
+  ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
 import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
@@ -521,6 +524,12 @@ dispatchApi deps req respond =
     -- @<cache>/workdirs/<sid>@; remote mode →
     -- @<remote-workspace>/workdirs/<sid>@. The frontend uses this for
     -- the "open session workdir in Files" link in the chat header.
+    -- POST /api/sessions/:id/attachments?name=<file name>&uploadId=<id> —
+    -- store one attached file or image (the raw body) in the session's
+    -- working copy ('Seal.Gateway.Attachments'). A repeated uploadId gets
+    -- the first answer.
+    (m', ["api", "sessions", sid, "attachments"]) | m' == methodPost ->
+      respond =<< handleAttachmentUpload deps sid req
     (m', ["api", "sessions", sid, "workdir"]) | m' == methodGet ->
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
@@ -1762,6 +1771,51 @@ handleSessionAgents deps sid = do
         []      -> Nothing
     rightToMaybe (Right a) = Just a
     rightToMaybe (Left _) = Nothing
+
+-- | The session's execution bundle, through the same shared cache the turn
+-- engine uses (the 'adMkSessionExec' seam replaces it in tests).
+sessionExecFor :: ApiDeps -> SendDeps -> SessionId -> IO SessionExec
+sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
+  Just mk -> mk sid
+  Nothing -> do
+    cloneDeps <- cloneDepsForApiDeps deps
+    cachedSessionExec (sdExecCache sendDeps) (srPaths (adSessionRuntime deps))
+      (adSecurityConfig deps) sid cloneDeps
+      (fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)) (sdHostKeyAdoption sendDeps)
+
+-- | Handle POST /api/sessions/:id/attachments. The file name and the
+-- client's upload id come in the query string (a header cannot carry every
+-- file name), the declared type in @Content-Type@, the bytes as the raw
+-- body, read only up to the limit. Same sign-in and cross-site guard as
+-- every other mutating route.
+handleAttachmentUpload :: ApiDeps -> Text -> Request -> IO Response
+handleAttachmentUpload deps sidText req = case adSend deps of
+  Nothing -> pure (errJson status503 "attachments are not available")
+  Just sendDeps -> case mkSessionId sidText of
+    Left e -> pure (errJson status400 ("invalid session id: " <> e))
+    Right sid -> do
+      exists <- doesFileExist (sessionMetaPath (srPaths (adSessionRuntime deps)) sid)
+      if not exists
+        then pure (errJson status404 "session not found")
+        else do
+          exec <- sessionExecFor deps sendDeps sid
+          let queryValue k = case lookup k (queryString req) of
+                Just (Just v) -> Just (TE.decodeUtf8Lenient v)
+                _ -> Nothing
+              upload = UploadRequest
+                { _uploadRequest_name = queryValue "name"
+                , _uploadRequest_uploadId = queryValue "uploadId"
+                , _uploadRequest_declaredType =
+                    maybe "" TE.decodeUtf8Lenient (lookup "Content-Type" (requestHeaders req))
+                , _uploadRequest_declaredLength = case requestBodyLength req of
+                    KnownLength n -> Just (fromIntegral (min n (fromIntegral (maxBound :: Int))))
+                    ChunkedBody -> Nothing
+                }
+          r <- handleUpload (sdAttachments sendDeps) (uieUntrustedIO (seUIOEnv exec)) sid upload
+                 (`collectBodyLimited` req)
+          pure $ case r of
+            Left err -> jsonLBS (attachmentErrorStatus err) (A.encode (attachmentErrorJson err))
+            Right ref -> jsonOk (attachmentJson ref)
 
 -- | Handle GET /api/sessions/:id/workdir — returns the session's workdir
 -- absolute path as JSON: @{"path": "<path>"}@. The path is computed from
