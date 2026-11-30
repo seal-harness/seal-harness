@@ -49,6 +49,10 @@
       let
         pkgsFrontend = import nixpkgs-frontend { inherit system; };
         nodeFrontend = pkgsFrontend.nodejs_26;
+        # Must match the `playwright` version in frontend/package.json.
+        playwrightBrowsers = pkgsFrontend.playwright-driver.browsers.override {
+          withFirefox = false;
+        };
 
         # Package-level fixes shared by the glibc (developer/default) build and
         # the musl (static release) build. Cabal bakes the install prefix into
@@ -119,9 +123,6 @@
                 # Haskell tools only).
                 #
                 # Deliberately NOT here:
-                #   * `chromium` — fails to evaluate on darwin (`driverLink not
-                #     supported`). `npx playwright install chromium` fetches one
-                #     into a user cache on first use instead.
                 #   * `docker` / `docker-client` — only used by the optional
                 #     SearXNG container setup, which is a host-level concern
                 #     (a Docker daemon is not something a dev shell provides).
@@ -137,6 +138,18 @@
                 # system, so gating keeps `nix eval .#devShells.x86_64-darwin`
                 # working there (with the Haskell tooling only) instead of
                 # failing outright. It is not a CI target.
+                # Playwright uses the browsers from the frontend nixpkgs and
+                # never downloads its own.
+                shell.shellHook = final.lib.optionalString
+                  (!(final.stdenv.hostPlatform.isx86_64 && final.stdenv.hostPlatform.isDarwin)) ''
+                  export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
+                  export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+                  export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true
+                '' + final.lib.optionalString final.stdenv.hostPlatform.isLinux ''
+                  # WebKit needs EGL. Off NixOS there is no system driver path,
+                  # so use Mesa from the same nixpkgs.
+                  export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgsFrontend.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+                '';
                 shell.buildInputs = with final; final.lib.optionals
                   (!(final.stdenv.hostPlatform.isx86_64 && final.stdenv.hostPlatform.isDarwin)) ([
                   # Frontend toolchain: `node`/`npm`/`npx` for the Vite build,
@@ -218,12 +231,13 @@
 
         frontendDist = pkgsFrontend.buildNpmPackage {
           nodejs = nodeFrontend;
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
           pname = "seal-harness-frontend";
           version = "0.1.0";
           src = frontendSrc;
           # Hashes the `deps` tree from package-lock.json. Regenerate when the
           # lockfile changes: `nix run .#prefetch-npm-deps frontend/package-lock.json`.
-          npmDepsHash = "sha256-8yywIhCmR/rx6/DBjAUyQXBBRl1AB74m2QEVcDzMGCE=";
+          npmDepsHash = "sha256-xFDq46ZYsQsbUWx/yHblgyK57nDW/3Fk1Xk3Ysfu2Dw=";
           installPhase = ''
             runHook preInstall
             mkdir -p $out
