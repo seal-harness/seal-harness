@@ -50,6 +50,7 @@ import Seal.Config.Paths
 import Seal.Core.Types (OpName (..), SessionId, mkSessionId)
 import Seal.Memory.Embedding (EmbeddingBackend (..))
 import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..), ToolResultPart (..))
+import Seal.Attachment (AttachmentRef (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (listArchivedSessions, listSessions)
 import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvLines)
@@ -162,6 +163,7 @@ renderMsgForSearch msg =
       blockText (CbText t)          = [t]
       blockText (CbThinking t)      = ["[thinking] " <> t]
       blockText (CbToolUse{cbName = OpName n}) = ["[tool call: " <> n <> "]"]
+      blockText (CbAttachment{cbAttachment = ref}) = ["[attachment] " <> _attachmentRef_name ref]
       blockText (CbToolResult{cbParts = parts, cbIsError = isErr}) =
         let label = if isErr then "[tool error]" else "[tool result]"
             content = T.intercalate "\n" [t | TrpText t <- parts]

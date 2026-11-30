@@ -83,6 +83,10 @@ estimateTokenCount mSystem msgs tools =
       in if charLen == 0 then 0 else max 1 (fromIntegral charLen `div` 4)
     blockTokens' (CbToolResult _ parts _) =
       sum (map partTokens' parts)
+    -- An image costs roughly a fixed amount; a file is only its note.
+    blockTokens' (CbAttachment ref d) = case attachmentPart ref d of
+      PartImage _ _ -> 1600
+      PartText t -> textTokens t
     partTokens' (TrpText t) = textTokens t
 
 -- | Truncate the message list to fit within the given token budget (for

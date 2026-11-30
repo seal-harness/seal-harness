@@ -26,9 +26,10 @@ import Test.Hspec
 
 import qualified OpenAI.V1.Chat.Completions as Chat (ChatCompletionObject)
 
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types (ModelId (ModelId), OpName (OpName), ToolCallId (ToolCallId))
 import Seal.Providers.Class
-  ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..)
+  ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..), ImageData (..), noImageData
   , pattern Message, Provider (..), Role (..), StopReason (..), ToolChoice (..)
   , ToolResultPart (..), Usage (..), textMsg )
 import Seal.Providers.OpenRouter
@@ -118,8 +119,27 @@ decodeFromJson endpoint v =
 
 -- ── Spec ────────────────────────────────────────────────────────────────────
 
+
+-- | An attached image and an attached file, as the transcript records them.
+imageRef, fileRef :: AttachmentRef
+imageRef = AttachmentRef "att_img" "cat.png"
+  (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc"
+fileRef = AttachmentRef "att_file" "notes.pdf"
+  (either (error . T.unpack) id (mkUploadName "abc-notes.pdf")) KindFile "application/pdf" 9 "abc"
+
 spec :: Spec
 spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
+  it "sends an attached image as an image_url data URL and a file as text" $ do
+    let cr = minimalReq
+          { crMessages = [ Message User
+              [ CbAttachment imageRef (ImageData (Just "PNG"))
+              , CbAttachment fileRef noImageData
+              , CbText "look" ] ] }
+        encoded = T.pack (show (encode (encodeRequest cr)))
+    encoded `shouldSatisfy` T.isInfixOf "data:image/png;base64,UE5H"
+    encoded `shouldSatisfy` T.isInfixOf "image_url"
+    encoded `shouldSatisfy` T.isInfixOf "uploads/abc-notes.pdf"
+
 
   describe "encodeRequest" $ do
     it "sets model + tool_choice and emits a user message" $ do

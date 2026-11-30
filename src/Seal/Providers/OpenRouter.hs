@@ -50,6 +50,7 @@ import Control.Exception (try)
 import Data.Aeson (Value, Value (Null), eitherDecode, encode, withObject, (.:))
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
+import Data.ByteString.Base64 qualified as B64
 import Data.ByteString.Lazy qualified as BL
 import Data.String (fromString)
 import Data.Text (Text)
@@ -75,7 +76,9 @@ import Seal.Core.Types (ModelId (ModelId), OpName (OpName), ToolCallId (ToolCall
 import Seal.Providers.Class
   ( CompletionRequest (crMaxTokens, crMessages, crModel, crSystem, crToolChoice, crTools)
   , CompletionResponse (CompletionResponse)
-  , ContentBlock (CbText, CbToolResult, CbToolUse)
+  , AttachmentPart (PartImage, PartText)
+  , ContentBlock (CbAttachment, CbText, CbToolResult, CbToolUse)
+  , attachmentPart
   , Message
   , pattern Message
   , Provider (complete, listModels)
@@ -171,7 +174,8 @@ encodeRequest cr = Chat._CreateChatCompletion
 -- result is its own @tool@-role message keyed by @tool_call_id@.)
 msgOpenAi :: Message -> [Chat.Message (V.Vector Chat.Content)]
 msgOpenAi (Message role blocks) =
-  let textContents   = [ txt t     | CbText t <- blocks ]
+  let attachContents = [ attachmentContent (attachmentPart ref d) | CbAttachment ref d <- blocks ]
+      textContents   = [ txt t     | CbText t <- blocks ]
       toolCallVec    = [ mkToolCall i n inp
                        | CbToolUse (ToolCallId i) (OpName n) inp <- blocks ]
       toolResultMsgs = [ Chat.Tool
@@ -181,7 +185,7 @@ msgOpenAi (Message role blocks) =
                        | CbToolResult (ToolCallId i) parts _ <- blocks ]
       mainMsg = case role of
         User -> Chat.User
-          { Chat.content = V.fromList textContents
+          { Chat.content = V.fromList (attachContents <> textContents)
           , Chat.name = Nothing
           }
         Assistant -> Chat.Assistant
@@ -203,6 +207,16 @@ msgOpenAi (Message role blocks) =
             , OATC.arguments = TE.decodeUtf8 (BL.toStrict (encode inp))
             }
         }
+    -- An image becomes an @image_url@ part carrying a data URL; a file (or
+    -- an image whose bytes are not loaded) becomes its text note.
+    attachmentContent = \case
+      PartImage mediaType bytes ->
+        Chat.Image_URL
+          { Chat.image_url = Chat.ImageURL
+              ("data:" <> mediaType <> ";base64," <> TE.decodeLatin1 (B64.encode bytes))
+              Nothing
+          }
+      PartText t -> txt t
     joinParts []     = ""
     joinParts (p:ps) = T.intercalate "\n" (map partText (p:ps))
     partText (TrpText t) = t

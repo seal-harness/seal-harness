@@ -11,12 +11,35 @@ import Data.List (group, sort)
 import Data.Text qualified as T
 import Test.Hspec
 
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types
 import Seal.Providers.Class
 import Seal.Providers.Ollama
 
+
+-- | An attached image and an attached file, as the transcript records them.
+imageRef, fileRef :: AttachmentRef
+imageRef = AttachmentRef "att_img" "cat.png"
+  (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc"
+fileRef = AttachmentRef "att_file" "notes.pdf"
+  (either (error . T.unpack) id (mkUploadName "abc-notes.pdf")) KindFile "application/pdf" 9 "abc"
+
 spec :: Spec
 spec = describe "Seal.Providers.Ollama" $ do
+  it "sends attached images in the images field and files as text" $ do
+    let msg = Message User
+          [ CbAttachment imageRef (ImageData (Just "PNG"))
+          , CbAttachment fileRef noImageData
+          , CbText "look"
+          ]
+        req = CompletionRequest (ModelId "m") Nothing [msg] [] ToolAuto 16
+    case parseMaybe (withObject "req" (.: "messages")) (encodeRequest req) :: Maybe [Value] of
+      Just [m] -> do
+        parseMaybe (withObject "m" (.: "images")) m `shouldBe` Just ["UE5H" :: T.Text]
+        parseMaybe (withObject "m" (.: "content")) m `shouldSatisfy`
+          maybe False (\c -> "uploads/abc-notes.pdf" `T.isInfixOf` c && "look" `T.isInfixOf` c)
+      other -> expectationFailure ("messages: " <> show other)
+
 
   describe "chatUrl / tagsUrl" $ do
     it "appends the path, stripping one trailing slash" $ do

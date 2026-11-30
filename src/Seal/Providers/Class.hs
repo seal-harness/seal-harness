@@ -9,6 +9,10 @@ module Seal.Providers.Class
   ( Role (..)
   , ToolResultPart (..)
   , ContentBlock (..)
+  , ImageData (..)
+  , noImageData
+  , AttachmentPart (..)
+  , attachmentPart
   , MessageOrigin (..)
   , Message (msgRole, msgContent, msgOrigin)
   , pattern Message
@@ -33,11 +37,15 @@ import Control.Retry
 import Data.Aeson
 import Data.Aeson.Key (fromString)
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
 
+import Seal.Attachment
+  ( AttachmentKind (..), AttachmentRef (..), attachmentNote, attachmentUnavailableNote )
 import Seal.Core.Types (ModelId, OpName (..), ToolCallId)
 import Seal.Util.AesonUtils (stripPrefixToJSON, stripPrefixParseJSON)
 
@@ -70,9 +78,54 @@ data ContentBlock
   | CbThinking Text
   | CbToolUse    { cbId :: ToolCallId, cbName :: OpName, cbInput :: Value }
   | CbToolResult { cbForId :: ToolCallId, cbParts :: [ToolResultPart], cbIsError :: Bool }
+  | CbAttachment { cbAttachment :: AttachmentRef, cbImageData :: ImageData }
+    -- ^ A file or image a person attached to their message. The transcript
+    -- stores only the 'AttachmentRef'; 'cbImageData' holds an image's bytes
+    -- for one provider request and is never serialized.
   deriving stock (Eq, Show, Generic)
-instance ToJSON ContentBlock where toJSON = stripPrefixToJSON
-instance FromJSON ContentBlock where parseJSON = stripPrefixParseJSON
+
+-- | An attached image's bytes, read from the working copy just before a
+-- request is sent. Never written anywhere: its JSON is @null@ and its
+-- 'Show' gives only the size.
+newtype ImageData = ImageData (Maybe ByteString)
+  deriving stock (Eq)
+
+instance Show ImageData where
+  show (ImageData Nothing) = "ImageData Nothing"
+  show (ImageData (Just bs)) = "ImageData <" <> show (BS.length bs) <> " bytes>"
+
+instance ToJSON ImageData where toJSON _ = Null
+instance FromJSON ImageData where parseJSON _ = pure noImageData
+
+-- | No bytes loaded (the state of every attachment read from a transcript).
+noImageData :: ImageData
+noImageData = ImageData Nothing
+
+-- | @CbAttachment@ is written as @{"tag":"CbAttachment","attachment":{..}}@;
+-- every other block keeps aeson's generic tagged shape.
+instance ToJSON ContentBlock where
+  toJSON = \case
+    CbAttachment ref _ -> object ["tag" .= ("CbAttachment" :: Text), "attachment" .= ref]
+    other -> stripPrefixToJSON other
+
+instance FromJSON ContentBlock where
+  parseJSON v = case v of
+    Object o | KeyMap.lookup "tag" o == Just (String "CbAttachment") ->
+      (`CbAttachment` noImageData) <$> o .: "attachment"
+    _ -> stripPrefixParseJSON v
+
+-- | How one attachment reaches a model: an image with its bytes, or a text
+-- note (a file, or an image whose bytes are not loaded).
+data AttachmentPart
+  = PartImage Text ByteString  -- ^ media type and bytes
+  | PartText Text
+  deriving stock (Eq, Show)
+
+attachmentPart :: AttachmentRef -> ImageData -> AttachmentPart
+attachmentPart ref (ImageData mBytes) = case (_attachmentRef_kind ref, mBytes) of
+  (KindImage, Just bs) -> PartImage (_attachmentRef_mediaType ref) bs
+  (KindImage, Nothing) -> PartText (attachmentUnavailableNote ref)
+  (KindFile, _) -> PartText (attachmentNote ref)
 
 -- | Provenance of a single conversation message: the channel it arrived on
 -- and, when that channel authenticates one, the sender.
@@ -279,6 +332,7 @@ emitBlock k block = case block of
     void (k (StreamToolStart tcid (OpName name)) >>
           k (StreamToolEnd tcid (OpName name) args))
   CbToolResult{} -> pure ()  -- tool results are not model output
+  CbAttachment{} -> pure ()  -- attachments come from people, not the model
 
 data SomeProvider = forall p. Provider p => SomeProvider p
 

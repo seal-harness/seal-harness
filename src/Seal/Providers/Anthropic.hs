@@ -22,6 +22,7 @@ import Control.Exception
 import Data.Aeson
 import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
+import Data.ByteString.Base64 qualified as B64
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, readIORef, writeIORef)
 import Data.Text (Text)
@@ -133,6 +134,17 @@ encBlock (CbToolResult (ToolCallId i) parts isErr) =
          , "is_error"    .= isErr
          , "content"     .= [object ["type" .= ("text" :: Text), "text" .= t] | TrpText t <- parts]
          ]
+
+encBlock (CbAttachment ref imgData) = case attachmentPart ref imgData of
+  PartImage mediaType bytes ->
+    object [ "type"   .= ("image" :: Text)
+           , "source" .= object
+               [ "type"       .= ("base64" :: Text)
+               , "media_type" .= mediaType
+               , "data"       .= TE.decodeLatin1 (B64.encode bytes)
+               ]
+           ]
+  PartText t -> object ["type" .= ("text" :: Text), "text" .= t]
 
 encTool :: ToolDefinition -> Value
 encTool (ToolDefinition (OpName n) d sch) =

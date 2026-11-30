@@ -36,6 +36,7 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Base64 qualified as B64
 import Data.IORef (IORef, atomicModifyIORef')
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -141,10 +142,13 @@ encodeStreamRequest cr =
 -- "assistant" message carrying its text and any tool_calls.
 encMsg :: Message -> [Value]
 encMsg (Message User blocks) =
-  let texts = [t | CbText t <- blocks]
+  let attParts = [attachmentPart ref d | CbAttachment ref d <- blocks]
+      texts = [t | PartText t <- attParts] <> [t | CbText t <- blocks]
+      images = [TE.decodeLatin1 (B64.encode bs) | PartImage _ bs <- attParts]
+      imagesField = ["images" .= images | not (null images)]
       userMsg =
-        [ object ["role" .= ("user" :: Text), "content" .= T.intercalate "\n" texts]
-        | not (null texts) ]
+        [ object (["role" .= ("user" :: Text), "content" .= T.intercalate "\n" texts] <> imagesField)
+        | not (null texts) || not (null images) ]
       toolMsgs =
         [ object ["role" .= ("tool" :: Text), "content" .= renderToolContent isErr parts]
         | CbToolResult _ parts isErr <- blocks ]
