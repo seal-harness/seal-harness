@@ -262,7 +262,10 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     // page read first nor sent to it as it was asked.
     const name = await provider(page, 'slow-key')
     await page.route(/\/api\/sessions\/[^/]+\/transcript/, async (route) => {
-      await new Promise((r) => setTimeout(r, 4_000))
+      // Let the load through only once the gateway lists the question.
+      const questions = route.request().url().replace(/\/transcript.*$/, '/questions')
+      await expect.poll(async () => JSON.stringify(await (await page.request.get(questions)).json()), { timeout: 15_000 })
+        .toContain('Which tag should I use?')
       await route.continue()
     })
     await page.goto('/?ui=new')
