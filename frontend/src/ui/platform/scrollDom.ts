@@ -4,6 +4,7 @@
  * a `data-scroll-key` attribute.
  */
 import type { Layout } from '../../core/scroll/anchor'
+import type { Edges } from '../../core/transcript/window'
 import type { ScrollController } from '../../core/scroll/controller'
 import { jumpPosition, jumpStart } from '../../core/scroll/jump'
 
@@ -17,6 +18,36 @@ export function measure(scroller: HTMLElement, content: HTMLElement): Layout {
     view: { scrollTop: scroller.scrollTop, viewHeight: scroller.clientHeight, contentHeight: scroller.scrollHeight },
     boxes,
   }
+}
+
+/** How much content lies beyond each edge of the view, and which rows are far beyond it. */
+export function measureEdges(scroller: HTMLElement, content: HTMLElement): Edges {
+  const screen = scroller.clientHeight
+  const top = scroller.scrollTop
+  // Row offsets are measured from the scrolling box, the rows' positioned parent.
+  const rows = Array.from(content.children) as HTMLElement[]
+  let farAbove = 0
+  while (farAbove < rows.length - 1 && rows[farAbove]!.offsetTop + rows[farAbove]!.offsetHeight < top - 2 * screen) farAbove++
+  let farBelow = 0
+  while (farBelow < rows.length - 1 && rows[rows.length - 1 - farBelow]!.offsetTop > top + 3 * screen) farBelow++
+  return { above: top, below: scroller.scrollHeight - top - screen, screen, farAbove, farBelow }
+}
+
+/** Keys of the rows holding keyboard focus or either end of the selected text. */
+export function pinnedKeys(content: HTMLElement): Set<string> {
+  const keys = new Set<string>()
+  const add = (node: Node | null | undefined) => {
+    const el = node instanceof Element ? node : node?.parentElement
+    const row = el?.closest<HTMLElement>('[data-scroll-key]')
+    if (row && content.contains(row) && row.dataset.scrollKey) keys.add(row.dataset.scrollKey)
+  }
+  add(document.activeElement)
+  const sel = document.getSelection()
+  if (sel && !sel.isCollapsed) {
+    add(sel.anchorNode)
+    add(sel.focusNode)
+  }
+  return keys
 }
 
 export function setScrollTop(scroller: HTMLElement, top: number): void {

@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { countNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { TranscriptStore } from '../../core/transcript/session'
+import { endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
-import { jumpIsSmooth, keepScroll, type ScrollKeeper } from '../platform/scrollDom'
+import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, type ScrollKeeper } from '../platform/scrollDom'
 import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { MessageRow } from './MessageRow'
@@ -42,7 +44,8 @@ function Failed({ message, onRetry }: { message: string; onRetry: () => void }) 
 /**
  * The session's messages in one scrolling box. While the reader is at the
  * end it follows a growing reply; once they scroll away, nothing that
- * arrives moves what they are reading.
+ * arrives moves what they are reading. Only the rows near the view are on
+ * the page; the rest come back as the reader scrolls to them.
  */
 export function Transcript({ transcript, agent }: { transcript: TranscriptStore; agent: string }) {
   const scrollerRef = useRef<HTMLElement>(null)
@@ -53,6 +56,14 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
   // What was on the page when the reader last left the end.
   const seen = useRef<SeenMark | null>(null)
   const shownRows = useRef<readonly Row[]>(NO_ROWS)
+  const range = useRef<RowRange>(WHOLE)
+  const [, redraw] = useState(0)
+  /** Changes the rows on the page, keeping the reader's place. */
+  const showRange = (next: RowRange) => {
+    keeper.current?.prepare()
+    range.current = next
+    flushSync(() => redraw((n) => n + 1))
+  }
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current
@@ -82,6 +93,9 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
   shownRows.current = rows
   const older = view.phase === 'ready' ? view.older : 'start'
   const [nearTop, setNearTop] = useState(false)
+  const keys = useMemo(() => rows.map((r) => r.key), [rows])
+  const { start, end } = place(keys, range.current)
+  range.current = fix(keys, range.current)
 
   // At most one look at the edges per drawn frame, after the frame's changes.
   useEffect(() => {
@@ -90,7 +104,11 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
     let raf = 0
     const look = () => {
       raf = 0
-      const near = scroller.scrollTop < scroller.clientHeight
+      const content = contentRef.current
+      if (!content) return
+      const next = nextRange(keys, range.current, measureEdges(scroller, content), pinnedKeys(content))
+      if (next) showRange(next)
+      const near = scroller.scrollTop < scroller.clientHeight && place(keys, range.current).start === 0
       setNearTop(near)
       if (near && older === 'more') transcript.loadOlder()
     }
@@ -103,7 +121,12 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
       scroller.removeEventListener('scroll', onScroll)
       cancelAnimationFrame(raf)
     }
-  }, [transcript, older, rows])
+  }, [transcript, older, keys])
+
+  const jump = () => {
+    if (range.current.last !== null) showRange(endRange(keys, range.current))
+    keeper.current?.jumpToEnd(jumpIsSmooth())
+  }
 
   // Every change to the rows is settled before the browser draws it.
   useLayoutEffect(() => keeper.current?.apply())
@@ -124,12 +147,12 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptStore;
             ) : view.rows.length === 0 ? (
               <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
             ) : (
-              view.rows.map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
+              rows.slice(start, end).map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
             )}
           </div>
         </section>
         {mode === 'reading' && rows.length > 0 ? (
-          <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onJump={() => keeper.current?.jumpToEnd(jumpIsSmooth())} />
+          <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onJump={jump} />
         ) : null}
       </div>
     </>

@@ -81,7 +81,9 @@ export async function mountTranscript(rows: readonly MessageRow[], height = 600,
     </div>,
   )
   await frames(2)
-  const scroller = document.querySelector<HTMLElement>('section.transcript')
+  // The newest transcript on the page is this one.
+  const all = document.querySelectorAll<HTMLElement>('section.transcript')
+  const scroller = all[all.length - 1]
   if (!scroller) throw new Error('no transcript')
   const r = rand(99)
   let appended = 0
@@ -120,6 +122,17 @@ export async function mountTranscript(rows: readonly MessageRow[], height = 600,
 export async function readAt(m: Mounted, fraction: number): Promise<void> {
   m.scroller.scrollTop = (m.scroller.scrollHeight - m.scroller.clientHeight) * fraction
   await frames(3)
+}
+
+/** Scrolls up as the reader would until the first row is on the page and in view. */
+export async function toTop(m: Mounted): Promise<void> {
+  const first = m.rows()[0]?.key
+  for (let i = 0; i < 50; i++) {
+    m.scroller.scrollTop = 0
+    await frames(2)
+    if (m.scroller.scrollTop === 0 && m.scroller.querySelector(`[data-scroll-key="${first}"]`)) break
+  }
+  await frames(2)
 }
 
 /** The key of the row at a height inside the view (0 top, 1 bottom). */

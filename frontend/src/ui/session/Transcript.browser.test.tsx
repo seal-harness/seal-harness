@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, worstGapToEnd } from '../../test/browser/transcriptFixture'
+import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, toTop, worstGapToEnd } from '../../test/browser/transcriptFixture'
 
 describe('following a reply', () => {
   it('opens at the end of the session', async () => {
@@ -104,7 +104,7 @@ describe('earlier messages', () => {
     expect(m.olderAsked()).toBe(0)
     await readAt(m, 0.5)
     expect(m.olderAsked()).toBe(0)
-    await readAt(m, 0)
+    await toTop(m)
     expect(m.olderAsked()).toBeGreaterThan(0)
   })
 
@@ -118,7 +118,7 @@ describe('earlier messages', () => {
 
   it('shows loading, a failure that keeps the place with Try again, and the start of the session', async () => {
     const m = await mountTranscript(makeRows(40), 600, 'more')
-    await readAt(m, 0)
+    await toTop(m)
     m.setOlder('loading')
     await frames(1)
     expect(topline()).toBe('Loading earlier messages…')
@@ -133,7 +133,77 @@ describe('earlier messages', () => {
     document.querySelector<HTMLButtonElement>('.topline button')!.click()
     expect(m.olderAsked()).toBe(asked + 1)
     m.prepend(makeRows(5, 3, 'old'))
-    await readAt(m, 0)
+    await toTop(m)
     expect(topline()).toBe('Start of session')
+  })
+})
+
+describe('a bounded number of rows on the page', () => {
+  const onPage = (m: Awaited<ReturnType<typeof mountTranscript>>) => m.scroller.querySelectorAll('article').length
+
+  async function scrollUp(m: Awaited<ReturnType<typeof mountTranscript>>, steps: number): Promise<number> {
+    let most = onPage(m)
+    for (let i = 0; i < steps; i++) {
+      m.scroller.scrollTop -= m.scroller.clientHeight
+      await frames(2)
+      most = Math.max(most, onPage(m))
+    }
+    return most
+  }
+
+  it('holds about the same number of rows for a long and a very long session', async () => {
+    // The newest rows of both sessions are the same rows.
+    const all = makeRows(3000)
+    const short = await mountTranscript(all.slice(-300))
+    const a = await scrollUp(short, 15)
+    const long = await mountTranscript(all)
+    const b = await scrollUp(long, 15)
+    expect(b).toBeLessThan(150)
+    expect(Math.abs(a - b) / a).toBeLessThanOrEqual(0.05)
+  })
+
+  it('rows coming back above the reader move nothing they are looking at', async () => {
+    const m = await mountTranscript(makeRows(300))
+    await readAt(m, 0.5)
+    let worst = 0
+    for (let i = 0; i < 6; i++) {
+      m.scroller.scrollTop = 50
+      await frame()
+      const key = keyAt(m, 0.3)
+      worst = Math.max(worst, await driftOf(m, key, () => frames(2)))
+    }
+    expect(worst).toBeLessThanOrEqual(1)
+    expect(m.scroller.querySelector('[data-scroll-key="m0"]')).toBeNull()
+  })
+
+  it('never drops the row with selected text or keyboard focus', async () => {
+    const rows = makeRows(300)
+    rows[200] = { ...rows[200]!, text: `${rows[200]!.text} See [the notes](https://example.com/notes).` }
+    const m = await mountTranscript(rows)
+    while (!m.scroller.querySelector('[data-scroll-key="m200"]')) {
+      m.scroller.scrollTop = 0
+      await frames(2)
+    }
+    const link = m.scroller.querySelector<HTMLAnchorElement>('[data-scroll-key="m200"] a')!
+    link.focus()
+    const para = m.scroller.querySelector('[data-scroll-key="m201"] p')!
+    const sel = document.getSelection()!
+    sel.selectAllChildren(para)
+    const selected = sel.toString()
+    for (let i = 0; i < 40; i++) {
+      m.scroller.scrollTop = m.scroller.scrollHeight
+      await frames(2)
+    }
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+    expect(document.activeElement).toBe(link)
+    expect(m.scroller.querySelector('[data-scroll-key="m201"]')).not.toBeNull()
+    expect(document.getSelection()!.toString()).toBe(selected)
+    link.blur()
+    sel.removeAllRanges()
+    m.scroller.scrollTop = m.scroller.scrollHeight - m.scroller.clientHeight - 1
+    await frames(4)
+    m.scroller.scrollTop = m.scroller.scrollHeight
+    await frames(4)
+    expect(m.scroller.querySelector('[data-scroll-key="m200"]')).toBeNull()
   })
 })
