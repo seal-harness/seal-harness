@@ -6,7 +6,7 @@
 const listeners = new Set<() => void>()
 
 export function reportSignedOut(): void {
-  for (const fn of [...listeners]) fn()
+  for (const fn of listeners) fn()
 }
 
 /** Calls `fn` on each hint; the returned function stops listening. */
