@@ -3,7 +3,9 @@ import { createAction } from '../../core/actions/runner'
 import type { Channel } from '../../core/api/channels'
 import { anyoneAllowed, channelProblems, channelTitle, fieldsOf, type ChannelFields, type ChannelsPage } from '../../core/automation/channels'
 import { usePorts, useStore } from '../bind/core'
+import { Plus } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { AddPersonDialog } from './AddPersonDialog'
 import { ChannelPill } from './ChannelPill'
 import { FieldError } from './FieldError'
 import { RestartNotice } from './RestartNotice'
@@ -34,6 +36,7 @@ export function ChannelEditor({ channel, page, onTyped }: { channel: Channel; pa
   }))
   const saving = useStore(save)
   const edit = (patch: Partial<ChannelFields>) => page.edit(channel, { ...f, ...patch })
+  const [adding, setAdding] = useState(false)
   const changed = draft !== undefined || token !== ''
   const quiet = saving.phase === 'idle' || (saving.phase === 'done' && changed)
   return (
@@ -71,7 +74,8 @@ export function ChannelEditor({ channel, page, onTyped }: { channel: Channel; pa
               <span className="hint" id="chAccountHint">The number Seal uses on Signal.</span>
             </div>
           )}
-          <WhoMayWrite f={f} anyone={anyoneAllowed(channel)} problem={problems.who} onChange={edit} addButton={null} />
+          <WhoMayWrite f={f} anyone={anyoneAllowed(channel)} problem={problems.who} onChange={edit}
+            addButton={<button type="button" className="btn btn-sm" onClick={() => setAdding(true)}><Plus />Add person</button>} />
         </div>
       </div>
       {saving.phase === 'done' && !changed ? <RestartNotice /> : null}
@@ -88,6 +92,10 @@ export function ChannelEditor({ channel, page, onTyped }: { channel: Channel; pa
         <button type="button" className="btn btn-primary" disabled={!changed || blocked || saving.phase === 'pending'} aria-describedby={changed && blocked ? 'chSaveWhy' : undefined} onClick={() => void save.start(token)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(channel.id)}>Revert</button> : null}
       </div>
+      {adding ? (
+        <AddPersonDialog kind={channel.kind} title={channelTitle(channel)} people={f.people}
+          onAdd={(p) => { edit({ people: [...f.people, p] }); setAdding(false) }} onCancel={() => setAdding(false)} />
+      ) : null}
     </div>
   )
 }
