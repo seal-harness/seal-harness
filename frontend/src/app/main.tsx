@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from 'react'
+import { StrictMode, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/fonts.css'
 import '../styles/seal.css'
@@ -8,7 +8,9 @@ import { noSessions } from '../core/sessions/list'
 import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createSessionCache } from '../core/sessions/cache'
+import { lastSeenFor } from '../core/sessions/lastSeen'
 import { createLiveLists } from '../core/sessions/liveLists'
+import { createUnread } from '../core/sessions/unread'
 import { createLiveConnection } from '../core/stream/live'
 import { openTranscript } from '../core/transcript/session'
 import { AutomationPage } from '../ui/automation/AutomationPage'
@@ -38,9 +40,14 @@ function App() {
   const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
+  const shown = useRef(activeId)
+  shown.current = activeId
+  const [unread] = useState(() => createUnread(ports.sharedStore, lastSeenFor(ports.sharedStore), live,
+    (id) => id === shown.current && document.visibilityState !== 'hidden'))
+  useEffect(() => unread.follow(), [unread])
   return (
     <AppShell route={route} theme={theme} lists={lists}>
-      <SessionRail lists={lists} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
+      <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
       {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
       {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
       {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}

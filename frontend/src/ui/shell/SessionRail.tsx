@@ -4,13 +4,19 @@ import { groupSessions, sessionOrigin } from '../../core/sessions/list'
 import { formatAge } from '../../core/time'
 import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
+import type { Unread } from '../../core/sessions/unread'
+import { useStore } from '../bind/core'
 import { useLayout } from './layout'
 import { navigate } from './router'
 import { useSessionKeys } from './useSessionKeys'
 
 type Kind = 'needs-you' | 'working' | 'idle'
 
-function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: Kind; active: boolean; now: number }) {
+const UnreadDot = () => (
+  <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="4" /></svg>
+)
+
+function SessionRow({ s, kind, active, unread, now }: { s: SessionInfo; kind: Kind; active: boolean; unread: boolean; now: number }) {
   return (
     <a
       href={format({ page: 'session', id: s.id })}
@@ -22,6 +28,8 @@ function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: Kind; acti
         ? <span className="srow-icon warn" role="img" aria-label="Needs you"><WarnTriangle /></span>
         : kind === 'working'
         ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
+        : unread
+        ? <span className="srow-icon acc" role="img" aria-label="Idle, unread"><UnreadDot /></span>
         : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
       <span className="grow">
         <span className="srow-title" style={{ display: 'block' }}>{sessionTitle(s)}</span>
@@ -32,14 +40,14 @@ function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: Kind; acti
   )
 }
 
-function Group({ label, rows, kind, activeId, now }: {
-  label: string; rows: SessionInfo[]; kind: Kind; activeId?: string; now: number
+function Group({ label, rows, kind, activeId, unread, now }: {
+  label: string; rows: SessionInfo[]; kind: Kind; activeId?: string; unread: (s: SessionInfo) => boolean; now: number
 }) {
   if (rows.length === 0) return null
   return (
     <>
       <div className="rail-group"><span>{label}</span><span>{rows.length}</span></div>
-      {rows.map((s) => <SessionRow key={s.id} s={s} kind={kind} active={s.id === activeId} now={now} />)}
+      {rows.map((s) => <SessionRow key={s.id} s={s} kind={kind} active={s.id === activeId} unread={s.id !== activeId && unread(s)} now={now} />)}
     </>
   )
 }
@@ -110,7 +118,7 @@ function RailPanel({ onClose, children }: { onClose: () => void; children: React
 
 /** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
 export function SessionRail(props: {
-  lists: Lists | undefined; activeId?: string; starting?: boolean; now: number
+  lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number
 }) {
   const layout = useLayout()
   // Here, not in the list: the keys work while the narrow list is closed too.
@@ -120,10 +128,12 @@ export function SessionRail(props: {
   return <RailPanel onClose={layout.hideRail}><RailList {...props} style={IN_PANEL} /></RailPanel>
 }
 
-function RailList({ lists, activeId, starting = false, now, style }: {
-  lists: Lists | undefined; activeId?: string; starting?: boolean; now: number; style?: CSSProperties
+function RailList({ lists, unread: record, activeId, starting = false, now, style }: {
+  lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number; style?: CSSProperties
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
+  useStore(record)
+  const unread = (s: SessionInfo) => record.isUnread(s.id)
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
   const none = g.needsYou.length + g.working.length + g.idle.length + g.archived.length === 0
@@ -134,10 +144,10 @@ function RailList({ lists, activeId, starting = false, now, style }: {
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
         <div className="rail-scroll">
-          <Group label="Needs you" rows={g.needsYou} kind="needs-you" activeId={activeId} now={now} />
-          <Group label="Working" rows={g.working} kind="working" activeId={activeId} now={now} />
-          <Group label="Idle" rows={g.idle} kind="idle" activeId={activeId} now={now} />
-          {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" activeId={activeId} now={now} />}
+          <Group label="Needs you" rows={g.needsYou} kind="needs-you" activeId={activeId} unread={unread} now={now} />
+          <Group label="Working" rows={g.working} kind="working" activeId={activeId} unread={unread} now={now} />
+          <Group label="Idle" rows={g.idle} kind="idle" activeId={activeId} unread={unread} now={now} />
+          {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" activeId={activeId} unread={unread} now={now} />}
         </div>
       )}
       {g.archived.length > 0 && (
