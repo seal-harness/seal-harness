@@ -37,6 +37,7 @@ import qualified Seal.Gateway.StreamBrokerSpec
 import qualified Seal.Gateway.StreamSpec
 import qualified Seal.Gateway.StreamHealthSpec
 import qualified Seal.Gateway.TranscriptSpec
+import qualified Seal.Util.AppendLogSpec
 import qualified Seal.Util.StrictIOSpec
 import qualified Seal.AppMainSpec
 import qualified Seal.Session.BranchSpec
@@ -169,6 +170,8 @@ import qualified Seal.Cron.StoreSpec
 import qualified Seal.Cron.OperationsSpec
 import qualified Seal.ISA.Ops.CronSpec
 import qualified Seal.Cron.SchedulerSpec
+import qualified Seal.ProblemsSpec
+import qualified Seal.Problems.ModelSpec
 import qualified Seal.Skills.BackendSpec
 import qualified Seal.Skills.BackendNoDirectFsFailSpec
 import qualified Seal.Skills.PromptSpec
@@ -274,6 +277,7 @@ specs = do
   Seal.Gateway.StreamHealthSpec.spec
   Seal.Gateway.TranscriptSpec.spec
   Seal.Gateway.OpenApiSpec.spec
+  Seal.Util.AppendLogSpec.spec
   Seal.Util.StrictIOSpec.spec
   Seal.AppMainSpec.spec
   Seal.Session.BranchSpec.spec
@@ -406,6 +410,8 @@ specs = do
   Seal.Cron.OperationsSpec.spec
   Seal.ISA.Ops.CronSpec.spec
   Seal.Cron.SchedulerSpec.spec
+  Seal.ProblemsSpec.spec
+  Seal.Problems.ModelSpec.spec
   Seal.Skills.BackendSpec.spec
   Seal.Skills.PromptSpec.spec
   Seal.Agent.Def.TypesSpec.spec

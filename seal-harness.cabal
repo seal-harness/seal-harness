@@ -134,6 +134,7 @@ library
         Seal.Providers.Registry
         Seal.Providers.OpenRouter
         Seal.Util.AesonUtils
+        Seal.Util.AppendLog
         Seal.Util.AtomicJson
         Seal.Util.StrictIO
         Seal.Routing.Route
@@ -332,6 +333,8 @@ library
         Seal.Cron.Store
         Seal.Cron.Scheduler
         Seal.Cron.Operations
+        Seal.Problems
+        Seal.Problems.Model
         Seal.ISA.Ops.Cron
         Seal.Logging.ChannelContext
         Seal.Logging.Exceptions
@@ -479,6 +482,7 @@ test-suite tests
     other-modules:
         Seal.Core.ChannelKindSpec
         Seal.Core.MessageSourceSpec
+        Seal.Util.AppendLogSpec
         Seal.Util.StrictIOSpec
         Seal.RepoDiscoverySpec
         Seal.Core.AllowListSpec
@@ -546,6 +550,8 @@ test-suite tests
        Seal.Cron.OperationsSpec
         Seal.ISA.Ops.CronSpec
         Seal.Cron.SchedulerSpec
+        Seal.ProblemsSpec
+        Seal.Problems.ModelSpec
         Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec

@@ -33,6 +33,7 @@ module Seal.Transcript.TurnFailure
   , ProviderFailed (..)
   , classifyProviderError
   , classify
+  , headlineFor
   , renderCause
   , renderForUser
   , renderForChat
