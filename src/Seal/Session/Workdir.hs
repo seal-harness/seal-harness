@@ -45,7 +45,8 @@ import Seal.Core.Types (SessionId, sessionIdText, isValidSessionId)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.SourceControl.Clone (CloneDeps (..), stubCloneDeps)
 import Seal.Text.LineFile (maxScanBytes)
-import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption (..))
+import Seal.Tools.Exec.HostKeyAdoption
+  ( AdoptionOutcome (..), HostKeyAdoption (hkaAdopt) )
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Seal.Tools.Exec.Machine
   ( MachineError (..), MachineRouting, UnreachableReason (..)
@@ -243,11 +244,9 @@ mkSessionExec paths secCfg sid cloneDeps runner mAdoption = do
                             <> hostText sshCfg
                             <> " >> " <> T.pack (scKnownHosts sshCfg)))
                   Just hka -> do
-                    eAdopt <- hkaAdopt hka nm sshCfg
-                    case eAdopt of
-                      Left adoptErr -> pure (failClosedSessionExecWithReason cloneDeps
-                                              ("host-key adoption failed: " <> adoptErr))
-                      Right _ -> do
+                    outcome <- hkaAdopt hka sid nm sshCfg
+                    case outcome of
+                      Adopted -> do
                         -- Retry the workdir bootstrap after adoption.
                         eRetry <- ensureRemoteSessionWorkdir sshCfg runner sid
                         case eRetry of
@@ -255,6 +254,8 @@ mkSessionExec paths secCfg sid cloneDeps runner mAdoption = do
                                                   ("remote workdir creation failed after host-key adoption: "
                                                    <> T.pack (show retryErr)))
                           Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner
+                      other -> pure (failClosedSessionExecWithReason cloneDeps
+                                      ("host-key adoption failed: " <> T.pack (show other)))
             Left err -> pure (failClosedSessionExecWithReason cloneDeps
                                ("remote workdir creation failed: " <> T.pack (show err)))
             Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner

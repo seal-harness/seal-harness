@@ -242,6 +242,7 @@ library
           Seal.Tools.Args
           Seal.Tools.Exec.Abort
            Seal.Tools.Exec.HostKeyAdoption
+           Seal.Tools.Exec.HostKeyAdoption.Internal
            Seal.Tools.Exec.Remote
           Seal.Tools.Exec.Timeout
           Seal.Tools.Exec.Types

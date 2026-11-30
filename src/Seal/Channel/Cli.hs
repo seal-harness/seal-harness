@@ -72,7 +72,10 @@ import Seal.Tools.Exec.UntrustedIO
 #else
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub, UntrustedIO)
 #endif
-import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption, mkHostKeyAdoption)
+import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption)
+import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
+import Seal.Tools.Exec.HostKeyAdoption.Internal
+  ( cliHostKeyAdoptionConfig, newAdoptionState, newHostKeyAdoption )
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, setSessionAbort)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
 import Seal.Agent.Def.Types (agentDefIdText)
@@ -207,13 +210,19 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               pure (maybe "" T.pack mPass)
         }
       -- TOFU host-key adoption: use the CLI prompt to ask the human.
-      confirmHostKey :: Text -> IO Bool
-      confirmHostKey prompt = do
+      confirmHostKey :: SessionId -> Text -> IO HKA.ConfirmOutcome
+      confirmHostKey _ prompt = do
         reply <- ccPrompt caps (AskPrompt prompt [])
         let lower = T.toLower (T.strip reply)
-        pure (lower == "y" || lower == "yes")
-      hostKeyAdoption :: Maybe HostKeyAdoption
-      hostKeyAdoption = Just (mkHostKeyAdoption confirmHostKey)
+        pure (if lower == "y" || lower == "yes" then HKA.Confirmed else HKA.Rejected)
+  adoptionState <- newAdoptionState
+  let hostKeyAdoption :: Maybe HostKeyAdoption
+      hostKeyAdoption =
+        Just (newHostKeyAdoption adoptionState (smId active0)
+               (cliHostKeyAdoptionConfig confirmHostKey notifyHostKey))
+      notifyHostKey :: SessionId -> MachineName -> IO ()
+      notifyHostKey _ name =
+        ccShowHuman caps ("pinned host key for machine \"" <> machineNameText name <> "\".")
   -- Startup diagnostic: show which provider+model the active session will use
   -- for plain-text turns (resolved from config at session creation), and the
   -- bound default agent (if any).

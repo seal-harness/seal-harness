@@ -66,6 +66,15 @@ spec = describe "WU-15 the self-key guard" $ do
       found <- isSelfHostKey paths "ssh-ed25519 AAAAMATCHME"
       found `shouldBe` False
 
+  it "extracts the blob when the hostname looks like a key type" $
+    withSystemTempDirectory "selfkeys" $ \dir -> do
+      writeFile (dir <> "/ssh_host_ed25519_key.pub")
+        "ssh-ed25519 AAAAMATCHME host\n"
+      let paths = defaultHostKeyPaths
+            { hkpSystemKeys = [dir <> "/ssh_host_ed25519_key.pub"] }
+      found <- isSelfHostKey paths "ssh-gateway.example.com ssh-ed25519 AAAAMATCHME"
+      found `shouldBe` True
+
   it "checks EVERY configured path, not just the first" $
     withSystemTempDirectory "selfkeys" $ \dir -> do
       writeFile (dir <> "/a.pub") "ssh-rsa AAAAFirst\n"

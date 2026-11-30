@@ -57,6 +57,16 @@ spec = describe "Capability scoping — WorkdirFs/UIOEnv grep guard (W6 DoD)" $ 
     bad <- filterM (moduleImports "Seal.Tools.Exec.UIO.Internal") offenders
     bad `shouldBe` []
 
+  it "no module under src/Seal/ISA/Ops/ imports Seal.Tools.Exec.HostKeyAdoption" $ do
+    offenders <- collectOpModules
+    bad <- filterM (moduleImports "Seal.Tools.Exec.HostKeyAdoption") offenders
+    bad `shouldBe` []
+
+  it "no module under src/Seal/ISA/Ops/ imports Seal.Tools.Exec.HostKeyAdoption.Internal" $ do
+    offenders <- collectOpModules
+    bad <- filterM (moduleImports "Seal.Tools.Exec.HostKeyAdoption.Internal") offenders
+    bad `shouldBe` []
+
   it "no module under src/Seal/ISA/Ops/ declares a WorkdirFs field" $ do
     offenders <- collectOpModules
     bad <- filterM (\f -> hasFieldType <$> readSrc f <*> pure "WorkdirFs") offenders

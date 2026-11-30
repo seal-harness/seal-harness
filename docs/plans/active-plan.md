@@ -1,26 +1,26 @@
 # Active Plan
-<!-- approved: 2026-11-24 -->
-<!-- gate-iterations: 2 -->
+<!-- approved: 2026-11-30 -->
+<!-- gate-iterations: 3 -->
 <!-- user-approved: true -->
 <!-- status: in-progress -->
 
-Sub-agent termination is reported as success — root cause + truthful status +
-handoff parent linkage + UI visibility (rev 6).
+Host-key first-use adoption: prompt once over the user's current interaction
+medium, pin on approval, fail closed otherwise.
 
 Canonical plan (full text, work units, DoD):
-`docs/superpowers/plans/2026-11-24-subagent-termination-truthfulness-plan.md`
+`docs/superpowers/plans/2026-11-30-host-key-first-use-adoption-plan.md`
 
-Execution: orchestrated (6 work units), user-selected 2026-11-24.
+Requirements: `docs/superpowers/requirements/2026-11-30-host-key-first-use-adoption-requirements.md`
+Design (approved 5/5): `docs/superpowers/specs/2026-11-30-host-key-first-use-adoption-design.md`
+Branch: `feat/host-key-first-use-adoption` (stacked on `feat/machine-crud-ui`, PR #366)
+Execution: orchestrated (7 work units), user-selected 2026-11-30.
 
 | WU | Title | Status | Commit |
 |---|---|---|---|
-| WU-1 | runChildWithTimeout seam + catchChildSync + three catch sites | complete | d72af9e |
-| WU-1.5 | withHeartbeat bracket (operator-approved; disclosed by WU-1 review) | complete | ab7eabd |
-| WU-2 | Structural exit reason (aeStopFanoutDone + terminalReasonRef + childStopKind) | complete | 02d73d4 |
-| WU-3 | Registry truthfulness (real crStatus + log line) | complete | b4d4040 |
-| WU-4 | Handoff callback (parentSid, sidecar append, parent wake) | complete | a9e2f3b |
-| WU-5 | Live broadcast (dwdOnEntry :: SessionId -> IO ()) | complete | 02b6cc0 |
-| WU-6 | make check green | pending | — |
-
-Prior active plan (completed 2026-11-14):
-`docs/superpowers/plans/2026-11-14-chunked-resumable-download-plan.md`
+| WU-1 | HostKeyAdoption core + compile-only caller adaptation | complete | (pending commit) |
+| WU-2 | Typed machine errors/renderers | pending | — |
+| WU-3 | Adoption-aware remote bootstrap + typed routing | pending | — |
+| WU-4 | Web/chat wiring | pending | — |
+| WU-5 | CLI wiring | pending | — |
+| WU-6 | Frontend prompt rendering | pending | — |
+| WU-7 | Integration gate | pending | — |
