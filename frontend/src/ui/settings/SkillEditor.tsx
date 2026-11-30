@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Skill } from '../../core/api/skills'
-import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
+import { alsoDeleted, fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
 import { usePorts, useStore } from '../bind/core'
+import { ConfirmDialog } from './ConfirmDialog'
 import { SaveFailed, SaveStatus } from './results'
 
 export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage }) {
@@ -17,6 +18,15 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
     return r
   }))
   const saving = useStore(save)
+  const [asking, setAsking] = useState(false)
+  const [remove] = useState(() => createAction(async () => {
+    const r = await page.remove(skill.id)
+    setAt(ports.clock.now())
+    setAsking(false)
+    return r
+  }))
+  const removing = useStore(remove)
+  const others = alsoDeleted(skill.id, page.list.get().data ?? [])
   const quiet = saving.phase === 'idle' || (saving.phase === 'done' && draft !== undefined)
   return (
     <div className="editor">
@@ -43,6 +53,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
         </div>
       </div>
       {draft ? <SaveFailed state={saving} at={at} /> : null}
+      <SaveFailed state={removing} at={at} title="The skill was not deleted" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {!quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the skill" />
@@ -52,7 +63,28 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
         </div>
         <button type="button" className="btn btn-primary" disabled={!draft || saving.phase === 'pending'} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(skill.id)}>Revert</button> : null}
+        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete skill</button>
       </div>
+      {asking ? (
+        <ConfirmDialog
+          title={<>Delete <span className="mono">{shortName(skill)}</span>?</>}
+          confirm="Delete skill"
+          busy={removing.phase === 'pending'}
+          onConfirm={() => void remove.start(undefined)}
+          onCancel={() => setAsking(false)}
+        >
+          <p className="muted">This removes the skill from Seal. Agents can no longer load it. This cannot be undone.</p>
+          {others.length > 0 ? (
+            <div className="col-4">
+              <span className="t-label">Seal also deletes these skills with the same name</span>
+              <div className="card">
+                {others.map((o) => <div key={o.id} className="card-row"><span className="mono">{o.id}</span></div>)}
+              </div>
+            </div>
+          ) : null}
+          {draft ? <p className="muted">Your unsaved edits to this skill are dropped too.</p> : null}
+        </ConfirmDialog>
+      ) : null}
     </div>
   )
 }

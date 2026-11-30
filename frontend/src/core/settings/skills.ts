@@ -1,5 +1,5 @@
 import type { Result } from '../api/client'
-import { createSkill, listSkills, updateSkill, type Skill } from '../api/skills'
+import { createSkill, deleteSkill, listSkills, updateSkill, type Skill } from '../api/skills'
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from './drafts'
@@ -64,6 +64,14 @@ export function newSkillProblem(f: NewSkillFields, skills: readonly Skill[]): st
   return null
 }
 
+/**
+ * The other skills Seal deletes along with this one: today the gateway
+ * deletes every skill whose name ends the same, whatever its group.
+ */
+export function alsoDeleted(id: string, skills: readonly Skill[]): Skill[] {
+  return skills.filter((s) => s.id !== id && lastPart(s.id) === lastPart(id))
+}
+
 /** The Skills page: the list, the chosen skill and unsaved edits. Opening it only reads. */
 export function createSkillsPage(ports: Ports) {
   const list = createItemList(() => listSkills(ports), (s: Skill) => s.id)
@@ -112,6 +120,23 @@ export function createSkillsPage(ports: Ports) {
         }
       }
       return r
+    },
+    /**
+     * Delete one skill by its full id, then load the list again: it shows
+     * what Seal really has. A skill still listed afterwards is reported.
+     */
+    async remove(id: string): Promise<Result<unknown>> {
+      const r = await deleteSkill(ports, id)
+      if (!r.ok && r.error.kind !== 'unknown') return r
+      await list.reload()
+      if ((list.get().data ?? []).some((s) => s.id === id)) {
+        return r.ok
+          ? { ok: false, error: { kind: 'failed', message: 'Seal still lists this skill. Skills built into Seal come back after a delete.' } }
+          : r
+      }
+      drafts.set(id, null)
+      selection.choose({ kind: 'none' })
+      return { ok: true, value: null }
     },
     async save(id: string): Promise<Result<Skill>> {
       const sent = drafts.get().items[id]
