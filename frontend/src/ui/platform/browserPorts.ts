@@ -31,7 +31,7 @@ export const browserPorts: Ports = {
       method: req.method,
       signal: req.signal,
       credentials: 'same-origin',
-      headers: req.body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers: { ...(req.body === undefined ? {} : { 'content-type': 'application/json' }), ...req.headers },
       body: req.body === undefined ? undefined : JSON.stringify(req.body),
     })
     const text = await res.text()

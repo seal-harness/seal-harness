@@ -7,6 +7,8 @@ export type HttpRequest = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   path: string
   body?: unknown
+  /** Extra request headers, e.g. a passkey enrolment token. */
+  headers?: Record<string, string>
   signal?: AbortSignal
 }
 
