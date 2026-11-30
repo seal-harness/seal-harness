@@ -68,8 +68,17 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.useRealTimers()
   cleanup()
 })
+
+// The first REST poll waits WS_GRACE_MS for the (mocked, never open) stream;
+// move simulated time past it instead of waiting in real time.
+async function renderApp(): Promise<void> {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  render(<App />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(WS_GRACE_MS + 100) })
+}
 
 function setNextResponse(body: unknown, status = 200): void {
   nextResponse = new globalThis.Response(JSON.stringify(body), {
@@ -186,7 +195,7 @@ describe('App — sidebar selection', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     // The session row renders in the sidebar's Recent Sessions.
     const row = await screen.findByText('Session A', {}, { timeout: 4000 })
     fireEvent.click(row)
@@ -214,7 +223,7 @@ describe('App — sidebar selection', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     const row = await screen.findByText('Token Sess', {}, { timeout: 4000 })
     fireEvent.click(row)
     // 178300 formats as "178.3k" (BottomBar.formatTokens).
@@ -235,7 +244,7 @@ describe('App — sidebar selection', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     const rows = await screen.findAllByText('Session A', {}, { timeout: 4000 })
     fireEvent.click(rows[0]!)
     const box = await screen.findByLabelText('Add Seal Harness front matter', {}, { timeout: 4000 })
@@ -256,7 +265,7 @@ describe('App — sidebar selection', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     const rows = await screen.findAllByText('Session A', {}, { timeout: 4000 })
     fireEvent.click(rows[0]!)
     const box = await screen.findByLabelText('Add Seal Harness front matter', {}, { timeout: 4000 })
@@ -272,7 +281,7 @@ describe('App — sidebar selection', () => {
 
   it('clicking the New Tab button opens the composer', async () => {
     defaultFetchDispatch()
-    render(<App />)
+    await renderApp()
     fireEvent.click(screen.getByLabelText('New tab'))
     // The composer renders its kind pills + a "Start a new tab" header.
     expect(screen.getByText('Start a new tab')).toBeTruthy()
@@ -305,7 +314,7 @@ describe('App — harness tab', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     // The harness tab appears in "Running Harnesses" AND its backing session
     // appears in "Recent Sessions" (both show the session title). Pick the
     // first match (the Running Harnesses row renders above Recent Sessions).
@@ -351,7 +360,7 @@ describe('App — send + branch', () => {
         status: 200, headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     // Select the session.
     const row = await screen.findByText('Send Sess', {}, { timeout: 4000 })
     fireEvent.click(row)
@@ -387,7 +396,7 @@ describe('App — send + branch', () => {
         status: 200, headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     // Select the provider session.
     const row = await screen.findByText('Branch Sess', {}, { timeout: 4000 })
     fireEvent.click(row)
@@ -431,7 +440,7 @@ describe('App — send + branch', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     }))
-    render(<App />)
+    await renderApp()
     // Wait for /api/lists to populate. The session appears under Active Tabs.
     // The sidebar's defense-in-depth filter drops it from Recent Sessions,
     // so "Dup Sess" renders exactly once (under Active Tabs).
@@ -483,7 +492,7 @@ describe('App — tab name stability', () => {
       if (url.includes('/questions')) return new globalThis.Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
       return new globalThis.Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
     }))
-    render(<App />)
+    await renderApp()
     // The tab appears in Active Tabs. Initially the session has no snippet,
     // so the label falls back to the session ID prefix. Select it.
     const tabRow = await screen.findByText('sess-snippet'.slice(0, 12), {}, { timeout: 4000 })
@@ -835,7 +844,7 @@ describe('App — slash bubble inline ordering', () => {
       if (url.includes('/questions')) return new globalThis.Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
       return new globalThis.Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
     }))
-    render(<App />)
+    await renderApp()
     // Select the session.
     const row = await screen.findByText('Slash Sess', {}, { timeout: 4000 })
     fireEvent.click(row)
@@ -938,7 +947,7 @@ describe('App — plain reply consumed as an ask answer', () => {
       if (url.includes('/questions')) return json([])
       return json({})
     }))
-    render(<App />)
+    await renderApp()
     const row = await screen.findByText('Ask Sess', {}, { timeout: 4000 })
     fireEvent.click(row)
     await screen.findByText('first message')
@@ -1003,7 +1012,7 @@ describe('App — pending message does not cross sessions', () => {
       }
       return new globalThis.Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
     }))
-    render(<App />)
+    await renderApp()
 
     // Wait for both sessions to render in the sidebar.
     const rowA = await screen.findByText('Session A', {}, { timeout: 4000 })
