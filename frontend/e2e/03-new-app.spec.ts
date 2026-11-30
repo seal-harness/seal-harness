@@ -12,6 +12,14 @@ async function sessionWithTurn(page: Page, message: string): Promise<string> {
   return id
 }
 
+/** Waits until the session's turn has written its reply. */
+async function replied(page: Page, id: string): Promise<void> {
+  await expect.poll(async () => {
+    const entries = await (await page.request.get(`/api/sessions/${id}/transcript`)).json()
+    return (entries as { direction: string }[]).some((e) => e.direction === 'response')
+  }).toBe(true)
+}
+
 test('a session opens by its address and shows its title', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Cache the provider model list')
   await page.goto(`/sessions/${id}?ui=new`)
@@ -57,4 +65,20 @@ test('Send posts the message once and clears the box', async ({ page }) => {
   expect(JSON.parse(sends[0]!)).toEqual({ message: 'Second message', mode: 'queue' })
   await expect.poll(async () => JSON.stringify(await (await page.request.get(`/api/sessions/${id}/transcript`)).json()))
     .toContain('Second message')
+})
+
+test('a session shows its messages: who wrote them, when, and the formatted reply', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'List the open pull requests')
+  await replied(page, id)
+  await page.goto(`/sessions/${id}?ui=new`)
+  const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
+  await expect(messages).toHaveCount(2)
+  const mine = messages.nth(0)
+  await expect(mine.locator('.msg-meta')).toContainText('You')
+  await expect(mine.locator('.msg-meta time')).toHaveText(/^\d\d:\d\d$/)
+  await expect(mine).toContainText('List the open pull requests')
+  const reply = messages.nth(1)
+  await expect(reply.locator('strong', { hasText: 'Received:' })).toBeVisible()
+  await expect(reply.getByRole('listitem')).toHaveCount(2)
+  await expect(reply.locator('code', { hasText: 'make check' })).toBeVisible()
 })

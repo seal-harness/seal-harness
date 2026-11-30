@@ -829,6 +829,11 @@ export class TranscriptRenderer {
     return messages
   }
 
+  /** The messages the last update made from one entry. */
+  messagesFor(entryId: string): readonly Message[] {
+    return this.cache.get(entryId)?.messages ?? []
+  }
+
   private reset(): void {
     this.cache.clear()
     this.toolResults.clear()
