@@ -52,3 +52,20 @@ function wireChange(c: ChannelChange): Record<string, unknown> {
 /** Change some parts of a channel. A token, when given, replaces the stored one in the vault. */
 export const updateChannel = (ports: Ports, id: string, change: ChannelChange): Promise<Result<Channel>> =>
   request(ports, { method: 'PUT', path: path(id), body: wireChange(change) }, channel)
+
+/** A new channel. The token (Telegram) is stored in the vault; `allowFrom` left out lets anyone write. */
+export type NewChannel = { id: string; kind: string; label: string; account?: string; token?: string; allowFrom?: string[] }
+
+export const createChannel = (ports: Ports, n: NewChannel): Promise<Result<Channel>> =>
+  request(ports, {
+    method: 'POST',
+    path: '/api/channels',
+    body: {
+      id: n.id,
+      kind: n.kind,
+      label: n.label,
+      ...(n.account !== undefined ? { account: n.account } : {}),
+      ...(n.token !== undefined ? { token: n.token } : {}),
+      ...(n.allowFrom !== undefined ? { allow_from: n.allowFrom } : {}),
+    },
+  }, channel)

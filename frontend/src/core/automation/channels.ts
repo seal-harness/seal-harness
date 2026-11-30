@@ -1,10 +1,11 @@
 import type { Result } from '../api/client'
-import { listChannels, updateChannel, type Channel, type ChannelChange } from '../api/channels'
+import { createChannel, listChannels, updateChannel, type Channel, type ChannelChange } from '../api/channels'
 import { arr, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from '../settings/drafts'
 import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
+import { checkPhone } from './people'
 
 const KINDS: Record<string, string> = { telegram: 'Telegram', signal: 'Signal' }
 
@@ -54,7 +55,7 @@ const same = (a: ChannelFields, b: ChannelFields) =>
 export const anyoneAllowed = (saved: Channel | null): boolean => saved === null || saved.allowFrom === null
 
 /** What is wrong with each field, shown beside it. */
-export type ChannelProblems = Partial<Record<'limit' | 'who', string>>
+export type ChannelProblems = Partial<Record<'limit' | 'who' | 'account', string>>
 
 export function channelProblems(f: ChannelFields, saved: Channel | null, kind: string): ChannelProblems {
   const out: ChannelProblems = {}
@@ -64,7 +65,48 @@ export function channelProblems(f: ChannelFields, saved: Channel | null, kind: s
   } else if (!/^\d+$/.test(f.limit.trim()) || Number(f.limit) < 1 || (max !== null && Number(f.limit) > max)) {
     out.limit = max === null ? 'Use a whole number of characters, 1 or more.' : `Use a whole number of characters from 1 to ${max}, Telegram's longest message.`
   }
+  if (kind === 'signal' && f.account !== (saved?.account ?? '')) {
+    const n = checkPhone(f.account)
+    if (!n.ok) out.account = n.problem
+  }
   if (f.who === 'anyone' && !anyoneAllowed(saved)) out.who = "Seal can't switch an existing list off. Remove people from the list instead."
+  return out
+}
+
+/** The form for a new channel. Never the token, which stays in the form until Create. */
+export type NewChannelFields = { kind: 'telegram' | 'signal'; label: string; account: string; who: 'only' | 'anyone'; people: string[] }
+
+const newChannelFields: Decoder<NewChannelFields> = (v, at) => {
+  const kind = str((v as { kind?: unknown } | null)?.kind, 'kind')
+  if (kind !== 'telegram' && kind !== 'signal') throw new Error('kind')
+  return { ...channelFields({ limit: '', ...(v as object) }, at), kind }
+}
+
+export const EMPTY_NEW_CHANNEL: NewChannelFields = { kind: 'telegram', label: '', account: '', who: 'only', people: [] }
+
+/**
+ * The id a new channel is stored under, made from its kind and label and
+ * never one already in use: the gateway's ids are letters, digits and dashes.
+ */
+export function newChannelId(kind: string, label: string, taken: readonly string[]): string {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+  const base = slug ? `${kind}-${slug}` : kind
+  let id = base
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`
+  return id
+}
+
+export type NewChannelProblems = Partial<Record<'label' | 'token' | 'account', string>>
+
+/** What is missing or wrong in the new-channel form. */
+export function newChannelProblems(f: NewChannelFields, token: string): NewChannelProblems {
+  const out: NewChannelProblems = {}
+  if (!f.label.trim()) out.label = 'Add a label.'
+  if (f.kind === 'telegram' && !token.trim()) out.token = 'Add the bot token.'
+  if (f.kind === 'signal') {
+    const n = checkPhone(f.account)
+    if (!n.ok) out.account = n.problem
+  }
   return out
 }
 
@@ -74,7 +116,10 @@ function changeFrom(saved: Channel, f: ChannelFields, token: string): ChannelCha
   const c: ChannelChange = {}
   if (f.label !== before.label) c.label = f.label.trim()
   if (f.limit.trim() !== before.limit && f.limit.trim() !== '') c.textChunkLimit = Number(f.limit.trim())
-  if (saved.kind === 'signal' && f.account !== before.account) c.account = f.account.trim()
+  if (saved.kind === 'signal' && f.account !== before.account) {
+    const n = checkPhone(f.account)
+    c.account = n.ok ? n.value : f.account.trim()
+  }
   if (f.who === 'only' && (before.who === 'anyone' || !samePeople(f.people, before.people))) c.allowFrom = [...f.people]
   if (token) c.token = token
   return c
@@ -85,11 +130,54 @@ export function createChannelsPage(ports: Ports) {
   const list = createItemList(() => listChannels(ports), (c: Channel) => c.id)
   const selection = createSelection(ports.tabStore, 'channels')
   const drafts = createSettingsDrafts(ports.tabStore, 'channels', channelFields)
+  const newDrafts = createSettingsDrafts(ports.tabStore, 'channels-new', newChannelFields)
+  const newForm = () => newDrafts.get().items.form ?? EMPTY_NEW_CHANNEL
   const find = (id: string) => (list.get().data ?? []).find((c) => c.id === id)
   return {
     list,
     selection,
     drafts,
+    newDrafts,
+    newForm,
+    /** Keep the new-channel form in this tab; the token is never part of it. */
+    editNew(f: NewChannelFields) {
+      const typed = f.label || f.account || f.people.length > 0 || f.kind !== EMPTY_NEW_CHANNEL.kind || f.who !== EMPTY_NEW_CHANNEL.who
+      newDrafts.set('form', typed ? f : null)
+    },
+    cancelNew() {
+      newDrafts.set('form', null)
+      selection.choose({ kind: 'none' })
+    },
+    /**
+     * Create the channel in the form with the typed token, then open it.
+     * Nothing is sent while the form has a problem. With no answer the list
+     * reloads; the channel counts as made if its id now appears.
+     */
+    async create(token = ''): Promise<Result<Channel>> {
+      const f = newForm()
+      const problem = Object.values(newChannelProblems(f, token))[0]
+      if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
+      const id = newChannelId(f.kind, f.label, (list.get().data ?? []).map((c) => c.id))
+      const phone = checkPhone(f.account)
+      const r = await createChannel(ports, {
+        id,
+        kind: f.kind,
+        label: f.label.trim(),
+        ...(f.kind === 'signal' && phone.ok ? { account: phone.value } : {}),
+        ...(f.kind === 'telegram' ? { token: token.trim() } : {}),
+        ...(f.who === 'only' ? { allowFrom: [...f.people] } : {}),
+      })
+      let made: Channel | undefined = r.ok ? r.value : undefined
+      if (r.ok) list.put(r.value)
+      else if (r.error.kind === 'unknown') {
+        await list.reload()
+        made = find(id)
+      }
+      if (!made) return r
+      newDrafts.set('form', null)
+      selection.choose({ kind: 'item', id: made.id })
+      return { ok: true, value: made }
+    },
     /** Keep edited fields as a draft; edits that match the saved channel are no draft. */
     edit(c: Channel, f: ChannelFields) {
       drafts.set(c.id, same(f, fieldsOf(c)) ? null : f)

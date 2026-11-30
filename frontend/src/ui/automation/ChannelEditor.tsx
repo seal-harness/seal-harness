@@ -15,7 +15,7 @@ import { WhoMayWrite } from './WhoMayWrite'
  * One channel. The stored token is never shown; a new one is typed into a
  * write-only field, sent once with Save, and cleared after Seal confirms it.
  */
-export function ChannelEditor({ channel, page, onTyped }: { channel: Channel; page: ChannelsPage; onTyped: (typed: boolean) => void }) {
+export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: Channel; page: ChannelsPage; onTyped: (typed: boolean) => void; justMade?: boolean }) {
   const ports = usePorts()
   const drafts = useStore(page.drafts)
   const draft = drafts.items[channel.id]
@@ -70,15 +70,16 @@ export function ChannelEditor({ channel, page, onTyped }: { channel: Channel; pa
           ) : (
             <div className="field">
               <label htmlFor="chAccount">Signal account</label>
-              <input id="chAccount" className="input mono" type="text" autoComplete="off" value={f.account} onChange={(e) => edit({ account: e.target.value })} aria-describedby="chAccountHint" />
-              <span className="hint" id="chAccountHint">The number Seal uses on Signal.</span>
+              <input id="chAccount" className={problems.account ? 'input mono is-bad' : 'input mono'} type="tel" autoComplete="off" value={f.account} onChange={(e) => edit({ account: e.target.value })}
+                aria-invalid={problems.account ? true : undefined} aria-describedby={problems.account ? 'accountError' : 'chAccountHint'} />
+              {problems.account ? <FieldError id="accountError" text={problems.account} /> : <span className="hint" id="chAccountHint">The number Seal uses on Signal.</span>}
             </div>
           )}
           <WhoMayWrite f={f} anyone={anyoneAllowed(channel)} problem={problems.who} onChange={edit}
             addButton={<button type="button" className="btn btn-sm" onClick={() => setAdding(true)}><Plus />Add person</button>} />
         </div>
       </div>
-      {saving.phase === 'done' && !changed ? <RestartNotice /> : null}
+      {(saving.phase === 'done' || (justMade && saving.phase === 'idle')) && !changed ? <RestartNotice /> : null}
       {changed ? <SaveFailed state={saving} at={at} /> : null}
       {changed && saving.phase === 'failed' && tokenSent ? <p className="editor-result warn">The token was sent before this failed, so Seal may already have stored it.</p> : null}
       <div className="editor-actions">

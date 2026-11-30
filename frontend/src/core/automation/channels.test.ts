@@ -1,6 +1,6 @@
 import { createFakePorts } from '../connection/fakePorts'
 import type { Ports } from '../ports'
-import { channelProblems, channelTitle, createChannelsPage, fieldsOf, whoMayWrite } from './channels'
+import { channelProblems, channelTitle, createChannelsPage, fieldsOf, newChannelId, newChannelProblems, whoMayWrite, EMPTY_NEW_CHANNEL } from './channels'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -88,7 +88,7 @@ it('an existing list can never be switched to anyone, and a set limit cannot be 
   expect(channelProblems({ ...fieldsOf(listed), who: 'anyone' }, listed, 'telegram').who).toMatch(/can't switch an existing list off/)
   expect(channelProblems({ ...fieldsOf(tg({ allowFrom: null })), who: 'anyone' }, tg({ allowFrom: null }), 'telegram')).toEqual({})
   expect(channelProblems({ ...fieldsOf(listed), limit: '5000' }, listed, 'telegram').limit).toMatch(/1 to 4096/)
-  expect(channelProblems({ ...fieldsOf(listed), limit: '5000' }, wire('s'), 'signal')).toEqual({})
+  expect(channelProblems({ ...fieldsOf(wire('s')), limit: '5000' }, wire('s'), 'signal')).toEqual({})
   expect(channelProblems({ ...fieldsOf(listed), limit: '' }, tg({ textChunkLimit: 4000 }), 'telegram').limit).toMatch(/Add a limit/)
   expect(channelProblems({ ...fieldsOf(listed), limit: '2.5' }, listed, 'telegram').limit).toMatch(/whole number/)
 })
@@ -104,4 +104,48 @@ it('a refused save keeps the draft and sends nothing while a field is wrong', as
   page.edit(c, { ...fieldsOf(c), label: 'x' })
   expect(await page.save('team')).toMatchObject({ ok: false, error: { message: 'channel not found: team' } })
   expect(page.drafts.get().items.team).toMatchObject({ label: 'x' })
+})
+
+it('a new channel gets an id from its kind and label that is not in use', () => {
+  expect(newChannelId('telegram', 'Team Bot!', [])).toBe('telegram-team-bot')
+  expect(newChannelId('telegram', 'Team Bot', ['telegram-team-bot', 'telegram-team-bot-2'])).toBe('telegram-team-bot-3')
+  expect(newChannelId('signal', '  ', [])).toBe('signal')
+  expect(newChannelId('signal', '-- on call --', [])).toBe('signal-on-call')
+})
+
+it('a new Telegram channel needs a label and a token; a Signal one a valid account number', () => {
+  expect(newChannelProblems(EMPTY_NEW_CHANNEL, '')).toEqual({ label: 'Add a label.', token: 'Add the bot token.' })
+  expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, label: 'x' }, '1:t')).toEqual({})
+  expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, kind: 'signal', label: 'x', account: '0770' }, '').account).toMatch(/^Start with \+/)
+})
+
+it('create sends the token once, an explicit empty list for "only these people", and opens the channel', async () => {
+  const g = gateway((req) => req.method === 'GET' ? { status: 200, body: [] } : { status: 201, body: tg({ id: 'telegram-team-bot', allowFrom: [] }) })
+  const page = createChannelsPage(g.ports)
+  await tick()
+  page.selection.choose({ kind: 'new' })
+  page.editNew({ ...EMPTY_NEW_CHANNEL, label: 'team bot' })
+  expect((await page.create('123:new-secret')).ok).toBe(true)
+  expect(g.requests.find((r) => r.method === 'POST')).toMatchObject({
+    path: '/api/channels',
+    body: { id: 'telegram-team-bot', kind: 'telegram', label: 'team bot', token: '123:new-secret', allow_from: [] },
+  })
+  expect(g.stored.join('\n')).not.toContain('new-secret')
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'telegram-team-bot' })
+  expect(page.newDrafts.get().items).toEqual({})
+})
+
+it('"anyone" leaves the list out; a create with no answer counts as made only when the channel appears', async () => {
+  let listed: unknown[] = []
+  const g = gateway((req) => (req.method === 'GET' ? { status: 200, body: listed } : { status: 201, body: null }))
+  const page = createChannelsPage(g.ports)
+  await tick()
+  page.editNew({ ...EMPTY_NEW_CHANNEL, kind: 'signal', label: 'on call', account: '+44 7700 900001', who: 'anyone' })
+  g.ports.http = (req) => { g.requests.push(req); return req.method === 'GET' ? Promise.resolve({ status: 200, body: listed }) : Promise.reject(new Error('offline')) }
+  expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'unknown' } })
+  const sent = g.requests.find((r) => r.method === 'POST')!.body as Record<string, unknown>
+  expect(sent).toEqual({ id: 'signal-on-call', kind: 'signal', label: 'on call', account: '+447700900001' })
+  listed = [wire('signal-on-call', { allowFrom: null })]
+  expect((await page.create()).ok).toBe(true)
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'signal-on-call' })
 })
