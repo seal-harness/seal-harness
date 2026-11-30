@@ -13,6 +13,8 @@ module Seal.Gateway.StreamBroker
   , StreamBroker (..)
   , newStreamBroker
   , subscribe
+  , subscribeSeq
+  , withSessionSendLock
   , unsubscribe
   , updateSubscriberSession
   , broadcast
@@ -39,6 +41,7 @@ module Seal.Gateway.StreamBroker
   , removeLiveTurn
   ) where
 
+import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
 import Control.Exception (SomeException, catch)
 import Control.Monad (when, unless, filterM, forM_)
@@ -69,7 +72,9 @@ import Seal.Logging.Global (globalLogIO)
 -- event but also never detects the failure.
 data Subscriber = Subscriber
   { subSessionRef :: TVar SessionId
-  , subSend       :: BrokerEvent -> IO ()
+  , subSend       :: Maybe Int -> BrokerEvent -> IO ()
+    -- ^ Send one event, with its session's event number when it belongs
+    -- to a session.
   , subClose      :: IO ()
   }
 
@@ -94,13 +99,43 @@ data StreamBroker = StreamBroker
   , sbBootId :: Text
     -- ^ Made once per broker (one per gateway process), so a client can
     -- tell that the server restarted.
+  , sbSeqs :: TVar (Map.Map SessionId (MVar Int))
+    -- ^ Each session's event number: the number of the last event sent
+    -- for it. The 'MVar' is also the session's send lock, held while an
+    -- event is numbered and sent, so a connection gets a session's events
+    -- in number order.
   }
 
 -- | Build a new broker with the given subscriber cap.
 newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
   StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
-    <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId)
+    <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId) <*> newTVarIO Map.empty
+
+-- | The session's event counter and send lock, made on first use.
+sessionSeqVar :: StreamBroker -> SessionId -> IO (MVar Int)
+sessionSeqVar broker sid = do
+  m <- readTVarIO (sbSeqs broker)
+  case Map.lookup sid m of
+    Just v -> pure v
+    Nothing -> do
+      v <- newMVar 0
+      atomically $ do
+        m' <- readTVar (sbSeqs broker)
+        case Map.lookup sid m' of
+          Just existing -> pure existing
+          Nothing -> do
+            writeTVar (sbSeqs broker) (Map.insert sid v m')
+            pure v
+
+-- | Run an action with the session's send lock held, given the number of
+-- the last event sent for the session (0 before the first). No event for
+-- the session is sent while it runs, so what it reads is the state right
+-- after that event. The action must not broadcast for the same session.
+withSessionSendLock :: StreamBroker -> SessionId -> (Int -> IO a) -> IO a
+withSessionSendLock broker sid act = do
+  v <- sessionSeqVar broker sid
+  withMVar v act
 
 -- | Where an accepted turn is. A turn moves from starting (waiting for the
 -- session) to running, and to stopping once a Stop reaches it; it never
@@ -227,7 +262,12 @@ takeNewEntries broker sid entries = do
 -- and the client reconnects. Pass @pure ()@ when no cleanup is needed
 -- (tests).
 subscribe :: StreamBroker -> SessionId -> (BrokerEvent -> IO ()) -> IO () -> IO (TVar SessionId)
-subscribe broker session sendfn closefn = do
+subscribe broker session sendfn = subscribeSeq broker session (const sendfn)
+
+-- | 'subscribe' for a connection that also wants each session event's
+-- number (the WebSocket stream puts it on the frame as @seq@).
+subscribeSeq :: StreamBroker -> SessionId -> (Maybe Int -> BrokerEvent -> IO ()) -> IO () -> IO (TVar SessionId)
+subscribeSeq broker session sendfn closefn = do
   ref <- newTVarIO session
   atomically $ do
     subs <- readTVar (sbSubs broker)
@@ -282,9 +322,23 @@ broadcastSlowThresholdUs = 100_000
 -- turn: it refreshes the session's last-activity stamp (see
 -- 'touchThinking') so the stale-thinking sweep measures /silence/, not
 -- turn duration.
+--
+-- A session event gets the session's next event number, and is numbered
+-- and sent while the session's send lock is held ('withSessionSendLock'),
+-- so every connection receives a session's events in number order.
 broadcast :: StreamBroker -> BrokerEvent -> IO ()
-broadcast broker event = do
-  forM_ (eventSession event) (touchThinking broker)
+broadcast broker event = case eventSession event of
+  Nothing -> fanOut broker Nothing event
+  Just sid -> do
+    touchThinking broker sid
+    v <- sessionSeqVar broker sid
+    modifyMVar_ v $ \n -> do
+      fanOut broker (Just (n + 1)) event
+      pure (n + 1)
+
+-- | Send one event to every matching subscriber, pruning dead ones.
+fanOut :: StreamBroker -> Maybe Int -> BrokerEvent -> IO ()
+fanOut broker mSeq event = do
   subs <- readTVarIO (sbSubs broker)
   startedAt <- getCurrentTime
   live <- filterM (deliverTo event) subs
@@ -338,7 +392,7 @@ broadcast broker event = do
              -- handleTabNew -> triggerBroadcast), so a stuck WS would hang
              -- POST /api/tabs/new forever. A timed-out send is treated as a
              -- dead subscriber (pruned + closed, so the client reconnects).
-             sent <- timeout sendTimeoutMicros (subSend s ev)
+             sent <- timeout sendTimeoutMicros (subSend s mSeq ev)
              pure (case sent of
                      Just () -> True
                      Nothing -> False)

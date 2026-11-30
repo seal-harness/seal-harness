@@ -168,7 +168,7 @@ spec = describe "Seal.Gateway.Stream" $ do
         Just _ -> pure ()
         Nothing -> error "expected an event JSON"
 
-  it "repeats a streaming entry's response id, turn id and update number at the top of its frame" $ do
+  it "puts the session event number, and a streaming entry's response id, turn id and update number, at the top of its frame" $ do
     broker <- newStreamBroker 10
     tabsH <- newTabsHandle
     let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
@@ -186,6 +186,7 @@ spec = describe "Seal.Gateway.Stream" $ do
           jsonField "responseId" v `shouldBe` Just (A.String "r_1")
           jsonField "turnId" v `shouldBe` Just (A.String "t_1")
           jsonField "rev" v `shouldBe` Just (A.Number 3)
+          jsonField "seq" v `shouldBe` Just (A.Number 1)
         Nothing -> expectationFailure "expected an entry-update frame"
 
   it "sends an application-level heartbeat frame so an idle connection is visibly alive" $ do

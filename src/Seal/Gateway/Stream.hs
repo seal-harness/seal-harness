@@ -66,7 +66,7 @@ import Seal.Core.Types (mkSessionId, sessionIdText, SessionId)
 import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Gateway.Broadcast (broadcastListsSnapshot)
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), StreamBroker (..), subscribe, unsubscribe, updateSubscriberSession )
+  ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession )
 import Seal.Gateway.Transcript (readTranscriptEntriesTimed, ttEntryCount, showIso, ReadLimit (..))
 import Seal.Gateway.AccessControl
   ( AccessControlHandle, AuthDecision (..), accessControlAuthorize )
@@ -197,53 +197,57 @@ streamApp guard broker pending = do
         , "serverStartedAt" .= T.pack (showIso startedAt)
         , "bootId" .= sbBootId broker
         ]))
-      let sendEvent (BeEntryRecorded sid v) =
-            sendTextData conn (A.encode (object
+      let frameOf (BeEntryRecorded sid v) =
+            object
               [ "type" .= ("entry" :: Text)
               , "sessionId" .= sessionIdText sid
               , "entry" .= v
-              ]))
-          sendEvent (BeEntryUpdate sid v) =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeEntryUpdate sid v) =
+            object
               ([ "type" .= ("entry-update" :: Text)
                , "sessionId" .= sessionIdText sid
                , "entry" .= v
-               ] <> responseFields v)))
-          sendEvent (BeHarnessStatus v)    = sendTextData conn (A.encode v)
-          sendEvent (BeListsSnapshot v)    = sendTextData conn (A.encode v)
-          sendEvent (BeActivity sid v)     =
-            sendTextData conn (A.encode (object
+               ] <> responseFields v)
+          frameOf (BeHarnessStatus v)    = v
+          frameOf (BeListsSnapshot v)    = v
+          frameOf (BeActivity sid v)     =
+            object
               [ "type" .= ("activity" :: Text)
               , "sessionId" .= sessionIdText sid
               , "activity" .= v
-              ]))
-          sendEvent (BeAsk sid v)          =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeAsk sid v)          =
+            object
               [ "type" .= ("ask" :: Text)
               , "sessionId" .= sessionIdText sid
               , "ask" .= v
-              ]))
-          sendEvent (BeAskResolved sid v)  =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeAskResolved sid v)  =
+            object
               [ "type" .= ("ask_resolved" :: Text)
               , "sessionId" .= sessionIdText sid
               , "ask" .= v
-              ]))
-          sendEvent BeAgentDefsChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf BeAgentDefsChanged =
+            object
               [ "type" .= ("agent-defs-changed" :: Text)
-              ]))
-          sendEvent BeSkillsChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf BeSkillsChanged =
+            object
               [ "type" .= ("skills-changed" :: Text)
-              ]))
-          sendEvent BeReposChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf BeReposChanged =
+            object
               [ "type" .= ("repos-changed" :: Text)
-              ]))
+              ]
+          -- A session event carries its session's event number.
+          sendEvent mSeq ev = sendTextData conn (A.encode (case (mSeq, frameOf ev) of
+            (Just n, A.Object o) -> A.Object (KeyMap.insert (Key.fromText "seq") (A.toJSON n) o)
+            (_, frame) -> frame))
       let defaultSid = case mkSessionId "default" of Right s -> s; Left _ -> error "sid"
           closeConn = sendClose conn ("subscriber evicted" :: Text)
-      subSessionRef <- subscribe broker defaultSid sendEvent closeConn
+      subSessionRef <- subscribeSeq broker defaultSid sendEvent closeConn
       globalLogIO InfoS "[ws] connected, initial focus=default"
       -- Send an initial lists snapshot AFTER subscribing so this connection
       -- is in the broker's subscriber list and actually receives the frame.
