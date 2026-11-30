@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sendMessage } from '../../core/api/sessions'
-import type { Drafts } from '../../core/drafts/drafts'
+import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import { usePorts, useStore } from '../bind/core'
 
 /** The message box. It owns only its draft, so typing redraws nothing else. */
@@ -23,6 +23,7 @@ export function Composer({ sessionId, drafts, label }: { sessionId: string; draf
     state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
     : state.phase === 'unknown' ? <span className="t-meta warn push" role="status">Couldn't confirm the message arrived. Check the transcript before sending it again.</span>
     : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
+    : isCommand(draft.text) ? <span className="t-meta push">Runs as a command</span>
     : <span className="push" />
 
   return (

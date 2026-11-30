@@ -40,3 +40,8 @@ export function createDrafts(tabStore: KeyValuePort): Drafts {
     },
   }
 }
+
+/** Text that the gateway runs as a slash command rather than sending to the agent. */
+export function isCommand(text: string): boolean {
+  return /^\/[a-z]/i.test(text.trimStart())
+}

@@ -1,5 +1,5 @@
 import type { KeyValuePort } from '../ports'
-import { createDrafts } from './drafts'
+import { createDrafts, isCommand } from './drafts'
 
 function memory(): KeyValuePort & { full: boolean } {
   const m = new Map<string, string>()
@@ -31,4 +31,9 @@ it('says when the browser refused to keep the draft, and keeps the text on scree
   tab.full = true
   d.set('a', 'too much')
   expect(d.draft('a').get()).toEqual({ text: 'too much', saved: false })
+})
+
+it('marks slash commands, not paths or plain text', () => {
+  expect(['/stop', '  /model use x'].map(isCommand)).toEqual([true, true])
+  expect(['/', '/ tmp', 'stop', 'use /stop'].map(isCommand)).toEqual([false, false, false, false])
 })
