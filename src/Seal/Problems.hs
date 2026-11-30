@@ -40,6 +40,7 @@ import Seal.Config.Paths (SealPaths (..), sessionsRoot)
 import Seal.Cron.Scheduler (cronStaleAfterSeconds, maxConsecutiveFailures, maxRetainedRuns, reconcileMessage)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..))
+import Seal.Session.Meta (SessionMeta (..))
 import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.Problems.Model
 import Seal.Util.AppendLog (appendLogLine, createLog, readLogLines, repairLogTail)
@@ -159,8 +160,9 @@ reconcileProblems h paths store now = do
   sids <- changedSessions paths since
   entryOccs <- concat <$> forM sids (\sid -> do
     entries <- readFailureEntries (sessionsRoot paths </> T.unpack sid </> "entries.jsonl")
+    mProvider <- sessionProvider (sessionsRoot paths </> T.unpack sid </> "session.json")
     pure [ o | e <- entries, erTimestamp e >= since
-             , Just o <- [entryOccurrence (fromIntegral cronStaleAfterSeconds) jobRuns sid e] ])
+             , Just o <- [entryOccurrence (fromIntegral cronStaleAfterSeconds) jobRuns sid mProvider e] ])
   added <- forM (entryOccs <> runOccs) $ \o ->
     saveOccurrence h False o { _occurrence_imported = importing }
   -- Mark the first import done even when there was nothing to import.
@@ -181,6 +183,14 @@ changedSessions paths since = do
         exists <- doesFileExist (entriesOf n)
         if exists then (>= since) <$> getModificationTime (entriesOf n) else pure False) names
       pure (map T.pack recent)
+
+-- | The provider a session's @session.json@ names, if it can be read.
+sessionProvider :: FilePath -> IO (Maybe T.Text)
+sessionProvider path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure Nothing
+    else fmap smProvider . A.decodeStrict <$> BS.readFile path
 
 -- | The @turn-failure@ entries of one transcript. Only lines that mention
 -- the tag are decoded.

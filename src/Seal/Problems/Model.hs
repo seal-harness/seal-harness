@@ -40,6 +40,7 @@ module Seal.Problems.Model
   , startedByFor
     -- * Occurrences
   , Occurrence (..)
+  , providerTypeOf
   , entryRecordId
   , runRecordId
   , TurnFailureNotice (..)
@@ -80,6 +81,7 @@ import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource (..))
 import Seal.Core.Types (sessionIdText)
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..), cronJobIdText)
+import Seal.Providers.Registry (knownProviders, providerLabel)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Transcript.Entries (EntryRecord (..))
@@ -215,8 +217,16 @@ data Occurrence = Occurrence
     -- ^ The failure's log reference.
   , _occurrence_imported :: !Bool
     -- ^ Found in the existing records when the list was first built.
+  , _occurrence_providerType :: !(Maybe Text)
+    -- ^ The session's provider as one of Seal's built-in types or
+    -- @custom@ ('providerTypeOf'), never a name someone typed.
   }
   deriving stock (Eq, Show)
+
+-- | A provider as the report may show it: one of Seal's built-in provider
+-- types, or @custom@ for any other name.
+providerTypeOf :: Text -> Text
+providerTypeOf name = maybe "custom" providerLabel (find ((== name) . providerLabel) knownProviders)
 
 -- | The record id of a session's failure entry.
 entryRecordId :: Text -> Text -> Text
@@ -240,6 +250,7 @@ turnOccurrence mJob startedBy sid entryId at failure = Occurrence
   , _occurrence_entryId = Just entryId
   , _occurrence_ref = nonEmpty (tfRef failure)
   , _occurrence_imported = False
+  , _occurrence_providerType = Nothing
   }
   where
     sessionSource = ProblemSource
@@ -275,7 +286,8 @@ noticeOccurrence mJob n =
         (msChannelKind <$> _turnFailureNotice_source n) (smChannel meta)
       o = turnOccurrence mJob startedBy (sessionIdText (smId meta))
             (_turnFailureNotice_entryId n) (_turnFailureNotice_at n) (_turnFailureNotice_failure n)
-  in if _turnFailureNotice_saved n then o else o { _occurrence_entryId = Nothing }
+      typed = o { _occurrence_providerType = Just (providerTypeOf (smProvider meta)) }
+  in if _turnFailureNotice_saved n then typed else typed { _occurrence_entryId = Nothing }
 
 -- | The occurrence a session's saved @turn-failure@ entry records, for the
 -- start-up scan. @runs@ are schedule runs with their schedules; the failure
@@ -283,8 +295,9 @@ noticeOccurrence mJob n =
 -- a minute after its end, or @openFor@ after its start while it has no end).
 -- How the turn was started is not recorded, so it is unknown unless a
 -- schedule ran it.
-entryOccurrence :: NominalDiffTime -> [(CronJob, CronRun)] -> Text -> EntryRecord -> Maybe Occurrence
-entryOccurrence openFor runs sid e
+entryOccurrence
+  :: NominalDiffTime -> [(CronJob, CronRun)] -> Text -> Maybe Text -> EntryRecord -> Maybe Occurrence
+entryOccurrence openFor runs sid mProvider e
   | erHarness e /= Just "turn-failure" = Nothing
   | otherwise = do
       failure <- parseMaybe parseJSON =<< Map.lookup "failure" (erMeta e)
@@ -294,6 +307,7 @@ entryOccurrence openFor runs sid e
           mJob = fst <$> find during runs
           startedBy = if isJust mJob then StartedSchedule else StartedUnknown
       pure (turnOccurrence mJob startedBy sid (erId e) at failure)
+        { _occurrence_providerType = providerTypeOf <$> mProvider }
 
 -- | The occurrence a failed run row records by itself, if any: a run that
 -- could not start, or one cut off when Seal stopped (the row says so with
@@ -316,6 +330,7 @@ runOccurrence interruptedText job run
       , _occurrence_entryId = Nothing
       , _occurrence_ref = Nothing
       , _occurrence_imported = False
+      , _occurrence_providerType = Nothing
       }
 
 -- | The newest run, when a change from @before@ to @after@ is the schedule
@@ -345,6 +360,7 @@ switchOffOccurrence job run = Occurrence
   , _occurrence_entryId = Nothing
   , _occurrence_ref = Nothing
   , _occurrence_imported = False
+  , _occurrence_providerType = Nothing
   }
 
 scheduleSource :: CronJob -> ProblemSource
@@ -375,6 +391,7 @@ instance ToJSON Occurrence where
     , "entryId" .= _occurrence_entryId o
     , "ref" .= _occurrence_ref o
     , "imported" .= _occurrence_imported o
+    , "providerType" .= _occurrence_providerType o
     ]
     where
       src = _occurrence_source o
@@ -400,6 +417,7 @@ instance FromJSON Occurrence where
           <*> o .:? "entryId"
           <*> o .:? "ref"
           <*> o .:? "imported" .!= False
+          <*> (fmap providerTypeOf <$> o .:? "providerType")
 
 -- ---------------------------------------------------------------------------
 -- The list
@@ -420,6 +438,7 @@ data Problem = Problem
   , _problem_ref :: !(Maybe Text)
   , _problem_newestRecord :: !Text
     -- ^ The newest occurrence's source record.
+  , _problem_providerType :: !(Maybe Text)
   }
   deriving stock (Eq, Show)
 
@@ -493,6 +512,7 @@ applyOccurrence o st
       , _problem_entryId = _occurrence_entryId o
       , _problem_ref = _occurrence_ref o
       , _problem_newestRecord = _occurrence_record o
+      , _problem_providerType = _occurrence_providerType o
       }
     merge p
       -- The newest occurrence decides the pointers; ties go to the larger

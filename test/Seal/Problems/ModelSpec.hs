@@ -102,8 +102,13 @@ spec = describe "Seal.Problems.Model" $ do
     _problemSource_kind (_occurrence_source o) `shouldBe` SourceSchedule
     _occurrence_startedBy o `shouldBe` StartedSchedule
     _occurrence_entryId o `shouldBe` Just "e1"
+    _occurrence_providerType o `shouldBe` Just "ollama"
     _occurrence_entryId (noticeOccurrence Nothing (notice False)) `shouldBe` Nothing
     _problemSource_kind (_occurrence_source (noticeOccurrence Nothing (notice True))) `shouldBe` SourceSession
+
+  it "names a built-in provider by its type and any other provider custom" $ do
+    providerTypeOf "ollama-cloud" `shouldBe` "ollama-cloud"
+    providerTypeOf "my-work-llm" `shouldBe` "custom"
 
   it "reads back every line it writes" $ do
     let o = sessionFailure "s1" "e1" 3 CauseProviderRateLimited

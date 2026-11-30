@@ -104,6 +104,20 @@ spec = describe "Seal.Gateway.Problems" $ do
             _ -> []
       map snd avail `shouldBe` [Just (Bool True), Just (Bool False)]
 
+  it "sends approved fields only: no agent, no model, the provider as a type" $
+    withProblems [(failureIn "s1" 0) { _occurrence_providerType = Just "custom" }] $ \paths h -> do
+      v <- list paths h []
+      case field "items" v of
+        Just (Array xs) -> forM_ xs $ \x -> do
+          let keys = case x of
+                Object o -> map Key.toText (KeyMap.keys o)
+                _ -> []
+          Set.fromList keys `shouldBe` Set.fromList
+            [ "id", "state", "source", "cause", "startedBy", "firstAt", "lastAt", "count"
+            , "sessionId", "entryId", "ref", "providerType", "resolved" ]
+          field "providerType" x `shouldBe` Just (String "custom")
+        other -> expectationFailure ("no items: " <> show other)
+
   it "refuses a query it can't read" $ do
     parseListQuery [("limit", Just "500")] `shouldSatisfy` either (const True) (const False)
     parseListQuery [("state", Just "open")] `shouldSatisfy` either (const True) (const False)

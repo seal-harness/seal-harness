@@ -178,6 +178,7 @@ itemJson p available = object
   , "sessionId" .= _problem_sessionId p
   , "entryId" .= _problem_entryId p
   , "ref" .= _problem_ref p
+  , "providerType" .= _problem_providerType p
   , "resolved" .= (Nothing :: Maybe Value)
   ]
   where
