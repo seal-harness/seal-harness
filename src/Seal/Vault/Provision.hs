@@ -73,7 +73,11 @@ import System.Posix.Files (getFileStatus, modificationTimeHiRes)
 import System.Posix.IO
   ( OpenFileFlags (exclusive, creat), OpenMode (WriteOnly), closeFd
   , defaultFileFlags, openFd )
+import System.IO (readFile')
+import System.Posix.Process (getProcessID)
+import System.Posix.Signals (nullSignal, signalProcess)
 import System.Timeout (timeout)
+import Text.Read (readMaybe)
 
 import Seal.Config.Paths (SealPaths, securityFilePath, vaultFilePath)
 import Seal.Config.Security
@@ -367,9 +371,12 @@ withSetupLock lockPath action = do
     else pure (Left ProvisionInProgress)
 
 -- | @O_CREAT|O_EXCL@ with mode 0600. A concurrent gateway gets @EEXIST@ from
--- the kernel — there is no check-then-create window. A lock older than
--- 'staleLockSeconds' is assumed to be debris from a crashed process and is
--- reclaimed once.
+-- the kernel — there is no check-then-create window. The lock records the
+-- holder's process id. A lock older than 'staleLockSeconds' is assumed to be
+-- debris from a crashed process and is reclaimed once — unless its holder is
+-- still running: a setup waiting on a key touch or PIN (up to a minute) can
+-- hold the lock past the stale window, and a second setup must not start
+-- beside it.
 acquireSetupLock :: FilePath -> IO Bool
 acquireSetupLock lockPath = do
   createDirectoryIfMissing True (takeDirectory lockPath)
@@ -387,7 +394,11 @@ acquireSetupLock lockPath = do
         (openFd lockPath WriteOnly defaultFileFlags { exclusive = True, creat = Just 0o600 })
       case result of
         Left _   -> pure False
-        Right fd -> closeFd fd >> pure True
+        Right fd -> do
+          closeFd fd
+          pid <- getProcessID
+          void (try @IOException (writeFile lockPath (show pid)))
+          pure True
 
     isStale = do
       result <- try @IOException (getFileStatus lockPath)
@@ -396,8 +407,19 @@ acquireSetupLock lockPath = do
         -- stale so the single retry below gets a fresh chance.
         Left _   -> pure True
         Right st -> do
+          alive <- holderAlive
           now <- getPOSIXTime
-          pure (now - modificationTimeHiRes st > staleLockSeconds)
+          pure (not alive && now - modificationTimeHiRes st > staleLockSeconds)
+
+    -- The recorded holder is a running process. An unreadable or empty lock
+    -- (one from an older version, say) has no known holder.
+    holderAlive = do
+      contents <- try @IOException (readFile' lockPath)
+      case contents of
+        Right txt | Just pid <- readMaybe txt ->
+          either (const False) (const True)
+            <$> try @IOException (signalProcess nullSignal (fromInteger pid))
+        _ -> pure False
 
 staleLockSeconds :: POSIXTime
 staleLockSeconds = 30

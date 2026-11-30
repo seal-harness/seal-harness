@@ -23,6 +23,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (setFileMode, setFileTimes)
+import System.Posix.Process (getProcessID)
 import System.Posix.Types (EpochTime)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -341,6 +342,23 @@ spec = describe "Seal.Vault.Provision" $ do
         let deps = depsFor forbiddenKeygen mockEncryptorDeps lockPath
         outcome <- provisionVault paths ref deps VaultSpecLocal
         outcome `shouldBe` Left ProvisionInProgress
+
+    it "provisionVault keeps an old lock whose holder is still running" $
+      withInstall $ \paths secPath -> do
+        let lockPath = secPath <> ".lock"
+        -- A setup in this process holds the lock and has waited past the
+        -- stale window (a key touch can take a minute).
+        pid <- getProcessID
+        writeFile lockPath (show pid)
+        setFileMode lockPath 0o600
+        now <- getPOSIXTime
+        let old = fromIntegral (round (now - 60) :: Integer) :: EpochTime
+        setFileTimes lockPath old old
+        ref <- newIORef Nothing
+        let deps = depsFor forbiddenKeygen mockEncryptorDeps lockPath
+        outcome <- provisionVault paths ref deps VaultSpecLocal
+        outcome `shouldBe` Left ProvisionInProgress
+        doesFileExist lockPath `shouldReturn` True
 
     it "provisionVault reclaims a stale lock" $
       withInstall $ \paths secPath -> do
