@@ -355,7 +355,7 @@ runTurn env userText = do
                   , crMaxTokens = defaultMaxTokens
                   }
       liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
-      liftIO (ccResponseStart (aeCaps env))
+      respMeta <- liftIO (ccResponseStart (aeCaps env))
       -- Stream the completion, aggregating events into ContentBlocks. Text
       -- deltas are broadcast live via ccSend (CLI/Telegram/Signal) so the
       -- user sees incremental output. This replaces the blocking
@@ -432,7 +432,7 @@ runTurn env userText = do
                 , erDurationMs = Nothing
                 , erHarness = Nothing
                 , erCorrelation = Nothing
-                , erMeta = Map.empty
+                , erMeta = respMeta
                 }
           itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
           aeOnEntry env
@@ -464,15 +464,15 @@ runTurn env userText = do
                   -- with a fixed sentence.
                   logRetryExhausted (aeLogPath env) (aeMaxModelRetries env) "degenerate response"
                   throwIO (ProviderFailed CauseUnusableResponse)
-            else handleResponse env tStart n lenContinue msgs resp streamSends
+            else handleResponse env tStart n lenContinue msgs resp respMeta streamSends
 
     -- | Handle a completed provider response: record it to the transcript,
     -- then branch on tool calls vs final text vs StopMaxTokens. When
     -- @alreadySentText@ is True, the text was already streamed live via
     -- ccSend (streaming path) — don't re-send the full text, only send the
     -- prefix / truncation notice if applicable.
-    handleResponse :: AgentEnv -> UTCTime -> Int -> Int -> [Message] -> CompletionResponse -> Bool -> App ()
-    handleResponse env' tStart n lenContinue msgs resp alreadySentText = do
+    handleResponse :: AgentEnv -> UTCTime -> Int -> Int -> [Message] -> CompletionResponse -> Map.Map Text Value -> Bool -> App ()
+    handleResponse env' tStart n lenContinue msgs resp respMeta alreadySentText = do
       -- Record the provider response.
       liftIO $ do
         now <- getCurrentTime
@@ -489,7 +489,7 @@ runTurn env userText = do
               , erDurationMs = Nothing
               , erHarness = Nothing
               , erCorrelation = Nothing
-              , erMeta = Map.empty
+              , erMeta = respMeta
               }
         itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
         aeOnEntry env'

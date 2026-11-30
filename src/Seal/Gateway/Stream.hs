@@ -167,6 +167,14 @@ streamMiddleware guard broker backup = \req respond ->
   where
     wsApp = websocketsOr defaultConnectionOptions (streamApp guard broker) backup
 
+-- | The reply identity of a streaming entry (its response id, turn id and
+-- update number), repeated at the top of its @entry-update@ frame.
+responseFields :: A.Value -> [(Key.Key, A.Value)]
+responseFields = \case
+  A.Object o -> [ (k, x) | k <- map Key.fromText ["responseId", "turnId", "rev"]
+                         , Just x <- [KeyMap.lookup k o], x /= A.Null ]
+  _ -> []
+
 -- | The per-connection WS app: check the Origin, accept, send hello, then
 -- race the broker-forwarder against the focus-reader.
 streamApp :: StreamGuard -> StreamBroker -> PendingConnection -> IO ()
@@ -196,10 +204,10 @@ streamApp guard broker pending = do
               ]))
           sendEvent (BeEntryUpdate sid v) =
             sendTextData conn (A.encode (object
-              [ "type" .= ("entry-update" :: Text)
-              , "sessionId" .= sessionIdText sid
-              , "entry" .= v
-              ]))
+              ([ "type" .= ("entry-update" :: Text)
+               , "sessionId" .= sessionIdText sid
+               , "entry" .= v
+               ] <> responseFields v)))
           sendEvent (BeHarnessStatus v)    = sendTextData conn (A.encode v)
           sendEvent (BeListsSnapshot v)    = sendTextData conn (A.encode v)
           sendEvent (BeActivity sid v)     =

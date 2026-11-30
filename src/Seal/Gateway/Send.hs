@@ -35,6 +35,7 @@ module Seal.Gateway.Send
   , webCallDispatcher
   , mkWebTurnDeps
   , webAskCaps
+  , webTurnCaps
   , SessionWakeMutex
   , newSessionWakeMutex
   ) where
@@ -837,7 +838,7 @@ plainTurn deps meta mSrc t = do
 plainTurnAccepted :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> IO (Either Text ())
 plainTurnAccepted deps tid meta mSrc mStops t = do
   let td = mkWebTurnDeps deps
-  caps <- webAskCaps (sdBroker deps) (sdAskReply deps) (smId meta)
+  caps <- webTurnCaps (sdBroker deps) (sdAskReply deps) (smId meta) (Just tid)
   let adapter = (mkWebTurnAdapter deps td caps)
         { taAcceptedStops = mStops
         , taOnTurnStart = broadcastTurnPhase (sdBroker deps) (smId meta) tid TurnRunning
@@ -980,9 +981,25 @@ webCallDispatcher deps td sid callOpName val = do
 -- fail-closed.
 webAskCaps
   :: Maybe StreamBroker -> AskReplyStore -> SessionId -> IO ChannelCaps
-webAskCaps mBroker store sid = do
+webAskCaps mBroker store sid = webTurnCaps mBroker store sid Nothing
+
+-- | The reply the web stream is previewing: its id (made when the model
+-- call starts), how many frames it has had, and its text so far.
+data LiveResponse = LiveResponse
+  { _liveResponse_id :: !(Maybe Text)
+  , _liveResponse_rev :: !Int
+  , _liveResponse_text :: !Text
+  }
+
+-- | 'webAskCaps' for the turn with the given id: each preview frame and
+-- each saved reply also name the turn. Each model call gets a response
+-- id; its frames carry the id and an update number ('rev') that starts at
+-- 1, and the loop saves the same id on the reply's transcript entry.
+webTurnCaps
+  :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Maybe Text -> IO ChannelCaps
+webTurnCaps mBroker store sid mTurnId = do
   accRef <- newIORef ("" :: Text)
-  respRef <- newIORef ("" :: Text)
+  respRef <- newIORef LiveResponse { _liveResponse_id = Nothing, _liveResponse_rev = 0, _liveResponse_text = "" }
   lastEditRef <- newIORef (Nothing :: Maybe UTCTime)
   lastLenRef <- newIORef (0 :: Int)
   let caps = def
@@ -990,7 +1007,7 @@ webAskCaps mBroker store sid = do
             Nothing -> pure ()
             Just broker -> do
               acc <- atomicModifyIORef' accRef (\a -> (a <> delta, a <> delta))
-              resp <- atomicModifyIORef' respRef (\a -> (a <> delta, a <> delta))
+              _ <- atomicModifyIORef' respRef (\r -> (r { _liveResponse_text = _liveResponse_text r <> delta }, ()))
               -- Rate-limit the broadcast (issue #198, part 2): gate on
               -- shouldEdit (1500ms interval / 80-codepoint threshold) so
               -- rapid deltas coalesce instead of one BeEntryUpdate per
@@ -1015,10 +1032,16 @@ webAskCaps mBroker store sid = do
               lastLen <- readIORef lastLenRef
               let newLen = T.length acc - lastLen
               when (shouldEdit streamUpdateConfig now mLast newLen) $ do
-                broadcast broker (BeEntryUpdate sid (streamingEntryJson resp acc))
+                live <- atomicModifyIORef' respRef (\r ->
+                  let r' = r { _liveResponse_rev = _liveResponse_rev r + 1 } in (r', r'))
+                broadcast broker (BeEntryUpdate sid (streamingEntryJson
+                  (_liveResponse_text live) acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
                 writeIORef lastEditRef (Just now)
                 writeIORef lastLenRef (T.length acc)
-        , ccResponseStart = writeIORef respRef ""
+        , ccResponseStart = do
+            rid <- ("r_" <>) . harnessIdToText <$> newHarnessId
+            writeIORef respRef LiveResponse { _liveResponse_id = Just rid, _liveResponse_rev = 0, _liveResponse_text = "" }
+            pure (Map.fromList (("responseId", A.String rid) : [ ("turnId", A.String t) | Just t <- [mTurnId] ]))
         , ccPrompt = \(AskPrompt q opts kind) -> do
             let notify qid = case mBroker of
                   Nothing -> pure ()
@@ -1069,11 +1092,15 @@ streamUpdateConfig = StreamProgressConfig
 -- recorded to the transcript), the frontend evicts the streaming placeholder
 -- and inserts the real entry. The payload mirrors a response entry's shape so
 -- the frontend's 'transcriptToMessages' renders it as an assistant message.
--- @turnText@ carries every reply of the turn so far.
-streamingEntryJson :: Text -> Text -> Value
-streamingEntryJson text turnText = object
+-- @turnText@ carries every reply of the turn so far; @responseId@,
+-- @turnId@ and @rev@ say which reply this is and how new the frame is.
+streamingEntryJson :: Text -> Text -> Maybe Text -> Maybe Text -> Int -> Value
+streamingEntryJson text turnText mResponseId mTurnId rev = object
   [ "id"        .= ("streaming" :: Text)
   , "turnText"  .= turnText
+  , "responseId" .= mResponseId
+  , "turnId"    .= mTurnId
+  , "rev"       .= rev
   , "timestamp" .= ("" :: Text)
   , "direction" .= ("response" :: Text)
   , "payload"   .= object

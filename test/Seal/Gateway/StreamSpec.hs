@@ -22,6 +22,7 @@ import Seal.Config.Paths (SealPaths(..))
 import Seal.Gateway.Stream
 import Seal.Gateway.Transcript (ReadLimit (..))
 import Seal.Gateway.StreamBroker
+import Seal.Core.Types (mkSessionId)
 import Seal.Tabs (newTabsHandle)
 import Seal.TestHelpers.FreePort (withFreePort)
 
@@ -159,6 +160,26 @@ spec = describe "Seal.Gateway.Stream" $ do
       case A.decode msg :: Maybe A.Value of
         Just _ -> pure ()
         Nothing -> error "expected an event JSON"
+
+  it "repeats a streaming entry's response id, turn id and update number at the top of its frame" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      _lists <- receiveData conn :: IO BL.ByteString
+      sid <- either (fail . T.unpack) pure (mkSessionId "default")
+      broadcast broker (BeEntryUpdate sid (object
+        [ "id" .= ("streaming" :: T.Text), "responseId" .= ("r_1" :: T.Text)
+        , "turnId" .= ("t_1" :: T.Text), "rev" .= (3 :: Int) ]))
+      msg <- receiveData conn :: IO BL.ByteString
+      case A.decode msg :: Maybe A.Value of
+        Just v -> do
+          jsonField "type" v `shouldBe` Just (A.String "entry-update")
+          jsonField "responseId" v `shouldBe` Just (A.String "r_1")
+          jsonField "turnId" v `shouldBe` Just (A.String "t_1")
+          jsonField "rev" v `shouldBe` Just (A.Number 3)
+        Nothing -> expectationFailure "expected an entry-update frame"
 
   it "sends an application-level heartbeat frame so an idle connection is visibly alive" $ do
     -- Protocol-level PING frames (withPingThread) are answered by the

@@ -107,7 +107,7 @@ capsFrom fc = ChannelCaps
   , ccPrompt       = \_ -> pure ""
   , ccPromptSecret = \_ -> pure ""
   , ccStreaming    = False
-  , ccResponseStart = pure ()
+  , ccResponseStart = pure mempty
   }
 
 -- | Parse argv against the /repo command and run the resulting action.

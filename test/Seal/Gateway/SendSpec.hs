@@ -49,7 +49,7 @@ import Seal.Gateway.Send
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
   , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
-  , SendMode (..), parseSendMode )
+  , SendMode (..), parseSendMode, webTurnCaps )
 import Seal.Tools.Args (branchNameText)
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), newStreamBroker, subscribe, thinkingSessions )
@@ -766,6 +766,41 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         frames `shouldBe`
           [ ("t_1", "starting", Nothing), ("t_1", "running", Nothing), ("t_1", "ended", Just "completed") ]
 
+    it "saves a reply with the response id and turn id its stream frames carried" $
+      withSystemTempDirectory "turn-frames" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260701-130000-302"
+        providerRef <- newIORef [CompletionResponse [CbText (T.replicate 100 "x")] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+            idsOf v = case v of
+              A.Object o -> (KeyMap.lookup (fromText "responseId") o, KeyMap.lookup (fromText "turnId") o)
+              _ -> (Nothing, Nothing)
+            frameIds = \case
+              BeEntryUpdate _ v -> [idsOf v]
+              _ -> []
+            replyIds = \case
+              BeEntryRecorded _ v@(A.Object o)
+                | KeyMap.lookup (fromText "direction") o == Just (A.String "response") -> [idsOf v]
+              _ -> []
+        seedSession paths sid
+        handleSendTurn deps "t_2" SendAnswersQuestion sid Nothing "hello" `shouldReturn` SendAssistant
+        ended <- waitFor 5000000 (readIORef eventsRef) (any ((== Just ("t_2", "ended", Just "completed")) . turnFrame))
+        ended `shouldBe` True
+        events <- reverse <$> readIORef eventsRef
+        case (concatMap frameIds events, concatMap replyIds events) of
+          (f : _, r : _) -> do
+            r `shouldBe` f
+            snd r `shouldBe` Just (A.String "t_2")
+            fst r `shouldSatisfy` isJust
+          other -> expectationFailure ("expected a frame and a saved reply, got " <> show other)
+
     it "puts the turn id into the reply of a send that started a turn" $ do
       let field k (_, A.Object o) = KeyMap.lookup (fromText k) o
           field _ _ = Nothing
@@ -969,14 +1004,41 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
       store <- newAskReplyStore 0
       caps <- webAskCaps (Just broker) store (mkSid "stream-sid")
-      ccResponseStart caps
+      _ <- ccResponseStart caps
       ccSend caps (T.replicate 100 "A")
-      ccResponseStart caps
+      _ <- ccResponseStart caps
       ccSend caps (T.replicate 100 "B")
       events <- readIORef ref
       case events of
         (BeEntryUpdate _ v : _) -> extractContentText v `shouldBe` Just (T.replicate 100 "B")
         _ -> expectationFailure ("expected a BeEntryUpdate, got " <> show events)
+
+    it "frames name their response and turn, and number the response's updates from 1" $ do
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webTurnCaps (Just broker) store (mkSid "stream-sid") (Just "t_1")
+      let field k = \case
+            BeEntryUpdate _ (A.Object o) -> KeyMap.lookup (fromText k) o
+            _ -> Nothing
+          frames = do
+            es <- reverse <$> readIORef ref
+            pure [ (field "responseId" e, field "rev" e) | e <- es ]
+      meta1 <- ccResponseStart caps
+      Map.lookup "turnId" meta1 `shouldBe` Just (A.String "t_1")
+      let rid1 = Map.lookup "responseId" meta1
+      rid1 `shouldSatisfy` isJust
+      ccSend caps (T.replicate 100 "A")
+      ccSend caps (T.replicate 100 "A")
+      meta2 <- ccResponseStart caps
+      let rid2 = Map.lookup "responseId" meta2
+      rid2 `shouldNotBe` rid1
+      ccSend caps (T.replicate 100 "B")
+      frames `shouldReturn`
+        [ (rid1, Just (A.Number 1)), (rid1, Just (A.Number 2)), (rid2, Just (A.Number 1)) ]
+      events <- readIORef ref
+      map (field "turnId") events `shouldBe` replicate 3 (Just (A.String "t_1"))
 
     it "ccSend is a no-op when the broker is Nothing" $ do
       store <- newAskReplyStore 0

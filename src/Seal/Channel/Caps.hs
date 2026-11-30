@@ -4,7 +4,9 @@ module Seal.Channel.Caps
   , AskPrompt(..)
   ) where
 
+import Data.Aeson (Value)
 import Data.Default (Default (..))
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 
 import Seal.Handles.AskReply (AskKind (..), QuestionOption (..))
@@ -47,10 +49,13 @@ data ChannelCaps = ChannelCaps
   -- channels can leave this as a no-op (the message surfaces via the
   -- transcript + ToolCallBlock rendering); chat channels wire it to
   -- their 'chSend'.
-  , ccResponseStart :: IO ()
+  , ccResponseStart :: IO (Map Text Value)
   -- ^ Called by the agent loop before each model call. A channel that
   -- previews the reply being written (the web stream) starts that preview
-  -- afresh here, so a turn's second reply doesn't repeat the first.
+  -- afresh here, so a turn's second reply doesn't repeat the first. It
+  -- returns the keys the loop records on that response's transcript entry
+  -- (the web stream's response id and turn id), so the preview and the
+  -- saved reply can be matched.
   }
 
 -- | The default 'ChannelCaps': all IO actions are no-ops and streaming is
@@ -65,5 +70,5 @@ instance Default ChannelCaps where
     , ccPromptSecret = \_ -> pure ""
     , ccStreaming    = True
     , ccShowHuman    = \_ -> pure ()
-    , ccResponseStart = pure ()
+    , ccResponseStart = pure mempty
     }
