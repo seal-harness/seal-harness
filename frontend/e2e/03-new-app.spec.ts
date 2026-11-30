@@ -1047,3 +1047,17 @@ test('an approval card links to this session in the current app', async ({ page 
   await expect(page).toHaveURL(new RegExp(`/session/${id}\\?ui=old$`))
   await expect(page.getByText(title).first()).toBeVisible({ timeout: 15_000 })
 })
+
+test('without an agent, the session page calls the one answering Seal everywhere', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Agent name ${Date.now()}`)
+  await replied(page, id)
+  await page.goto(`/sessions/${id}?ui=new`)
+  const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
+  await expect(messages.nth(1).locator('.msg-meta')).toContainText('Seal')
+  const box = page.getByRole('textbox', { name: 'Message to Seal' })
+  await expect(box).toHaveAttribute('placeholder', 'Message Seal…')
+  await page.goto('/?ui=new')
+  await expect(page.getByRole('combobox', { name: 'Agent' }).locator('option:checked')).toHaveText('Seal')
+  await page.goto('/settings/agents?ui=new')
+  await expect(page.getByRole('main', { name: 'Settings' })).toContainText('Until then, new sessions use Seal without an agent.')
+})

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Drafts } from '../../core/drafts/drafts'
 import { createArchive, putArchived } from '../../core/sessions/archive'
+import { agentName } from '../../core/sessions/agentName'
 import { openAsks } from '../../core/sessions/asks'
 import { isArchived, markFailed } from '../../core/sessions/list'
 import { sendBlock } from '../../core/sessions/sending'
@@ -40,7 +41,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const state = useStore(status)
   const offlineSince = useOfflineSince()
   const session = lists && findSession(lists, id)
-  const agent = session?.agent ?? 'Seal'
+  const agent = agentName(session)
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
   const filesButton = useRef<HTMLButtonElement>(null)
@@ -64,14 +65,14 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       <div className="session-split">
         <div className="session-column">
           <Transcript transcript={transcript} agent={agent} place={place} seen={seen} />
-          {offlineSince ? <ShownAsOf since={offlineSince} /> : <WorkingLine agent={agent} status={state} />}
+          {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} />}
           {(open.length > 0 || offlineSince) && (
             <div className="dock">
               {offlineSince && <OfflineNotice since={offlineSince} />}
               {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} sessionId={id} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
+          <Composer sessionId={id} drafts={drafts} label={agent} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
           <StatusBar status={state} offlineSince={offlineSince} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}

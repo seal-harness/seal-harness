@@ -24,7 +24,7 @@ export function AgentsPage() {
     <>
       <ListColumn title="Agents" noun="Agents" state={{ phase: state.phase, hasData: state.data !== undefined }} count={agents.length}>
         {agents.length === 0 ? (
-          <ListEmpty title="No agents yet" text="An agent is a set of instructions, a model and the tools it may use. Agents you define in Seal appear here." />
+          <ListEmpty title="No agents yet" text="An agent is a set of instructions, a model and the tools it may use. Agents you define in Seal appear here. Until then, new sessions use Seal without an agent." />
         ) : agents.map((a) => (
           <ItemRow key={a.id} title={a.id} meta={summary(a)} active={a === open} onOpen={() => selection.choose({ kind: 'item', id: a.id })}>
             {a.isDefault ? <span className="pill pill-acc">Default</span> : null}

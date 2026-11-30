@@ -37,10 +37,10 @@ export function OfflineNotice({ since }: { since: string }) {
 }
 
 /** Under the transcript while live updates are down: what is shown may be out of date. */
-export function ShownAsOf({ since }: { since: string }) {
+export function ShownAsOf({ since, agent }: { since: string; agent: string }) {
   return (
     <div className="t-meta" style={{ margin: '0 32px 12px', maxWidth: 720, flexShrink: 0 }}>
-      Shown as of {clockTime(since)}. This may be out of date. Anything the agent has done since then will appear here once live updates are back.
+      Shown as of {clockTime(since)}. This may be out of date. Anything {agent} has done since then will appear here once live updates are back.
     </div>
   )
 }

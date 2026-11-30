@@ -3,6 +3,7 @@ import { listAgents } from '../../core/api/agents'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { createResource } from '../../core/resources/resource'
+import { NO_AGENT } from '../../core/sessions/agentName'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
 import { createStart, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
@@ -126,7 +127,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
               label="Agent"
               value={agentId ?? ''}
               onChange={(v) => setAgentId(v === '' ? null : v)}
-              options={[{ value: '', text: def ? `Default (${def})` : 'Default' }, ...agents.map((a) => ({ value: a.id, text: a.displayName ?? a.id }))]}
+              options={[{ value: '', text: def ? `Default (${def})` : NO_AGENT }, ...agents.map((a) => ({ value: a.id, text: a.displayName ?? a.id }))]}
             />
             <Picker
               label="Model"
