@@ -45,8 +45,15 @@ export const SIGNED_IN = { state: 'open', authenticated: true, origin: null, rp_
 export const SETUP_DONE = { required_complete: true, steps: [], providers: [] }
 
 /** What every signed-in app screen asks for. */
+/** Every check fine, as the design's top bar shows it ("All systems ready"). */
+export const HEALTH_OK = {
+  overall: 'ok',
+  reasons: [],
+  checks: ['access', 'vault', 'provider', 'schedules', 'channels'].map((id) => ({ id, status: 'ok', code: `${id}_ok`, checkedAt: at('09:00'), data: {} })),
+}
+
 export function appApi(lists: unknown = LISTS): Api {
-  return { 'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists }
+  return { 'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists, 'GET /api/health/checks': HEALTH_OK }
 }
 
 export const HELLO = { type: 'hello', serverStartedAt: at('09:00') }
