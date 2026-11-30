@@ -8,29 +8,63 @@ import type { Edges } from '../../core/transcript/window'
 import type { ScrollController } from '../../core/scroll/controller'
 import { jumpPosition, jumpStart } from '../../core/scroll/jump'
 
+/**
+ * The element that scrolls the transcript: the transcript itself, or in a
+ * slim window, where the whole page scrolls, the nearest ancestor that
+ * scrolls, or the document.
+ */
+export function scrollerOf(el: HTMLElement): HTMLElement {
+  for (let at: HTMLElement | null = el; at; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY
+    if ((y === 'auto' || y === 'scroll') && at !== document.body) return at
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
+}
+
+const isDocument = (scroller: HTMLElement) => scroller === document.scrollingElement
+
+/** Where the scroller's scroll events arrive: the document's arrive at the window. */
+export const scrollEvents = (scroller: HTMLElement): HTMLElement | Window => (isDocument(scroller) ? window : scroller)
+
+/** Where the top of the scroller's view is on screen. */
+function viewTop(scroller: HTMLElement): number {
+  return isDocument(scroller) ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop
+}
+
+/** Where an element is in the scrolled content (0 is the top of everything the scroller scrolls). */
+function contentBox(origin: number, el: Element): { top: number; height: number } {
+  const r = el.getBoundingClientRect()
+  return { top: r.top - origin, height: r.height }
+}
+
+const originOf = (scroller: HTMLElement) => viewTop(scroller) - scroller.scrollTop
+
+const rowsOf = (content: HTMLElement) => (Array.from(content.children) as HTMLElement[]).filter((el) => el.dataset.scrollKey)
+
 export function measure(scroller: HTMLElement, content: HTMLElement): Layout {
-  const origin = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop
-  const boxes = Array.from(content.querySelectorAll<HTMLElement>('[data-scroll-key]'), (el) => {
-    const r = el.getBoundingClientRect()
-    return { key: el.dataset.scrollKey ?? '', top: r.top - origin, height: r.height }
-  })
+  const origin = originOf(scroller)
+  const boxes = Array.from(content.querySelectorAll<HTMLElement>('[data-scroll-key]'), (el) => ({
+    key: el.dataset.scrollKey ?? '',
+    ...contentBox(origin, el),
+  }))
   return {
     view: { scrollTop: scroller.scrollTop, viewHeight: scroller.clientHeight, contentHeight: scroller.scrollHeight },
     boxes,
   }
 }
 
-/** How much content lies beyond each edge of the view, and which rows are far beyond it. */
+/** How much transcript lies beyond each edge of the view, and which rows are far beyond it. */
 export function measureEdges(scroller: HTMLElement, content: HTMLElement): Edges {
   const screen = scroller.clientHeight
   const top = scroller.scrollTop
-  // Row offsets are measured from the scrolling box, the rows' positioned parent.
-  const rows = (Array.from(content.children) as HTMLElement[]).filter((el) => el.dataset.scrollKey)
+  const origin = originOf(scroller)
+  const box = contentBox(origin, content)
+  const rows = rowsOf(content).map((el) => contentBox(origin, el))
   let farAbove = 0
-  while (farAbove < rows.length - 1 && rows[farAbove]!.offsetTop + rows[farAbove]!.offsetHeight < top - 2 * screen) farAbove++
+  while (farAbove < rows.length - 1 && rows[farAbove]!.top + rows[farAbove]!.height < top - 2 * screen) farAbove++
   let farBelow = 0
-  while (farBelow < rows.length - 1 && rows[rows.length - 1 - farBelow]!.offsetTop > top + 3 * screen) farBelow++
-  return { above: top, below: scroller.scrollHeight - top - screen, screen, farAbove, farBelow }
+  while (farBelow < rows.length - 1 && rows[rows.length - 1 - farBelow]!.top > top + 3 * screen) farBelow++
+  return { above: Math.max(0, top - box.top), below: Math.max(0, box.top + box.height - top - screen), screen, farAbove, farBelow }
 }
 
 /** Keys of the rows holding keyboard focus or either end of the selected text. */
@@ -53,17 +87,18 @@ export function pinnedKeys(content: HTMLElement): Set<string> {
 /** The row at the top of the view and how far the view is into it. */
 export function rowAtTop(scroller: HTMLElement, content: HTMLElement): { key: string; offset: number } | null {
   const top = scroller.scrollTop
-  for (const el of Array.from(content.children) as HTMLElement[]) {
-    const key = el.dataset.scrollKey
-    if (key && el.offsetTop + el.offsetHeight > top) return { key, offset: top - el.offsetTop }
+  const origin = originOf(scroller)
+  for (const el of rowsOf(content)) {
+    const b = contentBox(origin, el)
+    if (b.top + b.height > top) return { key: el.dataset.scrollKey ?? '', offset: top - b.top }
   }
   return null
 }
 
 /** The top of the row `key` in the scrolled content, or null when it isn't on the page. */
-export function rowTop(content: HTMLElement, key: string): number | null {
-  for (const el of Array.from(content.children) as HTMLElement[]) if (el.dataset.scrollKey === key) return el.offsetTop
-  return null
+export function rowTop(scroller: HTMLElement, content: HTMLElement, key: string): number | null {
+  const el = rowsOf(content).find((r) => r.dataset.scrollKey === key)
+  return el ? contentBox(originOf(scroller), el).top : null
 }
 
 export function setScrollTop(scroller: HTMLElement, top: number): void {
@@ -117,7 +152,10 @@ export function keepScroll(
   controller: ScrollController,
   onChange: () => void = () => {},
 ): ScrollKeeper {
+  const anchoring = scroller.style.overflowAnchor
   scroller.style.overflowAnchor = 'none'
+  // The document's scroll events arrive at the window.
+  const events = scrollEvents(scroller)
   // The running jump: the position it last set, and how to stop it.
   let jump: { at: number; stop(): void } | null = null
   const apply = () => {
@@ -178,7 +216,7 @@ export function keepScroll(
     raf = requestAnimationFrame(step)
   }
   const endTop = () => scroller.scrollHeight - scroller.clientHeight
-  const rowTarget = (key: string) => () => Math.min(endTop(), Math.max(0, (rowTop(content, key) ?? scroller.scrollTop) - ROW_MARGIN))
+  const rowTarget = (key: string) => () => Math.min(endTop(), Math.max(0, (rowTop(scroller, content, key) ?? scroller.scrollTop) - ROW_MARGIN))
   const placeAt = (top: number) => {
     jump?.stop()
     setScrollTop(scroller, top)
@@ -189,7 +227,7 @@ export function keepScroll(
     controller.scrolled(measure(scroller, content))
     onChange()
   }
-  scroller.addEventListener('scroll', onScroll, { passive: true })
+  events.addEventListener('scroll', onScroll, { passive: true })
   const unobserve = observeSize([scroller, content], apply)
   controller.record(measure(scroller, content))
   return {
@@ -205,7 +243,8 @@ export function keepScroll(
     detach() {
       jump?.stop()
       unobserve()
-      scroller.removeEventListener('scroll', onScroll)
+      events.removeEventListener('scroll', onScroll)
+      scroller.style.overflowAnchor = anchoring
     },
   }
 }

@@ -8,7 +8,8 @@ import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcri
 import type { TranscriptStore } from '../../core/transcript/session'
 import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
-import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowTop, type ScrollKeeper } from '../platform/scrollDom'
+import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowTop, scrollerOf, scrollEvents, type ScrollKeeper } from '../platform/scrollDom'
+import { useSlim } from '../shell/useNarrow'
 import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { MessageRow } from './MessageRow'
@@ -85,7 +86,10 @@ export function Transcript({
   place?: PlaceKeeper
   seen?: SeenRecord
 }) {
-  const scrollerRef = useRef<HTMLElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
+  // What scrolls the transcript: the transcript itself, or the page in a slim window.
+  const boxRef = useRef<HTMLElement | null>(null)
+  const slim = useSlim()
   const contentRef = useRef<HTMLDivElement>(null)
   const keeper = useRef<ScrollKeeper | null>(null)
   const [controller] = useState(() => createScrollController())
@@ -106,9 +110,11 @@ export function Transcript({
   }
 
   useLayoutEffect(() => {
-    const scroller = scrollerRef.current
+    const section = sectionRef.current
     const content = contentRef.current
-    if (!scroller || !content) return
+    if (!section || !content) return
+    const scroller = scrollerOf(section)
+    boxRef.current = scroller
     let last = controller.mode()
     const k = keepScroll(scroller, content, controller, () => {
       const now = controller.mode()
@@ -128,8 +134,9 @@ export function Transcript({
       off()
       k.detach()
       keeper.current = null
+      boxRef.current = null
     }
-  }, [controller, transcript])
+  }, [controller, transcript, slim])
 
   const view = useStore(transcript)
   const rows = view.phase === 'ready' ? view.rows : NO_ROWS
@@ -142,7 +149,7 @@ export function Transcript({
 
   // At most one look at the edges per drawn frame, after the frame's changes.
   useEffect(() => {
-    const scroller = scrollerRef.current
+    const scroller = boxRef.current
     if (!scroller) return
     let raf = 0
     const look = () => {
@@ -151,11 +158,11 @@ export function Transcript({
       if (!content) return
       const next = nextRange(keys, range.current, measureEdges(scroller, content), pinnedKeys(content))
       if (next) showRange(next)
-      const near = scroller.scrollTop < scroller.clientHeight && place(keys, range.current).start === 0
+      const near = measureEdges(scroller, content).above < scroller.clientHeight && place(keys, range.current).start === 0
       setNearTop(near)
       if (near && older === 'more') transcript.loadOlder()
       const fresh = seen.current && firstNew(shownRows.current, seen.current)
-      const freshTop = fresh ? rowTop(content, fresh) : null
+      const freshTop = fresh ? rowTop(scroller, content, fresh) : null
       if (freshTop !== null && freshTop < scroller.scrollTop + scroller.clientHeight) {
         seen.current = markSeen(shownRows.current)
         redraw((n) => n + 1)
@@ -169,17 +176,18 @@ export function Transcript({
     const onScroll = () => {
       if (raf === 0) raf = requestAnimationFrame(look)
     }
-    scroller.addEventListener('scroll', onScroll, { passive: true })
+    const events = scrollEvents(scroller)
+    events.addEventListener('scroll', onScroll, { passive: true })
     raf = requestAnimationFrame(look)
     return () => {
-      scroller.removeEventListener('scroll', onScroll)
+      events.removeEventListener('scroll', onScroll)
       cancelAnimationFrame(raf)
     }
-  }, [transcript, older, keys])
+  }, [transcript, older, keys, slim])
 
   /** Remembers where the reader is, unless a remembered place is still to be shown. */
   const savePlace = () => {
-    const scroller = scrollerRef.current
+    const scroller = boxRef.current
     const content = contentRef.current
     if (!placeKeeper || pending.current || !scroller || !content || shownRows.current.length === 0) return
     if (controller.mode() === 'following') return placeKeeper.save({ at: 'end' })
@@ -198,8 +206,9 @@ export function Transcript({
       else if (older === 'start') pending.current = null
       return
     }
-    const top = rowTop(content, want.key)
-    if (top === null) {
+    const scroller = boxRef.current
+    const top = scroller && rowTop(scroller, content, want.key)
+    if (top === null || top === undefined) {
       range.current = { first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) }
       redraw((n) => n + 1)
       return
@@ -213,7 +222,8 @@ export function Transcript({
     const key = seen.current && firstNew(rows, seen.current)
     const content = contentRef.current
     if (!key || !content) return
-    if (rowTop(content, key) === null) {
+    const scroller = boxRef.current
+    if (scroller && rowTop(scroller, content, key) === null) {
       const at = keys.indexOf(key)
       showRange({ first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) })
     }
@@ -239,7 +249,8 @@ export function Transcript({
   const focusRow = (key: string) => {
     const content = contentRef.current
     if (!content) return
-    if (rowTop(content, key) === null) {
+    const scroller = boxRef.current
+    if (scroller && rowTop(scroller, content, key) === null) {
       const at = keys.indexOf(key)
       showRange({ first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) })
     }
@@ -249,7 +260,7 @@ export function Transcript({
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const action = readingKey(e.key, { ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey }, isTyping(e.target))
-    const scroller = scrollerRef.current
+    const scroller = boxRef.current
     if (!action || !scroller) return
     const onRow = (e.target as HTMLElement).closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey ?? null
     const go = (key: string | null | undefined) => key && focusRow(key)
@@ -304,7 +315,7 @@ export function Transcript({
       <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
       <div className="tarea">
         <section
-          ref={scrollerRef}
+          ref={sectionRef}
           className="transcript"
           aria-label="Messages"
           aria-describedby={helpId}

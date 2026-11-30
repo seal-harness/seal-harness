@@ -10,6 +10,7 @@ import type { PlaceKeeper } from '../../core/scroll/position'
 import { createStore, type WritableStore } from '../../core/store'
 import type { MessageRow } from '../../core/transcript/messages'
 import type { OlderState, TranscriptView } from '../../core/transcript/session'
+import { scrollerOf } from '../../ui/platform/scrollDom'
 import { Transcript, type SeenRecord } from '../../ui/session/Transcript'
 import { startSampler, worstDrift } from './sampler'
 
@@ -80,6 +81,7 @@ export async function mountTranscript(
   older: OlderState = 'start',
   place?: PlaceKeeper,
   seen?: SeenRecord,
+  slim = false,
 ): Promise<Mounted> {
   let asked = 0
   const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older }), {
@@ -91,8 +93,10 @@ export async function mountTranscript(
     const [on, setOn] = useState(true)
     show = setOn
     return (
-      <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
+      <div className={slim ? 'seal is-narrow is-slim' : 'seal'} style={{ height, display: 'flex', flexDirection: 'column' }}>
+        {slim ? <div style={{ height: 80, flexShrink: 0 }}>Page head</div> : null}
         {on ? <Transcript transcript={source} agent="seal-coder" place={place} seen={seen} /> : null}
+        {slim ? <div style={{ height: 120, flexShrink: 0 }}>Message box</div> : null}
       </div>
     )
   }
@@ -103,7 +107,7 @@ export async function mountTranscript(
     const all = document.querySelectorAll<HTMLElement>('section.transcript')
     const el = all[all.length - 1]
     if (!el) throw new Error('no transcript')
-    return el
+    return scrollerOf(el)
   }
   let scroller = find()
   const r = rand(99)
@@ -168,10 +172,13 @@ export async function toTop(m: Mounted): Promise<void> {
 /** The key of the row at a height inside the view (0 top, 1 bottom). */
 export function keyAt(m: Mounted, fraction = 0.5): string {
   const r = m.scroller.getBoundingClientRect()
-  const hit = document.elementFromPoint(r.left + 40, r.top + r.height * fraction)
-  const key = hit?.closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
-  if (!key) throw new Error('nothing under the point')
-  return key
+  // The point may fall in the space between two rows; look a little lower.
+  for (let dy = 0; dy < 120; dy += 8) {
+    const hit = document.elementFromPoint(r.left + 40, r.top + r.height * fraction + dy)
+    const key = hit?.closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
+    if (key) return key
+  }
+  throw new Error('nothing under the point')
 }
 
 export function topOf(m: Mounted, key: string): number {

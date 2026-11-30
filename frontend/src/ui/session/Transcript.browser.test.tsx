@@ -346,3 +346,53 @@ describe('new since you last looked', () => {
     expect(marks).toEqual([])
   })
 })
+
+describe('in a slim window, where the whole page scrolls', () => {
+  const slim = (rows = makeRows(60), place?: ReturnType<typeof readingPlace>) => mountTranscript(rows, 600, 'start', place, undefined, true)
+
+  it('the page is what scrolls, and it opens at the end', async () => {
+    const m = await slim()
+    expect(m.scroller.classList.contains('is-slim')).toBe(true)
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+  })
+
+  it('follows a growing reply', async () => {
+    const m = await slim()
+    const worst = await worstGapToEnd(m, async () => {
+      for (let i = 0; i < 10; i++) {
+        m.grow(30)
+        await frame()
+      }
+    })
+    expect(worst).toBeLessThanOrEqual(1)
+  })
+
+  it('keeps the place while reading, and the jump returns to following', async () => {
+    const m = await slim()
+    await readAt(m, 0.4)
+    expect(await driftOf(m, keyAt(m), async () => {
+      for (let i = 0; i < 6; i++) {
+        m.grow(40)
+        await frame()
+      }
+      m.append()
+    })).toBeLessThanOrEqual(1)
+    document.querySelector<HTMLButtonElement>('.jump .btn')!.click()
+    await frames(30)
+    expect(await worstGapToEnd(m, () => m.grow(50))).toBeLessThanOrEqual(1)
+  })
+
+  it('remembers the reading place', async () => {
+    const store = new Map<string, string>()
+    const place = readingPlace({ get: (k) => store.get(k) ?? null, set: (k, v) => void store.set(k, v), remove: (k) => void store.delete(k) }, 's')
+    const m = await slim(makeRows(200), place)
+    for (let i = 0; i < 4; i++) {
+      m.scroller.scrollTop -= 500
+      await frames(2)
+    }
+    const key = keyAt(m, 0.4)
+    const before = topOf(m, key)
+    await m.remount()
+    expect(Math.abs(topOf(m, key) - before)).toBeLessThanOrEqual(1)
+  })
+})
