@@ -155,7 +155,7 @@ import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import qualified Seal.SourceControl.Clone as Clone
-import Seal.Tools.Exec.Abort (SessionAbortRegistry, isAborted, lookupOrCreateAbortFlag)
+import Seal.Tools.Exec.Abort (SessionAbortRegistry, acceptedAfterStops, isAborted, lookupOrCreateAbortFlag)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry, lookupOrCreateRepeatTrack)
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
@@ -520,6 +520,10 @@ data TurnAdapter = TurnAdapter
   , taPostTurn      :: SessionId -> SessionMeta -> IO ()
   , taStartWiring   :: forall a. Backends -> SessionId -> Env
                     -> Either a RuntimeConfig -> Int -> SessionMeta -> AgentStartWiring
+  , taAcceptedStops :: Maybe Int
+    -- ^ The session's stop count when the message was accepted, so a Stop
+    -- sent while the turn waits to start isn't lost. 'Nothing' when the
+    -- caller doesn't track acceptance.
   }
 
 -- | The outcome of a unified turn. 'toError' is 'Just' when the provider
@@ -774,7 +778,8 @@ runTurnBody td adapter meta mSrc t sid paths prov model stopFanoutDoneRef tHandl
   mSystem <- resolveSystemPrompt agentDefBackend sessionSkills
               autoloadId injectCatalog injectAgents catalogAgentDefs
               parallel toolUse taskCompletion credentialTool mCodegraphBody meta'
-  turnAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
+  turnAbortFlag <- maybe id acceptedAfterStops (taAcceptedStops adapter)
+    <$> lookupOrCreateAbortFlag (tdAbortReg td) sid
   turnRepeatTrack <- lookupOrCreateRepeatTrack (tdRepeatReg td) sid
   let onDemand = either (const False) onDemandSchemas eCfg
       startWiring = taStartWiring adapter sessionBackends sid appEnv eCfg operatorCeiling meta'

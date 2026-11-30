@@ -1397,6 +1397,35 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
   -- multi-session: a /stop typed in tab 3 must abort tab 3's session,
   -- even if srActive points at tab 1. This is the slash-command
   -- equivalent of the stop-button's POST /api/sessions/:id/stop.
+  describe "Stop sent while a message waits to start" $
+    it "ends the message as stopped without calling the model; the next message runs" $
+      withSystemTempDirectory "stop-waiting" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-160000-stop-waiting"
+        reqRef <- newIORef []
+        firstRef <- newIORef False
+        let prov = RecordingProvider { rpRequests = reqRef, rpFirst = firstRef, rpGate = Nothing }
+        baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider prov, ModelId "llama3.2")))
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        seedSession paths sid
+        -- The held lock stands for a running turn (or a slow start): the
+        -- message is accepted, then Stop arrives before its turn starts.
+        withSessionLock (sdLocks deps) sid $ do
+          handleSend deps sid Nothing "first" `shouldReturn` SendAssistant
+          setSessionAbort (sdAbortReg deps) sid
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+        length <$> readIORef reqRef `shouldReturn` 0
+        conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
+        [ t | m <- conv, CbText t <- msgContent m ] `shouldBe` ["first", "(stopped)"]
+        -- A message sent after the Stop runs normally.
+        handleSend deps sid Nothing "second" `shouldReturn` SendAssistant
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+        length <$> readIORef reqRef `shouldReturn` 1
+
   describe "/stop slash command targets the request session" $ do
     it "aborts the request's session, not srActive" $
       withSystemTempDirectory "stop-cmd" $ \tmp -> do
@@ -2424,6 +2453,7 @@ testTurnAdapter td = TurnAdapter
   , taPostTurn = \_ _ -> pure ()
   , taStartWiring = \sessionBackends s appEnv eCfg operatorCeiling _meta ->
       buildStartWiring td sessionBackends s appEnv eCfg operatorCeiling "web"
+  , taAcceptedStops = Nothing
   }
 
 -- | Run one turn synchronously through the engine with 'tdOnTurnEnd'

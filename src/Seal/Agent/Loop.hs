@@ -49,7 +49,7 @@ import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptW
 import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
 import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
-import Seal.Tools.Exec.Abort (clearAbort, isAborted)
+import Seal.Tools.Exec.Abort (beginTurn, isAborted)
 import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
 import Seal.ISA.Registry (registryToolDefs', lookupOp)
 import Seal.ISA.RepeatDetect
@@ -184,10 +184,12 @@ requestMeta fallbackChannel mSrc =
 
 runTurn :: AgentEnv -> Text -> App ()
 runTurn env userText = do
-  -- Clear the per-turn abort flag at turn entry (design: clearAbort fires
-  -- once at runTurn entry, before any tool call; a mid-turn abort keeps the
-  -- flag set until the next turn begins).
-  liftIO (clearAbort (aeAbortFlag env))
+  -- Clear the per-turn abort flag at turn entry, before any tool call; a
+  -- mid-turn abort keeps the flag set until the next turn begins. A Stop
+  -- that arrived after this message was accepted (while the turn waited
+  -- for the session) is kept, and the turn ends as stopped without calling
+  -- the model.
+  liftIO (beginTurn (aeAbortFlag env))
   -- Load the prior conversation from disk so the model sees the full history
   -- (not just this turn's new message). The indexed transcript writer's diff-based
   -- appender requires the incoming message list to be a prefix-extension of
@@ -380,7 +382,10 @@ runTurn env userText = do
             if aborted then pure () else do
               threadDelay 100_000
               abortPoll
-      mResult <- liftIO (timeout streamTimeoutUs $
+      -- Already stopped (before the turn started, or during the last tool
+      -- call): don't call the model at all.
+      stoppedAlready <- liftIO (isAborted (aeAbortFlag env))
+      mResult <- if stoppedAlready then pure (Just (Left ())) else liftIO (timeout streamTimeoutUs $
         race abortPoll
              (providerStreamWithRetry (aeProvider env) isTransient req (\ev -> do
                case ev of

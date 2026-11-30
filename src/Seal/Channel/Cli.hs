@@ -267,6 +267,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , taPostTurn      = \_ _ -> pure ()
               , taStartWiring   = \sessionBackends sid appEnv' eCfg' opCeiling m ->
                   TurnEngine.buildStartWiring td sessionBackends sid appEnv' eCfg' opCeiling (smChannel m)
+              , taAcceptedStops = Nothing
               }
         void (forkIOLogged (tdLogger td) "bg" (do
           outcome <- runSessionTurn td bgAdapter meta Nothing prompt
@@ -358,6 +359,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , taPostTurn      = \_ _ -> pure ()
               , taStartWiring   = \sessionBackends sid appEnv' eCfg' opCeiling _meta ->
                   TurnEngine.buildStartWiring td sessionBackends sid appEnv' eCfg' opCeiling "cli"
+              , taAcceptedStops = Nothing
               }
         outcome <- runSessionTurn td adapter meta Nothing t
         -- Requirement 5: the failure reads the same here as in the web

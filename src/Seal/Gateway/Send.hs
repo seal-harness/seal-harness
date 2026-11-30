@@ -106,7 +106,7 @@ import Seal.Session.Lock
   ( ReplyRegistry, replyFanout, replyFanoutMessage
   , SessionLocks, sessionTurnInFlight )
 import Seal.Session.Log (appendSessionLog)
-import Seal.Tools.Exec.Abort (SessionAbortRegistry)
+import Seal.Tools.Exec.Abort (SessionAbortRegistry, lookupOrCreateAbortFlag, stopCount)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
 import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption)
 import Seal.Tools.Exec.Remote (RemoteRunner)
@@ -504,6 +504,7 @@ mkWebTurnAdapter deps td caps = TurnAdapter
   , taPostTurn      = \_ _ -> pure ()
   , taStartWiring   = \sessionBackends sid appEnv eCfg operatorCeiling _meta ->
       TurnEngine.buildStartWiring td sessionBackends sid appEnv eCfg operatorCeiling "web"
+  , taAcceptedStops = Nothing
   }
 
 -- | The outcome of a send request. The HTTP layer ('Seal.Gateway.API') turns
@@ -691,9 +692,12 @@ handleSend deps sid mSrc rawText = do
 startPlainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO SendOutcome
 startPlainTurn deps meta mSrc t = do
   let sid' = smId meta
+  -- Read the stop count now, before the turn waits for the session: a Stop
+  -- sent from here on ends this message instead of being lost.
+  stops <- stopCount =<< lookupOrCreateAbortFlag (sdAbortReg deps) sid'
   void (forkIOLogged (sdLogger deps) "plainTurn" (do
     er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn" $
-      plainTurn deps meta mSrc t
+      plainTurnAccepted deps meta mSrc (Just stops) t
     -- Report the outcome to whoever spawned this session (no-op unless someone
     -- registered interest, e.g. the cron scheduler). The thrown-turn case is
     -- reported as a failure rather than silently dropped: a turn that never
@@ -767,10 +771,15 @@ loadSessionMeta = readSessionMeta
 -- Signal) subscribed to this session via the 'ReplyRegistry', so a web
 -- send on a channel-origin tab also delivers the reply to the channel.
 plainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO (Either Text ())
-plainTurn deps meta mSrc t = do
+plainTurn deps meta mSrc = plainTurnAccepted deps meta mSrc Nothing
+
+-- | 'plainTurn' for a message accepted when the session's stop count was
+-- the given value ('startPlainTurn').
+plainTurnAccepted :: SendDeps -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> IO (Either Text ())
+plainTurnAccepted deps meta mSrc mStops t = do
   let td = mkWebTurnDeps deps
   caps <- webAskCaps (sdBroker deps) (sdAskReply deps) (smId meta)
-  let adapter = mkWebTurnAdapter deps td caps
+  let adapter = (mkWebTurnAdapter deps td caps) { taAcceptedStops = mStops }
   outcome <- runSessionTurn td adapter meta mSrc t
   pure (case toError outcome of
           Just err -> Left err
