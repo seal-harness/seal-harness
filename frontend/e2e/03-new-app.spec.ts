@@ -179,6 +179,8 @@ test('an open question shows as a card with its choices', async ({ page }) => {
   await expect(card).toContainText('Which colour should the badge be?')
   await expect(card.getByRole('button', { name: 'Blue' })).toBeVisible()
   await expect(card.getByRole('button', { name: 'Green' })).toBeVisible()
+  // No choice looks chosen or recommended: both are drawn alike.
+  expect(await card.getByRole('button', { name: 'Blue' }).getAttribute('class')).toBe(await card.getByRole('button', { name: 'Green' }).getAttribute('class'))
 })
 
 test('a question asked while the page is open appears without reloading', async ({ page }) => {

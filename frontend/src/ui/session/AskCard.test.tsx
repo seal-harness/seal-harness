@@ -16,8 +16,9 @@ it('shows the question and one button per choice', () => {
   const card = screen.getByRole('region', { name: 'Question' })
   expect(card).toHaveTextContent('seal-coder is waiting for your answer')
   expect(card).toHaveTextContent('Update the pull request description?')
-  expect(screen.getByRole('button', { name: 'Yes, update it' })).toHaveClass('btn-primary')
-  expect(screen.getByRole('button', { name: 'No, leave it' })).not.toHaveClass('btn-primary')
+  // No choice looks chosen or recommended.
+  expect(screen.getByRole('button', { name: 'Yes, update it' })).not.toHaveClass('btn-primary')
+  expect(screen.getByRole('button', { name: 'Yes, update it' }).className).toBe(screen.getByRole('button', { name: 'No, leave it' }).className)
 })
 
 it('an approval says it is waiting, links to the session in the current app, and offers nothing that could decide it', () => {

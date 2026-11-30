@@ -66,11 +66,11 @@ export function AskCard({ ask, agent, sessionId, onAnswer }: { ask: OpenAsk; age
           <>
             {ask.options.length > 0 && (
               <div className="row">
-                {ask.options.map((o, i) => (
+                {ask.options.map((o) => (
                   <button
                     key={o.label}
                     type="button"
-                    className={i === 0 ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    className="btn btn-sm"
                     title={o.description}
                     disabled={sending}
                     onClick={() => onAnswer(o.label)}
