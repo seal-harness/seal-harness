@@ -115,3 +115,43 @@ test('loading shows progress, a failed load offers Try again, and trying again s
   await expect(messages.getByRole('article')).toHaveCount(2)
   await expect(messages).toContainText('Check the backup job')
 })
+
+test('a new message and its reply appear without reloading, and the reply grows in place while written', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+  const id = created.session_id as string
+  let loads = 0
+  page.on('request', (r) => { if (r.url().includes(`/api/sessions/${id}/transcript`)) loads += 1 })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const region = page.getByRole('region', { name: 'Messages' })
+  await expect(region).toContainText('No messages yet.')
+
+  // Watch the reply while it is written: its lengths, and whether its row is ever replaced.
+  await page.evaluate(() => {
+    const seen = { lengths: [] as number[], replaced: false, first: null as Element | null }
+    ;(window as unknown as { seen: typeof seen }).seen = seen
+    new MutationObserver(() => {
+      const busy = document.querySelector('.msg [aria-busy="true"]')
+      if (!busy) return
+      const row = busy.closest('.msg')
+      if (seen.first === null) seen.first = row
+      else if (seen.first !== row) seen.replaced = true
+      seen.lengths.push(busy.textContent?.length ?? 0)
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+
+  const sent = await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'Rotate the signing key' } })
+  expect(sent.ok()).toBe(true)
+  const messages = region.getByRole('article')
+  await expect(messages).toHaveCount(2)
+  await expect(messages.nth(0)).toContainText('Rotate the signing key')
+  await expect(messages.nth(1)).toContainText('when you are done.')
+  await expect(messages.nth(1).locator('[aria-busy="true"]')).toHaveCount(0)
+
+  const seen = await page.evaluate(() => {
+    const s = (window as unknown as { seen: { lengths: number[]; replaced: boolean } }).seen
+    return { distinct: new Set(s.lengths).size, replaced: s.replaced }
+  })
+  expect(seen.distinct).toBeGreaterThan(1)
+  expect(seen.replaced).toBe(false)
+  expect(loads).toBe(1)
+})

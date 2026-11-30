@@ -6,7 +6,9 @@ import '../styles/app.css'
 import { getLists } from '../core/api/sessions'
 import { createDrafts } from '../core/drafts/drafts'
 import { createResource } from '../core/resources/resource'
+import { createLiveConnection } from '../core/stream/live'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
+import { LiveProvider } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { SessionPage } from '../ui/session/SessionPage'
 import { AppShell } from '../ui/shell/AppShell'
@@ -30,12 +32,22 @@ function App() {
   )
 }
 
+/** The gateway's live stream: this page's own origin; the dev server forwards it under /api. */
+function streamUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}${import.meta.env.DEV ? '/api/stream' : '/'}`
+}
+
 normaliseAddress()
+
+const live = createLiveConnection(browserPorts, streamUrl())
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <PortsProvider ports={browserPorts}>
-      <App />
+      <LiveProvider live={live}>
+        <App />
+      </LiveProvider>
     </PortsProvider>
   </StrictMode>,
 )

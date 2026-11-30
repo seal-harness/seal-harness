@@ -3,12 +3,14 @@ import type { Drafts } from '../../core/drafts/drafts'
 import { openTranscript } from '../../core/transcript/session'
 import { findSession, sessionTitle, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
+import { useLive } from '../bind/live'
 import { Composer } from './Composer'
 import { Transcript } from './Transcript'
 
 export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | undefined; drafts: Drafts }) {
   const ports = usePorts()
-  const [transcript] = useState(() => openTranscript(ports, id))
+  const live = useLive()
+  const [transcript] = useState(() => openTranscript(ports, id, live))
   const view = useStore(transcript)
   const session = lists && findSession(lists, id)
   return (

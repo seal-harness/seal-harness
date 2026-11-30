@@ -1,4 +1,5 @@
 import { createFakePorts } from '../connection/fakePorts'
+import { createLiveConnection } from '../stream/live'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { resetRenderersForTests } from './rows'
 import { openTranscript } from './session'
@@ -23,10 +24,17 @@ function heldPorts() {
   const held = new Map<string, (r: HttpResponse) => void>()
   fake.ports.http = (req: HttpRequest) => new Promise((resolve) => held.set(req.path.split('?')[0]!, resolve))
   const answer = (path: string, body: unknown, status = 200) => held.get(path)!({ status, body })
-  return { ...fake, answer }
+  /** Lets replies arrive, then draws a frame. */
+  const settle = async () => {
+    await new Promise((done) => setTimeout(done))
+    fake.flushFrames()
+  }
+  return { ...fake, answer, settle }
 }
 
-const settle = () => new Promise((done) => setTimeout(done))
+/** A transcript with a live connection whose socket never opens. */
+const quiet = (ports: Parameters<typeof openTranscript>[0], id: string) => openTranscript(ports, id, createLiveConnection(ports, 'ws://gw/'))
+
 function texts(t: ReturnType<typeof openTranscript>): string[] {
   const v = t.get()
   return v.phase === 'ready' ? v.rows.map((r) => r.text) : []
@@ -35,9 +43,9 @@ function texts(t: ReturnType<typeof openTranscript>): string[] {
 beforeEach(() => resetRenderersForTests())
 
 it('two sessions answered in reverse order each keep their own messages', async () => {
-  const { ports, answer } = heldPorts()
-  const a = openTranscript(ports, 'a')
-  const b = openTranscript(ports, 'b')
+  const { ports, answer, settle } = heldPorts()
+  const a = quiet(ports, 'a')
+  const b = quiet(ports, 'b')
   answer('/api/sessions/b/transcript', [said('0', 'for b')])
   await settle()
   answer('/api/sessions/a/transcript', [said('0', 'for a')])
@@ -47,8 +55,8 @@ it('two sessions answered in reverse order each keep their own messages', async 
 })
 
 it('is loading until the first answer, then empty when the session has no messages', async () => {
-  const { ports, answer } = heldPorts()
-  const t = openTranscript(ports, 'a')
+  const { ports, answer, settle } = heldPorts()
+  const t = quiet(ports, 'a')
   expect(t.get()).toEqual({ phase: 'loading' })
   answer('/api/sessions/a/transcript', [])
   await settle()
@@ -56,8 +64,8 @@ it('is loading until the first answer, then empty when the session has no messag
 })
 
 it('a damaged body ends as failed, Try again loads again, and a later damaged body changes no rows', async () => {
-  const { ports, answer } = heldPorts()
-  const t = openTranscript(ports, 'a')
+  const { ports, answer, settle } = heldPorts()
+  const t = quiet(ports, 'a')
   answer('/api/sessions/a/transcript', '<html>proxy error</html>')
   await settle()
   expect(t.get()).toMatchObject({ phase: 'failed' })
@@ -73,4 +81,42 @@ it('a damaged body ends as failed, Try again loads again, and a later damaged bo
   answer('/api/sessions/a/transcript', { not: 'a list' })
   await settle()
   expect(t.get()).toBe(shown)
+})
+
+describe('live', () => {
+  const reply = (id: string, text: string) => ({ ...said(id, ''), direction: 'response', timestamp: id === 'streaming' ? '' : '2026-11-30T14:03:00Z', payload: { content: [{ type: 'text', text }] } })
+
+  async function opened() {
+    const fake = heldPorts()
+    const live = createLiveConnection(fake.ports, 'ws://gw/')
+    fake.lastSocket().open()
+    const t = openTranscript(fake.ports, 'a', live)
+    fake.answer('/api/sessions/a/transcript', [said('0', 'hello')])
+    await fake.settle()
+    const push = (frame: unknown) => {
+      fake.lastSocket().push(frame)
+      fake.flushFrames()
+    }
+    return { ...fake, t, push }
+  }
+  const rows = (t: ReturnType<typeof openTranscript>) => {
+    const v = t.get()
+    return v.phase === 'ready' ? v.rows.map((r) => [r.key, r.text, r.streaming]) : v.phase
+  }
+
+  it('streams the session after its first load, replaying from the newest loaded entry', async () => {
+    const { lastSocket } = await opened()
+    expect(lastSocket().sent.map((m) => JSON.parse(m))).toEqual([{ op: 'focus', sessionId: 'a', since: '0' }])
+  })
+
+  it('a reply grows under one key while it is written, then the finished entry takes its place, without a reload', async () => {
+    const { t, push, requests } = await opened()
+    const sent = requests.length
+    push({ type: 'entry-update', sessionId: 'a', entry: reply('streaming', 'Rec') })
+    push({ type: 'entry-update', sessionId: 'a', entry: reply('streaming', 'Received') })
+    expect(rows(t)).toEqual([['0-user', 'hello', false], ['live-1', 'Received', true]])
+    push({ type: 'entry', sessionId: 'a', entry: reply('1', 'Received it') })
+    expect(rows(t)).toEqual([['0-user', 'hello', false], ['1', 'Received it', false]])
+    expect(requests.length).toBe(sent)
+  })
 })
