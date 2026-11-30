@@ -1,0 +1,143 @@
+/**
+ * The real transcript, mounted with made-up rows in a page laid out like the
+ * session page, for real-browser scroll checks. Rows are seeded so every run
+ * draws the same page.
+ */
+import '../../styles/seal.css'
+import { render } from 'vitest-browser-react'
+import { createStore, type WritableStore } from '../../core/store'
+import type { MessageRow } from '../../core/transcript/messages'
+import type { TranscriptView } from '../../core/transcript/session'
+import { Transcript } from '../../ui/session/Transcript'
+import { startSampler, worstDrift } from './sampler'
+
+export const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
+export const frames = async (n: number) => {
+  for (let i = 0; i < n; i++) await frame()
+}
+
+const WORDS = 'the parser now rejects a step of zero and three tests cover it while ranges that run backwards are refused too'.split(' ')
+
+function rand(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+/** A paragraph of `words` words. */
+export function words(r: () => number, n: number): string {
+  const out: string[] = []
+  for (let i = 0; i < n; i++) out.push(WORDS[Math.floor(r() * WORDS.length)]!)
+  return out.join(' ') + '.'
+}
+
+export function makeRows(count: number, seed = 1, prefix = 'm'): MessageRow[] {
+  const r = rand(seed)
+  const rows: MessageRow[] = []
+  for (let i = 0; i < count; i++) {
+    const paragraphs = r() < 0.7 ? 1 : 1 + Math.floor(r() * 4)
+    const text = Array.from({ length: paragraphs }, () => words(r, 5 + Math.floor(r() * 60))).join('\n\n')
+    rows.push({
+      key: `${prefix}${i}`,
+      from: i % 2 === 0 ? 'you' : 'agent',
+      sender: i % 2 === 0 ? 'You' : null,
+      at: '2026-11-30T14:02:00Z',
+      model: null,
+      tokens: null,
+      text,
+      streaming: false,
+    })
+  }
+  return rows
+}
+
+export type Mounted = {
+  source: WritableStore<TranscriptView> & { retry(): void }
+  scroller: HTMLElement
+  rows(): readonly MessageRow[]
+  setRows(rows: readonly MessageRow[]): void
+  /** The reply being written grows by `n` words; starts one when there is none. */
+  grow(n: number): void
+  /** A finished message arrives at the end. */
+  append(text?: string): void
+}
+
+export async function mountTranscript(rows: readonly MessageRow[], height = 600): Promise<Mounted> {
+  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows }), { retry: () => {} })
+  await render(
+    <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
+      <Transcript transcript={source} agent="seal-coder" />
+    </div>,
+  )
+  await frames(2)
+  const scroller = document.querySelector<HTMLElement>('section.transcript')
+  if (!scroller) throw new Error('no transcript')
+  const r = rand(99)
+  let appended = 0
+  const current = () => {
+    const v = source.get()
+    return v.phase === 'ready' ? v.rows : []
+  }
+  const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next })
+  return {
+    source,
+    scroller,
+    rows: current,
+    setRows,
+    grow(n) {
+      const all = current()
+      const last = all[all.length - 1]
+      if (last?.streaming) setRows([...all.slice(0, -1), { ...last, text: `${last.text} ${words(r, n)}` }])
+      else setRows([...all, { key: `live-${all.length}`, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
+    },
+    append(text) {
+      const all = current()
+      appended++
+      setRows([...all, { key: `new-${appended}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: text ?? words(r, 20), streaming: false }])
+    },
+  }
+}
+
+/** Scrolls to `fraction` of the way down, as the reader would, and waits until things are quiet. */
+export async function readAt(m: Mounted, fraction: number): Promise<void> {
+  m.scroller.scrollTop = (m.scroller.scrollHeight - m.scroller.clientHeight) * fraction
+  await frames(3)
+}
+
+/** The key of the row at a height inside the view (0 top, 1 bottom). */
+export function keyAt(m: Mounted, fraction = 0.5): string {
+  const r = m.scroller.getBoundingClientRect()
+  const hit = document.elementFromPoint(r.left + 40, r.top + r.height * fraction)
+  const key = hit?.closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
+  if (!key) throw new Error('nothing under the point')
+  return key
+}
+
+export function topOf(m: Mounted, key: string): number {
+  const el = m.scroller.querySelector(`[data-scroll-key="${key}"]`)
+  if (!el) return Number.POSITIVE_INFINITY
+  return el.getBoundingClientRect().top - m.scroller.getBoundingClientRect().top
+}
+
+/** The worst on-screen move of the row `key` in any drawn frame while `act` runs. */
+export async function driftOf(m: Mounted, key: string, act: () => unknown): Promise<number> {
+  const from = topOf(m, key)
+  const sampler = startSampler(() => topOf(m, key))
+  await sampler.frames(1)
+  await act()
+  await sampler.frames(4)
+  return worstDrift(sampler.stop(), from)
+}
+
+export const gapToEnd = (m: Mounted) => m.scroller.scrollHeight - m.scroller.clientHeight - m.scroller.scrollTop
+
+/** The largest distance from the end of the content to the bottom of the view, in any drawn frame while `act` runs. */
+export async function worstGapToEnd(m: Mounted, act: () => unknown): Promise<number> {
+  const sampler = startSampler(() => gapToEnd(m))
+  await sampler.frames(1)
+  await act()
+  await sampler.frames(4)
+  return worstDrift(sampler.stop(), 0)
+}

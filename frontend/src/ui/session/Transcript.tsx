@@ -1,8 +1,15 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
+import type { Store } from '../../core/store'
 import type { TranscriptView } from '../../core/transcript/session'
+import { useStore } from '../bind/core'
+import { keepScroll, type ScrollKeeper } from '../platform/scrollDom'
 import { MessageRow } from './MessageRow'
 
 const SPIN = { width: 12, height: 12 }
 const EMPTY = { justifyContent: 'flex-start', padding: 0 }
+// The rows keep the transcript's own spacing inside the measured content box.
+const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
 
 const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -28,21 +35,59 @@ function Failed({ message, onRetry }: { message: string; onRetry: () => void }) 
   )
 }
 
-export function Transcript({ view, agent, onRetry }: { view: TranscriptView; agent: string; onRetry: () => void }) {
+export type TranscriptSource = Store<TranscriptView> & { retry(): void }
+
+/**
+ * The session's messages in one scrolling box. While the reader is at the
+ * end it follows a growing reply; once they scroll away, nothing that
+ * arrives moves what they are reading.
+ */
+export function Transcript({ transcript, agent }: { transcript: TranscriptSource; agent: string }) {
+  const scrollerRef = useRef<HTMLElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const keeper = useRef<ScrollKeeper | null>(null)
+  const [controller] = useState(() => createScrollController())
+  const [, setMode] = useState<ScrollMode>(controller.mode())
+
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current
+    const content = contentRef.current
+    if (!scroller || !content) return
+    const k = keepScroll(scroller, content, controller, () => setMode(controller.mode()))
+    keeper.current = k
+    // Subscribed before the page's own subscription, so the place is taken
+    // from the page as it was, just before the new rows are drawn.
+    const off = transcript.subscribe(() => k.prepare())
+    return () => {
+      off()
+      k.detach()
+      keeper.current = null
+    }
+  }, [controller, transcript])
+
+  const view = useStore(transcript)
+
+  // Every change to the rows is settled before the browser draws it.
+  useLayoutEffect(() => keeper.current?.apply())
+
   return (
-    <section className="transcript" aria-label="Messages" aria-busy={view.phase === 'loading' || undefined}>
-      {view.phase === 'loading' ? (
-        <span className="result is-working" role="status">
-          <span className="spin" aria-hidden="true" style={SPIN} />
-          Loading messages…
-        </span>
-      ) : view.phase === 'failed' ? (
-        <Failed message={view.message} onRetry={onRetry} />
-      ) : view.rows.length === 0 ? (
-        <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
-      ) : (
-        view.rows.map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
-      )}
-    </section>
+    <div className="tarea">
+      <section ref={scrollerRef} className="transcript" aria-label="Messages" aria-busy={view.phase === 'loading' || undefined}>
+        <div ref={contentRef} style={ROWS}>
+          {view.phase === 'loading' ? (
+            <span className="result is-working" role="status">
+              <span className="spin" aria-hidden="true" style={SPIN} />
+              Loading messages…
+            </span>
+          ) : view.phase === 'failed' ? (
+            <Failed message={view.message} onRetry={transcript.retry} />
+          ) : view.rows.length === 0 ? (
+            <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
+          ) : (
+            view.rows.map((row) => <MessageRow key={row.key} row={row} agent={agent} />)
+          )}
+        </div>
+      </section>
+    </div>
   )
 }

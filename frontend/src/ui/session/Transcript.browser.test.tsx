@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest'
+import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, worstGapToEnd } from '../../test/browser/transcriptFixture'
+
+describe('following a reply', () => {
+  it('opens at the end of the session', async () => {
+    const m = await mountTranscript(makeRows(40))
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+  })
+
+  it('keeps the end in view in every frame while a reply grows and messages arrive', async () => {
+    const m = await mountTranscript(makeRows(40))
+    const worst = await worstGapToEnd(m, async () => {
+      for (let i = 0; i < 12; i++) {
+        m.grow(30)
+        await frame()
+      }
+      m.append()
+      await frame()
+      m.grow(40)
+    })
+    expect(worst).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('reading', () => {
+  it('a growing reply and arriving messages never move what the reader is looking at', async () => {
+    const m = await mountTranscript(makeRows(40))
+    m.grow(10)
+    await frames(2)
+    await readAt(m, 0.5)
+    const drift = await driftOf(m, keyAt(m), async () => {
+      for (let i = 0; i < 10; i++) {
+        m.grow(40)
+        await frame()
+      }
+      m.append()
+      await frame()
+    })
+    expect(drift).toBeLessThanOrEqual(1)
+    expect(gapToEnd(m)).toBeGreaterThan(100)
+  })
+
+  it('scrolling back to the end follows the reply again', async () => {
+    const m = await mountTranscript(makeRows(40))
+    await readAt(m, 0.5)
+    await readAt(m, 1)
+    expect(await worstGapToEnd(m, () => m.grow(80))).toBeLessThanOrEqual(1)
+  })
+})

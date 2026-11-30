@@ -24,6 +24,7 @@ export function setScrollTop(scroller: HTMLElement, top: number): void {
 
 /** Calls `fn` whenever one of `targets` changes size, before that frame is drawn. */
 export function observeSize(targets: Element[], fn: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
   const ro = new ResizeObserver(fn)
   for (const t of targets) ro.observe(t)
   return () => ro.disconnect()
@@ -40,16 +41,26 @@ export type ScrollKeeper = {
 
 /**
  * Connects a controller to a scrolling box. The browser's own scroll
- * anchoring is switched off so every engine behaves the same.
+ * anchoring is switched off so every engine behaves the same. `onChange`
+ * runs after every step that may have changed the controller's mode.
  */
-export function keepScroll(scroller: HTMLElement, content: HTMLElement, controller: ScrollController): ScrollKeeper {
+export function keepScroll(
+  scroller: HTMLElement,
+  content: HTMLElement,
+  controller: ScrollController,
+  onChange: () => void = () => {},
+): ScrollKeeper {
   scroller.style.overflowAnchor = 'none'
   const apply = () => {
     const target = controller.settle(measure(scroller, content))
     if (target !== null) setScrollTop(scroller, target)
     controller.record(measure(scroller, content))
+    onChange()
   }
-  const onScroll = () => controller.scrolled(measure(scroller, content))
+  const onScroll = () => {
+    controller.scrolled(measure(scroller, content))
+    onChange()
+  }
   scroller.addEventListener('scroll', onScroll, { passive: true })
   const unobserve = observeSize([scroller, content], apply)
   controller.record(measure(scroller, content))
@@ -59,6 +70,7 @@ export function keepScroll(scroller: HTMLElement, content: HTMLElement, controll
     jumpToEnd() {
       setScrollTop(scroller, controller.jumpToEnd(measure(scroller, content).view))
       controller.record(measure(scroller, content))
+      onChange()
     },
     detach() {
       unobserve()

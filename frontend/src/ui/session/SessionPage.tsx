@@ -21,7 +21,6 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
   const ports = usePorts()
   const live = useLive()
   const [transcript] = useState(() => openTranscript(ports, id, live))
-  const view = useStore(transcript)
   const [asks] = useState(() => openAsks(ports, id, live))
   const open = useStore(asks)
   const [status] = useState(() => createSessionStatus(ports, live, id))
@@ -52,7 +51,7 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript view={view} agent={agent} onRetry={transcript.retry} />
+          <Transcript transcript={transcript} agent={agent} />
           <WorkingLine agent={agent} status={state} />
           {(open.length > 0 || offline) && (
             <div className="dock">

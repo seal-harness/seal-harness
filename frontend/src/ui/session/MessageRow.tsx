@@ -9,7 +9,7 @@ const YOU_STYLE = { color: 'var(--text)' }
 export const MessageRow = memo(function MessageRow({ row, agent }: { row: Row; agent: string }) {
   const time = clockTime(row.at)
   return (
-    <article className="msg" aria-label={`Message from ${row.sender ?? agent}`}>
+    <article className="msg" data-scroll-key={row.key} aria-label={`Message from ${row.sender ?? agent}`}>
       <div className="msg-meta">
         <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
           {row.sender ?? agent}
