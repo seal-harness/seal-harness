@@ -56,14 +56,20 @@ export function topOf(h: LabHandle, key: string): number {
   return el.getBoundingClientRect().top - h.scroller.getBoundingClientRect().top
 }
 
-/** The worst on-screen move of the element with `key`, sampled after every frame, while `act` runs. */
-export async function driftOf(h: LabHandle, key: string, act: () => unknown): Promise<number> {
+/**
+ * The worst on-screen move of the element with `key`, sampled after every
+ * frame, while `act` runs. `readerMoved` is how far the reader's own scroll
+ * inside `act` should move it, which is not counted.
+ */
+export async function driftOf(h: LabHandle, key: string, act: () => unknown, readerMoved = 0): Promise<number> {
   const from = topOf(h, key)
   const sampler = startSampler(() => topOf(h, key))
   await sampler.frames(2)
+  const before = worstDrift(sampler.samples, from)
+  const cut = sampler.samples.length
   await act()
   await sampler.frames(4)
-  return worstDrift(sampler.stop(), from)
+  return Math.max(before, worstDrift(sampler.stop().slice(cut), from - readerMoved))
 }
 
 /** Distance from the bottom of the view to the end of the content, after every frame while `act` runs. */

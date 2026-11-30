@@ -30,6 +30,8 @@ export function observeSize(targets: Element[], fn: () => void): () => void {
 }
 
 export type ScrollKeeper = {
+  /** Run just before changing the rows. */
+  prepare(): void
   /** Run after every change to the rows, before the browser draws. */
   apply(): void
   detach(): void
@@ -51,6 +53,7 @@ export function keepScroll(scroller: HTMLElement, content: HTMLElement, controll
   const unobserve = observeSize([scroller, content], apply)
   controller.record(measure(scroller, content))
   return {
+    prepare: () => controller.prepare(measure(scroller, content)),
     apply,
     detach() {
       unobserve()

@@ -31,11 +31,16 @@ export function pickAnchor(boxes: readonly Box[], viewTop: number): Box | null {
 
 /**
  * How far the content under `anchor` moved between the recorded tops and
- * `now`, or null when the anchor is no longer on the page.
+ * `now`. When the anchor itself was removed, the surviving box recorded
+ * nearest to it stands in. Null when nothing recorded is left.
  */
 export function shiftOf(anchor: Box, before: ReadonlyMap<string, number>, now: Layout): number | null {
-  const was = before.get(anchor.key)
-  if (was === undefined) return null
-  const box = now.boxes.find((b) => b.key === anchor.key)
-  return box ? box.top - was : null
+  let best: { distance: number; shift: number } | null = null
+  for (const b of now.boxes) {
+    const was = before.get(b.key)
+    if (was === undefined) continue
+    const distance = b.key === anchor.key ? -1 : Math.abs(was - anchor.top)
+    if (!best || distance < best.distance) best = { distance, shift: b.top - was }
+  }
+  return best ? best.shift : null
 }

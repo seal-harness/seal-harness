@@ -41,3 +41,23 @@ describe('scroll controller', () => {
     expect(c.settle(layout(1000, [{ key: 'a', top: 900, height: 260 }]))).toBeNull()
   })
 })
+
+describe('when the anchor is removed', () => {
+  it('the nearest surviving box stands in for it', () => {
+    const c = createScrollController()
+    c.record(
+      layout(1000, [
+        { key: 'a', top: 950, height: 100 },
+        { key: 'b', top: 1050, height: 100 },
+        { key: 'c', top: 1150, height: 100 },
+      ]),
+    )
+    expect(c.settle(layout(1100, [{ key: 'b', top: 0, height: 100 }, { key: 'c', top: 100, height: 100 }]))).toBe(50)
+  })
+
+  it('starts from the position read before the change when the browser clamped it after', () => {
+    const c = createScrollController()
+    c.prepare(layout(4400, [{ key: 'a', top: 4300, height: 100 }, { key: 'b', top: 4400, height: 100 }]))
+    expect(c.settle(layout(300, [{ key: 'b', top: 100, height: 100 }], 700))).toBe(100)
+  })
+})

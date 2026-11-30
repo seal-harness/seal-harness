@@ -57,7 +57,11 @@ export function ScrollLab({ seed, rows, initial = 40, auto = false, height = 400
   const stateRef = useRef(state)
   stateRef.current = state
 
-  const update = (fn: (s: State) => State) => flushSync(() => setState(fn))
+  const keeper = useRef<ScrollKeeper | null>(null)
+  const update = (fn: (s: State) => State) => {
+    keeper.current?.prepare()
+    flushSync(() => setState(fn))
+  }
 
   const edges = () => {
     const el = scrollerRef.current
@@ -69,24 +73,22 @@ export function ScrollLab({ seed, rows, initial = 40, auto = false, height = 400
     const below = el.scrollHeight - el.scrollTop - screen
     const kids = Array.from(content.children) as HTMLElement[]
     if (above < screen && s.start > 0) {
-      setState((st) => ({ ...st, start: Math.max(0, st.start - BATCH) }))
+      update((st) => ({ ...st, start: Math.max(0, st.start - BATCH) }))
     } else if (above > 3 * screen) {
       const limit = el.scrollTop - 2 * screen
       let k = 0
       while (k < kids.length - 1 && kids[k]!.offsetTop + kids[k]!.offsetHeight < limit) k++
-      if (k > 0) setState((st) => ({ ...st, start: st.start + k }))
+      if (k > 0) update((st) => ({ ...st, start: st.start + k }))
     }
     if (below < screen && s.end < s.rows.length) {
-      setState((st) => ({ ...st, end: Math.min(st.rows.length, st.end + BATCH) }))
+      update((st) => ({ ...st, end: Math.min(st.rows.length, st.end + BATCH) }))
     } else if (below > 3 * screen) {
       const limit = el.scrollTop + screen + 2 * screen
       let k = 0
       while (k < kids.length - 1 && kids[kids.length - 1 - k]!.offsetTop > limit) k++
-      if (k > 0) setState((st) => ({ ...st, end: st.end - k }))
+      if (k > 0) update((st) => ({ ...st, end: st.end - k }))
     }
   }
-
-  const keeper = useRef<ScrollKeeper | null>(null)
 
   useLayoutEffect(() => {
     const el = scrollerRef.current
