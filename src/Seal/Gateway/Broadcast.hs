@@ -24,6 +24,11 @@ module Seal.Gateway.Broadcast
   , broadcastReposChanged
   , broadcastToolCall
   , wrapCapsForAskStatus
+  , turnActivityJson
+  , broadcastTurnStarting
+  , broadcastTurnPhase
+  , broadcastTurnsStopping
+  , broadcastTurnEnded
   ) where
 
 import Data.Aeson (object, (.=))
@@ -46,7 +51,10 @@ import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (OpName (..), SessionId, sessionIdText)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast, broadcastLists, setThinking, thinkingSessions)
+import Seal.Gateway.StreamBroker
+  ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
+  , addLiveTurn, broadcast, broadcastLists, removeLiveTurn, setLiveTurnPhase, setThinking
+  , stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
 
@@ -206,3 +214,43 @@ wrapCapsForAskStatus mBroker sid caps =
            broadcastHarnessStatus mBroker sid "thinking"
            pure ans
        }
+
+-- | The @turn@ activity: a turn's id, its state, and how it ended (only
+-- with state @ended@).
+turnActivityJson :: Text -> Text -> Maybe TurnEnd -> A.Value
+turnActivityJson tid state mEnd = object
+  [ "kind" .= ("turn" :: Text)
+  , "turnId" .= tid
+  , "state" .= state
+  , "outcome" .= fmap turnEndText mEnd
+  ]
+
+broadcastTurn :: StreamBroker -> SessionId -> LiveTurn -> IO ()
+broadcastTurn broker sid t =
+  broadcast broker (BeActivity sid
+    (turnActivityJson (_liveTurn_id t) (turnPhaseText (_liveTurn_phase t)) Nothing))
+
+-- | Record a newly accepted turn and tell every subscriber it is starting.
+-- 'Nothing' broker (tests) is a no-op.
+broadcastTurnStarting :: Maybe StreamBroker -> SessionId -> Text -> IO ()
+broadcastTurnStarting mBroker sid tid =
+  for_ mBroker $ \broker -> addLiveTurn broker sid tid >>= broadcastTurn broker sid
+
+-- | Move a live turn to a new phase and tell every subscriber, unless it is
+-- already stopping or no longer live.
+broadcastTurnPhase :: Maybe StreamBroker -> SessionId -> Text -> TurnPhase -> IO ()
+broadcastTurnPhase mBroker sid tid phase =
+  for_ mBroker $ \broker ->
+    setLiveTurnPhase broker sid tid phase >>= mapM_ (broadcastTurn broker sid)
+
+-- | Mark the session's live turns as stopping and tell every subscriber.
+broadcastTurnsStopping :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastTurnsStopping mBroker sid =
+  for_ mBroker $ \broker -> stopLiveTurns broker sid >>= mapM_ (broadcastTurn broker sid)
+
+-- | Forget a turn that ended and tell every subscriber how it ended.
+broadcastTurnEnded :: Maybe StreamBroker -> SessionId -> Text -> TurnEnd -> IO ()
+broadcastTurnEnded mBroker sid tid end =
+  for_ mBroker $ \broker -> do
+    _ <- removeLiveTurn broker sid tid
+    broadcast broker (BeActivity sid (turnActivityJson tid "ended" (Just end)))

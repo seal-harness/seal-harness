@@ -524,6 +524,8 @@ data TurnAdapter = TurnAdapter
     -- ^ The session's stop count when the message was accepted, so a Stop
     -- sent while the turn waits to start isn't lost. 'Nothing' when the
     -- caller doesn't track acceptance.
+  , taOnTurnStart   :: IO ()
+    -- ^ Runs once the turn holds the session, before any of its work.
   }
 
 -- | The outcome of a unified turn. 'toError' is 'Just' when the provider
@@ -653,6 +655,7 @@ runSessionTurn td adapter meta mSrc t = do
             unless aborted (onTurnEnd sid))
         (\_ -> withSessionLock (tdLocks td) sid $
           withIndexedTranscript sessionDirPath $ \tHandle -> do
+            taOnTurnStart adapter
             -- CP3 (design §2.3): 'runTurnBody' does real work BEFORE it
             -- reaches CP1 -- mkEnv, the runtime/security config loads,
             -- cachedWorkdirScan, resolveSystemPrompt, buildSessionRegistry.

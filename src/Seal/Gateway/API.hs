@@ -31,7 +31,7 @@ import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
 import Data.List (isPrefixOf)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
 import Data.Map.Strict qualified as Map
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
@@ -105,10 +105,10 @@ import Seal.Handles.AskReply
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSend, mkWebMessageSource, parseSendBody
+  ( SendDeps (..), handleSendTurn, mkWebMessageSource, newTurnId, parseSendBody
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
-  , handleAskCancel, handleSetupRepo, sendOutcomeJson, cancelSessionQuestions )
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
+  , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
+import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastTurnsStopping)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
@@ -120,7 +120,7 @@ import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOrigin
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
-import Seal.Gateway.StreamBroker (StreamBroker, thinkingSessions)
+import Seal.Gateway.StreamBroker (StreamBroker, LiveTurn (..), liveTurns, thinkingSessions, turnPhaseText)
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -383,8 +383,9 @@ dispatchApi deps req respond =
                   mSrc = case mSrc0 of
                     Just src -> Just (augmentMessageSource src passkey ip)
                     Nothing  -> mkWebMessageSource sId passkey ip
-              outcome <- handleSend sendDeps sId mSrc msg
-              let (code, val) = sendOutcomeJson outcome
+              tid <- newTurnId
+              outcome <- handleSendTurn sendDeps tid sId mSrc msg
+              let (code, val) = sendOutcomeJsonForTurn tid outcome
               respond (jsonLBS (statusFromInt code) (A.encode val))
     -- POST /api/sessions/:id/stop — abort the session's in-flight tool call
     -- (and any future tool call until the next turn starts). Returns 200
@@ -398,6 +399,7 @@ dispatchApi deps req respond =
          Left e   -> respond (errJson status400 ("invalid session id: " <> e))
          Right sId -> do
            setSessionAbort (adAbortReg deps) sId
+           broadcastTurnsStopping (adBroker deps) sId
            -- Close the session's open questions, so a turn waiting on one
            -- (possibly on a channel that can't answer) ends too.
            forM_ (adSend deps) $ \sendDeps -> cancelSessionQuestions sendDeps sId
@@ -415,9 +417,16 @@ dispatchApi deps req respond =
            pending <- case adSend deps of
              Just sendDeps -> sessionTurnInFlight (sdLocks sendDeps) sId
              Nothing       -> pure True
+           -- The turn the Stop reached (the session's current one), if any.
+           current <- case adBroker deps of
+             Just broker -> listToMaybe <$> liveTurns broker sId
+             Nothing     -> pure Nothing
            respond (jsonOk (object
              [ "aborted" .= True
              , "pending" .= pending
+             , "turn" .= fmap (\t -> object
+                 [ "turnId" .= _liveTurn_id t
+                 , "state" .= turnPhaseText (_liveTurn_phase t) ]) current
              ]))
     -- POST /api/sessions/:id/setup-repo — clone a repo into the session's
     -- workdir before the first turn (the web "set up repo" combo box calls

@@ -17,6 +17,7 @@
 -- missing tooling prerequisites, like the deploy-key suite.
 module Seal.Gateway.ApiIntegrationSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless)
 import Data.Aeson (object, (.=))
@@ -48,6 +49,7 @@ spec = do
   deployKeySpec
   patSetupRepoSpec
   workdirSkillListSpec
+  turnSpec
 
 -- | The original deploy-key suite: clone + push through the gateway API in
 -- both modes.
@@ -317,3 +319,37 @@ workdirSkillListSpec = describe "Seal.Gateway.ApiIntegration (/skill list with w
           Nothing ->
             expectationFailure "expected 'response' field in /skill list output"
       _ -> expectationFailure "expected JSON object"
+
+-- | A send that starts a turn names it, and Stop names the turn it reached.
+turnSpec :: Spec
+turnSpec = describe "Seal.Gateway.ApiIntegration (turn ids on send and stop)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    setScript env
+      [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (object ["question" .= ("which branch?" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+    sid <- callApiNewTab env "ollama" "llama3.2"
+    (sendSt, sendBody) <- postApiJson env ["api", "sessions", sid, "send"]
+      (object ["message" .= ("hello" :: Text)])
+    sendSt `shouldBe` 200
+    let field k = \case
+          Just (A.Object o) -> KeyMap.lookup (Key.fromText k) o
+          _ -> Nothing
+    tid <- case field "turnId" sendBody of
+      Just (A.String t) | "t_" `T.isPrefixOf` t -> pure t
+      other -> expectationFailure ("expected a turn id, got " <> show other) >> pure ""
+    _ <- waitForQuestion env sid
+    (stopSt, stopBody) <- postApiJson env ["api", "sessions", sid, "stop"] (object [])
+    stopSt `shouldBe` 200
+    field "turn" stopBody `shouldBe`
+      Just (object ["turnId" .= tid, "state" .= ("stopping" :: Text)])
+  where
+    waitForQuestion env sid = go (500 :: Int)
+      where
+        go 0 = expectationFailure "no open question"
+        go n = do
+          (_, body) <- getApiJson env ["api", "sessions", sid, "questions"]
+          case body of
+            Just (A.Array a) | not (null a) -> pure ()
+            _ -> threadDelay 10000 >> go (n - 1)

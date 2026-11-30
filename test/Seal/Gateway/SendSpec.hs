@@ -48,7 +48,7 @@ import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
-  , plainTurn, parseSendBody, mkSendMessageSource )
+  , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn )
 import Seal.Tools.Args (branchNameText)
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), newStreamBroker, subscribe, thinkingSessions )
@@ -218,6 +218,19 @@ harnessStatus (BeActivity _ v) = do
   A.String status <- KeyMap.lookup (fromText "status") o
   pure status
 harnessStatus _ = Nothing
+
+-- | A @turn@ activity as (turn id, state, outcome).
+turnFrame :: BrokerEvent -> Maybe (T.Text, T.Text, Maybe T.Text)
+turnFrame (BeActivity _ v) = do
+  o <- asObject v
+  A.String "turn" <- KeyMap.lookup (fromText "kind") o
+  A.String tid <- KeyMap.lookup (fromText "turnId") o
+  A.String st <- KeyMap.lookup (fromText "state") o
+  let outcome = case KeyMap.lookup (fromText "outcome") o of
+        Just (A.String x) -> Just x
+        _ -> Nothing
+  pure (tid, st, outcome)
+turnFrame _ = Nothing
 
 -- | Check whether any collected event carries the given harness status.
 hasStatus :: T.Text -> [BrokerEvent] -> Bool
@@ -729,6 +742,34 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           other           -> expectationFailure ("expected SendSlash, got " <> show other)
         snap <- snapshotTabs tabsH
         tabCount snap `shouldBe` 0
+
+  describe "turn activity" $ do
+    it "reports the turn as starting, running, then ended completed, under the send's turn id" $
+      withSystemTempDirectory "turn-frames" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260701-130000-301"
+        providerRef <- newIORef [CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker (mkSid "any") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSendTurn deps "t_1" sid Nothing "hello" `shouldReturn` SendAssistant
+        ended <- waitFor 5000000 (readIORef eventsRef) (any ((== Just ("t_1", "ended", Just "completed")) . turnFrame))
+        ended `shouldBe` True
+        frames <- reverse . mapMaybe turnFrame <$> readIORef eventsRef
+        frames `shouldBe`
+          [ ("t_1", "starting", Nothing), ("t_1", "running", Nothing), ("t_1", "ended", Just "completed") ]
+
+    it "puts the turn id into the reply of a send that started a turn" $ do
+      let field k (_, A.Object o) = KeyMap.lookup (fromText k) o
+          field _ _ = Nothing
+      field "turnId" (sendOutcomeJsonForTurn "t_9" SendAssistant) `shouldBe` Just (A.String "t_9")
+      field "turnId" (sendOutcomeJsonForTurn "t_9" (SendAnswer "yes")) `shouldBe` Nothing
 
   describe "handleSend idle broadcast on turn death" $ do
     it "broadcasts idle (not just thinking) when the provider throws a synchronous exception" $
@@ -1568,6 +1609,32 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         case reverse conv of
           (m : _) -> [ t | CbText t <- msgContent m ] `shouldBe` ["(stopped)"]
           []      -> expectationFailure "empty conversation"
+
+    it "reports a stopped turn as stopping, then ended with outcome stopped" $
+      withSystemTempDirectory "stop-frames" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-171000-stop-frames"
+            askCall = CbToolUse (ToolCallId "t1") (OpName "ASK_HUMAN")
+                        (A.object ["question" .= ("which branch?" :: Text)])
+        providerRef <- newIORef [CompletionResponse [askCall] StopToolUse (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker (mkSid "any") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSendTurn deps "t_stop" sid Nothing "hello" `shouldReturn` SendAssistant
+        eventually 500 (not . null <$> pendingForSession (sdAskReply deps) sid)
+        _ <- handleSend deps sid Nothing "/stop"
+        ended <- waitFor 2000000 (readIORef eventsRef) (any ((== Just ("t_stop", "ended", Just "stopped")) . turnFrame))
+        ended `shouldBe` True
+        frames <- reverse . mapMaybe turnFrame <$> readIORef eventsRef
+        frames `shouldBe`
+          [ ("t_stop", "starting", Nothing), ("t_stop", "running", Nothing)
+          , ("t_stop", "stopping", Nothing), ("t_stop", "ended", Just "stopped") ]
 
     it "/stop -h renders full help (regression: stopParserInfo must include helper)" $ do
       -- On main, stopParserInfo omitted optparse's `helper`, so /stop -h
@@ -2525,6 +2592,7 @@ testTurnAdapter td = TurnAdapter
   , taStartWiring = \sessionBackends s appEnv eCfg operatorCeiling _meta ->
       buildStartWiring td sessionBackends s appEnv eCfg operatorCeiling "web"
   , taAcceptedStops = Nothing
+  , taOnTurnStart = pure ()
   }
 
 -- | Run one turn synchronously through the engine with 'tdOnTurnEnd'

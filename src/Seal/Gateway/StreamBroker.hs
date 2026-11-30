@@ -27,6 +27,16 @@ module Seal.Gateway.StreamBroker
   , setThinking
   , touchThinking
   , reconcileStaleThinking
+  , LiveTurn (..)
+  , TurnPhase (..)
+  , TurnEnd (..)
+  , turnPhaseText
+  , turnEndText
+  , liveTurns
+  , addLiveTurn
+  , setLiveTurnPhase
+  , stopLiveTurns
+  , removeLiveTurn
   ) where
 
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
@@ -77,12 +87,95 @@ data StreamBroker = StreamBroker
   , sbCap :: Int
   , sbThinking :: TVar (Map.Map SessionId UTCTime)
   , sbEntryCursors :: TVar (Map.Map SessionId Int)
+  , sbTurns :: TVar (Map.Map SessionId [LiveTurn])
+    -- ^ The turns accepted for each session that haven't ended, oldest
+    -- first. The first one is the session's current turn.
   }
 
 -- | Build a new broker with the given subscriber cap.
 newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
   StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+
+-- | Where an accepted turn is. A turn moves from starting (waiting for the
+-- session) to running, and to stopping once a Stop reaches it; it never
+-- leaves stopping.
+data TurnPhase = TurnStarting | TurnRunning | TurnStopping
+  deriving stock (Eq, Show)
+
+-- | How a turn ended.
+data TurnEnd = TurnCompleted | TurnFailed | TurnStopped
+  deriving stock (Eq, Show)
+
+-- | The wire word for a 'TurnPhase'.
+turnPhaseText :: TurnPhase -> Text
+turnPhaseText = \case
+  TurnStarting -> "starting"
+  TurnRunning -> "running"
+  TurnStopping -> "stopping"
+
+-- | The wire word for a 'TurnEnd'.
+turnEndText :: TurnEnd -> Text
+turnEndText = \case
+  TurnCompleted -> "completed"
+  TurnFailed -> "failed"
+  TurnStopped -> "stopped"
+
+-- | A turn the gateway accepted that hasn't ended yet.
+data LiveTurn = LiveTurn
+  { _liveTurn_id :: !Text
+  , _liveTurn_phase :: !TurnPhase
+  , _liveTurn_startedAt :: !UTCTime
+  }
+  deriving stock (Eq, Show)
+
+-- | The session's live turns, oldest first.
+liveTurns :: StreamBroker -> SessionId -> IO [LiveTurn]
+liveTurns broker sid = fromMaybe [] . Map.lookup sid <$> readTVarIO (sbTurns broker)
+
+-- | Record a newly accepted turn as starting.
+addLiveTurn :: StreamBroker -> SessionId -> Text -> IO LiveTurn
+addLiveTurn broker sid tid = do
+  now <- getCurrentTime
+  let turn = LiveTurn { _liveTurn_id = tid, _liveTurn_phase = TurnStarting, _liveTurn_startedAt = now }
+  atomically $ modifyTVar' (sbTurns broker) (Map.insertWith (flip (<>)) sid [turn])
+  pure turn
+
+-- | Move a live turn to a new phase. Returns the updated turn, or 'Nothing'
+-- when the turn isn't live or is already stopping (a stopping turn stays
+-- stopping until it ends).
+setLiveTurnPhase :: StreamBroker -> SessionId -> Text -> TurnPhase -> IO (Maybe LiveTurn)
+setLiveTurnPhase broker sid tid phase = atomically $ stateTVar (sbTurns broker) $ \m ->
+  let turns = fromMaybe [] (Map.lookup sid m)
+      change t
+        | _liveTurn_id t == tid && _liveTurn_phase t /= TurnStopping && _liveTurn_phase t /= phase =
+            t { _liveTurn_phase = phase }
+        | otherwise = t
+      turns' = map change turns
+      changed = [ t' | (t, t') <- zip turns turns', t /= t' ]
+  in case changed of
+       (t' : _) -> (Just t', Map.insert sid turns' m)
+       []       -> (Nothing, m)
+
+-- | Mark every live turn of the session as stopping (a Stop ends all of
+-- them). Returns the turns that changed.
+stopLiveTurns :: StreamBroker -> SessionId -> IO [LiveTurn]
+stopLiveTurns broker sid = atomically $ stateTVar (sbTurns broker) $ \m ->
+  let turns = fromMaybe [] (Map.lookup sid m)
+      turns' = map (\t -> t { _liveTurn_phase = TurnStopping }) turns
+      changed = [ t' | (t, t') <- zip turns turns', t /= t' ]
+  in (changed, if null turns then m else Map.insert sid turns' m)
+
+-- | Forget a turn that ended. Returns it as it was last recorded.
+removeLiveTurn :: StreamBroker -> SessionId -> Text -> IO (Maybe LiveTurn)
+removeLiveTurn broker sid tid = atomically $ stateTVar (sbTurns broker) $ \m ->
+  let turns = fromMaybe [] (Map.lookup sid m)
+      (gone, kept) = (filter ((== tid) . _liveTurn_id) turns, filter ((/= tid) . _liveTurn_id) turns)
+      m' = if null kept then Map.delete sid m else Map.insert sid kept m
+  in case gone of
+       (t : _) -> (Just t, m')
+       []      -> (Nothing, m)
 
 -- | Read the per-session entry broadcast cursor: the number of entries
 -- already fanned out for this session. Zero for a never-broadcast session.

@@ -23,6 +23,8 @@ module Seal.TestHelpers.ApiTestHarness
   , callSetupRepoRaw
   , sendMsgToSession
   , sendMsgToSessionRaw
+  , postApiJson
+  , getApiJson
   , getTranscript
   , waitForTranscript
   , assertTranscriptContains
@@ -95,6 +97,7 @@ import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Send (SendDeps (..), newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
+import Seal.Gateway.StreamBroker (newStreamBroker)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -441,6 +444,7 @@ buildTestEnv tmp mode mRepo opts = do
   testReplies <- newReplyRegistry
   testLocks <- newSessionLocks
   testAbortReg <- newSessionAbortRegistry
+  broker <- newStreamBroker 10
   testRepeatReg <- newSessionRepeatRegistry
 
   let paths = SealPaths
@@ -528,7 +532,7 @@ buildTestEnv tmp mode mRepo opts = do
         , sdRegistry = mkRegistry []
         , sdResolve = resolveStub
         , sdAutonomy = Policy.Full
-        , sdBroker = Nothing
+        , sdBroker = Just broker
         , sdHarnessRegistry = reg
         , sdTmuxRunner = tmuxR
         , sdHttpManager = Just mgr
@@ -565,7 +569,7 @@ buildTestEnv tmp mode mRepo opts = do
         , adUiState = uiState
         , adSend = Just sendDeps
         , adDefaultAgent = pure Nothing
-        , adBroker = Nothing
+        , adBroker = Just broker
         , adTabCloseNotifier = noTabCloseNotifier
         , adRepoRegistry = repoRegH
         , adAgentRegistry = agentRegH
@@ -880,6 +884,19 @@ sendMsgToSessionRaw env sid msg = do
   req <- testPost ["api", "sessions", sid, "send"]
     (A.encode (A.object ["message" .= msg]))
   runAppBody (ateApp env) req
+
+-- | POST a JSON body to an API path; the reply's status and decoded body.
+postApiJson :: ApiTestEnv -> [Text] -> A.Value -> IO (Int, Maybe A.Value)
+postApiJson env path body = do
+  req <- testPost path (A.encode body)
+  (st, out) <- runAppBody (ateApp env) req
+  pure (st, A.decode out)
+
+-- | GET an API path; the reply's status and decoded body.
+getApiJson :: ApiTestEnv -> [Text] -> IO (Int, Maybe A.Value)
+getApiJson env path = do
+  (st, out) <- runAppBody (ateApp env) (testRequest path)
+  pure (st, A.decode out)
 
 -- | Clone a repo into a session's workdir via
 -- @POST /api/sessions/:id/setup-repo@ — the endpoint the web combo box

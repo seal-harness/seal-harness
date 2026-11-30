@@ -12,7 +12,10 @@ module Seal.Gateway.Send
   ( SendDeps (..)
   , SendOutcome (..)
   , sendOutcomeJson
+  , sendOutcomeJsonForTurn
   , handleSend
+  , handleSendTurn
+  , newTurnId
   , mkSendMessageSource
   , mkWebMessageSource
   , parseSendBody
@@ -36,7 +39,7 @@ module Seal.Gateway.Send
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar, tryTakeMVar, putMVar)
 import Control.Concurrent.STM (TVar, newTVarIO, readTVar, readTVarIO, writeTVar, atomically)
-import Control.Exception (finally)
+import Control.Exception (finally, onException)
 import Control.Monad (unless, void, when)
 import Data.Foldable (for_)
 import Data.Aeson (Value, object, (.=))
@@ -96,8 +99,11 @@ import Seal.Providers.Class
 import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastToolCall)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast)
+import Seal.Gateway.Broadcast
+  ( broadcastListsSnapshot, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
+  , broadcastTurnStarting, broadcastTurnsStopping )
+import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast)
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
@@ -508,6 +514,7 @@ mkWebTurnAdapter deps td caps = TurnAdapter
   , taStartWiring   = \sessionBackends sid appEnv eCfg operatorCeiling _meta ->
       TurnEngine.buildStartWiring td sessionBackends sid appEnv eCfg operatorCeiling "web"
   , taAcceptedStops = Nothing
+  , taOnTurnStart   = pure ()
   }
 
 -- | The outcome of a send request. The HTTP layer ('Seal.Gateway.API') turns
@@ -547,6 +554,17 @@ sendOutcomeJson = \case
     -- @response@ line is a ready-made chat-channel confirmation.
     (200, object [ "kind" .= ("answer" :: Text), "response" .= ("✓ " <> a) ])
   SendError c m  -> (c, object [ "error" .= m ])
+
+-- | 'sendOutcomeJson' for a send whose turn got the given id: a started
+-- turn's reply also carries its @turnId@.
+sendOutcomeJsonForTurn :: Text -> SendOutcome -> (Int, Value)
+sendOutcomeJsonForTurn tid outcome = case (outcome, sendOutcomeJson outcome) of
+  (SendAssistant, (c, A.Object o)) -> (c, A.Object (KeyMap.insert (Key.fromText "turnId") (A.String tid) o))
+  (_, r) -> r
+
+-- | Mint the id of a turn the gateway accepts.
+newTurnId :: IO Text
+newTurnId = ("t_" <>) . harnessIdToText <$> newHarnessId
 
 -- | Reconstruct the inbound 'MessageSource' from the optional provenance
 -- fields of a POST /send body. Every leaf is re-validated by the smart
@@ -623,6 +641,12 @@ parseSendBody body =
 -- a @\/bg@ session (@channel="bg"@) stays headless.
 handleSend :: SendDeps -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
 handleSend deps sid mSrc rawText = do
+  tid <- newTurnId
+  handleSendTurn deps tid sid mSrc rawText
+
+-- | 'handleSend' with the id a started turn gets.
+handleSendTurn :: SendDeps -> Text -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
+handleSendTurn deps tid sid mSrc rawText = do
   mMeta <- loadSessionMeta (sdPaths deps) sid
   case mMeta of
     Nothing -> pure (SendError 404 "session not found")
@@ -646,7 +670,7 @@ handleSend deps sid mSrc rawText = do
             pure (SendAnswer answer)
           -- No pending question (or it was resolved concurrently, in which
           -- case nothing was delivered): route the text as a normal turn.
-          _ -> startPlainTurn deps meta mSrc t
+          _ -> startPlainTurn deps tid meta mSrc t
       Right (SlashCommand cmdName) -> do
         -- W5: no srActive swap bracket. The per-request call/skill
         -- dispatcher closes over the request's explicit sid (see
@@ -692,15 +716,25 @@ handleSend deps sid mSrc rawText = do
 --
 -- Split out of 'handleSend' so the ask-answer branch (which starts NO turn)
 -- stays readable.
-startPlainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO SendOutcome
-startPlainTurn deps meta mSrc t = do
+startPlainTurn :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Text -> IO SendOutcome
+startPlainTurn deps tid meta mSrc t = do
   let sid' = smId meta
+      endTurn = broadcastTurnEnded (sdBroker deps) sid' tid
   -- Read the stop count now, before the turn waits for the session: a Stop
   -- sent from here on ends this message instead of being lost.
-  stops <- stopCount =<< lookupOrCreateAbortFlag (sdAbortReg deps) sid'
+  abortFlag <- lookupOrCreateAbortFlag (sdAbortReg deps) sid'
+  stops <- stopCount abortFlag
+  broadcastTurnStarting (sdBroker deps) sid' tid
   void (forkIOLogged (sdLogger deps) "plainTurn" (do
-    er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn" $
-      plainTurnAccepted deps meta mSrc (Just stops) t
+    er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn"
+            (plainTurnAccepted deps tid meta mSrc (Just stops) t)
+          `onException` endTurn TurnFailed
+    -- A turn that returns normally after a Stop reached it was stopped.
+    stopsNow <- stopCount abortFlag
+    endTurn $ case er of
+      Right (Right ()) | stopsNow > stops -> TurnStopped
+                       | otherwise -> TurnCompleted
+      _ -> TurnFailed
     -- Report the outcome to whoever spawned this session (no-op unless someone
     -- registered interest, e.g. the cron scheduler). The thrown-turn case is
     -- reported as a failure rather than silently dropped: a turn that never
@@ -774,15 +808,20 @@ loadSessionMeta = readSessionMeta
 -- Signal) subscribed to this session via the 'ReplyRegistry', so a web
 -- send on a channel-origin tab also delivers the reply to the channel.
 plainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO (Either Text ())
-plainTurn deps meta mSrc = plainTurnAccepted deps meta mSrc Nothing
+plainTurn deps meta mSrc t = do
+  tid <- newTurnId
+  plainTurnAccepted deps tid meta mSrc Nothing t
 
--- | 'plainTurn' for a message accepted when the session's stop count was
--- the given value ('startPlainTurn').
-plainTurnAccepted :: SendDeps -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> IO (Either Text ())
-plainTurnAccepted deps meta mSrc mStops t = do
+-- | 'plainTurn' for the turn with the given id, accepted when the session's
+-- stop count was the given value ('startPlainTurn').
+plainTurnAccepted :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> IO (Either Text ())
+plainTurnAccepted deps tid meta mSrc mStops t = do
   let td = mkWebTurnDeps deps
   caps <- webAskCaps (sdBroker deps) (sdAskReply deps) (smId meta)
-  let adapter = (mkWebTurnAdapter deps td caps) { taAcceptedStops = mStops }
+  let adapter = (mkWebTurnAdapter deps td caps)
+        { taAcceptedStops = mStops
+        , taOnTurnStart = broadcastTurnPhase (sdBroker deps) (smId meta) tid TurnRunning
+        }
   outcome <- runSessionTurn td adapter meta mSrc t
   pure (case toError outcome of
           Just err -> Left err
@@ -819,7 +858,7 @@ runSlash deps meta mSrc fullLine = do
         (skillCommandSpec sessionSkills perRequestCallDispatcher)
         (callCommandSpec perRequestCallDispatcher)
         (stopCommandSpecForSession (sdAbortReg deps) (bRunRecords (sdBackends deps)) sid
-           (cancelSessionQuestions deps)
+           (\s -> broadcastTurnsStopping (sdBroker deps) s >> cancelSessionQuestions deps s)
            (mkStopTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
         (modelCommandSpecForSession (sdProvider deps) (sdPaths deps) (pure sid)
            (mkModelTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
