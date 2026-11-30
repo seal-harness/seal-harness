@@ -173,7 +173,7 @@ test('a new skill is created only by Create skill, refuses a name in use, and op
   expect(changes).toEqual(['POST /api/skills'])
 })
 
-test('Delete asks first, names the other skills Seal deletes with it, and Cancel sends nothing', async ({ page }) => {
+test('Delete asks first, removes only the chosen skill, and Cancel sends nothing', async ({ page }) => {
   await skill(page, 'e2e-del-a/twin', 'e2e-del-a', 'First twin')
   await skill(page, 'e2e-del-b/twin', 'e2e-del-b', 'Second twin')
   const changes = writes(page)
@@ -182,14 +182,15 @@ test('Delete asks first, names the other skills Seal deletes with it, and Cancel
   await list.getByRole('button', { name: /First twin/ }).click()
   await settings(page).getByRole('button', { name: 'Delete skill' }).click()
   const dialog = page.getByRole('dialog', { name: 'Delete twin?' })
-  await expect(dialog).toContainText('user/e2e-del-b/twin')
+  await expect(dialog).not.toContainText('user/e2e-del-b/twin')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
   expect(changes).toEqual([])
   await settings(page).getByRole('button', { name: 'Delete skill' }).click()
   await dialog.getByRole('button', { name: 'Delete skill' }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(list.getByRole('button', { name: /twin/ })).toHaveCount(0)
+  await expect(list.getByRole('button', { name: /First twin/ })).toHaveCount(0)
+  await expect(list.getByRole('button', { name: /Second twin/ })).toHaveCount(1)
   expect(changes).toEqual(['DELETE /api/skills/user%2Fe2e-del-a%2Ftwin'])
 })
 

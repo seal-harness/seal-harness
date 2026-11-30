@@ -1,7 +1,7 @@
 import type { Skill } from '../api/skills'
 import { createFakePorts } from '../connection/fakePorts'
 import type { Ports } from '../ports'
-import { alsoDeleted, createSkillsPage, groupSkills, newSkillProblem, shortName } from './skills'
+import { createSkillsPage, groupSkills, newSkillProblem, shortName } from './skills'
 
 const stored = (id: string, description = 'd', body = 'b'): Skill => ({ id, description, group: null, body, updatedAt: null })
 
@@ -87,13 +87,14 @@ it('a refused save keeps the draft; a save with no answer keeps it too and reloa
   expect(g.requests.filter((r) => r.method === 'GET')).toHaveLength(2)
 })
 
-it('a new skill whose name another skill already has is refused before anything is sent', async () => {
-  const g = gateway(() => ({ status: 200, body: [wire('user/release/notes', 'd', 'b')] }))
+it('a new skill that would replace an existing one is refused before anything is sent', async () => {
+  const g = gateway(() => ({ status: 200, body: [wire('user/notes', 'd', 'b'), wire('user/release/notes', 'd', 'b')] }))
   const page = createSkillsPage(g.ports)
   await tick()
   page.editNew({ name: 'notes', description: 'x', body: 'y' })
   expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'refused' } })
   expect(g.requests.map((r) => r.method)).toEqual(['GET'])
+  expect(newSkillProblem({ name: 'notes', description: 'x', body: 'y' }, page.list.get().data!.slice(1))).toBeNull()
   expect(newSkillProblem({ name: 'a b', description: 'x', body: 'y' }, [])).toMatch(/letters, digits/)
   expect(newSkillProblem({ name: 'ok', description: ' ', body: 'y' }, [])).toMatch(/Add a name/)
 })
@@ -119,14 +120,13 @@ it('delete sends the full id and the list then shows what Seal still has', async
   let listed = [wire('user/release/notes', 'd', 'b'), wire('user/docs/notes', 'd', 'b'), wire('user/core/x', 'd', 'b')]
   const g = gateway((req) => {
     if (req.method === 'GET') return { status: 200, body: listed }
-    listed = listed.filter((s) => s.id === 'user/core/x')
+    listed = listed.filter((s) => s.id !== 'user/release/notes')
     return { status: 204, body: null }
   })
   const page = createSkillsPage(g.ports)
   await tick()
-  expect(alsoDeleted('user/release/notes', page.list.get().data!).map((s) => s.id)).toEqual(['user/docs/notes'])
   expect((await page.remove('user/release/notes')).ok).toBe(true)
   expect(g.requests[1]).toMatchObject({ method: 'DELETE', path: '/api/skills/user%2Frelease%2Fnotes' })
-  expect(page.list.get().data!.map((s) => s.id)).toEqual(['user/core/x'])
+  expect(page.list.get().data!.map((s) => s.id)).toEqual(['user/docs/notes', 'user/core/x'])
   expect(await page.remove('user/core/x')).toMatchObject({ ok: false, error: { kind: 'failed' } })
 })

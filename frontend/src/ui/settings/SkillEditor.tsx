@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Skill } from '../../core/api/skills'
-import { alsoDeleted, fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
+import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SaveFailed, SaveStatus } from './results'
@@ -26,7 +26,6 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
     return r
   }))
   const removing = useStore(remove)
-  const others = alsoDeleted(skill.id, page.list.get().data ?? [])
   const quiet = saving.phase === 'idle' || (saving.phase === 'done' && draft !== undefined)
   return (
     <div className="editor">
@@ -74,14 +73,6 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
           onCancel={() => setAsking(false)}
         >
           <p className="muted">This removes the skill from Seal. Agents can no longer load it. This cannot be undone.</p>
-          {others.length > 0 ? (
-            <div className="col-4">
-              <span className="t-label">Seal also deletes these skills with the same name</span>
-              <div className="card">
-                {others.map((o) => <div key={o.id} className="card-row"><span className="mono">{o.id}</span></div>)}
-              </div>
-            </div>
-          ) : null}
           {draft ? <p className="muted">Your unsaved edits to this skill are dropped too.</p> : null}
         </ConfirmDialog>
       ) : null}

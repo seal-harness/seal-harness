@@ -51,26 +51,18 @@ const EMPTY_NEW: NewSkillFields = { name: '', description: '', body: '' }
 const lastPart = (id: string) => id.slice(id.lastIndexOf('/') + 1)
 
 /**
- * Why a new skill can't be created yet, or null. A name another skill
- * already ends with is refused: the gateway would replace that skill, and
- * deleting either would delete both.
+ * Why a new skill can't be created yet, or null. A new skill has no group,
+ * so a name already used by a skill without a group is refused: the
+ * gateway would replace that skill.
  */
 export function newSkillProblem(f: NewSkillFields, skills: readonly Skill[]): string | null {
   const name = f.name.trim()
   if (!name || !f.description.trim() || !f.body.trim()) return 'Add a name, description and instructions.'
   if (!/^[A-Za-z0-9_-]+$/.test(name)) return 'A name uses only letters, digits, dashes and underscores.'
-  const taken = skills.find((s) => lastPart(s.id) === name)
-  if (taken) return `Another skill is already called ${name}${taken.group ? ` (group ${taken.group})` : ''}. Pick a different name.`
+  if (skills.some((s) => s.id === `user/${name}`)) return `Another skill is already called ${name}. Pick a different name.`
   return null
 }
 
-/**
- * The other skills Seal deletes along with this one: today the gateway
- * deletes every skill whose name ends the same, whatever its group.
- */
-export function alsoDeleted(id: string, skills: readonly Skill[]): Skill[] {
-  return skills.filter((s) => s.id !== id && lastPart(s.id) === lastPart(id))
-}
 
 /** The Skills page: the list, the chosen skill and unsaved edits. Opening it only reads. */
 export function createSkillsPage(ports: Ports) {
