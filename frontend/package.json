@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "node scripts/check-pins.mjs && vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build && playwright test",
     "check:browsers": "node scripts/check-browsers.mjs"
