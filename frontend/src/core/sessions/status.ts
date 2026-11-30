@@ -26,7 +26,9 @@ function fromTurn(turnId: string, state: string): SessionState {
 
 /**
  * A session's state: one request to the gateway's state route when it is
- * opened, then the `turn` and `needs-you` frames. "Stopped" or "failed"
+ * opened, and again each time the live connection catches up on missed
+ * updates (a turn may have ended or failed meanwhile), then the `turn` and
+ * `needs-you` frames. "Stopped" or "failed"
  * is only shown once the gateway says the turn ended. Turn frames carry no
  * start time, so a turn that starts later is looked up once on the state route.
  */
@@ -36,7 +38,8 @@ export function createSessionStatus(ports: Ports, live: LiveConnection, sessionI
   follow(): () => void
 } {
   const store = createStore<SessionStatus>({ state: { s: 'idle' }, waiting: 0, since: null })
-  let heard = false
+  // Counts turn frames, so a state read that a frame overtook isn't applied.
+  let heard = 0
   const path = `/api/sessions/${encodeURIComponent(sessionId)}/state`
   const asked = new Set<string>()
   /** The turn `since` belongs to. */
@@ -58,7 +61,7 @@ export function createSessionStatus(ports: Ports, live: LiveConnection, sessionI
     if (f.type !== 'activity' || f.sessionId !== sessionId) return
     const a = f.activity
     if (a.kind === 'turn') {
-      heard = true
+      heard++
       const state: SessionState = a.state !== 'ended' ? fromTurn(a.turnId, a.state)
         : a.outcome === 'failed' ? { s: 'failed' } : { s: 'idle' }
       const ended = a.state === 'ended'
@@ -72,24 +75,35 @@ export function createSessionStatus(ports: Ports, live: LiveConnection, sessionI
     } else if (a.kind === 'needs-you') {
       store.update((p) => ({ ...p, waiting: a.questions + a.approvals }))
     } else if (a.kind === 'turn-error') {
-      heard = true
+      heard++
       store.update(() => ({ state: { s: 'failed' }, waiting: 0, since: null }))
     }
   }
-  void request(ports, { method: 'GET', path }, snapshot).then((r) => {
-    if (!r.ok || heard) return
-    const t = r.value.turn
-    if (t) asked.add(t.turnId)
-    sinceTurn = t?.startedAt ? t.turnId : null
-    store.set({ state: t ? fromTurn(t.turnId, t.state) : { s: 'idle' }, waiting: r.value.questions, since: t?.startedAt ?? null })
-  })
+  const load = () => {
+    const before = heard
+    void request(ports, { method: 'GET', path }, snapshot).then((r) => {
+      if (!r.ok || heard !== before) return
+      const t = r.value.turn
+      if (t) asked.add(t.turnId)
+      sinceTurn = t?.startedAt ? t.turnId : null
+      store.set({ state: t ? fromTurn(t.turnId, t.state) : { s: 'idle' }, waiting: r.value.questions, since: t?.startedAt ?? null })
+    })
+  }
+  load()
   return {
     get: store.get,
     subscribe: store.subscribe,
     stopRequested(turnId) {
       store.update((p) => (p.state.s === 'working' || p.state.s === 'stopping' ? { ...p, state: { s: 'stopping', turnId } } : p))
     },
-    follow: () => live.onFrame(onFrame),
+    follow() {
+      const offFrames = live.onFrame(onFrame)
+      const offCatchUp = live.onCatchUp((id) => { if (id === sessionId) load() })
+      return () => {
+        offFrames()
+        offCatchUp()
+      }
+    },
   }
 }
 

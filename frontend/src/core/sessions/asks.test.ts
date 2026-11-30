@@ -169,3 +169,27 @@ it('with a question open, message-box text goes to the send route as a queued me
   ])
   expect(s.asks.get()).toMatchObject([{ id: 'q1', state: { phase: 'idle' } }])
 })
+
+it('catching up replaces the list with the server’s, keeping a question that arrived meanwhile', async () => {
+  const fake = createFakePorts()
+  let push!: (f: unknown) => void
+  let catchUp!: (id: string) => void
+  const live = {
+    onFrame: (fn: (f: unknown) => void) => ((push = fn), () => {}),
+    onCatchUp: (fn: (id: string) => void) => ((catchUp = fn), () => {}),
+  } as unknown as Parameters<typeof openAsks>[2]
+  let lists: unknown[][] = [[question('q1', 'Old?')]]
+  fake.ports.http = async () => ({ status: 200, body: lists.shift() ?? [] })
+  const asks = openAsks(fake.ports, 's1', live)
+  asks.subscribe(() => {})
+  await new Promise((r) => setTimeout(r))
+  expect(asks.get().map((a) => a.id)).toEqual(['q1'])
+
+  // While disconnected q1 was answered elsewhere and q2 opened; q3 arrives during the read.
+  lists = [[question('q2', 'New?')]]
+  catchUp('other')
+  catchUp('s1')
+  push(askFrame('s1', 'q3', 'Newest?'))
+  await new Promise((r) => setTimeout(r))
+  expect(asks.get().map((a) => a.id)).toEqual(['q3', 'q2'])
+})

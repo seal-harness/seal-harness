@@ -7,7 +7,7 @@ function setup(first: unknown) {
   let push!: (f: Frame) => void
   let snapshot = first
   let asked = 0
-  const live = { onFrame: (fn: (f: Frame) => void) => ((push = fn), () => {}) } as unknown as LiveConnection
+  const live = { onFrame: (fn: (f: Frame) => void) => ((push = fn), () => {}), onCatchUp: () => () => {} } as unknown as LiveConnection
   const ports = {
     clock: { now: () => 0, setTimer: () => () => {} },
     http: async () => { asked++; return { status: 200, body: snapshot } },

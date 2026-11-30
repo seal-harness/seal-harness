@@ -6,9 +6,10 @@
  *   asks.subscribe(fn)
  *   asks.answer(id, text)   answers an open question; its `state` shows how it went
  *
- * The list is loaded once, when the first subscriber arrives, and then
- * kept up to date from the live stream's `ask` and `ask_resolved` frames
- * for this session. Frames are followed only while something subscribes.
+ * The list is loaded when the first subscriber arrives, and again each
+ * time the live connection catches up on missed updates, and kept up to
+ * date from the live stream's `ask` and `ask_resolved` frames for this
+ * session. Frames are followed only while something subscribes.
  *
  * Only ordinary questions are answerable here. An approval (`gate`) is
  * listed, so the page can say one is waiting, but nothing in this module
@@ -58,6 +59,20 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
   let loading = false
   let listeners = 0
   let offFrames: (() => void) | null = null
+  let offCatchUp: (() => void) | null = null
+  // Questions that arrived as frames while the list was being read again.
+  let arrived: Set<string> | null = null
+
+  /**
+   * The server's list replaces what is shown: questions it no longer has are
+   * gone, unless one arrived as a frame while the list was being read.
+   */
+  const reconcile = (asks: readonly Ask[], keep: ReadonlySet<string>) => {
+    const listed = new Set(asks.map((a) => a.id))
+    const kept = store.get().filter((a) => listed.has(a.id) || keep.has(a.id))
+    if (kept.length !== store.get().length) store.set(kept)
+    add(asks)
+  }
 
   const add = (asks: readonly Ask[]) => {
     const known = new Set(store.get().map((a) => a.id))
@@ -88,8 +103,19 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
   const start = () => {
     offFrames = live.onFrame((f) => {
       if (!('sessionId' in f) || f.sessionId !== sessionId) return
-      if (f.type === 'ask') add([f.ask])
-      else if (f.type === 'ask_resolved') remove(f.askId)
+      if (f.type === 'ask') {
+        arrived?.add(f.ask.id)
+        add([f.ask])
+      } else if (f.type === 'ask_resolved') remove(f.askId)
+    })
+    offCatchUp = live.onCatchUp((id) => {
+      if (id !== sessionId) return
+      const mine = new Set<string>()
+      arrived = mine
+      void getQuestions(ports, sessionId).then((r) => {
+        if (arrived === mine) arrived = null
+        if (r.ok) reconcile(r.value, mine)
+      })
     })
     if (loading) return
     loading = true
@@ -107,6 +133,8 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
         if (--listeners === 0) {
           offFrames?.()
           offFrames = null
+          offCatchUp?.()
+          offCatchUp = null
         }
       }
     },
