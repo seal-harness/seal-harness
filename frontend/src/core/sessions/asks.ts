@@ -11,6 +11,12 @@
  * date from the live stream's `ask` and `ask_resolved` frames for this
  * session. Frames are followed only while something subscribes.
  *
+ * Those frames only reach the session the connection is focused on, and the
+ * focus moves to a session only once its transcript has loaded, so a
+ * question asked in between is neither in the first list nor sent as a
+ * frame. Every page does get the session's `needs-you` count, so when it
+ * says the session waits on more than is shown, the list is read again.
+ *
  * Only ordinary questions are answerable here. An approval (`gate`) is
  * listed, so the page can say one is waiting, but nothing in this module
  * can decide it.
@@ -100,6 +106,16 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
     } else setState(id, { phase: r.error.kind === 'unknown' ? 'unknown' : 'failed', message: r.error.message })
   }
 
+  /** Reads the list again; it replaces what is shown, keeping questions that arrive meanwhile. */
+  const reload = () => {
+    const mine = new Set<string>()
+    arrived = mine
+    void getQuestions(ports, sessionId).then((r) => {
+      if (arrived === mine) arrived = null
+      if (r.ok) reconcile(r.value, mine)
+    })
+  }
+
   const start = () => {
     offFrames = live.onFrame((f) => {
       if (!('sessionId' in f) || f.sessionId !== sessionId) return
@@ -107,15 +123,12 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
         arrived?.add(f.ask.id)
         add([f.ask])
       } else if (f.type === 'ask_resolved') remove(f.askId)
+      else if (f.type === 'activity' && f.activity.kind === 'needs-you') {
+        if (f.activity.questions + f.activity.approvals > store.get().length) reload()
+      }
     })
     offCatchUp = live.onCatchUp((id) => {
-      if (id !== sessionId) return
-      const mine = new Set<string>()
-      arrived = mine
-      void getQuestions(ports, sessionId).then((r) => {
-        if (arrived === mine) arrived = null
-        if (r.ok) reconcile(r.value, mine)
-      })
+      if (id === sessionId) reload()
     })
     if (loading) return
     loading = true

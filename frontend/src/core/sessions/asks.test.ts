@@ -193,3 +193,25 @@ it('catching up replaces the list with the server’s, keeping a question that a
   await new Promise((r) => setTimeout(r))
   expect(asks.get().map((a) => a.id)).toEqual(['q3', 'q2'])
 })
+
+const needsYouFrame = (sessionId: string, questions: number, approvals = 0) =>
+  ({ type: 'activity', sessionId, activity: { kind: 'needs-you', questions, approvals } })
+
+it('a question asked before the live focus reached the session is shown once the session says it waits on one', async () => {
+  const s = setup()
+  const { asks } = open(s)
+  // The list was read before the question was asked, and its `ask` frame went to another session's focus.
+  s.reply('GET /api/sessions/a/questions', [])
+  await s.settle()
+  s.socket.push(needsYouFrame('b', 1))
+  expect(s.sent.filter((r) => r.path.endsWith('/questions'))).toHaveLength(1)
+  s.socket.push(needsYouFrame('a', 1))
+  s.reply('GET /api/sessions/a/questions', [question('q1', 'Which branch?', ['main', 'develop'])])
+  await s.settle()
+  expect(ids(asks.get())).toEqual(['q1'])
+  // A count no higher than what is shown reads nothing again; closing is left to `ask_resolved`.
+  s.socket.push(needsYouFrame('a', 1))
+  s.socket.push(needsYouFrame('a', 0))
+  expect(s.sent.filter((r) => r.path.endsWith('/questions'))).toHaveLength(2)
+  expect(ids(asks.get())).toEqual(['q1'])
+})

@@ -257,6 +257,22 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expect(reply).toContainText('main')
   })
 
+  test('a question asked before the page follows the session still shows', async ({ page }) => {
+    // The page follows a session's live updates once its transcript has loaded. Hold that load
+    // back past the moment the (slow) provider asks, so the question is neither in the list the
+    // page read first nor sent to it as it was asked.
+    const name = await provider(page, 'slow-key')
+    await page.route(/\/api\/sessions\/[^/]+\/transcript/, async (route) => {
+      await new Promise((r) => setTimeout(r, 4_000))
+      await route.continue()
+    })
+    await page.goto('/?ui=new')
+    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/${MODEL}`)
+    await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`ask: Which tag should I use? | v1 | v2 ${Date.now()}`)
+    await page.getByRole('button', { name: 'Start session' }).click()
+    await expect(page.getByRole('region', { name: 'Question' })).toContainText('Which tag should I use?', { timeout: 15_000 })
+  })
+
   test('a provider error fails the turn with a fixed sentence', async ({ page }) => {
     const name = await provider(page)
     await failedSession(page, name, `error: Tidy the changelog ${Date.now()}`)
