@@ -8,6 +8,7 @@ import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createLiveLists } from '../core/sessions/liveLists'
 import { createLiveConnection } from '../core/stream/live'
+import { AutomationPage } from '../ui/automation/AutomationPage'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
@@ -35,6 +36,7 @@ function App() {
     <AppShell route={route} theme={theme} lists={lists}>
       <SessionRail lists={lists} activeId={activeId} now={ports.clock.now()} />
       {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} /> : null}
+      {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
       {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
     </AppShell>
   )
