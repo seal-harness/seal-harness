@@ -69,3 +69,7 @@ export const createChannel = (ports: Ports, n: NewChannel): Promise<Result<Chann
       ...(n.allowFrom !== undefined ? { allow_from: n.allowFrom } : {}),
     },
   }, channel)
+
+/** Remove a channel and its stored token. */
+export const deleteChannel = (ports: Ports, id: string): Promise<Result<null>> =>
+  request(ports, { method: 'DELETE', path: path(id) }, () => null)

@@ -3,8 +3,10 @@ import { createAction } from '../../core/actions/runner'
 import type { Channel } from '../../core/api/channels'
 import { anyoneAllowed, channelProblems, channelTitle, fieldsOf, type ChannelFields, type ChannelsPage } from '../../core/automation/channels'
 import { usePorts, useStore } from '../bind/core'
+import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Plus } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { ActionFailed } from './ActionFailed'
 import { AddPersonDialog } from './AddPersonDialog'
 import { ChannelPill } from './ChannelPill'
 import { FieldError } from './FieldError'
@@ -35,6 +37,15 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
     return r
   }))
   const saving = useStore(save)
+  const [asking, setAsking] = useState(false)
+  const [remove] = useState(() => createAction(async () => {
+    const r = await page.remove(channel.id)
+    setAt(ports.clock.now())
+    setAsking(false)
+    if (r.ok) onTyped(false)
+    return r
+  }))
+  const removing = useStore(remove)
   const edit = (patch: Partial<ChannelFields>) => page.edit(channel, { ...f, ...patch })
   const [adding, setAdding] = useState(false)
   const changed = draft !== undefined || token !== ''
@@ -81,10 +92,12 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
       </div>
       {(saving.phase === 'done' || (justMade && saving.phase === 'idle')) && !changed ? <RestartNotice /> : null}
       {changed ? <SaveFailed state={saving} at={at} /> : null}
+      <ActionFailed state={removing} at={at} title="The channel was not deleted" />
       {changed && saving.phase === 'failed' && tokenSent ? <p className="editor-result warn">The token was sent before this failed, so Seal may already have stored it.</p> : null}
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {!quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the channel" />
+          {removing.phase === 'unknown' ? <span className="warn">No answer from Seal. The channel is still listed, so it was probably not deleted.</span>
+            : !quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the channel" />
             : changed && blocked ? <span className="unsaved" id="chSaveWhy">Not saved. Fix the field marked above first.</span>
             : draft ? <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab, except a typed token.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
             : token ? <span className="unsaved">The new token is sent when you save. It is lost if you leave.</span>
@@ -92,7 +105,21 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
         </div>
         <button type="button" className="btn btn-primary" disabled={!changed || blocked || saving.phase === 'pending'} aria-describedby={changed && blocked ? 'chSaveWhy' : undefined} onClick={() => void save.start(token)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(channel.id)}>Revert</button> : null}
+        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete channel</button>
       </div>
+      {asking ? (
+        <ConfirmDialog
+          title={<>Delete {channelTitle(channel)}?</>}
+          confirm="Delete channel"
+          busy={removing.phase === 'pending'}
+          onConfirm={() => void remove.start(undefined)}
+          onCancel={() => setAsking(false)}
+        >
+          <p className="muted">This removes the channel{telegram ? ' and its stored token' : ''} from Seal's settings. This cannot be undone.</p>
+          <p className="muted">If the channel is running, it keeps running until Seal restarts.</p>
+          {changed ? <p className="muted">Your unsaved edits to this channel are dropped too.</p> : null}
+        </ConfirmDialog>
+      ) : null}
       {adding ? (
         <AddPersonDialog kind={channel.kind} title={channelTitle(channel)} people={f.people}
           onAdd={(p) => { edit({ people: [...f.people, p] }); setAdding(false) }} onCancel={() => setAdding(false)} />

@@ -149,3 +149,20 @@ it('"anyone" leaves the list out; a create with no answer counts as made only wh
   expect((await page.create()).ok).toBe(true)
   expect(page.selection.get()).toEqual({ kind: 'item', id: 'signal-on-call' })
 })
+
+it('delete removes only that channel once Seal confirms; a failed delete keeps it listed', async () => {
+  let listed = [wire('a'), wire('b')]
+  let answer: { status: number; body: unknown } = { status: 500, body: { error: 'config unwritable' } }
+  const g = gateway((req) => {
+    if (req.method === 'GET') return { status: 200, body: listed }
+    if (answer.status === 204) listed = listed.filter((c) => `/api/channels/${c.id}` !== req.path)
+    return answer
+  })
+  const page = createChannelsPage(g.ports)
+  await tick()
+  expect(await page.remove('a')).toMatchObject({ ok: false, error: { kind: 'failed', message: 'config unwritable' } })
+  expect(page.list.get().data!.map((c) => c.id)).toEqual(['a', 'b'])
+  answer = { status: 204, body: null }
+  expect((await page.remove('a')).ok).toBe(true)
+  expect(page.list.get().data!.map((c) => c.id)).toEqual(['b'])
+})

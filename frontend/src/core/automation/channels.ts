@@ -1,5 +1,5 @@
 import type { Result } from '../api/client'
-import { createChannel, listChannels, updateChannel, type Channel, type ChannelChange } from '../api/channels'
+import { createChannel, deleteChannel, listChannels, updateChannel, type Channel, type ChannelChange } from '../api/channels'
 import { arr, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts } from '../settings/drafts'
@@ -183,6 +183,19 @@ export function createChannelsPage(ports: Ports) {
       drafts.set(c.id, same(f, fieldsOf(c)) ? null : f)
     },
     revert: (id: string) => drafts.set(id, null),
+    /**
+     * Delete one channel, then load the list again so it shows what Seal
+     * really has. A refused or failed delete changes nothing here.
+     */
+    async remove(id: string): Promise<Result<null>> {
+      const r = await deleteChannel(ports, id)
+      if (!r.ok && r.error.kind !== 'unknown') return r
+      await list.reload()
+      if (find(id)) return r.ok ? { ok: false, error: { kind: 'failed', message: 'Seal still lists this channel.' } } : r
+      drafts.set(id, null)
+      selection.choose({ kind: 'none' })
+      return { ok: true, value: null }
+    },
     /**
      * Send what changed, and the token when one was typed. The token is
      * sent once and kept nowhere. Nothing is sent while a field has a
