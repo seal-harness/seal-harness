@@ -1030,3 +1030,20 @@ test('text typed while Send is on its way stays in the box; only the sent text i
   await expect(box).toHaveValue('Second part.')
   await expect(page.getByRole('region', { name: 'Messages' })).toContainText('First part.')
 })
+
+test('an approval card links to this session in the current app', async ({ page }) => {
+  const title = `Approval link ${Date.now()}`
+  const id = await sessionWithTurn(page, title)
+  await replied(page, id)
+  await page.route(`**/api/sessions/${id}/questions`, (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ id: 'gate-1', question: 'Run make deploy?', kind: 'gate', options: null }]),
+  }))
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Approval' })
+  const link = card.getByRole('link', { name: 'Decide it in the current app' })
+  await expect(link).toHaveAttribute('href', `/session/${id}?ui=old`)
+  await link.click()
+  await expect(page).toHaveURL(new RegExp(`/session/${id}\\?ui=old$`))
+  await expect(page.getByText(title).first()).toBeVisible({ timeout: 15_000 })
+})

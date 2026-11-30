@@ -1,4 +1,4 @@
-import { format, parse, type Route } from './routes'
+import { currentAppSession, format, parse, type Route } from './routes'
 
 it('each route survives a trip to its path and back', () => {
   const routes: Route[] = [
@@ -27,4 +27,10 @@ it('unknown or broken paths lead to the start page', () => {
   for (const p of ['/nope', '/sessions', '/sessions/a/b', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3']) {
     expect(parse(p)).toEqual({ page: 'start' })
   }
+})
+
+it("today's app opens a session at its own address, and the link switches to it", () => {
+  expect(currentAppSession('20261130-221508-338')).toBe('/session/20261130-221508-338?ui=old')
+  expect(currentAppSession('a b/c')).toBe('/session/a%20b%2Fc?ui=old')
+  expect(parse(currentAppSession('a b/c').split('?')[0]!)).toEqual({ page: 'session', id: 'a b/c' })
 })

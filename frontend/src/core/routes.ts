@@ -61,3 +61,8 @@ export function format(route: Route): string {
     case 'problems': return route.section ? `/problems/${route.section}` : '/problems'
   }
 }
+
+/** Where today's app opens a session, and the switch to it. */
+export function currentAppSession(id: string): string {
+  return `/session/${encodeURIComponent(id)}?ui=old`
+}

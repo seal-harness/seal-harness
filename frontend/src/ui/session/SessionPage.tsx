@@ -68,7 +68,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
           {(open.length > 0 || offlineSince) && (
             <div className="dock">
               {offlineSince && <OfflineNotice since={offlineSince} />}
-              {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
+              {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} sessionId={id} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
           <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />

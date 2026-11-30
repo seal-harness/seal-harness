@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { currentAppSession } from '../../core/routes'
 import type { OpenAsk } from '../../core/sessions/asks'
 
 const Warn = () => (
@@ -44,11 +45,11 @@ function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string)
 }
 
 /** One open question, pinned above the message box. An approval only says it is waiting. */
-export function AskCard({ ask, agent, onAnswer }: { ask: OpenAsk; agent: string; onAnswer: (text: string) => void }) {
+export function AskCard({ ask, agent, sessionId, onAnswer }: { ask: OpenAsk; agent: string; sessionId: string; onAnswer: (text: string) => void }) {
   if (!ask.answerable) {
     return (
       <div className="ask" role="region" aria-label="Approval">
-        <div className="ask-head"><Warn /><span className="t-head">An approval is waiting. Decide it in the current app.</span></div>
+        <div className="ask-head"><Warn /><span className="t-head">An approval is waiting. <a href={currentAppSession(sessionId)}>Decide it in the current app</a>.</span></div>
       </div>
     )
   }
