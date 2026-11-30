@@ -29,11 +29,16 @@ function SessionListButton() {
 
 export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' | 'dark'; lists?: Lists }) {
   const { narrow } = useLayout()
+  const brand = <div className="brand"><Logo theme={theme} />Seal Harness</div>
   return (
     <header className="topbar">
-      {narrow ? <SessionListButton /> : null}
-      <div className="brand"><Logo theme={theme} />Seal Harness</div>
-      {narrow ? <><span className="push"><ConnectionStatus /></span><span className="topbar-break" /></> : null}
+      {narrow ? (
+        <div className="topbar-line">
+          <SessionListButton />
+          {brand}
+          <span className="push"><ConnectionStatus /></span>
+        </div>
+      ) : brand}
       <nav className="nav" aria-label="Main">
         {AREAS.map((a) => {
           const active = a.matches.includes(route.page)

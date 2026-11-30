@@ -184,6 +184,11 @@ test.describe('between 800 and 1,100 px', () => {
     await expect(root(page)).toHaveClass(/is-narrow/)
     await expect(root(page)).not.toHaveClass(/is-slim/)
     await expect(page.getByRole('button', { name: 'Session list', exact: true })).toBeVisible()
+    // Two lines of 32 px controls, 8 px apart, as drawn.
+    const bar = await page.locator('header.topbar').boundingBox()
+    const nav = await page.getByRole('navigation', { name: 'Main' }).boundingBox()
+    expect(bar?.height).toBe(89)
+    expect((nav?.y ?? 0) - (bar?.y ?? 0)).toBe(48)
     await expect(page.getByRole('navigation', { name: 'Settings' })).toBeVisible()
     await expect(page.getByRole('main', { name: 'Settings' }).getByRole('region', { name: 'Agents' })).toBeVisible()
     await fitsSideways(page)
@@ -197,3 +202,4 @@ test('in a wide window the session list stands beside the page and there is no l
   await expect(page.getByRole('navigation', { name: 'Sessions' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
 })
+
