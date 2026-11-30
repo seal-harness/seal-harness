@@ -32,3 +32,12 @@ it('shows links with an unsafe target or to the download route as text', () => {
   expect(page.querySelector('a')).toBeNull()
   expect(page).toHaveTextContent('[a](javascript:alert(1)) [b](/api/files/download?path=x)')
 })
+
+it('keeps the page elements of finished blocks while a reply grows', () => {
+  const { container, rerender } = render(<Markdown text={'First part.\n\nSec'} streaming />)
+  const first = container.querySelector('p')
+  rerender(<Markdown text={'First part.\n\nSecond part.'} streaming />)
+  expect(container.querySelector('p')).toBe(first)
+  expect(container).toHaveTextContent('Second part.')
+  expect(container.firstElementChild).toHaveAttribute('aria-busy', 'true')
+})

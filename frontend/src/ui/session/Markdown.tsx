@@ -1,11 +1,26 @@
 /**
  * A reply's text, formatted. Blocks are stacked with the design's 8 px gap,
  * the same spacing the message row uses between its parts.
+ *
+ * While a reply streams in, the splitter hands back finished chunks as the
+ * same objects, so the memoised chunk below skips them and only the last
+ * one draws again.
  */
 
-import { parseMarkdownCached } from '../../core/markdown/parse'
+import { memo, useMemo, useState } from 'react'
+import { createBlockSplitter, type MdChunk } from '../../core/markdown/blocks'
 import { drawBlock } from './MarkdownBlock'
 
-export function Markdown({ text }: { text: string }) {
-  return <div className="col">{parseMarkdownCached(text).map(drawBlock)}</div>
+const Chunk = memo(function Chunk({ chunk }: { chunk: MdChunk }) {
+  return <>{chunk.blocks.map(drawBlock)}</>
+})
+
+export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const [splitter] = useState(createBlockSplitter)
+  const chunks = useMemo(() => splitter.split(text), [splitter, text])
+  return (
+    <div className="col" aria-busy={streaming || undefined}>
+      {chunks.map((chunk) => <Chunk key={chunk.id} chunk={chunk} />)}
+    </div>
+  )
 }
