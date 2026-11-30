@@ -22,7 +22,7 @@ build: frontend-build ## Build the library and executable (-Werror)
 	$(NIX) cabal build all
  
 frontend-build: frontend-install ## Build the web UI + stamp sentinel manifest
-	@cd frontend && npm run build
+	$(NIX) npm --prefix frontend run build
 	@# sha256sum (not shasum) to match the nix-side frontend build in flake.nix,
 	@# so the sentinel has one format regardless of who built it. shasum is
 	@# SHA-1 and silently produces a different digest to the same file.
@@ -41,11 +41,13 @@ check: build test lint frontend-test ## Build, test, lint, and run the frontend 
 run: ## Run the seal executable; pass flags via ARGS="..." (e.g. make run ARGS="--help")
 	$(NIX) cabal run -v0 seal -- $(ARGS)
 
-frontend-test: ## Run the frontend unit tests (vitest)
-	@cd frontend && npm test
+frontend-test: frontend-install ## Run the frontend unit tests (vitest)
+	$(NIX) npm --prefix frontend test
 
-frontend-install: ## Install frontend npm dependencies if missing
-	@cd frontend && [ -d node_modules ] || npm install
+frontend-install: frontend/node_modules/.package-lock.json ## Install frontend npm dependencies from the lock file
+
+frontend/node_modules/.package-lock.json: frontend/package-lock.json
+	$(NIX) npm --prefix frontend ci --ignore-scripts
 
 serve: frontend-build ## Rebuild the frontend, then launch the seal gateway and web server (pass flags via ARGS, e.g. make serve ARGS="--yolo")
 	$(NIX) cabal run -v0 seal -- serve --static-dir frontend/dist $(ARGS)
