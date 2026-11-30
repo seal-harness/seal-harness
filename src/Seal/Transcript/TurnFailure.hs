@@ -65,6 +65,7 @@ data FailureCause
   | CauseProviderTimeout     -- ^ the provider did not answer in time
   | CauseProviderUnreachable -- ^ the provider could not be reached
   | CauseProviderError       -- ^ any other provider error
+  | CauseUnusableResponse    -- ^ no text or tool calls, after the retries
   | CauseOther Text         -- ^ exception TYPE name only — never a message
   deriving stock (Eq, Show)
 
@@ -168,6 +169,7 @@ headlineFor = \case
   CauseProviderTimeout    -> "the provider did not answer in time"
   CauseProviderUnreachable -> "the provider could not be reached"
   CauseProviderError      -> "the provider returned an error"
+  CauseUnusableResponse   -> "the model returned an unusable response"
   CauseOther _            -> "an internal error stopped the turn"
 
 -- | The cause line. Fixed strings only: an exception /type name/ is not a
@@ -184,6 +186,7 @@ renderCause = \case
   CauseProviderTimeout    -> "provider timeout"
   CauseProviderUnreachable -> "provider unreachable"
   CauseProviderError      -> "provider error"
+  CauseUnusableResponse   -> "unusable model response"
   CauseOther tn           -> tn
 
 -- | The full user-facing report: the web transcript entry and the CLI line.
@@ -234,6 +237,7 @@ causeWire = \case
   CauseProviderTimeout    -> "provider-timeout"
   CauseProviderUnreachable -> "provider-unreachable"
   CauseProviderError      -> "provider-error"
+  CauseUnusableResponse   -> "unusable-response"
   CauseOther tn           -> "other:" <> tn
 
 -- | Parse a wire tag. An /unknown/ tag degrades to 'CauseOther' carrying the
@@ -251,6 +255,7 @@ parseCause t = case t of
   "provider-timeout"    -> CauseProviderTimeout
   "provider-unreachable" -> CauseProviderUnreachable
   "provider-error"      -> CauseProviderError
+  "unusable-response"   -> CauseUnusableResponse
   other                 -> maybe (CauseOther other) CauseOther (T.stripPrefix "other:" other)
 
 instance ToJSON TurnFailure where

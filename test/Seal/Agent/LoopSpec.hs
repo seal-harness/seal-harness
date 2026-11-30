@@ -1591,7 +1591,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
                   }
-      runTestApp (runTurn env "hi")
+      runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseUnusableResponse
       content <- readFile (fromJust logPath)
       content `shouldContain` "[WARN]"
       content `shouldContain` "degenerate response"
@@ -1999,7 +1999,7 @@ spec = describe "Seal.Agent.Loop" $ do
       content `shouldContain` "retry attempt 1/3"
       content `shouldContain` "degenerate response"
 
-  it "shows user-facing error after retry exhaustion" $
+  it "fails the turn after retry exhaustion" $
     withSystemTempDirectory "seal-retry" $ \dir -> do
       approvals <- newApprovalCache
       sent <- newIORef ([] :: [Text])
@@ -2042,10 +2042,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeMaxModelRetries = 2
                   , aeRetryBaseDelayMs = 1
                   }
-      runTestApp (runTurn env "hi")
-      sentMsgs <- readIORef sent
-      sentMsgs `shouldSatisfy` any ("unusable response" `T.isInfixOf`)
-      sentMsgs `shouldSatisfy` any ("2 attempts" `T.isInfixOf`)
+      runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseUnusableResponse
       content <- readFile (fromJust logPath)
       content `shouldContain` "retry exhausted"
       content `shouldContain` "retry attempt 1/2"

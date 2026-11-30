@@ -66,7 +66,7 @@ import Seal.Session.Log
 import Seal.Transcript.Entries
   ( EnvelopeDelta (..), EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin (annotateOrigins, originFromSource)
-import Seal.Transcript.TurnFailure (ProviderFailed (..), classifyProviderError)
+import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..), classifyProviderError)
 import Seal.Types.App (App)
 
 -- | The five non-completion outcomes 'notifyStop' can deliver, as a
@@ -460,32 +460,10 @@ runTurn env userText = do
                   liftIO (threadDelay (delayMs * 1000))
                   goWithRetry n lenContinue msgs (retriesRemaining - 1)
                 else liftIO $ do
-                  let ModelId m = aeModel env
-                      prefix = aeProviderLabel env <> "/" <> m <> "> "
-                      errMsg = "The model returned an unusable response (no text or tool calls) after "
-                        <> T.pack (show (aeMaxModelRetries env))
-                        <> " attempts. This is typically a temporary model issue \8212 try sending your message again. Details are in the session's seal.log."
-                      assistantMsg = Message Assistant [CbText errMsg]
-                      conv = msgs <> [assistantMsg]
-                  now <- getCurrentTime
-                  let entry = EntryRecord
-                        { erId = ""
-                        , erTimestamp = now
-                        , erKind = EKResponse
-                        , erConvLen = length conv
-                        , erEnvelope = Nothing
-                        , erUsage = Nothing
-                        , erStop = Nothing
-                        , erDurationMs = Nothing
-                        , erHarness = Nothing
-                        , erCorrelation = Nothing
-                        , erMeta = Map.empty
-                        }
+                  -- Out of retries: a failed turn, recorded by the engine
+                  -- with a fixed sentence.
                   logRetryExhausted (aeLogPath env) (aeMaxModelRetries env) "degenerate response"
-                  itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
-                  aeOnEntry env
-                  ccSend (aeCaps env) (prefix <> errMsg)
-                  notifyStop (prefix <> errMsg)
+                  throwIO (ProviderFailed CauseUnusableResponse)
             else handleResponse env tStart n lenContinue msgs resp streamSends
 
     -- | Handle a completed provider response: record it to the transcript,
