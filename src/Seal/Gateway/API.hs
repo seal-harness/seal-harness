@@ -3652,7 +3652,7 @@ handleProviderUpdate deps name body = do
                 pure (jsonOk detail)
 
 -- | Handle DELETE /api/providers/:name — remove all vault credentials for
--- the provider (both the API key and the OAuth token) and clear
+-- the provider (its API key, and for Anthropic also the OAuth sign-in) and clear
 -- @default_provider@ / @default_model@ if set to this provider. A custom
 -- OpenAI-compatible instance also has its config section removed. Returns 204
 -- (idempotent — missing keys are not an error). 500 when the vault is not
@@ -3670,7 +3670,9 @@ handleProviderDelete deps name = do
         Nothing -> pure (errJson status500 "vault not configured \x2014 run /vault setup")
         Just vh -> do
           _ <- vhDelete vh vKey
-          _ <- vhDelete vh anthropicOAuthKey
+          -- The OAuth sign-in belongs to Anthropic alone.
+          when (parseProvider name == Just AnthropicProvider) $
+            void (vhDelete vh anthropicOAuthKey)
           let isCustom = isNothing (parseProvider name)
               removeSection c = if isCustom then deleteProvider lbl c else c
           if isCustom || rcDefaultProvider cfg0 == Just lbl

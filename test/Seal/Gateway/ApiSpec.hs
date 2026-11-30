@@ -17,6 +17,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.Either (isRight)
 import Data.Maybe (fromJust, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -5155,6 +5156,22 @@ spec = describe "Seal.Gateway.API" $ do
       case eCfg of
         Right cfg -> rcDefaultProvider cfg `shouldBe` Nothing
         Left e    -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "DELETE /api/providers/:name leaves another provider's sign-in in place" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime [("ANTHROPIC_OAUTH_TOKENS", "tokens"), ("OPENAI_API_KEY", "sk-openai")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "openai"])
+        `shouldReturn` 204
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> do
+          fmap isRight (vhGet vh "ANTHROPIC_OAUTH_TOKENS") `shouldReturn` True
+          fmap isRight (vhGet vh "OPENAI_API_KEY") `shouldReturn` False
 
   it "DELETE /api/providers/:name with unknown provider returns 400" $ do
     vault <- makeFakeVaultRuntime []
