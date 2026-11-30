@@ -38,7 +38,7 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Debug.Trace (trace)
@@ -1066,6 +1066,9 @@ data SessionEntryFacts = SessionEntryFacts
     -- ^ Context occupancy of the most recent completed response:
     -- @input + output@ of the last 'EKResponse' that reported non-zero usage.
     -- 'Nothing' when no response ever reported usage.
+  , sefLastEntryAt       :: Maybe UTCTime
+    -- ^ Time of the newest entry of any kind: when the session last did
+    -- something.
   } deriving stock (Eq, Show)
 
 -- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
@@ -1083,13 +1086,14 @@ sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure (SessionEntryFacts Nothing Nothing)
+    then pure (SessionEntryFacts Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
       let es = parseEntryRecordsLazy raw
       pure SessionEntryFacts
         { sefLastUserMessageAt = lastRequestTs es
         , sefTokensUsed        = lastNonZeroUsageTokens es
+        , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
         }
 
 -- | Walk the entry list and return @input + output@ for the most recent

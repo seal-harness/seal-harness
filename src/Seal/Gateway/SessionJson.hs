@@ -78,26 +78,28 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe Text -> Maybe Text -> Maybe Int -> SessionMeta -> Value
-sessionInfoJson mSnippet mLastUserMessageAt mTokensUsed m = object
+sessionInfoJson :: Maybe Text -> SessionEntryFacts -> SessionMeta -> Value
+sessionInfoJson mSnippet facts m = object
   [ "id" .= sessionIdText (smId m)
   , "agent" .= ( smAgentName m <|> (agentDefIdText <$> smAgent m) )
   , "runtime" .= ("session:" <> smProvider m)
   , "model" .= smModel m
   , "repoUrl" .= smRepoUrl m
-  , "lastActive" .= smLastActive m
+  -- When the session last did something: its newest entry, or the
+  -- session.json time when that is later (a session with no entries yet).
+  , "lastActive" .= maybe (smLastActive m) (max (smLastActive m)) (sefLastEntryAt facts)
   , "createdAt" .= smCreatedAt m
   , "description" .= smDescription m
   , "autoSummary" .= (Nothing :: Maybe Text)
   , "firstMessageSnippet" .= mSnippet
   , "channel" .= smChannel m
   , "channelUserId" .= (Nothing :: Maybe Text)
-  , "lastUserMessageAt" .= mLastUserMessageAt
+  , "lastUserMessageAt" .= sefLastUserMessageAt facts
   -- Context occupancy of the most recent completed response (input+output),
   -- derived server-side from the whole session's entries.jsonl. Null when no
   -- response has reported usage. This is what the web status bar shows, so it
   -- must never be derived from a client's loaded chunk window.
-  , "tokensUsed" .= mTokensUsed
+  , "tokensUsed" .= sefTokensUsed facts
   , "sealFrontMatter" .= smSealFrontMatter m
   ]
 
@@ -114,7 +116,4 @@ sessionInfoJsonWithSnippet :: SealPaths -> SessionMeta -> IO Value
 sessionInfoJsonWithSnippet paths m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
-  pure (sessionInfoJson mSnippet
-          (sefLastUserMessageAt facts)
-          (sefTokensUsed facts)
-          m)
+  pure (sessionInfoJson mSnippet facts m)

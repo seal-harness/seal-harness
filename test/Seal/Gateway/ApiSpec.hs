@@ -1402,6 +1402,35 @@ spec = describe "Seal.Gateway.API" $ do
             _ -> error "first session not an object"
       lookupK "tokensUsed" o `shouldBe` Just (A.Number 450)
 
+  it "GET /api/sessions reports lastActive as the newest entry's time, not the creation time" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-042"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+      saveSessionMeta paths meta
+      BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
+        [ "{\"id\":\"r1\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
+        , "{\"id\":\"a1\",\"ts\":\"2026-07-01T12:00:01.234Z\",\"kind\":\"response\",\"convLen\":2}"
+        , "{\"id\":\"h1\",\"ts\":\"2026-07-02T08:30:00.000Z\",\"kind\":\"harness\",\"convLen\":0}"
+        ]
+      deps <- mkDepsFor paths
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "sessions"])
+      status `shouldBe` 200
+      let o = case A.decode body :: Maybe [A.Value] of
+            Just (A.Object m : _) -> m
+            other -> error ("unexpected sessions body: " ++ show other)
+          expected = UTCTime (fromGregorian 2026 7 2) (8 * 3600 + 30 * 60)
+          asTime v = case A.fromJSON v of
+            A.Success t -> Just (t :: UTCTime)
+            A.Error _ -> Nothing
+      (lookupK "lastActive" o >>= asTime) `shouldBe` Just expected
+      (lookupK "createdAt" o >>= asTime) `shouldBe` Just (UTCTime (fromGregorian 2026 7 1) 0)
+
   it "GET /api/sessions returns null tokensUsed when no response reported usage" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
