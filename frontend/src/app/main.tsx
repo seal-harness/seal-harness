@@ -15,6 +15,7 @@ import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
 import { AccessGate } from '../ui/setup/AccessGate'
+import { SetupGate } from '../ui/setup/SetupGate'
 import { AppShell } from '../ui/shell/AppShell'
 import { normaliseAddress, useRoute } from '../ui/shell/router'
 import { SessionRail } from '../ui/shell/SessionRail'
@@ -58,7 +59,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <PortsProvider ports={browserPorts}>
       <AccessGate gate={gate} support={browserPasskeys.support()}>
-        {() => <Live />}
+        {(access) => <SetupGate isProtected={access.protected}><Live /></SetupGate>}
       </AccessGate>
     </PortsProvider>
   </StrictMode>,
