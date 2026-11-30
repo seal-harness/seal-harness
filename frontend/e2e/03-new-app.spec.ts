@@ -299,6 +299,169 @@ test('the top bar says whether live updates arrive, and a lost connection is exp
   await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toHaveCount(0)
 })
 
+/** Sends each message through the API, waiting for its turn to end before the next. */
+async function sendEach(page: Page, id: string, messages: string[]): Promise<void> {
+  for (const message of messages) {
+    const before = await responses(page, id)
+    const sent = await page.request.post(`/api/sessions/${id}/send`, { data: { message } })
+    expect(sent.ok()).toBe(true)
+    await expect.poll(() => responses(page, id), { intervals: [50], timeout: 30_000 }).toBe(before + 1)
+    await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/state`)).json()).turn, { intervals: [50] }).toBeNull()
+  }
+}
+
+async function responses(page: Page, id: string): Promise<number> {
+  const entries = (await (await page.request.get(`/api/sessions/${id}/transcript`)).json()) as { direction: string }[]
+  return entries.filter((e) => e.direction === 'response').length
+}
+
+type ShownRow = { key: string; text: string }
+
+/**
+ * Every message the transcript shows, scrolling from the end to the start.
+ * Only rows near the view are on the page, so each look is one window: no
+ * window may hold a message twice, and each must overlap the rows already
+ * seen, so the windows join into the whole list in order.
+ */
+async function shownRows(page: Page): Promise<ShownRow[]> {
+  const scroller = page.locator('section.transcript')
+  let all: ShownRow[] = []
+  for (let look = 0; look < 200; look++) {
+    const rows = await page.locator('section.transcript article').evaluateAll((els) =>
+      els.map((el) => ({ key: el.getAttribute('data-scroll-key') ?? '', text: el.querySelector('.msg-body')?.textContent ?? '' })),
+    )
+    expect(new Set(rows.map((r) => r.key)).size, 'a message shown twice').toBe(rows.length)
+    if (all.length === 0) all = rows
+    else {
+      const join = rows.findIndex((r) => r.key === all[0]!.key)
+      expect(join, 'windows overlap').toBeGreaterThanOrEqual(0)
+      expect(rows.slice(join).map((r) => r.key)).toEqual(all.slice(0, rows.length - join).map((r) => r.key))
+      all = [...rows.slice(0, join), ...all]
+    }
+    const top = await scroller.evaluate((el) => el.scrollTop)
+    if (top <= 0) break
+    await scroller.evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - el.clientHeight / 2) })
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  }
+  return all
+}
+
+/** What a freshly opened page shows: each message and its reply, then the notices after it. */
+function expectedRows(turns: number, stopsPerTurn: number): string[] {
+  const out: string[] = []
+  for (let k = 0; k <= turns; k++) {
+    out.push(`Catch-up ${k}`, `reply to Catch-up ${k}`)
+    if (k > 0) for (let i = 0; i < stopsPerTurn; i++) out.push('(stopped)')
+  }
+  return out
+}
+
+function describeRow(r: ShownRow): string {
+  const m = /^(Received:\s*(?:\[[^\]]*\]\s*)?)?Catch-up (\d+)/.exec(r.text.trim())
+  if (m) return m[1] ? `reply to Catch-up ${m[2]}` : `Catch-up ${m[2]}`
+  return r.text.trim()
+}
+
+test('after a long disconnection, every message that arrived meanwhile is shown once and in order', async ({ page }) => {
+  test.setTimeout(120_000)
+  const id = await sessionWithTurn(page, 'Catch-up 0')
+  await replied(page, id)
+  let refuse = false
+  let current: { close(): Promise<void> } | null = null
+  const replayEnds: string[] = []
+  await page.routeWebSocket(() => true, (ws) => {
+    if (refuse) { void ws.close(); return }
+    current = ws
+    const server = ws.connectToServer()
+    ws.onMessage((m) => server.send(m))
+    server.onMessage((m) => {
+      if (String(m).includes('"replay-end"')) replayEnds.push(String(m))
+      ws.send(m)
+    })
+  })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const status = page.locator('.topbar [role=status]')
+  await expect(status).toHaveText('Connected')
+  await expect(page.locator('section.transcript article')).toHaveCount(2)
+
+  // More is written than the stream's catch-up replays (the newest 50
+  // entries) while the page can't hear it. A /stop with nothing running
+  // writes one notice without a model call, so most entries are those.
+  refuse = true
+  await current!.close()
+  await expect(status).toHaveText('Reconnecting')
+  const turns = 4
+  const stops = 14
+  for (let k = 1; k <= turns; k++) {
+    await sendEach(page, id, [`Catch-up ${k}`])
+    for (let i = 0; i < stops; i++) {
+      const sent = await page.request.post(`/api/sessions/${id}/send`, { data: { message: '/stop' } })
+      expect(sent.ok()).toBe(true)
+    }
+  }
+  const total = (await (await page.request.get(`/api/sessions/${id}/transcript`)).json()) as unknown[]
+  expect(total.length).toBe(2 + turns * (2 + stops))
+
+  refuse = false
+  replayEnds.length = 0
+  await page.getByRole('button', { name: 'Reconnect now' }).click()
+  await expect(status).toHaveText('Connected')
+  // The catch-up replay couldn't reach back far enough, and said so.
+  await expect.poll(() => replayEnds.some((f) => f.includes('"resync":true'))).toBe(true)
+  await expect(page.locator('.topline')).toHaveCount(0)
+  await expect(page.locator('section.transcript article').last()).toContainText('(')
+  const caughtUp = await shownRows(page)
+  // The page shows exactly what a freshly opened page shows.
+  const fresh = await page.context().newPage()
+  await fresh.goto(`/sessions/${id}?ui=new`)
+  await expect(fresh.locator('.topbar [role=status]')).toHaveText('Connected')
+  await expect(fresh.locator('section.transcript article').last()).toBeVisible()
+  expect(caughtUp).toEqual(await shownRows(fresh))
+  expect(caughtUp.map(describeRow).filter((r) => r.startsWith('reply to'))).toEqual(
+    Array.from({ length: turns + 1 }, (_, k) => `reply to Catch-up ${k}`),
+  )
+})
+
+test('after the gateway restarts, the session is loaded again once and nothing is shown twice', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'Catch-up 0')
+  await replied(page, id)
+  let loads = 0
+  page.on('request', (r) => { if (r.url().includes(`/api/sessions/${id}/transcript`)) loads += 1 })
+  let refuse = false
+  let connections = 0
+  let current: { close(): Promise<void> } | null = null
+  // The second connection reaches a "restarted" gateway: its hello carries a new restart id.
+  await page.routeWebSocket(() => true, (ws) => {
+    if (refuse) { void ws.close(); return }
+    current = ws
+    const restarted = ++connections > 1
+    const server = ws.connectToServer()
+    ws.onMessage((m) => server.send(m))
+    server.onMessage((m) => {
+      const text = String(m)
+      ws.send(restarted && text.includes('"type":"hello"') ? text.replace(/"bootId":"[^"]*"/, '"bootId":"restarted"') : text)
+    })
+  })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const status = page.locator('.topbar [role=status]')
+  await expect(status).toHaveText('Connected')
+  await expect(page.locator('section.transcript article')).toHaveCount(2)
+  expect(loads).toBe(1)
+
+  refuse = true
+  await current!.close()
+  await expect(status).toHaveText('Reconnecting')
+  await sendEach(page, id, ['Catch-up 1', 'Catch-up 2'])
+  refuse = false
+  await page.getByRole('button', { name: 'Reconnect now' }).click()
+  await expect(status).toHaveText('Connected')
+  await expect(page.locator('section.transcript article')).toHaveCount(6)
+  await expect.poll(() => loads).toBe(2)
+  expect((await shownRows(page)).map(describeRow)).toEqual(expectedRows(2, 0))
+  await page.waitForTimeout(500)
+  expect(loads).toBe(2)
+})
+
 test('Jump to: Ctrl K opens a search in a dialog, Esc closes it and focus goes back', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Jump back target')
   await page.goto(`/sessions/${id}?ui=new`)
