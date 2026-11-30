@@ -78,6 +78,22 @@ export default mergeConfig(
     test: {
       passWithNoTests: true,
       projects: wantsBrowser ? [core, ui, old, browser] : [core, ui, old],
+      // `npm run coverage`: the new app only, measured by the core and ui
+      // groups. The old app is not measured; neither is the browser group,
+      // which proves much of src/ui. Targets: src/core 95 on every figure,
+      // src/ui 80 % of lines. The thresholds are today's figures rounded
+      // down, so coverage can only rise; raise them as it does.
+      coverage: {
+        provider: 'v8',
+        include: ['src/core/**/*.{ts,tsx}', 'src/ui/**/*.{ts,tsx}'],
+        exclude: ['**/*.test.{ts,tsx}', '**/*.browser.test.tsx', 'src/core/connection/fakePorts.ts', 'src/ui/**/testing.ts'],
+        reporter: ['text-summary', 'json-summary', 'html'],
+        reportsDirectory: 'coverage',
+        thresholds: {
+          'src/core/**': { lines: 90, branches: 76, functions: 86, statements: 86 },
+          'src/ui/**': { lines: 17 },
+        },
+      },
     },
   }),
 )

@@ -12,7 +12,7 @@ NIX := $(if $(IN_NIX_SHELL),,nix develop --command)
 ARGS ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test dev-backend dev-frontend e2e dist package static
+.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test coverage dev-backend dev-frontend e2e dist package static
 
 help: ## List the available targets
 	@echo "seal-harness — make targets:"
@@ -44,6 +44,10 @@ run: ## Run the seal executable; pass flags via ARGS="..." (e.g. make run ARGS="
 
 frontend-test: frontend-install ## Run the frontend unit tests (vitest)
 	$(NIX) npm --prefix frontend test
+
+coverage: frontend-install ## Measure coverage: the frontend's is gated (vitest.config.ts), Haskell's HPC is reported only
+	$(NIX) npm --prefix frontend run coverage
+	$(NIX) cabal test --enable-coverage
 
 frontend-install: frontend/node_modules/.package-lock.json ## Install frontend npm dependencies from the lock file
 

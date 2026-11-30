@@ -31,6 +31,9 @@ currently-running.txt
 frontend/test-results/
 frontend/playwright-report/
 
+# Frontend coverage report (npm run coverage)
+frontend/coverage/
+
 # Release tarballs produced by scripts/package-release.sh
 /seal-*.tar.gz
 /seal-*.tar.gz.sha256
