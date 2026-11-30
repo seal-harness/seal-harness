@@ -295,6 +295,7 @@ library
         Seal.Agent.Env
         Seal.Agent.Loop
         Seal.Agent.ContextTruncation
+        Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
         Seal.Agent.Def.Backend
@@ -723,6 +724,7 @@ test-suite tests
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
         Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec
         Seal.ISA.IntegrationSpec
         Seal.ISA.Ops.HumanSpec

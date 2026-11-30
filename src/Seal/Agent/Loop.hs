@@ -4,6 +4,7 @@
 -- after Seal.Ingest has classified input as a PlainMessage. Bounded by aeMaxTurns.
 module Seal.Agent.Loop
   ( runTurn
+  , runTurnWithAttachments
   , defaultMaxTokens
   , gateRePromptLimit
   , ChildStopKind (..)
@@ -35,6 +36,8 @@ import qualified System.IO as IO
 import System.Timeout (timeout)
 
 import Seal.Agent.Env (AgentEnv (..))
+import Seal.Agent.Images (ImageCache, ImageLoader (..), loadImages, newImageCache)
+import Seal.Attachment (AttachmentRef)
 import Seal.Agent.ContextTruncation
   ( estimateTokenCount, truncateMessages, defaultTruncationConfig )
 import Seal.Core.ChannelKind (channelKindToText)
@@ -50,6 +53,8 @@ import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
 import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
 import Seal.Tools.Exec.Abort (beginTurn, isAborted)
+import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
+import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), renderUntrustedErr)
 import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
 import Seal.ISA.Registry (registryToolDefs', lookupOp)
 import Seal.ISA.RepeatDetect
@@ -189,7 +194,13 @@ requestMeta fallbackChannel mSrc =
       Just ms -> [ (k, String v) | (k,v) <- Map.toList (msOpen ms) ]
 
 runTurn :: AgentEnv -> Text -> App ()
-runTurn env userText = do
+runTurn env userText = runTurnWithAttachments env userText []
+
+-- | 'runTurn' for a message that carries attachments. The user message holds
+-- one 'CbAttachment' per attachment, then the text (left out when empty, so
+-- an attachments-only message sends no empty text block).
+runTurnWithAttachments :: AgentEnv -> Text -> [AttachmentRef] -> App ()
+runTurnWithAttachments env userText attachments = do
   -- Clear the per-turn abort flag at turn entry, before any tool call; a
   -- mid-turn abort keeps the flag set until the next turn begins. A Stop
   -- that arrived after this message was accepted (while the turn waited
@@ -210,7 +221,9 @@ runTurn env userText = do
   -- tell senders apart in a group chat, long after this turn is over. The
   -- text stays exactly as the user typed it (see 'Seal.Transcript.Origin':
   -- the tag is rendered into the provider request, never into the file).
-  let userMsg = (textMsg User userText)
+  let userBlocks = [CbAttachment r noImageData | r <- attachments]
+                   <> [CbText userText | not (T.null userText) || null attachments]
+      userMsg = (Message User userBlocks)
                   { msgOrigin = originFromSource <$> aeMessageSource env }
       turn0   = prior <> [userMsg]
   -- Record the initial user message as a Request entry. The envelope delta
@@ -262,7 +275,10 @@ runTurn env userText = do
         liftIO (aeOnEntry env)
       Nothing ->
         itwRecordAsync (aeTranscript env) (IndexedTranscriptWrite turn0 entry)
-  go (aeMaxTurns env) 0 turn0
+  -- Attached images are read once per turn, however many model calls it
+  -- makes ('Seal.Agent.Images').
+  imageCache <- liftIO newImageCache
+  go imageCache (aeMaxTurns env) 0 turn0
   where
     -- | Fan out the final user-visible text to every chat channel subscribed
     -- to the session ('aeOnStop'). This does NOT call 'ccSend' (the arrival
@@ -296,11 +312,18 @@ runTurn env userText = do
         Nothing
           | streamed  -> pure ()
           | otherwise -> ccSend (aeCaps env) text
-    go :: Int -> Int -> [Message] -> App ()
-    go n l m = goWithRetry n l m (aeMaxModelRetries env)
+    imageLoader = ImageLoader
+      { _imageLoader_supported = case aeProvider env of
+          SomeProvider p -> supportsImages p (aeModel env)
+      , _imageLoader_read = \name limit ->
+          either (Left . renderUntrustedErr) Right
+            <$> uioReadUpload (uieUntrustedIO (aeUIOEnv env)) name limit
+      }
+    go :: ImageCache -> Int -> Int -> [Message] -> App ()
+    go ic n l m = goWithRetry ic n l m (aeMaxModelRetries env)
 
-    goWithRetry :: Int -> Int -> [Message] -> Int -> App ()
-    goWithRetry 0 _ msgs _ = liftIO $ do
+    goWithRetry :: ImageCache -> Int -> Int -> [Message] -> Int -> App ()
+    goWithRetry _ 0 _ msgs _ = liftIO $ do
       logMaxTurns (aeLogPath env)
       let stopMsg = "(stopped: reached the " <> T.pack (show (aeMaxTurns env))
             <> "-turn limit for this message. Ask again to continue, "
@@ -325,7 +348,7 @@ runTurn env userText = do
       aeOnEntry env
       ccSend (aeCaps env) stopMsg
       notifyStop stopMsg
-    goWithRetry n lenContinue msgs retriesRemaining = do
+    goWithRetry imageCache n lenContinue msgs retriesRemaining = do
       liftIO (logTurnStart (aeLogPath env) n)
       tStart <- liftIO getCurrentTime
       -- Context window management: if the model has a known context window,
@@ -351,7 +374,7 @@ runTurn env userText = do
       -- group chat stay attributable too. This is the only place the tag is
       -- applied: the transcript keeps the clean text plus the structured
       -- origin, and @requests.jsonl@ (below) records exactly what was sent.
-      let req = CompletionRequest
+      let req0 = CompletionRequest
                   { crModel = aeModel env
                   , crSystem = aeSystem env
                   , crMessages = annotateOrigins sendMsgs
@@ -359,6 +382,12 @@ runTurn env userText = do
                   , crToolChoice = ToolAuto
                   , crMaxTokens = defaultMaxTokens
                   }
+      -- Attached images get their bytes here, for this request only; a
+      -- model that takes no images fails the turn with a fixed cause.
+      eLoaded <- liftIO (loadImages imageLoader imageCache req0)
+      req <- case eLoaded of
+        Left cause -> liftIO (throwIO (ProviderFailed cause))
+        Right r -> pure r
       liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
       respMeta <- liftIO (ccResponseStart (aeCaps env))
       -- Stream the completion, aggregating events into ContentBlocks. Text
@@ -463,21 +492,21 @@ runTurn env userText = do
                   let delayMs = backoffDelayMs (aeRetryBaseDelayMs env) attempt
                   liftIO (logRetryAttempt (aeLogPath env) attempt (aeMaxModelRetries env) "degenerate response" delayMs)
                   liftIO (threadDelay (delayMs * 1000))
-                  goWithRetry n lenContinue msgs (retriesRemaining - 1)
+                  goWithRetry imageCache n lenContinue msgs (retriesRemaining - 1)
                 else liftIO $ do
                   -- Out of retries: a failed turn, recorded by the engine
                   -- with a fixed sentence.
                   logRetryExhausted (aeLogPath env) (aeMaxModelRetries env) "degenerate response"
                   throwIO (ProviderFailed CauseUnusableResponse)
-            else handleResponse env tStart n lenContinue msgs resp respMeta streamSends
+            else handleResponse imageCache env tStart n lenContinue msgs resp respMeta streamSends
 
     -- | Handle a completed provider response: record it to the transcript,
     -- then branch on tool calls vs final text vs StopMaxTokens. When
     -- @alreadySentText@ is True, the text was already streamed live via
     -- ccSend (streaming path) — don't re-send the full text, only send the
     -- prefix / truncation notice if applicable.
-    handleResponse :: AgentEnv -> UTCTime -> Int -> Int -> [Message] -> CompletionResponse -> Map.Map Text Value -> Bool -> App ()
-    handleResponse env' tStart n lenContinue msgs resp respMeta alreadySentText = do
+    handleResponse :: ImageCache -> AgentEnv -> UTCTime -> Int -> Int -> [Message] -> CompletionResponse -> Map.Map Text Value -> Bool -> App ()
+    handleResponse imageCache env' tStart n lenContinue msgs resp respMeta alreadySentText = do
       -- Record the provider response.
       liftIO $ do
         now <- getCurrentTime
@@ -528,7 +557,7 @@ runTurn env userText = do
                 aeOnEntry env'
               tEnd <- liftIO getCurrentTime
               liftIO (logTurnEnd (aeLogPath env') (n - 1) (msDiff tStart tEnd))
-              go (n - 1) (lenContinue + 1) conv2
+              go imageCache (n - 1) (lenContinue + 1) conv2
             else liftIO $ do
               tEnd <- getCurrentTime
               logTurnEnd (aeLogPath env') (n - 1) (msDiff tStart tEnd)
@@ -636,7 +665,7 @@ runTurn env userText = do
               -- the human's reply.
               let hadBlocking = any isBlockingTool toolUses
                   nextN = if hadBlocking then aeMaxTurns env' else n - 1
-              go nextN 0 (msgs <> [assistantMsg, resultMsg])
+              go imageCache nextN 0 (msgs <> [assistantMsg, resultMsg])
 
     -- | Check whether a tool-use block targets a blocking opcode (ASK_HUMAN).
     isBlockingTool :: ContentBlock -> Bool
