@@ -7,6 +7,9 @@ html, body, #root { height: 100%; margin: 0; }
 /* On a phone the brand gives way, so the list button and the connection state stay whole. */
 .seal .topbar-line .brand { min-width: 0; overflow: hidden; white-space: nowrap; flex-shrink: 1; }
 .seal .topbar-line > :not(.brand) { flex-shrink: 0; }
+/* The status may shorten its words before anything runs past the edge; its full text stays in its label. */
+.seal .topbar-line > .push { flex-shrink: 1; min-width: 0; display: flex; justify-content: flex-end; }
+.seal .topbar-line .health { max-width: 100%; }
 
 /* The session page: the conversation column, and the files panel beside it. */
 .seal .session-split { flex: 1; min-height: 0; display: flex; }

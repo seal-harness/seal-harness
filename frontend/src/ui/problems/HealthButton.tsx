@@ -26,8 +26,8 @@ export function HealthButton(): ReactNode {
   if (conn.s !== 'live' || summary === null) return <ConnectionStatus />
   const look = healthLook(summary)
   return (
-    <button type="button" className={TONE[look.tone]} aria-label={`System health: ${look.text}`} onClick={() => navigate({ page: 'problems', section: 'health' })}>
-      <LookIcon look={look} />{look.text}
+    <button type="button" className={TONE[look.tone]} aria-label={`System health: ${look.text}`} title={look.text} onClick={() => navigate({ page: 'problems', section: 'health' })}>
+      <LookIcon look={look} /><span className="clip">{look.text}</span>
     </button>
   )
 }

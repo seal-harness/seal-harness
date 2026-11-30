@@ -291,7 +291,7 @@ test.describe('390 px phone', () => {
     const id = await session(page, 'A phone width session')
     for (const path of [`/sessions/${id}`, '/settings/providers']) {
       await page.goto(`${path}?ui=new`)
-      await expect(page.locator('.topbar [role=status]')).toBeVisible()
+      await expect(page.locator('.topbar .health')).toBeVisible()
       const out = await page.evaluate(() => {
         const width = document.documentElement.clientWidth
         return [...document.querySelectorAll('.topbar *')].flatMap((el) => {
@@ -300,7 +300,7 @@ test.describe('390 px phone', () => {
         })
       })
       expect(out).toEqual([])
-      await expect(page.locator('.topbar [role=status]')).toBeInViewport({ ratio: 1 })
+      await expect(page.locator('.topbar .health')).toBeInViewport({ ratio: 1 })
     }
   })
 })
