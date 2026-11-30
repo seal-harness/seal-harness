@@ -142,6 +142,8 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
 import Seal.Cron.Types (CronJob (..))
 import Seal.Cron.Store (CronStore (..))
+import Seal.Problems (openProblems, problemsLogPath, recordOccurrence)
+import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Control.Concurrent.STM (newTVarIO)
@@ -368,6 +370,18 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- (the scheduler records a Failed run, same as the old stub, but only
   -- for the brief window before sendDeps exists).
   cronSendDepsRef <- newIORef (Nothing :: Maybe SendDeps)
+  broker <- newStreamBroker 1024
+  -- The Problems list: failures recorded by the turn engine and the
+  -- scheduler, written only by this process.
+  problems <- openProblems (problemsLogPath paths) (\_ -> pure ())
+  -- The schedule each running scheduled session belongs to, so its failure
+  -- is recorded against the schedule. Removed with the run's completion
+  -- handler, after the turn has reported.
+  cronSessionJobs <- newIORef (Map.empty :: Map.Map T.Text CronJob)
+  let recordTurnProblem notice = do
+        let sid = sessionIdText (smId (_turnFailureNotice_meta notice))
+        mJob <- Map.lookup sid <$> readIORef cronSessionJobs
+        void (recordOccurrence problems (noticeOccurrence mJob notice))
   -- Per-fire completion handlers, keyed by the session id the fire minted.
   -- Keyed rather than a single slot because up to csMaxConcurrent fires can be
   -- in flight at once. An entry is inserted before the turn is forked and
@@ -376,8 +390,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- non-cron session) make sdTurnComplete a no-op.
   cronRunHandlers <- newIORef (Map.empty :: Map.Map T.Text (Either T.Text () -> IO ()))
   let lookupCronHandler sid = Map.lookup sid <$> readIORef cronRunHandlers
-      unregisterCronHandler sid =
+      unregisterCronHandler sid = do
         modifyIORef' cronRunHandlers (Map.delete sid)
+        modifyIORef' cronSessionJobs (Map.delete sid)
       registerCronHandler sid h =
         modifyIORef' cronRunHandlers (Map.insert sid h)
       turnComplete sid outcome = do
@@ -427,6 +442,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- can finish (or fail) as soon as it starts, and a completion with
             -- no registered handler would be dropped, leaving the run looking
             -- in-flight forever — the bug this all exists to fix.
+            modifyIORef' cronSessionJobs (Map.insert (sessionIdText sid) job)
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
               csUpdateRun (bCronStore backends0) (cjId job)
@@ -530,7 +546,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- polluting the sessions list with an empty session on every `seal serve`.
   sessionMeta <- initSessionMeta paths cfg (bAgentDefs backends)
   activeRef   <- newIORef sessionMeta
-  broker <- newStreamBroker 1024
   -- Build the shared ChannelDeps early so the reply registry + write locks
   -- can be shared with the web send handler (SendDeps). The cursor store,
   -- reply registry, and write locks are created inside newChannelDeps.
@@ -647,6 +662,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdEnableIdleWake = True
           -- ^ Irrelevant in production ('sdMkWorker' is 'Nothing'); the
           -- default keeps the depth-conditional stub semantics coherent.
+        , sdOnTurnFailure = Just recordTurnProblem
         }
   -- Publish the fully-constructed sendDeps to the cron fire delegate so
   -- the scheduler can start spawning sessions for due jobs.

@@ -42,7 +42,9 @@ module Seal.Problems.Model
   , Occurrence (..)
   , entryRecordId
   , runRecordId
+  , TurnFailureNotice (..)
   , turnOccurrence
+  , noticeOccurrence
   , runOccurrence
     -- * The list
   , Problem (..)
@@ -60,7 +62,7 @@ import Data.Aeson
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -71,8 +73,11 @@ import Data.Time (UTCTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 
 import Seal.Core.ChannelKind (ChannelKind (..))
+import Seal.Core.MessageSource (MessageSource (..))
+import Seal.Core.Types (sessionIdText)
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..), cronJobIdText)
 import Seal.Security.Crypto (sha256Hash)
+import Seal.Session.Meta (SessionMeta (..))
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), causeWire, headlineFor, parseCause)
 
 -- ---------------------------------------------------------------------------
@@ -238,6 +243,34 @@ turnOccurrence mJob startedBy sid entryId at failure = Occurrence
       , _problemSource_label = Nothing
       , _problemSource_createdAt = Nothing
       }
+
+-- | A failed turn, as the turn engine reports it to the Problems list
+-- ('Seal.Core.TurnEngine.tdOnTurnFailure'). Carries the failure's
+-- closed-vocabulary descriptor only, never exception text.
+data TurnFailureNotice = TurnFailureNotice
+  { _turnFailureNotice_meta :: !SessionMeta
+  , _turnFailureNotice_source :: !(Maybe MessageSource)
+    -- ^ Where the turn's message came from, when known.
+  , _turnFailureNotice_entryId :: !Text
+    -- ^ The id of the failure's transcript entry.
+  , _turnFailureNotice_at :: !UTCTime
+    -- ^ The entry's time.
+  , _turnFailureNotice_saved :: !Bool
+    -- ^ Whether the entry was written. When it wasn't, nothing has that id.
+  , _turnFailureNotice_failure :: !TurnFailure
+  }
+
+-- | The occurrence for a reported turn failure. @mJob@ is the schedule whose
+-- run the turn was, if any. When the transcript entry could not be written,
+-- the occurrence has no entry to point at.
+noticeOccurrence :: Maybe CronJob -> TurnFailureNotice -> Occurrence
+noticeOccurrence mJob n =
+  let meta = _turnFailureNotice_meta n
+      startedBy = startedByFor (isJust mJob)
+        (msChannelKind <$> _turnFailureNotice_source n) (smChannel meta)
+      o = turnOccurrence mJob startedBy (sessionIdText (smId meta))
+            (_turnFailureNotice_entryId n) (_turnFailureNotice_at n) (_turnFailureNotice_failure n)
+  in if _turnFailureNotice_saved n then o else o { _occurrence_entryId = Nothing }
 
 -- | The occurrence a failed run row records by itself, if any: a run that
 -- could not start, or one cut off when Seal stopped (the row says so with

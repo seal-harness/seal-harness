@@ -13,6 +13,8 @@ import Test.QuickCheck
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..))
 import Seal.Cron.Types qualified as Cron
+import Seal.Core.Types (SessionId, mkSessionId)
+import Seal.Session.Meta (SessionMeta (..))
 import Seal.Problems.Model
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), classifyProviderError)
 
@@ -34,6 +36,9 @@ nightly created = case Cron.mkCronJobId "nightly" of
     sched = case Cron.mkCronExpr "0 3 * * *" of
       Right e -> e
       Left e -> error (T.unpack e)
+
+sidOf :: Text -> SessionId
+sidOf t = either (error . T.unpack) id (mkSessionId t)
 
 sessionFailure :: Text -> Text -> Int -> FailureCause -> Occurrence
 sessionFailure sid eid minutes c =
@@ -85,6 +90,20 @@ spec = describe "Seal.Problems.Model" $ do
     startedByFor False (Just Telegram) "telegram" `shouldBe` StartedChannel
     startedByFor False Nothing "bg" `shouldBe` StartedBackground
     startedByFor False Nothing "web" `shouldBe` StartedUnknown
+
+  it "records a scheduled turn's failure against its schedule, and no entry when none was saved" $ do
+    let meta = SessionMeta (sidOf "s1") "ollama" "m" "cron" Nothing Nothing Nothing
+                 Nothing Nothing True Nothing Nothing t0 t0
+        notice saved = TurnFailureNotice
+          { _turnFailureNotice_meta = meta, _turnFailureNotice_source = Nothing
+          , _turnFailureNotice_entryId = "e1", _turnFailureNotice_at = t0
+          , _turnFailureNotice_saved = saved, _turnFailureNotice_failure = failureOf CauseNoSpace }
+        o = noticeOccurrence (Just (nightly t0)) (notice True)
+    _problemSource_kind (_occurrence_source o) `shouldBe` SourceSchedule
+    _occurrence_startedBy o `shouldBe` StartedSchedule
+    _occurrence_entryId o `shouldBe` Just "e1"
+    _occurrence_entryId (noticeOccurrence Nothing (notice False)) `shouldBe` Nothing
+    _problemSource_kind (_occurrence_source (noticeOccurrence Nothing (notice True))) `shouldBe` SourceSession
 
   it "reads back every line it writes" $ do
     let o = sessionFailure "s1" "e1" 3 CauseProviderRateLimited

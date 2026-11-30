@@ -81,6 +81,7 @@ import Seal.Core.TurnEngine
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.ChannelKind (channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
+import Seal.Problems.Model (TurnFailureNotice)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
@@ -269,6 +270,9 @@ data SendDeps = SendDeps
     -- ^ When True, the wake-up hook is wired into 'TurnDeps'. When False
     -- (tests with scripted providers), the wake-up is disabled so
     -- synthetic turns don't consume scripted responses.
+  , sdOnTurnFailure :: Maybe (TurnFailureNotice -> IO ())
+    -- ^ Told about every reported turn failure ('tdOnTurnFailure'). The
+    -- gateway records it in the Problems list; 'Nothing' in tests.
   }
 
 -- | Replace the @call@, @skill@, @stop@, and @model@ specs in a registry with
@@ -319,6 +323,7 @@ mkWebTurnDeps deps = TurnDeps
   , tdMkWorkerStubDepth = sdMkWorkerStubDepth deps
   , tdOnIdleCompletion = if sdEnableIdleWake deps then Just (wakeIdleSession deps) else Nothing
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
+  , tdOnTurnFailure = sdOnTurnFailure deps
   }
 
 -- | Per-session wake-up mutex: a map from 'SessionId' to an 'MVar ()'.

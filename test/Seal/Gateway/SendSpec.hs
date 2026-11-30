@@ -45,6 +45,7 @@ import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
+import Seal.Problems.Model (TurnFailureNotice (..))
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
@@ -342,6 +343,7 @@ mkSendDepsWith paths resolveStub = do
         , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
+        , sdOnTurnFailure = Nothing
         }
   pure sendDeps
 
@@ -2617,6 +2619,25 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       case failures of
         [f] -> erCorrelation f `shouldSatisfy` maybe False (not . T.null)
         _   -> expectationFailure "expected exactly one failure entry"
+
+  it "tells the failure listener once, with the entry it saved" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-listener"
+      seedSession paths sid
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      notices <- newIORef []
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnTurnFailure = Just (\n -> modifyIORef' notices (n :)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      got <- readIORef notices
+      map (\n -> (_turnFailureNotice_entryId n, _turnFailureNotice_saved n)) got
+        `shouldBe` [ (erId e, True) | e <- entries, erHarness e == Just "turn-failure" ]
+      length got `shouldBe` 1
 
   it "records an unresolved provider only once the session lock is free" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do

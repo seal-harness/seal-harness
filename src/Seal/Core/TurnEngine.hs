@@ -139,6 +139,7 @@ import Seal.Session.Lock
   (ReplyRegistry, replyFanout, replySubscriberCount,
    SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Problems.Model (TurnFailureNotice (..))
 import Seal.Session.Store
   ( autoBindRepoAgentWith, formatSessionId, saveSessionMeta
   , updateSessionRepo )
@@ -477,7 +478,12 @@ data TurnDeps = TurnDeps
     -- stay pending until the next user message). 'Nothing' on surfaces
     -- with no wake-up (the CLI); the gateway wires it behind the same
     -- 'sdEnableIdleWake' switch as 'tdOnIdleCompletion'.
+  , tdOnTurnFailure :: Maybe (TurnFailureNotice -> IO ())
+    -- ^ Told about every reported turn failure, after its transcript entry
+    -- was written (or failed to be). The gateway records it in the Problems
+    -- list; 'Nothing' on surfaces without one (the CLI).
   }
+
 
 -- | The adapter-owned per-turn hooks (design §5.2 step table). These are the
 -- ONLY medium-specific pieces the engine calls back into — the adapter
@@ -581,7 +587,7 @@ runSessionTurn td adapter meta mSrc t = do
             CauseProviderUnresolved
             ""
       withSessionLock (tdLocks td) sid (withIndexedTranscript sessionDirPath (\tHandle ->
-         void (reportTurnFailure td tHandle sid paths failure)))
+         void (reportTurnFailure td tHandle meta mSrc paths failure)))
         `catch` \(_ :: SomeException) -> pure ()
       appendSessionLog (Just (sessionLogPath paths sid)) "ERROR" err
       pure (TurnOutcome (Just (renderForUser failure)))
@@ -672,7 +678,7 @@ runSessionTurn td adapter meta mSrc t = do
                      -- A prologue throw. Report it, then rethrow so the
                      -- bracket cleanup and the caller still see it.
                      mInner <- itwLastFailure tHandle
-                     void $ reportTurnFailure td tHandle sid paths
+                     void $ reportTurnFailure td tHandle meta mSrc paths
                               (classify mInner e "")
                      throwIO e)
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
@@ -900,7 +906,7 @@ runTurnBody td adapter meta mSrc t sid paths prov model stopFanoutDoneRef tHandl
       -- log all fire from here. Reported once: this is the body, not the
       -- cleanup, so a turn whose cleanup throws cannot double-report.
       mInner <- itwLastFailure tHandle
-      report <- reportTurnFailure td tHandle sid paths (classify mInner e ref)
+      report <- reportTurnFailure td tHandle meta mSrc paths (classify mInner e ref)
       pure (Just (tfrUserText report))
     Right _     -> do
       -- [engine] Broadcast new transcript entries (one canonical post-turn
@@ -930,26 +936,39 @@ newtype TurnFailureReport = TurnFailureReport { tfrUserText :: Text }
 -- messages actually passed here -- exactly one, from 'renderForModel'. A
 -- mismatch silently corrupts every later entry's cursor.
 reportTurnFailure
-  :: TurnDeps -> IndexedTranscriptHandle -> SessionId -> SealPaths
+  :: TurnDeps -> IndexedTranscriptHandle -> SessionMeta -> Maybe MessageSource -> SealPaths
   -> TurnFailure -> IO TurnFailureReport
-reportTurnFailure td tHandle sid paths failure = do
-  let mLog = Just (sessionLogPath paths sid)
-      runDuty label act = act `catch` \(e :: SomeException) ->
+reportTurnFailure td tHandle meta mSrc paths failure = do
+  let sid = smId meta
+      mLog = Just (sessionLogPath paths sid)
+      runDuty :: Text -> IO a -> a -> IO a
+      runDuty label act failed = act `catch` \(e :: SomeException) -> do
         appendSessionLog mLog "ERROR"
           ("failure-reporting " <> label <> " itself failed: "
             <> T.pack (take 200 (show e)))
-  runDuty "broadcast" (broadcastTurnFailure (tdBroker td) sid failure)
-  runDuty "record"    (recordFailure tHandle failure)
-  runDuty "fanout"    (fanoutFailure (tdReplies td) sid (renderForChat failure))
+        pure failed
+  now <- getCurrentTime
+  entryId <- harnessIdToText <$> newHarnessId
+  runDuty "broadcast" (broadcastTurnFailure (tdBroker td) sid failure) ()
+  saved <- runDuty "record" (True <$ recordFailure tHandle entryId now failure) False
+  runDuty "fanout"    (fanoutFailure (tdReplies td) sid (renderForChat failure)) ()
+  -- After the entry, so the Problems list only points at what was written.
+  for_ (tdOnTurnFailure td) $ \onFailure ->
+    runDuty "problems" (onFailure TurnFailureNotice
+      { _turnFailureNotice_meta = meta
+      , _turnFailureNotice_source = mSrc
+      , _turnFailureNotice_entryId = entryId
+      , _turnFailureNotice_at = now
+      , _turnFailureNotice_saved = saved
+      , _turnFailureNotice_failure = failure
+      }) ()
   appendSessionLog mLog "ERROR" (renderForLog failure)
   pure (TurnFailureReport (renderForUser failure))
 
 -- | Write the durable failure entry ("the model sees its own prior failures",
 -- decision 1) and push it so the focused client sees it without a reload.
-recordFailure :: IndexedTranscriptHandle -> TurnFailure -> IO ()
-recordFailure tHandle failure = do
-  now <- getCurrentTime
-  hid <- newHarnessId
+recordFailure :: IndexedTranscriptHandle -> Text -> UTCTime -> TurnFailure -> IO ()
+recordFailure tHandle entryId now failure = do
   -- Pass the FULL conversation plus the new line, not just the new line.
   -- 'writeOne' slices positionally: @take erConvLen (drop writtenLen msgs)@.
   -- With only the new message, @drop writtenLen@ empties the list and nothing
@@ -957,7 +976,7 @@ recordFailure tHandle failure = do
   -- reason.
   prior <- itwReadConversation tHandle
   let entry = EntryRecord
-        { erId = harnessIdToText hid
+        { erId = entryId
         , erTimestamp = now
         , erKind = EKHarness
         -- one conversation line: the model-visible message below

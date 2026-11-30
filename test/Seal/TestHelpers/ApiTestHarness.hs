@@ -552,6 +552,7 @@ buildTestEnv tmp mode mRepo opts = do
         , sdMkWorkerStubDepth = atoStubWorkerFromDepth opts
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = False
+        , sdOnTurnFailure = Nothing
         , sdResolveProviderOverride =
             if atoChildProvider opts
               then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2")))
