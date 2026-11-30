@@ -274,6 +274,26 @@ spec = describe "Seal.Gateway.Stream" $ do
     let entries = map (\i -> A.object [Key.fromText "id" .= T.pack (show (i :: Int))]) [0..2] :: [A.Value]
     filterAfterId "2" entries `shouldBe` []
 
+  describe "replay after a since id" $ do
+    let mkEntries :: [Int] -> [A.Value]
+        mkEntries = map (\i -> A.object [Key.fromText "id" .= T.pack (show i)])
+        sid = either (error . T.unpack) id (mkSessionId "sess-1")
+
+    it "is complete when the since id is among the entries read" $
+      replayAfterId "52" (mkEntries [50 .. 99]) `shouldBe` (mkEntries [53 .. 99], False)
+
+    it "asks for a resync when the since id is older than every entry read" $
+      replayAfterId "3" (mkEntries [50 .. 99]) `shouldBe` (mkEntries [50 .. 99], True)
+
+    it "is complete when nothing came after the since id" $
+      replayAfterId "99" (mkEntries [50 .. 99]) `shouldBe` ([], False)
+
+    it "says resync on the replay-end frame only when entries may be missing" $ do
+      jsonField "resync" (replayEndFrameJson sid (Just "99") True) `shouldBe` Just (A.Bool True)
+      jsonField "resync" (replayEndFrameJson sid Nothing False) `shouldBe` Just (A.Bool False)
+      jsonField "type" (replayEndFrameJson sid Nothing False) `shouldBe` Just (A.String "replay-end")
+      jsonField "lastReplayedEntryId" (replayEndFrameJson sid (Just "99") True) `shouldBe` Just (A.String "99")
+
   it "extractId reads the id field from a frontend entry JSON" $ do
     let entry = A.object [Key.fromText "id" .= ("entry-42" :: T.Text)]
     extractId entry `shouldBe` "entry-42"

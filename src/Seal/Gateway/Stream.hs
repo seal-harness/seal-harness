@@ -28,6 +28,8 @@ module Seal.Gateway.Stream
   , RequestEntriesOp (..)
   , ClientMessage (..)
   , filterAfterId
+  , replayAfterId
+  , replayEndFrameJson
   , extractId
   , entriesBeforeId
   , clampLimit
@@ -335,10 +337,8 @@ heartbeatLoop conn intervalSeconds = forever $ do
 
 -- | Replay transcript entries after the given entry id, then send a
 -- @replay-end@ event so the client transitions from @replaying@ to @live@.
--- Reads the full transcript from disk and filters to entries whose id is
--- strictly after @sinceId@ (by position — the entry id is compared as a
--- string, and entries with ids lexicographically greater than @sinceId@
--- are sent). The frontend dedupes by id so any overlap with entries the
+-- Reads the newest entries from disk and sends those after @sinceId@ (by
+-- position, not by comparing ids). The frontend dedupes by id so any overlap with entries the
 -- client already has is harmless. Errors during replay are logged and
 -- swallowed (the client will still receive @replay-end@ and transition to
 -- @live@, falling back to the HTTP seed for any missing entries).
@@ -354,41 +354,29 @@ replayEntriesSince conn paths sid sinceId = do
         mMeta <- loadSessionMeta paths sid
         let model = maybe "" smModel mMeta
             fallbackTs = maybe "" (showIso . smCreatedAt) mMeta
-        -- Read only the last 200 entries (limit) to avoid flooding the
-        -- Read only the last 50 entries (limit) to avoid flooding the
-        -- frontend with thousands of WS entry events on large sessions.
-        -- The frontend dedupes by id, and the HTTP seed already provided
-        -- the initial page. The replay only needs to catch up entries
-        -- that arrived since the last visit.
-        putStrLn "[ws] replayEntriesSince: calling readTranscriptEntriesTimed (ReadLastN 50)"
+        -- Read only the last 50 entries, to avoid flooding the frontend
+        -- with thousands of entry events on large sessions. When the
+        -- client's since entry is older than that, the replay-end says
+        -- resync, so the client reloads instead of trusting the replay.
         (entries, _tt) <- readTranscriptEntriesTimed paths model fallbackTs sid (ReadLastN 50)
-        let after = filterAfterId sinceId entries
+        let (after, resync) = replayAfterId sinceId entries
         forM_ after $ \entry -> do
           sendTextData conn (A.encode (object
             [ "type" .= ("entry" :: Text)
             , "sessionId" .= sessionIdText sid
             , "entry" .= entry
             ]))
-        -- Send replay-end with the last replayed entry id (or null when
-        -- no entries were replayed — the client keeps its current
-        -- lastEntryId in that case).
+        -- The last replayed entry id is null when no entries were
+        -- replayed: the client keeps its current lastEntryId then.
         let mLastId = case reverse after of
               [] -> Nothing
               (last_ : _) -> Just (extractId last_)
-        sendTextData conn (A.encode (object
-          [ "type" .= ("replay-end" :: Text)
-          , "sessionId" .= sessionIdText sid
-          , "lastReplayedEntryId" .= mLastId
-          ]))
+        sendTextData conn (A.encode (replayEndFrameJson sid mLastId resync))
   go `catch` \(e :: SomeException) -> do
     globalLogIO InfoS ("[ws] replay error: " <> ls (T.pack (show e)))
     -- Even on error, send replay-end so the client isn't stuck in
-    -- replaying status. lastReplayedEntryId is null (no confirmed replay).
-    sendTextData conn (A.encode (object
-      [ "type" .= ("replay-end" :: Text)
-      , "sessionId" .= sessionIdText sid
-      , "lastReplayedEntryId" .= (Nothing :: Maybe Text)
-      ]))
+    -- replaying status. Nothing was replayed, so the client must resync.
+    sendTextData conn (A.encode (replayEndFrameJson sid Nothing True))
 
 -- | Filter the frontend-shaped transcript entries to those whose @id@
 -- field is strictly after @sinceId@. Entry ids from the indexed transcript format
@@ -403,6 +391,26 @@ replayEntriesSince conn paths sid sinceId = do
 filterAfterId :: Text -> [A.Value] -> [A.Value]
 filterAfterId sinceId entries =
   fromMaybe entries (breakOnId sinceId entries)
+
+-- | The entries to replay after @sinceId@, and whether the client must
+-- resync. When @sinceId@ is not among the entries read, entries between it
+-- and the first one read may be missing, so the replay is not complete:
+-- the entries read are still sent (the client dedupes by id) and resync is
+-- 'True'.
+replayAfterId :: Text -> [A.Value] -> ([A.Value], Bool)
+replayAfterId sinceId entries = case breakOnId sinceId entries of
+  Just after -> (after, False)
+  Nothing -> (entries, True)
+
+-- | The @replay-end@ frame: the last replayed entry id, and @resync@ when
+-- the replay may have left entries out.
+replayEndFrameJson :: SessionId -> Maybe Text -> Bool -> A.Value
+replayEndFrameJson sid mLastId resync = object
+  [ "type" .= ("replay-end" :: Text)
+  , "sessionId" .= sessionIdText sid
+  , "lastReplayedEntryId" .= mLastId
+  , "resync" .= resync
+  ]
 
 -- | Find the position of the entry whose @id@ matches @sinceId@ and
 -- return everything after it. Returns 'Nothing' when the id is not found.
