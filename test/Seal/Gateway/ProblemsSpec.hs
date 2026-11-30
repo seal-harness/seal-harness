@@ -53,7 +53,7 @@ withProblems occs act = withSystemTempDirectory "gw-problems" $ \dir -> do
 list :: SealPaths -> ProblemsHandle -> [(ByteString, Maybe ByteString)] -> IO Value
 list paths h qs = do
   store <- memoryCronStore
-  r <- handleProblemsList (ProblemsDeps h) paths store qs
+  r <- handleProblemsList h paths store qs
   either (fail . T.unpack) pure r
 
 field :: Text -> Value -> Maybe Value

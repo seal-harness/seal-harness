@@ -161,6 +161,7 @@ openApiMeta = \case
   RouteCronDelete -> api (match "cron" ./ capture oaCronJobId ./ end) qend bodyless (resp (one ffBody)) M.delete
   RouteProblemsList -> api (match "problems" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteVersion -> api (match "version" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteHealthChecks -> api (match "health" ./ match "checks" ./ end) qend bodyless (resp (one ffBody)) M.get
 
 -- | Prefix a path with @match "api"@ so the rendered OpenAPI paths include the
 -- @\/api@ prefix the client sees (the gateway strips it before dispatching to

@@ -37,13 +37,16 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Gateway.Broadcast (broadcastProblemsChanged)
+import Seal.Gateway.Health (HealthSources)
 import Seal.Gateway.StreamBroker (StreamBroker, setFailedSessions)
 import Seal.Problems (ProblemsHandle, readProblemsState)
 import Seal.Problems.Model
 
 -- | What the Problems routes need from the running gateway.
-newtype ProblemsDeps = ProblemsDeps
+data ProblemsDeps = ProblemsDeps
   { _problemsDeps_handle :: ProblemsHandle
+  , _problemsDeps_health :: HealthSources
+    -- ^ What the health checks read.
   }
 
 -- | Which list is asked for.
@@ -204,12 +207,12 @@ sourceExists paths store src = case _problemSource_kind src of
 
 -- | @GET /api/problems@.
 handleProblemsList
-  :: ProblemsDeps -> SealPaths -> CronStore -> [(ByteString, Maybe ByteString)]
+  :: ProblemsHandle -> SealPaths -> CronStore -> [(ByteString, Maybe ByteString)]
   -> IO (Either Text Value)
-handleProblemsList deps paths store qs = case parseListQuery qs of
+handleProblemsList h paths store qs = case parseListQuery qs of
   Left err -> pure (Left err)
   Right q -> do
-    st <- readProblemsState (_problemsDeps_handle deps)
+    st <- readProblemsState h
     let page = problemsPage q st
     available <- traverse (sourceExists paths store . _problem_source) (_problemsPage_items page)
     pure (Right (problemsListJson q st page available))

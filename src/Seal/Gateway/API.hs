@@ -126,7 +126,8 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
-import Seal.Gateway.Problems (ProblemsDeps, handleProblemsList)
+import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
+import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -356,8 +357,13 @@ dispatchApi deps req respond =
     (m', ["api", "problems"]) | m' == methodGet -> case adProblems deps of
       Nothing -> respond (errJson status503 "the Problems list is not available")
       Just pd -> do
-        r <- handleProblemsList pd (adPaths deps) (adCronStore deps) (queryString req)
+        r <- handleProblemsList (_problemsDeps_handle pd) (adPaths deps) (adCronStore deps) (queryString req)
         respond (either (errJson status400) jsonOk r)
+    -- GET /api/health/checks -> the system health checks, read from what the
+    -- gateway already knows; nothing is run ('Seal.Gateway.Health').
+    (m', ["api", "health", "checks"]) | m' == methodGet -> case adProblems deps of
+      Nothing -> respond (errJson status503 "health checks are not available")
+      Just pd -> respond . jsonOk . healthJson =<< runHealthChecks (_problemsDeps_health pd)
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker

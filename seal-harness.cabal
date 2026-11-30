@@ -274,6 +274,7 @@ library
          Seal.Gateway.Broadcast
          Seal.Gateway.Server
          Seal.Gateway.OpenApi
+         Seal.Gateway.Health
          Seal.Gateway.Problems
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
@@ -559,6 +560,7 @@ test-suite tests
         Seal.ProblemsSpec
         Seal.Problems.ModelSpec
         Seal.Gateway.ProblemsSpec
+        Seal.Gateway.HealthSpec
         Seal.VersionSpec
         Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec

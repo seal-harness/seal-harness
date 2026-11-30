@@ -14,7 +14,7 @@ import Data.Either (fromRight)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Time (getCurrentTime)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -87,7 +87,8 @@ import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..), UntrustedExecMode (.
 import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
 import Seal.Security.DaemonLock (ServeLock, acquireServeLock)
 import Seal.Gateway.AccessControl
-  ( NewAccess (..), newAccessControlHandle, printAccessControlBannerTo )
+  ( NewAccess (..), accessControlCredentialCount, accessControlMode, newAccessControlHandle
+  , printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.ProviderIcon (newIconCache)
 import Seal.Gateway.Config
@@ -140,14 +141,16 @@ import Seal.Vault.Provision (defaultProvisionDeps)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
-import Seal.Cron.Types (CronJob (..))
+import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Problems (openProblems, problemsLogPath, readProblemsState, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
 import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems, restoreFailedSessions)
+import Seal.Gateway.Health (HealthSources (..), ProviderOutcome (..), providerOutcomeOf, vaultHeld)
+import Seal.Transcript.TurnFailure (TurnFailure (..))
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
-import Control.Concurrent.STM (newTVarIO)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 
 -- | Full @seal serve@ startup wiring. Mirrors 'Seal.Tui.runTui': paths →
 -- config → vault → session → backends → tabsH → broker → gateway + WS
@@ -383,8 +386,16 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- failures a run row shows by itself (could not start, cut off, switched
   -- off). The API and the agent's schedule operation use the plain store.
   let schedulerStore = recordingCronStore problems (bCronStore backends0)
+  -- The last real provider call's outcome, from finished turns, for the
+  -- health check. Nothing calls a provider to fill it.
+  providerOutcomeVar <- newTVarIO Nothing
+  -- When the scheduler last ticked, for the health check.
+  lastTickVar <- newTVarIO Nothing
   let recordTurnProblem notice = do
         let sid = sessionIdText (smId (_turnFailureNotice_meta notice))
+            failure = _turnFailureNotice_failure notice
+        for_ (providerOutcomeOf (tfCause failure) (_turnFailureNotice_at notice)) $
+          atomically . writeTVar providerOutcomeVar . Just
         mJob <- Map.lookup sid <$> readIORef cronSessionJobs
         void (recordOccurrence problems (noticeOccurrence mJob notice))
   -- Per-fire completion handlers, keyed by the session id the fire minted.
@@ -401,6 +412,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       registerCronHandler sid h =
         modifyIORef' cronRunHandlers (Map.insert sid h)
       turnComplete sid outcome = do
+        case outcome of
+          Right () -> do
+            now <- getCurrentTime
+            atomically (writeTVar providerOutcomeVar (Just (ProviderAnswered now)))
+          Left _ -> pure ()
         mH <- lookupCronHandler (sessionIdText sid)
         case mH of
           Nothing -> pure ()
@@ -500,7 +516,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   let cronScheduler = CronScheduler
         { csStore = schedulerStore
         , csFireDelegate = cronFireDelegate
-        , csClock = getCurrentTime
+        , csClock = do
+            -- Read once per tick, so it also tells the health check the
+            -- scheduler is alive.
+            now <- getCurrentTime
+            atomically (writeTVar lastTickVar (Just now))
+            pure now
         , csTickInterval = defaultTickInterval
         , csStopSignal = cronStopSignal
         , csMaxConcurrent = defaultMaxConcurrent
@@ -770,7 +791,27 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adMediaPreviewBytes   = mediaPreviewBytes
         , adHttpManager = Just mgr
         , adIconCache = Just iconCache
-        , adProblems = Just ProblemsDeps { _problemsDeps_handle = problems }
+        , adProblems = Just ProblemsDeps
+            { _problemsDeps_handle = problems
+            , _problemsDeps_health = HealthSources
+                { _healthSources_now = getCurrentTime
+                , _healthSources_access = do
+                    mode <- accessControlMode (naHandle access)
+                    count <- accessControlCredentialCount (naHandle access)
+                    pure (Just (mode, count))
+                , _healthSources_vault = vaultHeld ref (vaultFilePath paths)
+                , _healthSources_provider = readTVarIO providerOutcomeVar
+                , _healthSources_scheduler = do
+                    lastTick <- readTVarIO lastTickVar
+                    on <- csList (bCronStore backends) True
+                    nexts <- mapM (\j -> computeNextFire (cjSchedule j) (cjTimezone j)
+                                     (fromMaybe (cjCreatedAt j) (cjLastFire j))) on
+                    pure ( lastTick, fromIntegral defaultTickInterval, length on
+                         , foldr (\x -> Just . maybe x (min x)) Nothing (catMaybes nexts) )
+                , _healthSources_channels =
+                    either (const Nothing) (Just . Map.size . rcChannels) <$> loadRuntimeConfig cfgPath
+                }
+            }
         , adOllamaReadiness = oprReadiness probes
         }
   -- The WS stream server is MOUNTED in the HTTP application (same port),
