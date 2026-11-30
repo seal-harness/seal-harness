@@ -174,6 +174,19 @@ fakeMeta =
   in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
 
 -- | Look up a string-keyed field in an Aeson object, for test assertions.
+-- | The @code@ of an error body.
+bodyCode :: BL.ByteString -> Maybe T.Text
+bodyCode = bodyField "code"
+
+-- | The @error@ message of an error body.
+bodyError :: BL.ByteString -> Maybe T.Text
+bodyError = bodyField "error"
+
+bodyField :: T.Text -> BL.ByteString -> Maybe T.Text
+bodyField k body = case A.decode body of
+  Just (A.Object o) | Just (A.String t) <- lookupK k o -> Just t
+  _ -> Nothing
+
 lookupK :: T.Text -> KeyMap.KeyMap A.Value -> Maybe A.Value
 lookupK key = KeyMap.lookup (Key.fromText key)
 
@@ -4541,6 +4554,7 @@ spec = describe "Seal.Gateway.API" $ do
             Just (A.String e) -> "vault locked" `T.isInfixOf` e `shouldBe` True
             _ -> expectationFailure "expected error string"
           _ -> expectationFailure "expected error JSON object"
+        bodyCode body `shouldBe` Just "vault_locked"
 
     it "POST /api/repos with token + deploy_key → 400 \"token is only valid for pat/machine_user\"" $
       withSystemTempDirectory "seal-pat" $ \tmp -> do
@@ -5353,6 +5367,47 @@ spec = describe "Seal.Gateway.API" $ do
       runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "anthropic"])
         `shouldReturn` 500
       fmap (fmap rcDefaultProvider) (loadRuntimeConfig cfgPath) `shouldReturn` Right (Just "anthropic")
+
+  it "a locked vault is reported with the vault_locked code, keeping the old message" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig (cfgRoot </> "config.toml") defaultRuntimeConfig
+      vault <- vaultRuntimeFromHandle . Just =<< makeLockedVault
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      updateReq <- testPut ["api", "providers", "openai"]
+        (A.encode (A.object [ "api_key" .= ("sk-rotated" :: T.Text) ]))
+      (st1, b1) <- runAppBody app updateReq
+      st1 `shouldBe` 500
+      bodyCode b1 `shouldBe` Just "vault_locked"
+      bodyError b1 `shouldBe` Just "VaultLocked"
+      (st2, b2) <- runAppBody app (testRequest methodGet ["api", "secrets"])
+      st2 `shouldBe` 500
+      bodyCode b2 `shouldBe` Just "vault_locked"
+      (st3, b3) <- runAppBody app (testRequest methodDelete ["api", "providers", "anthropic"])
+      st3 `shouldBe` 500
+      bodyCode b3 `shouldBe` Just "vault_locked"
+      chanReq <- testPost ["api", "channels"]
+        (A.encode (A.object
+          [ "id" .= ("tg" :: T.Text), "kind" .= ("telegram" :: T.Text)
+          , "token" .= ("new-token" :: T.Text) ]))
+      (st4, b4) <- runAppBody app chanReq
+      st4 `shouldBe` 500
+      bodyCode b4 `shouldBe` Just "vault_locked"
+
+  it "an unreadable settings file is reported with the settings_unreadable code" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      BS.writeFile (cfgRoot </> "config.toml") "default_provider = [unclosed"
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      (st, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers"])
+      st `shouldBe` 503
+      bodyCode body `shouldBe` Just "settings_unreadable"
+      fmap ("settings file" `T.isInfixOf`) (bodyError body) `shouldBe` Just True
 
   it "provider changes are refused while the settings file can't be read" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do

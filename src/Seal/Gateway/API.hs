@@ -2467,7 +2467,7 @@ handleRepoCreate deps body =
             -- Generate the keypair + store the repo with the public key.
             mh <- readIORef (vrHandleRef (adVault deps))
             case mh of
-              Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+              Nothing -> pure vaultLockedJson
               Just vh -> do
                 let keyfilePath = repoKeysDir (adPaths deps) </> T.unpack (repoIdText (srId repo))
                     vaultKey = cVaultKey (srCredential repo)
@@ -2497,11 +2497,11 @@ handleRepoCreate deps body =
               -- descriptor carries only the vault key NAME — never the token.
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
-                Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+                Nothing -> pure vaultLockedJson
                 Just vh -> do
                   ePut <- vhPut vh (cVaultKey (srCredential repo)) (TE.encodeUtf8 token)
                   case ePut of
-                    Left ve -> pure (errJson status500 ("vault put failed: " <> T.pack (show ve)))
+                    Left ve -> pure (vaultErrJsonWith ve ("vault put failed: " <> T.pack (show ve)))
                     Right _ -> do
                       eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo repo)
                       case eRes of
@@ -2578,14 +2578,14 @@ handleRepoUpdate deps ridTxt body =
                       -- error, mirroring POST).
                       mh <- readIORef (vrHandleRef (adVault deps))
                       case mh of
-                        Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+                        Nothing -> pure vaultLockedJson
                         Just vh -> do
                           case mOldVaultKey of
                             Just oldKey -> void (vhDelete vh oldKey)
                             Nothing     -> pure ()
                           ePut <- vhPut vh (cVaultKey (srCredential repo')) (TE.encodeUtf8 token)
                           case ePut of
-                            Left ve -> pure (errJson status500 ("vault put failed: " <> T.pack (show ve)))
+                            Left ve -> pure (vaultErrJsonWith ve ("vault put failed: " <> T.pack (show ve)))
                             Right _ -> do
                               eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo repo')
                               case eRes of
@@ -3802,7 +3802,7 @@ handleProviderCreate deps body =
           Right (lbl, typeId, vKey, defModel) -> do
             vaultResult <- storeProviderKey deps vKey mApiKey
             case vaultResult of
-              Left e -> pure (errJson status500 e)
+              Left r -> pure r
               Right () -> do
                 let seedCfg :: RuntimeConfig -> RuntimeConfig
                     seedCfg cfg1 =
@@ -3872,16 +3872,17 @@ resolveExistingTarget cfg name = case parseProvider name of
     | otherwise -> Nothing
 
 -- | Store a non-empty API key in the vault. An absent/empty key is a no-op.
-storeProviderKey :: ApiDeps -> Text -> Maybe Text -> IO (Either Text ())
+-- 'Left' the error reply when the key could not be stored.
+storeProviderKey :: ApiDeps -> Text -> Maybe Text -> IO (Either Response ())
 storeProviderKey deps vKey mApiKey = case mApiKey of
   Just key | not (T.null key) -> do
     mh <- readIORef (vrHandleRef (adVault deps))
     case mh of
-      Nothing -> pure (Left "vault not configured \x2014 run /vault setup")
+      Nothing -> pure (Left (errJson status500 "vault not configured \x2014 run /vault setup"))
       Just vh -> do
         r <- vhPut vh vKey (TE.encodeUtf8 key)
         pure $ case r of
-          Left e  -> Left (T.pack (show e))
+          Left e  -> Left (vaultErrJson e)
           Right _ -> Right ()
   _ -> pure (Right ())
 
@@ -3904,7 +3905,7 @@ handleProviderUpdate deps name body = do
             mModels = parseMaybe (withObject "provider" (.: "models")) v :: Maybe [Text]
         vaultResult <- storeProviderKey deps vKey mApiKey
         case vaultResult of
-          Left e -> pure (errJson status500 e)
+          Left r -> pure r
           Right () -> do
             let updateCfg :: RuntimeConfig -> RuntimeConfig
                 updateCfg cfg =
@@ -3951,9 +3952,9 @@ handleProviderDelete deps name = do
           removed <- removeVaultKeys vh keys
           let isCustom = isNothing (parseProvider name)
               removeSection c = if isCustom then deleteProvider lbl c else c
-          if not removed
-            then pure (errJson status500 "the provider's key could not be removed from the vault; nothing was changed")
-          else if isCustom || rcDefaultProvider cfg0 == Just lbl
+          case removed of
+           Left ve -> pure (vaultErrJsonWith ve "the provider's key could not be removed from the vault; nothing was changed")
+           Right () -> if isCustom || rcDefaultProvider cfg0 == Just lbl
             then do
               eSaved <- updateRuntimeConfig cfgPath $ \c ->
                 let c1 = removeSection c
@@ -3974,19 +3975,19 @@ withReadableConfig :: FilePath -> (RuntimeConfig -> IO Response) -> IO Response
 withReadableConfig cfgPath handler = do
   eCfg <- loadRuntimeConfig cfgPath
   case eCfg of
-    Left _    -> pure (errJson status503 "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.")
+    Left _    -> pure (errJsonCode status503 ErrSettingsUnreadable "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.")
     Right cfg -> handler cfg
 
 -- | Delete each key from the vault, stopping at the first failure. A key
--- that isn't there counts as removed. 'False' when a delete failed.
-removeVaultKeys :: VaultHandle -> [Text] -> IO Bool
-removeVaultKeys _ [] = pure True
+-- that isn't there counts as removed. 'Left' the first failed delete's error.
+removeVaultKeys :: VaultHandle -> [Text] -> IO (Either VaultError ())
+removeVaultKeys _ [] = pure (Right ())
 removeVaultKeys vh (k : ks) = do
   r <- vhDelete vh k
   case r of
     Right ()                  -> removeVaultKeys vh ks
     Left (VaultKeyNotFound _) -> removeVaultKeys vh ks
-    Left _                    -> pure False
+    Left e                    -> pure (Left e)
 
 -- | Handle GET /api/providers/:name/icon — proxy the provider's favicon.
 -- Looks up the provider's base URL from config, derives the root page URL,
@@ -4134,15 +4135,15 @@ handleChannelCreate deps body =
                         (Telegram, Just tok) | not (T.null tok) -> do
                           mh <- readIORef (vrHandleRef (adVault deps))
                           case mh of
-                            Nothing -> pure (Left "vault not configured \x2014 run /vault setup")
+                            Nothing -> pure (Left (errJson status500 "vault not configured \x2014 run /vault setup"))
                             Just vh -> do
                               r <- vhPut vh (telegramVaultKeyFor cid) (TE.encodeUtf8 tok)
                               pure $ case r of
-                                Left e' -> Left (T.pack (show e'))
+                                Left e' -> Left (vaultErrJson e')
                                 Right _ -> Right ()
                         _ -> pure (Right ())
                       case vaultResult of
-                        Left e -> pure (errJson status500 e)
+                        Left resp -> pure resp
                         Right () -> do
                           let newCc = ChannelConfig
                                 { ccKind = kind
@@ -4194,15 +4195,15 @@ handleChannelUpdate deps cidTxt body =
               (Telegram, Just tok) | not (T.null tok) -> do
                 mh <- readIORef (vrHandleRef (adVault deps))
                 case mh of
-                  Nothing -> pure (Left "vault not configured \x2014 run /vault setup")
+                  Nothing -> pure (Left (errJson status500 "vault not configured \x2014 run /vault setup"))
                   Just vh -> do
                     r <- vhPut vh (telegramVaultKeyFor cid) (TE.encodeUtf8 tok)
                     pure $ case r of
-                      Left e' -> Left (T.pack (show e'))
+                      Left e' -> Left (vaultErrJson e')
                       Right _ -> Right ()
               _ -> pure (Right ())
             case vaultResult of
-              Left e -> pure (errJson status500 e)
+              Left resp -> pure resp
               Right () -> do
                 let updatedCc = cc
                       { ccLabel = mLabel <|> ccLabel cc
@@ -4367,6 +4368,25 @@ errJson :: Status -> Text -> Response
 errJson st msg = responseLBS st [jsonHeader]
   (A.encode (apiErrorJson (codeForStatus st) msg))
 
+-- | An error reply with a specific code instead of the one its status gives.
+errJsonCode :: Status -> ApiErrorCode -> Text -> Response
+errJsonCode st code msg = responseLBS st [jsonHeader] (A.encode (apiErrorJson code msg))
+
+-- | A failed vault operation as a 500. A locked vault gets the
+-- @vault_locked@ code; the message stays the error's own text.
+vaultErrJson :: VaultError -> Response
+vaultErrJson e = vaultErrJsonWith e (T.pack (show e))
+
+-- | 'vaultErrJson' with a message of the caller's own.
+vaultErrJsonWith :: VaultError -> Text -> Response
+vaultErrJsonWith e = case e of
+  VaultLocked -> errJsonCode status500 ErrVaultLocked
+  _ -> errJson status500
+
+-- | The reply when no vault handle is open, worded as before.
+vaultLockedJson :: Response
+vaultLockedJson = errJsonCode status500 ErrVaultLocked "vault locked — run /vault unlock"
+
 ----------------------------------------------------------------------------
 -- Deploy-key generation endpoints (W5)
 ----------------------------------------------------------------------------
@@ -4429,7 +4449,7 @@ handleRepoDeployKeyGenerate deps ridTxt =
               -- Resolve the vault handle.
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
-                Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+                Nothing -> pure vaultLockedJson
                 Just vh -> do
                   -- Generate a new passphrase + overwrite the keyfile.
                   let keyfilePath = T.unpack (fromMaybe (T.pack (repoKeysDir (adPaths deps) </> T.unpack (repoIdText rid))) (srKeyfilePath r))
@@ -4465,7 +4485,7 @@ handleSecretList deps = do
     Just vh -> do
       eKeys <- vhList vh
       case eKeys of
-        Left e   -> pure (errJson status500 (T.pack (show e)))
+        Left e   -> pure (vaultErrJson e)
         Right ks -> pure (jsonLBS status200 (A.encode ks))
 
 -- | Handle POST /api/secrets — store a secret (upsert). Body: {name,
@@ -4488,7 +4508,7 @@ handleSecretPut deps body =
             Just vh -> do
               eRes <- vhPut vh name (TE.encodeUtf8 val)
               case eRes of
-                Left e  -> pure (errJson status500 (T.pack (show e)))
+                Left e  -> pure (vaultErrJson e)
                 Right _ -> pure (jsonLBS status201 (A.encode (object ["name" .= name])))
 
 -- | Handle PUT /api/secrets/:name — update a secret (upsert). Body:
@@ -4508,7 +4528,7 @@ handleSecretUpdate deps name body =
           Just vh -> do
             eRes <- vhPut vh name (TE.encodeUtf8 val)
             case eRes of
-              Left e  -> pure (errJson status500 (T.pack (show e)))
+              Left e  -> pure (vaultErrJson e)
               Right _ -> pure (jsonOk (object ["name" .= name]))
 
 -- | Handle DELETE /api/secrets/:name — remove a secret. Idempotent: 204
@@ -4522,7 +4542,7 @@ handleSecretDelete deps name = do
       eRes <- vhDelete vh name
       case eRes of
         Left (VaultKeyNotFound _) -> pure noContent
-        Left e                    -> pure (errJson status500 (T.pack (show e)))
+        Left e                    -> pure (vaultErrJson e)
         Right _                   -> pure noContent
 
 -- | Extract the @name@ field from a JSON object (the secret name).

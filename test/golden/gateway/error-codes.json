@@ -6,5 +6,7 @@
   "conflict",
   "not_implemented",
   "internal",
-  "session_not_found"
+  "session_not_found",
+  "vault_locked",
+  "settings_unreadable"
 ]

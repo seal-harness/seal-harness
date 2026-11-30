@@ -27,6 +27,12 @@ data ApiErrorCode
   | ErrNotImplemented
   | ErrInternal
   | ErrSessionNotFound
+  | ErrVaultLocked
+    -- ^ The vault is locked (or not open), so a secret could not be read or
+    -- written.
+  | ErrSettingsUnreadable
+    -- ^ The settings file exists but can't be read, so nothing was shown or
+    -- changed.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -40,6 +46,8 @@ apiErrorCodeText = \case
   ErrNotImplemented -> "not_implemented"
   ErrInternal -> "internal"
   ErrSessionNotFound -> "session_not_found"
+  ErrVaultLocked -> "vault_locked"
+  ErrSettingsUnreadable -> "settings_unreadable"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]
