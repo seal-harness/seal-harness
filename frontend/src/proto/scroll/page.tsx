@@ -24,6 +24,8 @@ export type LabHandle = {
   setBlock(key: string, index: number, px: number): void
   /** Asks for `n` older rows; they arrive after `delayMs`. */
   loadOlder(n: number, delayMs: number): Promise<void>
+  /** Changes the height of the scrolling box, like a window resize. */
+  setViewHeight(px: number): void
   /** The reader's jump to the end. */
   jumpToEnd(): void
   range(): { start: number; end: number; total: number }
@@ -166,6 +168,9 @@ export function ScrollLab({ seed, rows, initial = 40, auto = false, height = 400
             resolve()
           }, delayMs)
         }),
+      setViewHeight: (px) => {
+        scroller.style.height = `${px}px`
+      },
       jumpToEnd: () => keeper.current?.jumpToEnd(),
       range: () => ({ start: stateRef.current.start, end: stateRef.current.end, total: stateRef.current.rows.length }),
     })

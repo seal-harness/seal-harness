@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ScrollController } from '../../core/scroll/controller'
 import { createBrokenController } from './broken'
 import * as check from './scenarios'
 
@@ -12,6 +13,13 @@ const needsCorrection = [
   check.backToEnd,
   check.jumpToEnd,
   check.updateThenScroll,
+  check.shrinkAtEnd,
+  check.stepAboveOpensAndCloses,
+  check.resizeWhileFollowing,
+  check.tallMessageReadInMiddle,
+  function randomSteps(make: () => ScrollController) {
+    return check.randomSteps(make, 11)
+  },
 ]
 
 describe('a controller that skips the correction', () => {
