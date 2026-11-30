@@ -13,9 +13,9 @@ import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
-import { DisconnectedNotice, useConnection } from '../shell/Connection'
 import { Composer } from './Composer'
 import { FilesPanel } from './FilesPanel'
+import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
 import { PageHead } from './PageHead'
 import { StatusBar, WorkingLine } from './StatusBar'
 import { Transcript } from './Transcript'
@@ -38,8 +38,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const [status] = useState(() => createSessionStatus(ports, live, id))
   useEffect(() => status.follow(), [status])
   const state = useStore(status)
-  const conn = useConnection()
-  const offline = conn.s === 'reconnecting' || conn.s === 'closed'
+  const offlineSince = useOfflineSince()
   const session = lists && findSession(lists, id)
   const agent = session?.agent ?? 'Seal'
   const [filesOpen, setFilesOpen] = useState(false)
@@ -56,6 +55,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         sessionId={id}
         session={session}
         status={lists ? markFailed(state, lists, id) : state}
+        offlineSince={offlineSince}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
         archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
@@ -64,15 +64,15 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       <div className="session-split">
         <div className="session-column">
           <Transcript transcript={transcript} agent={agent} place={place} seen={seen} />
-          <WorkingLine agent={agent} status={state} />
-          {(open.length > 0 || offline) && (
+          {offlineSince ? <ShownAsOf since={offlineSince} /> : <WorkingLine agent={agent} status={state} />}
+          {(open.length > 0 || offlineSince) && (
             <div className="dock">
-              <DisconnectedNotice />
+              {offlineSince && <OfflineNotice since={offlineSince} />}
               {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} blocked={sendBlock(state, open.length)} />
-          <StatusBar status={state} />
+          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
+          <StatusBar status={state} offlineSince={offlineSince} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
       </div>

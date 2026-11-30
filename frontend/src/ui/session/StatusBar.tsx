@@ -5,7 +5,10 @@ import { clockTime } from '../../core/transcript/messages'
  * The line under the message box: only figures the gateway sent; nothing when it sent none.
  * The session's token figure is left out: the gateway sends the size of the last request, not a total.
  */
-export function StatusBar({ status }: { status: SessionStatus }) {
+export function StatusBar({ status, offlineSince = null }: { status: SessionStatus; offlineSince?: string | null }) {
+  if (offlineSince) {
+    return <div className="statusbar"><span className="push">Disconnected since <time dateTime={offlineSince}>{clockTime(offlineSince)}</time></span></div>
+  }
   const running = status.state.s === 'working' || status.state.s === 'stopping'
   const since = running && status.since ? clockTime(status.since) : ''
   if (!since) return null

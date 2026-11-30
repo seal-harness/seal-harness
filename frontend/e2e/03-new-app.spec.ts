@@ -949,3 +949,42 @@ test('the page shows no session token figure, live or after a reload', async ({ 
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('tokens used')
 })
+
+test('while live updates are lost, a working session says it was working when last seen, offers no Stop, and Send is off', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Last seen ${Date.now()}`)
+  await replied(page, id)
+  let refuse = false
+  let current: { close(): Promise<void> } | null = null
+  await page.routeWebSocket(() => true, (ws) => {
+    if (refuse) { void ws.close(); return }
+    current = ws
+    ws.connectToServer()
+  })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const head = page.locator('.page-head')
+  const box = page.getByRole('textbox', { name: /Message to/ })
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  await box.fill('slow: write a long report')
+  await send.click()
+  await expect(head.locator('.pill')).toHaveText('Working')
+  refuse = true
+  await current!.close()
+  await expect(head.locator('.pill')).toHaveText(/^Working when last seen, \d\d:\d\d$/)
+  await expect(head.getByRole('button', { name: /Stop/ })).toHaveCount(0)
+  await expect(page.getByText(/is working\. You can stop this turn/)).toHaveCount(0)
+  await expect(page.getByText(/^Shown as of \d\d:\d\d\. This may be out of date\./)).toBeVisible()
+  const notice = page.locator('.dock .notice')
+  await expect(notice).toContainText('Live updates are disconnected. Reconnecting…')
+  await expect(notice).toContainText(/Lost at \d\d:\d\d/)
+  await expect(notice).not.toContainText('may still be working')
+  await box.fill('one more thing')
+  await expect(page.locator('.composer')).toContainText('Sending is off until live updates are back')
+  await expect(send).toBeDisabled()
+  refuse = false
+  await notice.getByRole('button', { name: 'Reconnect now' }).click()
+  await expect(head.locator('.pill')).not.toContainText('last seen')
+  await expect(page.locator('.composer')).not.toContainText('Sending is off')
+  await expect(page.getByText(/^Shown as of/)).toHaveCount(0)
+  await expect(box).toHaveValue('one more thing')
+  await page.request.post(`/api/sessions/${id}/stop`)
+})

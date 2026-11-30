@@ -6,6 +6,7 @@ import type { SendBlock } from '../../core/sessions/sending'
 import { usePorts, useStore } from '../bind/core'
 
 const BLOCKED: Record<SendBlock, string> = {
+  offline: 'Sending is off until live updates are back',
   turn: 'A turn is running. Wait for it to end, or stop it.',
   question: 'Answer the question above first. This box does not answer it.',
 }

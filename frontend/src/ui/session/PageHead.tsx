@@ -3,6 +3,7 @@ import { createAction } from '../../core/actions/runner'
 import { sessionOrigin } from '../../core/sessions/list'
 import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
+import { clockTime } from '../../core/transcript/messages'
 import { sessionTitle, type SessionInfo } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { archiveProblem } from './ArchivedNotice'
@@ -26,10 +27,12 @@ export type ArchiveControl = { archived: boolean; state: ArchiveState; archive()
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
-export function PageHead({ sessionId, session, status, onStopped, files, archive }: {
+export function PageHead({ sessionId, session, status, offlineSince = null, onStopped, files, archive }: {
   sessionId: string
   session: SessionInfo | undefined
   status: SessionStatus
+  /** Set while live updates are down: the state shown is the one last seen then, and Stop is not offered. */
+  offlineSince?: string | null
   onStopped: (turnId: string | null) => void
   files: FilesToggle
   archive: ArchiveControl
@@ -49,8 +52,11 @@ export function PageHead({ sessionId, session, status, onStopped, files, archive
   const { state, waiting } = status
   const archiving = archive.state.phase === 'pending' && archive.state.to
   const problem = archiveProblem(archive.state)
+  const lastSeen = offlineSince ? ` when last seen, ${clockTime(offlineSince)}` : ''
+  const running = state.s === 'working' || state.s === 'stopping'
   const pill =
     archive.archived ? <span className="pill"><Ring />Archived</span>
+    : offlineSince && (running || waiting > 0) ? <span className="pill pill-warn"><Warn />{waiting > 0 ? 'Waiting for you' : state.s === 'stopping' ? 'Stopping' : 'Working'}{lastSeen}</span>
     : state.s === 'stopping' ? <span className="pill pill-warn"><Warn />Stopping</span>
     : waiting > 0 ? <span className="pill pill-warn"><Warn />Waiting for you</span>
     : state.s === 'working' ? <span className="pill pill-acc"><span className="spin" style={{ width: 12, height: 12 }} />Working</span>
@@ -61,12 +67,12 @@ export function PageHead({ sessionId, session, status, onStopped, files, archive
       <h1 className="t-head clip">{session ? sessionTitle(session) : ' '}</h1>
       {pill}
       {session && <span className="t-meta nowrap">{startedBy(session)}</span>}
-      {state.s === 'working' && (
+      {state.s === 'working' && !offlineSince && (
         <button type="button" className="btn btn-sm btn-danger push" disabled={stopping.phase === 'pending'} onClick={() => void stop.start(undefined)}>
           Stop this turn
         </button>
       )}
-      {state.s === 'stopping' && (
+      {state.s === 'stopping' && !offlineSince && (
         <button type="button" className="btn btn-sm push" disabled>
           <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Stopping…
         </button>
@@ -74,7 +80,7 @@ export function PageHead({ sessionId, session, status, onStopped, files, archive
       <button
         ref={files.buttonRef}
         type="button"
-        className={['btn btn-sm', state.s === 'working' || state.s === 'stopping' ? '' : 'push', files.open ? 'is-current' : ''].filter(Boolean).join(' ')}
+        className={['btn btn-sm', running && !offlineSince ? '' : 'push', files.open ? 'is-current' : ''].filter(Boolean).join(' ')}
         aria-expanded={files.open}
         aria-controls={files.open ? files.panelId : undefined}
         onClick={files.toggle}
