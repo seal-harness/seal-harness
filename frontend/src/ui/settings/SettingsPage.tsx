@@ -1,5 +1,6 @@
 import type { SettingsSection } from '../../core/routes'
 import { AgentsPage } from './AgentsPage'
+import { SecretsPage } from './SecretsPage'
 import { SkillsPage } from './SkillsPage'
 import { EditorEmpty } from './states'
 import { SECTIONS, SubNav } from './SubNav'
@@ -13,6 +14,7 @@ export function SettingsPage({ section = 'agents' }: { section?: SettingsSection
       <SubNav active={section} />
       {section === 'agents' ? <AgentsPage />
         : section === 'skills' ? <SkillsPage />
+        : section === 'secrets' ? <SecretsPage />
         : <EditorEmpty text={known ? '' : 'This part of the settings is not in the new app yet.'} />}
     </main>
   )
