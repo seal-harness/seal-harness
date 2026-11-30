@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useConfiguredProviders, fetchProviderModels, useDiscoverableWindows, useRepos, type CreateTabBody, fetchUiState, putUiState, addCustomModel, addRepo, type LastOptions } from './useApi'
+import { streamClient } from '../lib/streamClient'
 import type { DiscoverableWindow, ProviderInfo } from '../types'
 import { isOfferableProvider } from '../lib/readiness'
 
@@ -165,26 +166,22 @@ export function useNewTabSpec(
 
   useEffect(() => {
     let cancelled = false
-    const poll = () => {
+    const fetchMachines = () => {
       fetch('/api/machines')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((body: { machines?: Array<{ name: string; selectable?: boolean }>; default?: string | null } | null) => {
-        if (cancelled || !body) return
-        // The new response shape is { machines: [...], default } — extract
-        // the selectable names from the machines array (the picker only
-        // needs names, not the per-entry config fields).
-        const arr = Array.isArray(body.machines) ? body.machines : []
-        setMachines(arr.filter((m) => m.selectable !== false).map((m) => m.name))
-        setDefaultMachine(typeof body.default === 'string' ? body.default : null)
-      })
-      // A failure leaves the picker hidden (0 machines), which is the safe
-      // degradation: the session still starts on the configured default,
-      // decided server-side.
-      .catch(() => {})
+        .then((r) => (r.ok ? r.json() : null))
+        .then((body: { machines?: Array<{ name: string; selectable?: boolean }>; default?: string | null } | null) => {
+          if (cancelled || !body) return
+          const arr = Array.isArray(body.machines) ? body.machines : []
+          setMachines(arr.filter((m) => m.selectable !== false).map((m) => m.name))
+          setDefaultMachine(typeof body.default === 'string' ? body.default : null)
+        })
+        .catch(() => {})
     }
-    poll()
-    const id = setInterval(poll, 10_000)
-    return () => { cancelled = true; clearInterval(id) }
+    fetchMachines()
+    // Re-fetch when the WS signals machines changed (same pattern
+    // as repos-changed in useRepos).
+    const unsub = streamClient().onMachinesChanged(fetchMachines)
+    return () => { cancelled = true; unsub() }
   }, [])
 
   // Shown only when there is something to choose. The requirement is explicit:

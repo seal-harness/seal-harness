@@ -29,6 +29,7 @@ vi.mock('../lib/streamClient', () => {
     onAgentDefsChanged: () => unsub,
     onSkillsChanged: () => unsub,
     onReposChanged: () => unsub,
+    onMachinesChanged: () => unsub,
     requestEntries: () => {},
     onEntriesChunk: () => unsub,
     lastError: () => null,

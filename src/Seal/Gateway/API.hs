@@ -119,7 +119,7 @@ import Seal.Gateway.Send
   ( SendDeps (..), handleSend, mkWebMessageSource, parseSendBody
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJson )
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
+import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastMachinesChanged)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
@@ -1984,6 +1984,7 @@ handleMachineCreate deps body =
                               Right mn -> regDefault reg == Just mn
                               Left _ -> False
                             Left _ -> False
+                      broadcastMachinesChanged (adBroker deps)
                       pure (jsonCreated (machineDetailJson name mfc isDef False))
 
 -- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
@@ -2030,6 +2031,7 @@ handleMachineUpdate deps name body
                                   Right mn -> regDefault reg == Just mn
                                   Left _ -> False
                                 Left _ -> False
+                          broadcastMachinesChanged (adBroker deps)
                           pure (jsonOk (machineDetailJson name merged isDef False))
 
 -- | Validate the present fields in a partial-patch update. Only non-empty
@@ -2067,7 +2069,7 @@ handleMachineDelete deps name
             eRes <- saveMachinesConfig paths cfg2
             case eRes of
               Left e -> pure (errJson status500 e)
-              Right () -> pure noContent
+              Right () -> broadcastMachinesChanged (adBroker deps) >> pure noContent
 
 -- | Handle @PUT \/api\/machines\/default@ — set or clear the default machine.
 -- Body: @{"name": "linux-builder"}@ or @{"name": null}@. Validates the name
@@ -2097,7 +2099,7 @@ handleMachineDefault deps body =
                   eRes <- saveMachinesConfig paths cfg1
                   case eRes of
                     Left e -> pure (errJson status500 e)
-                    Right () -> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
+                    Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
               | otherwise -> do
                   eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
                   case eReg of
@@ -2117,7 +2119,7 @@ handleMachineDefault deps body =
                           eRes <- saveMachinesConfig paths cfg1
                           case eRes of
                             Left e -> pure (errJson status500 e)
-                            Right () -> pure (jsonOk (object ["ok" .= True, "default" .= name]))
+                            Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= name]))
                         else pure (errJson status400 ("unknown machine: " <> name))
 
 

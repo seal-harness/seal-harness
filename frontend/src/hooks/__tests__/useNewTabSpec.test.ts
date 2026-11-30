@@ -2,6 +2,16 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { useNewTabSpec } from '../useNewTabSpec'
 
+// useNewTabSpec now imports streamClient for the machines-changed WS
+// subscription. Mock it with no-op handlers for all methods the hook uses.
+const unsub = () => {}
+vi.mock('../../lib/streamClient', () => ({
+  streamClient: () => ({
+    onMachinesChanged: () => unsub,
+    onReposChanged: () => unsub,
+  }),
+}))
+
 // The persisted UI state to return from GET /api/ui/state. Tests can override
 // via `setUiStateResponse`.
 let uiStateResponse: unknown = { last_options: null, custom_models: [], repo_history: [] }
