@@ -123,8 +123,8 @@ export type ScrollKeeper = {
    * any scroll by the reader during the animation stops it for good.
    */
   jumpToEnd(smooth?: boolean): void
-  /** Puts the view at `top`, as if the reader had scrolled there. */
-  placeAt(top: number): void
+  /** Puts the view at `top`, as if the reader had scrolled there; with `read`, reading even at the end. */
+  placeAt(top: number, read?: boolean): void
   /** Brings the row `key` to the top of the view, animated when `smooth`. */
   toRow(key: string, smooth?: boolean): void
   detach(): void
@@ -217,10 +217,11 @@ export function keepScroll(
   }
   const endTop = () => scroller.scrollHeight - scroller.clientHeight
   const rowTarget = (key: string) => () => Math.min(endTop(), Math.max(0, (rowTop(scroller, content, key) ?? scroller.scrollTop) - ROW_MARGIN))
-  const placeAt = (top: number) => {
+  const placeAt = (top: number, read = false) => {
     jump?.stop()
     setScrollTop(scroller, top)
     controller.scrolled(measure(scroller, content))
+    if (read) controller.read()
     onChange()
   }
   const onScroll = () => {

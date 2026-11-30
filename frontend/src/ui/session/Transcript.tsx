@@ -101,6 +101,8 @@ export function Transcript({
   // The place to go back to once its row is loaded; null when there is none or it was reached.
   const [initialPlace] = useState(() => placeKeeper?.load() ?? null)
   const pending = useRef<ReadingPlace | null>(initialPlace?.at === 'row' ? initialPlace : null)
+  // Where a remembered place that could only partly be shown left the view.
+  const placedAt = useRef<number | null>(null)
   const [, redraw] = useState(0)
   /** Changes the rows on the page, keeping the reader's place. */
   const showRange = (next: RowRange) => {
@@ -213,8 +215,21 @@ export function Transcript({
       redraw((n) => n + 1)
       return
     }
+    // Moved since the place was partly shown: the reader's scroll wins.
+    if (placedAt.current !== null && scroller && Math.abs(scroller.scrollTop - placedAt.current) > 1) {
+      pending.current = null
+      placedAt.current = null
+      return
+    }
+    const target = top + want.offset
+    const reachable = scroller ? target <= scroller.scrollHeight - scroller.clientHeight + 0.5 : true
     pending.current = null
-    keeper.current?.placeAt(top + want.offset)
+    keeper.current?.placeAt(target, true)
+    // Not enough below yet (the reply is still coming back): go on once there is.
+    if (!reachable && scroller) {
+      pending.current = want
+      placedAt.current = scroller.scrollTop
+    } else placedAt.current = null
   }
 
   /** Takes the reader to the first message that arrived while they read. */

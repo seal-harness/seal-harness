@@ -92,6 +92,15 @@ describe('following and reading', () => {
     expect(c.mode()).toBe('reading')
   })
 
+  it('a put-back place reads even at the end, until the reader comes back to the end', () => {
+    const c = createScrollController()
+    c.record(layout(4600, rows))
+    c.read()
+    expect(c.settle(layout(4600, rows, 5300))).toBeNull()
+    c.scrolled(layout(4900, rows, 5300))
+    expect(c.mode()).toBe('following')
+  })
+
   it('coming back to the end follows again', () => {
     const c = createScrollController({ mode: 'reading' })
     c.record(layout(3000, rows))

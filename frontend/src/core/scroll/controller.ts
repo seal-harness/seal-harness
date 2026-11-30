@@ -29,6 +29,8 @@ export interface ScrollController {
   scrolled(now: Layout): void
   /** The reader asked for the end: the position to set, and following from now on. */
   jumpToEnd(view: View): number
+  /** Reading from now on, wherever the view is: a remembered place was put back. */
+  read(): void
 }
 
 export type ScrollOptions = {
@@ -100,6 +102,9 @@ export function createScrollController({ mode = 'following', slack = 2 }: Scroll
     jumpToEnd(view) {
       current = 'following'
       return endOf(view)
+    },
+    read() {
+      current = 'reading'
     },
   }
 }
