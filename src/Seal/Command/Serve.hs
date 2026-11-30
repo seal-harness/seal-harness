@@ -73,7 +73,10 @@ import Seal.Command.Repo (RepoTestSeam (..))
 import Seal.Command.Shutdown (handleServeInterrupt)
 import Seal.Command.Stop (mkStopTranscriptWriter)
 import Seal.Command.Spec (mkRegistry)
-import Seal.Gateway.Send (SendDeps (..), handleSend, handleSetupRepo, newSessionWakeMutex)
+import Seal.Gateway.Send
+  ( SendDeps (..), handleSend, handleSetupRepo, mkHostKeyAdoptionWeb
+  , newSessionWakeMutex )
+import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
 import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
 import Seal.Config.Migrate (migrateSecurityConfig)
@@ -547,6 +550,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   askReply <- newAskReplyStore 0  -- 0 = block indefinitely (no timeout); a
                                  -- future phase may surface a configurable
                                  -- per-session timeout.
+  adoptionState <- newAdoptionState
   approvals <- newApprovalCache
   -- Build an in-memory active session (NOT persisted to disk) so the
   -- active-session ref has valid provider/model fallbacks. The session
@@ -656,12 +660,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdRemoteRunner = Nothing
           -- ^ ONE shared instance: turns (web + channels), /call dispatches,
           -- and GET /api/sessions/:id/agents all hit the same cache.
-        , sdHostKeyAdoption = Nothing
-          -- ^ TOFU host-key adoption for the web channel. Not wired here
-          -- (the web's ASK_HUMAN is session-scoped, but host-key adoption
-          -- happens at session-exec build time, before a session turn
-          -- starts). The CLI wires it via @ccPrompt@; the web falls back
-          -- to the descriptive error message with manual instructions.
+        , sdHostKeyAdoption = Just (mkHostKeyAdoptionWeb adoptionState (Just broker) askReply)
+          -- ^ Per-session TOFU adoption over one process-wide state; the
+          -- question is delivered through the session's ask store.
         , sdMkWorker    = Nothing
           -- ^ Production: always use the real 'buildWorker' →
           -- 'mkDelegateWorker' path. The 'sdMkWorker' seam is for gateway

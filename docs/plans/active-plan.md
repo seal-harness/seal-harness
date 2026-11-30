@@ -17,10 +17,10 @@ Execution: orchestrated (7 work units), user-selected 2026-11-30.
 
 | WU | Title | Status | Commit |
 |---|---|---|---|
-| WU-1 | HostKeyAdoption core + compile-only caller adaptation | complete | (pending commit) |
-| WU-2 | Typed machine errors/renderers | pending | — |
-| WU-3 | Adoption-aware remote bootstrap + typed routing | pending | — |
-| WU-4 | Web/chat wiring | pending | — |
-| WU-5 | CLI wiring | pending | — |
+| WU-1 | HostKeyAdoption core + compile-only caller adaptation | complete | a9270827 |
+| WU-2 | Typed machine errors/renderers | complete | (pending commit) |
+| WU-3 | Adoption-aware remote bootstrap (core) | complete | (pending commit) |
+| WU-4 | Web/chat wiring (core) | in-progress | (pending commit) |
+| WU-5 | CLI wiring (compile-only) | in-progress | — |
 | WU-6 | Frontend prompt rendering | pending | — |
 | WU-7 | Integration gate | pending | — |

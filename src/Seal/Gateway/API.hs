@@ -2148,7 +2148,7 @@ handleSessionAgents deps sid = do
         Nothing -> case adSend deps of
           Just sendDeps -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner (sdHostKeyAdoption sendDeps) mMachine
+            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Just (sdExecCache sendDeps))
           Nothing -> do
             cloneDeps <- cloneDepsForApiDeps deps

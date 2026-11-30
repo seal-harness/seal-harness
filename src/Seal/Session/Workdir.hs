@@ -167,6 +167,35 @@ ensureRemoteSessionWorkdir sshCfg runner sid = do
             Left e   -> Left (WdRemoteMkdirFailed (T.pack (show e)))
             Right _  -> Right remoteWd
 
+-- | Adoption-aware remote workdir bootstrap. Content-free failure reasons
+-- only; the caller decides how to render them.
+ensureRemoteWorkdirAdopting
+  :: RemoteRunner -> Maybe HostKeyAdoption -> SessionId -> MachineName
+  -> SshConfig -> IO (Either Text Text)
+ensureRemoteWorkdirAdopting runner mAdopt sid name sshCfg = do
+  r <- ensureRemoteSessionWorkdir sshCfg runner sid
+  case r of
+    Right wd -> pure (Right wd)
+    Left (WdRemoteMkdirFailed e)
+      | "ExecHostKeyMismatch" `T.isInfixOf` e ->
+          pure (Left "host key changed; refusing to connect")
+      | "ExecHostKeyUnknown" `T.isInfixOf` e ->
+          case mAdopt of
+            Nothing -> pure (Left "host key is not confirmed")
+            Just hka -> do
+              o <- hkaAdopt hka sid name sshCfg
+              case o of
+                Adopted -> do
+                  r2 <- ensureRemoteSessionWorkdir sshCfg runner sid
+                  pure (either (const (Left "remote workdir creation failed")) Right r2)
+                Declined       -> pure (Left "host key was not trusted")
+                TimedOut       -> pure (Left "host key is not confirmed")
+                DifferentKey   -> pure (Left "host key changed; refusing to connect")
+                SelfKeyRefused -> pure (Left "host key is this machine's own key")
+                ProbeFailed    -> pure (Left "host key could not be probed")
+                AppendFailed   -> pure (Left "host key could not be recorded")
+    Left _ -> pure (Left "remote workdir creation failed")
+
 -- ---------------------------------------------------------------------------
 -- Unified session UntrustedIO construction (local + remote)
 -- ---------------------------------------------------------------------------
@@ -347,12 +376,11 @@ mkSessionExecFor paths secCfg sid cloneDeps runner mAdoption mMachine = do
         Nothing    -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
         Just MtLocal -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
         Just (MtSsh sshCfg) -> do
-          eRemoteWd <- ensureRemoteSessionWorkdir sshCfg runner sid
+          eRemoteWd <- ensureRemoteWorkdirAdopting runner mAdoption sid (fromMaybe localMachineName mName) sshCfg
           case eRemoteWd of
-            Left err -> pure (failClosedSessionExecWithReason cloneDeps
-                               ("remote workdir creation failed: " <> T.pack (show err)))
+            Left why -> pure (failClosedSessionExecWithReason cloneDeps why)
             Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner
-      withFullRouting paths reg sid runner mName exec
+      withFullRouting paths reg sid runner mAdoption mName exec
 
 -- | Replace a freshly built 'SessionExec''s routing table with the session's
 -- full one: the session machine seeded, every other selectable machine
@@ -365,10 +393,11 @@ withFullRouting
   -> MachineRegistry
   -> SessionId
   -> RemoteRunner
+  -> Maybe HostKeyAdoption
   -> Maybe MachineName
   -> SessionExec
   -> IO SessionExec
-withFullRouting paths reg sid runner mName exec
+withFullRouting paths reg sid runner mAdoption mName exec
   | isFailClosedSessionExec exec = pure exec
   | otherwise = do
       let uio  = uieUntrustedIO (seUIOEnv exec)
@@ -381,7 +410,7 @@ withFullRouting paths reg sid runner mName exec
           -- exactly this list.
           selectable = Map.keys (regMachines reg)
       routing <- mkSessionRoutingFor uio deps sessionMachine selectable
-                   (bootstrapMachine paths reg sid runner)
+                   (bootstrapMachine paths reg sid runner mAdoption)
       pure exec { seUIOEnv = (seUIOEnv exec) { uieMachines = routing } }
 
 -- | Bootstrap one machine's capabilities on demand: create its per-session
@@ -399,13 +428,14 @@ bootstrapMachine
   -> MachineRegistry
   -> SessionId
   -> RemoteRunner
+  -> Maybe HostKeyAdoption
   -> MachineName
   -> CloneDeps
   -> IO (Either MachineError (UntrustedIO, CloneDeps))
 #if defined(REMOTE_ONLY_UNTRUSTED)
-bootstrapMachine _paths reg sid runner name baseDeps = case Map.lookup name (regMachines reg) of
+bootstrapMachine _paths reg sid runner _mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
 #else
-bootstrapMachine paths reg sid runner name baseDeps = case Map.lookup name (regMachines reg) of
+bootstrapMachine paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
 #endif
   Nothing -> pure (Left (MachineGone name))
 #if defined(REMOTE_ONLY_UNTRUSTED)
@@ -428,7 +458,7 @@ bootstrapMachine paths reg sid runner name baseDeps = case Map.lookup name (regM
                       , baseDeps { cdIsRemote = False } ))
 #endif
   Just (MtSsh sshCfg) -> do
-    eWd <- ensureRemoteSessionWorkdir sshCfg runner sid
+    eWd <- ensureRemoteWorkdirAdopting runner mAdoption sid name sshCfg
     case eWd of
       Left _ -> pure (Left (MachineUnreachable name UrBootstrapFailed))
       Right wdText -> case mkRemotePath wdText of

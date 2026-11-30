@@ -36,6 +36,7 @@ module Seal.Tools.Exec.Machine
   , resolveRegistryTarget
   , seedRouting
   , mkStaticRouting
+  , mkFailedRouting
   , MachineSlot (..)
   , MachineError (..)
   , UnreachableReason (..)
@@ -95,6 +96,7 @@ data MachineError
   | NoMachineSelected
   | MachineUnreachable !MachineName !UnreachableReason
   | MachineHostKeyChanged !MachineName
+  | MachineHostKeyNotTrusted !MachineName
   deriving stock (Eq, Show)
 
 -- | Why a configured machine is not usable, as far as the /model/ is concerned.
@@ -120,13 +122,19 @@ data UnreachableReason
   = UrConnectFailed
   | UrBootstrapFailed
   | UrHostKeyUnknown
+  | UrSelfKeyRefused
+  | UrHostKeyNotRecorded
+  | UrProbeFailed
   deriving stock (Eq, Show)
 
 renderUnreachableReason :: UnreachableReason -> Text
 renderUnreachableReason = \case
-  UrConnectFailed   -> "could not connect"
-  UrBootstrapFailed -> "could not prepare the workspace"
-  UrHostKeyUnknown  -> "its host key is not yet known"
+  UrConnectFailed        -> "could not connect"
+  UrBootstrapFailed      -> "could not prepare the workspace"
+  UrHostKeyUnknown       -> "its host key is not confirmed. Confirm it from an interactive session"
+  UrSelfKeyRefused       -> "its host key is this machine's own key"
+  UrHostKeyNotRecorded   -> "its host key could not be recorded"
+  UrProbeFailed          -> "its host key could not be probed"
 
 -- ---------------------------------------------------------------------------
 -- Routing
@@ -267,3 +275,15 @@ mkStaticRouting session entries =
     }
   where
     static = [ (n, (uio, deps)) | (n, uio, deps) <- entries ]
+
+
+-- | A routing table whose only (session) machine resolves to a fixed failure.
+-- Used by fail-closed session execs so dispatch renders a typed 'MachineError'.
+mkFailedRouting :: MachineName -> MachineError -> MachineRouting
+mkFailedRouting name err = MachineRouting
+  { _mrResolve    = \_ -> pure (Left err)
+  , _mrSession    = name
+  , _mrSelectable =
+      [ if name == localMachineName then SelLocal else SelMachine name ]
+  , _mrSeed       = \_ _ -> pure ()
+  }

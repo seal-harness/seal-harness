@@ -99,9 +99,13 @@ spec = describe "Seal.Tools.Exec.Machine" $ do
     it "carries no free text — every reason is nullary" $ do
       -- A type-level guarantee expressed as a smoke test: the renderings differ.
       map renderUnreachableReason
-        [UrConnectFailed, UrBootstrapFailed, UrHostKeyUnknown]
+        [UrConnectFailed, UrBootstrapFailed, UrHostKeyUnknown, UrSelfKeyRefused,
+         UrHostKeyNotRecorded, UrProbeFailed]
         `shouldBe` ["could not connect", "could not prepare the workspace",
-                    "its host key is not yet known"]
+                    "its host key is not confirmed. Confirm it from an interactive session",
+                    "its host key is this machine's own key",
+                    "its host key could not be recorded",
+                    "its host key could not be probed"]
 
 -- Helpers -----------------------------------------------------------------
 

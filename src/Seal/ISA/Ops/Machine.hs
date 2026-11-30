@@ -148,10 +148,11 @@ machineErrorBody = \case
       <> renderUnreachable reason <> "."
   MachineHostKeyChanged nm ->
     "host key for \"" <> machineNameText nm <> "\" does not match the key "
-      <> "recorded in ~/.seal/exec-known-hosts. This can mean the machine was "
-      <> "rebuilt, or that something is intercepting the connection. Seal will "
-      <> "not connect. If the machine was rebuilt, remove its entry from that "
-      <> "file and confirm the new key."
+      <> "recorded previously. This can mean the machine was rebuilt, or that "
+      <> "something is intercepting the connection. Seal will not connect."
+  MachineHostKeyNotTrusted nm ->
+    "the host key for execution machine \"" <> machineNameText nm <> "\" was "
+      <> "not trusted. The machine is unusable until its key is confirmed."
 
 -- 'renderUnreachableReason' is re-exported by Machine; referenced via the import
 -- above so the dependency is visible without widening this module's surface.

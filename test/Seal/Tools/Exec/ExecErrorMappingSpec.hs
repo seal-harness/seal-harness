@@ -81,6 +81,7 @@ isTyped = \case
   NoMachineSelected                   -> True
   MachineUnreachable _ _              -> True
   MachineHostKeyChanged _             -> True
+  MachineHostKeyNotTrusted _          -> True
 
 noCoordinates :: Text -> Expectation
 noCoordinates rendered = do

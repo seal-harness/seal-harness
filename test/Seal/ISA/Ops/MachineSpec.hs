@@ -82,10 +82,10 @@ spec = describe "Seal.ISA.Ops.Machine" $ do
     it "host-key-changed explains the two readings and the fix" $ do
       let rendered = renderMachineError (OpName "SHELL_EXEC")
                        (MachineHostKeyChanged (nm "mac-mini"))
-      rendered `shouldSatisfy` isInfixOfText "does not match the key recorded in ~/.seal/exec-known-hosts"
+      rendered `shouldSatisfy` isInfixOfText "does not match the key recorded previously"
       rendered `shouldSatisfy` isInfixOfText "rebuilt"
       rendered `shouldSatisfy` isInfixOfText "intercepting"
-      rendered `shouldSatisfy` isInfixOfText "remove its entry from that file"
+      rendered `shouldNotSatisfy` isInfixOfText "~/.seal"
 
     it "not-permitted explains allow_localhost" $ do
       let rendered = renderMachineError (OpName "SHELL_EXEC")
