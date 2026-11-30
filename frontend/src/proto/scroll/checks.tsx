@@ -7,7 +7,7 @@ import { render } from 'vitest-browser-react'
 import type { ScrollController } from '../../core/scroll/controller'
 import { generate } from './generate'
 import { ScrollLab, type LabHandle } from './page'
-import { startSampler, worstDrift } from './sampler'
+import { startSampler, worstDrift } from '../../test/browser/sampler'
 
 export const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
 export const frames = async (n: number) => {

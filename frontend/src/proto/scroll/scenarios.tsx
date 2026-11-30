@@ -7,7 +7,7 @@ import { userEvent } from 'vitest/browser'
 import type { ScrollController } from '../../core/scroll/controller'
 import { driftOf, frame, frames, keyAt, mountLab, readAt, topOf, worstGapToEnd } from './checks'
 import type { LabHandle } from './page'
-import { startSampler, worstDrift } from './sampler'
+import { startSampler, worstDrift } from '../../test/browser/sampler'
 
 type Make = () => ScrollController
 
