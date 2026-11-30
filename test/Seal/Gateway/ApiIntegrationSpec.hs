@@ -43,6 +43,8 @@ import Seal.Config.Paths (SealPaths (..))
 import Seal.SourceControl.Repo (RepoCredential (..), srUrl)
 import Seal.TestHelpers.ApiTestHarness
 import Seal.Core.Types (OpName (..), ToolCallId (..))
+import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.StreamBroker (StreamBroker (..))
 
 spec :: Spec
 spec = do
@@ -50,6 +52,7 @@ spec = do
   patSetupRepoSpec
   workdirSkillListSpec
   turnSpec
+  healthSpec
 
 -- | The original deploy-key suite: clone + push through the gateway API in
 -- both modes.
@@ -353,3 +356,15 @@ turnSpec = describe "Seal.Gateway.ApiIntegration (turn ids on send and stop)" $
           case body of
             Just (A.Array a) | not (null a) -> pure ()
             _ -> threadDelay 10000 >> go (n - 1)
+
+-- | The health route names the gateway's restart id.
+healthSpec :: Spec
+healthSpec = describe "Seal.Gateway.ApiIntegration (restart id on health)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    (st, body) <- getApiJson env ["api", "health"]
+    st `shouldBe` 200
+    let expected = A.String . sbBootId <$> adBroker (ateDeps env)
+    expected `shouldSatisfy` (/= Nothing)
+    (case body of
+       Just (A.Object o) -> KeyMap.lookup (Key.fromText "bootId") o
+       _ -> Nothing) `shouldBe` expected

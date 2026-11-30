@@ -120,7 +120,7 @@ import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOrigin
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
-import Seal.Gateway.StreamBroker (StreamBroker, LiveTurn (..), liveTurns, thinkingSessions, turnPhaseText)
+import Seal.Gateway.StreamBroker (StreamBroker (..), LiveTurn (..), liveTurns, thinkingSessions, turnPhaseText)
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -302,6 +302,7 @@ dispatchApi deps req respond =
           , "wsPort" .= shPort wsHealth
           , "wsStatus" .= streamHealthStatus wsHealth
           , "wsMessage" .= streamHealthMessage wsHealth
+          , "bootId" .= fmap sbBootId (adBroker deps)
           ]))
     -- The first-run setup wizard (issue #303). These four live ahead of every
     -- capture arm; the literal "setup" segment cannot be confused with a

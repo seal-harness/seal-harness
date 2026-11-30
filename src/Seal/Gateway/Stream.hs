@@ -66,7 +66,7 @@ import Seal.Core.Types (mkSessionId, sessionIdText, SessionId)
 import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Gateway.Broadcast (broadcastListsSnapshot)
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), StreamBroker, subscribe, unsubscribe, updateSubscriberSession )
+  ( BrokerEvent (..), StreamBroker (..), subscribe, unsubscribe, updateSubscriberSession )
 import Seal.Gateway.Transcript (readTranscriptEntriesTimed, ttEntryCount, showIso, ReadLimit (..))
 import Seal.Gateway.AccessControl
   ( AccessControlHandle, AuthDecision (..), accessControlAuthorize )
@@ -195,6 +195,7 @@ streamApp guard broker pending = do
         [ "type" .= ("hello" :: Text)
         , "protocolVersion" .= ("v1" :: Text)
         , "serverStartedAt" .= T.pack (showIso startedAt)
+        , "bootId" .= sbBootId broker
         ]))
       let sendEvent (BeEntryRecorded sid v) =
             sendTextData conn (A.encode (object

@@ -57,6 +57,7 @@ import Katip (Severity (..), ls)
 import Seal.Core.Types (sessionIdText)
 import Seal.Gateway.Types.Core (SessionId)
 import Seal.Gateway.Types.Stream (BrokerEvent (..))
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Logging.Global (globalLogIO)
 
 -- | The per-subscriber state: the focused session (via an 'TVar' so the
@@ -90,13 +91,16 @@ data StreamBroker = StreamBroker
   , sbTurns :: TVar (Map.Map SessionId [LiveTurn])
     -- ^ The turns accepted for each session that haven't ended, oldest
     -- first. The first one is the session's current turn.
+  , sbBootId :: Text
+    -- ^ Made once per broker (one per gateway process), so a client can
+    -- tell that the server restarted.
   }
 
 -- | Build a new broker with the given subscriber cap.
 newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
   StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
-    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId)
 
 -- | Where an accepted turn is. A turn moves from starting (waiting for the
 -- session) to running, and to stopping once a Stop reaches it; it never

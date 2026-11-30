@@ -115,10 +115,17 @@ spec = describe "Seal.Gateway.Stream" $ do
           -- so the client can detect server restarts.
           jsonField "type" v `shouldBe` Just (A.String "hello")
           jsonField "protocolVersion" v `shouldBe` Just (A.String "v1")
+          jsonField "bootId" v `shouldBe` Just (A.String (sbBootId broker))
           case jsonField "serverStartedAt" v of
             Just (A.String _) -> pure ()
             other -> expectationFailure ("expected serverStartedAt string, got " <> show other)
         Nothing -> error "expected hello JSON"
+
+  it "makes a new restart id for each broker" $ do
+    a <- newStreamBroker 10
+    b <- newStreamBroker 10
+    sbBootId a `shouldNotBe` sbBootId b
+    T.isPrefixOf "b_" (sbBootId a) `shouldBe` True
 
   -- Regression: nothing ever removed a subscriber when its peer went away.
   -- 'acceptConn' subscribed and, on disconnect, simply returned; dead entries
