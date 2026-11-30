@@ -764,7 +764,8 @@ reconEntryToFrontend idx te =
             _               -> Nothing
           -- The model call a response came from, and its turn: the same
           -- ids the live stream's frames carried, so a client replaces
-          -- its preview with this entry. Absent on older entries.
+          -- its preview with this entry; and how a response ended.
+          -- Absent on older entries.
           metaText key = case Map.lookup key (teMeta te) of
             Just (A.String t) -> Just t
             _                 -> Nothing
@@ -801,6 +802,7 @@ reconEntryToFrontend idx te =
         , "internal"  .= mInternal
          , "responseId" .= metaText "responseId"
          , "turnId"    .= metaText "turnId"
+         , "outcome"   .= metaText "outcome"
          -- The `raw` field carries the full rewritten payload with tool
          -- input_schemas preserved, so the frontend's "View raw JSON"
          -- modal shows the verbatim schemas the LLM was sent. The legacy

@@ -158,6 +158,11 @@ continuationPrompt =
   \limit. Continue exactly where you left off. Do not restart or repeat \
   \prior text. Finish the answer directly.]"
 
+-- | Record how a response ended (@completed@, @stopped@ or @max_turns@) in
+-- its entry's @erMeta@.
+responseOutcome :: Text -> Map.Map Text Value -> Map.Map Text Value
+responseOutcome outcome = Map.insert "outcome" (String outcome)
+
 -- | Build the request @erMeta@: a @channel@ key (always present), a
 -- @userId@ key when the inbound message carried an authenticated sender id,
 -- and a @conversationId@ key when 'aeMessageSource' is present. The channel
@@ -314,7 +319,7 @@ runTurn env userText = do
             , erDurationMs = Nothing
             , erHarness = Nothing
             , erCorrelation = Nothing
-            , erMeta = Map.empty
+            , erMeta = responseOutcome "max_turns" Map.empty
             }
       itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
       aeOnEntry env
@@ -432,7 +437,7 @@ runTurn env userText = do
                 , erDurationMs = Nothing
                 , erHarness = Nothing
                 , erCorrelation = Nothing
-                , erMeta = respMeta
+                , erMeta = responseOutcome "stopped" respMeta
                 }
           itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
           aeOnEntry env
@@ -489,7 +494,7 @@ runTurn env userText = do
               , erDurationMs = Nothing
               , erHarness = Nothing
               , erCorrelation = Nothing
-              , erMeta = respMeta
+              , erMeta = responseOutcome "completed" respMeta
               }
         itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
         aeOnEntry env'
@@ -592,7 +597,7 @@ runTurn env userText = do
                     , erDurationMs = Nothing
                     , erHarness = Nothing
                     , erCorrelation = Nothing
-                    , erMeta = Map.empty
+                    , erMeta = responseOutcome "stopped" Map.empty
                     }
               itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
               aeOnEntry env'

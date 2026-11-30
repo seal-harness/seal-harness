@@ -800,6 +800,9 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             snd r `shouldBe` Just (A.String "t_2")
             fst r `shouldSatisfy` isJust
           other -> expectationFailure ("expected a frame and a saved reply, got " <> show other)
+        [ o | BeEntryRecorded _ (A.Object o) <- events
+            , KeyMap.lookup (fromText "direction") o == Just (A.String "response") ]
+          `shouldSatisfy` all ((== Just (A.String "completed")) . KeyMap.lookup (fromText "outcome"))
 
     it "puts the turn id into the reply of a send that started a turn" $ do
       let field k (_, A.Object o) = KeyMap.lookup (fromText k) o
@@ -1723,6 +1726,9 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         frames `shouldBe`
           [ ("t_stop", "starting", Nothing), ("t_stop", "running", Nothing)
           , ("t_stop", "stopping", Nothing), ("t_stop", "ended", Just "stopped") ]
+        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        map (Map.lookup "outcome" . erMeta) (filter ((== EKResponse) . erKind) entries)
+          `shouldBe` [Just (A.String "completed"), Just (A.String "stopped")]
 
     it "/stop -h renders full help (regression: stopParserInfo must include helper)" $ do
       -- On main, stopParserInfo omitted optparse's `helper`, so /stop -h
