@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MessageRow } from './messages'
-import { countNew, markSeen, newBelowText } from './newBelow'
+import { countNew, firstNew, markSeen, newBelowText } from './newBelow'
 
 const row = (key: string, streaming = false): MessageRow => ({
   key, from: 'agent', sender: null, at: '', model: null, tokens: null, text: key, streaming,
@@ -21,6 +21,12 @@ describe('new messages below', () => {
 
   it('counts every message of a session that was empty when reading began', () => {
     expect(countNew([row('a'), row('b')], markSeen([]))).toBe(2)
+  })
+
+  it('names the first new message, skipping the reply that was already being written', () => {
+    const mark = markSeen([row('a'), row('live-1', true)])
+    expect(firstNew([row('a'), row('live-1', true)], mark)).toBeNull()
+    expect(firstNew([row('a'), row('live-1', true), row('c'), row('d')], mark)).toBe('c')
   })
 
   it('reads like the design', () => {

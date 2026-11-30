@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { MessageRow as Row } from '../../core/transcript/messages'
-import { countNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
+import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { TranscriptStore } from '../../core/transcript/session'
 import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
@@ -119,6 +119,12 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
       const near = scroller.scrollTop < scroller.clientHeight && place(keys, range.current).start === 0
       setNearTop(near)
       if (near && older === 'more') transcript.loadOlder()
+      const fresh = seen.current && firstNew(shownRows.current, seen.current)
+      const freshTop = fresh ? rowTop(content, fresh) : null
+      if (freshTop !== null && freshTop < scroller.scrollTop + scroller.clientHeight) {
+        seen.current = markSeen(shownRows.current)
+        redraw((n) => n + 1)
+      }
       savePlace()
     }
     const onScroll = () => {
@@ -163,6 +169,18 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
     keeper.current?.placeAt(top + want.offset)
   }
 
+  /** Takes the reader to the first message that arrived while they read. */
+  const toFirstNew = () => {
+    const key = seen.current && firstNew(rows, seen.current)
+    const content = contentRef.current
+    if (!key || !content) return
+    if (rowTop(content, key) === null) {
+      const at = keys.indexOf(key)
+      showRange({ first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) })
+    }
+    keeper.current?.toRow(key, jumpIsSmooth())
+  }
+
   const jump = () => {
     if (range.current.last !== null) showRange(endRange(keys, range.current))
     keeper.current?.jumpToEnd(jumpIsSmooth())
@@ -195,7 +213,7 @@ export function Transcript({ transcript, agent, place: placeKeeper }: { transcri
           </div>
         </section>
         {mode === 'reading' && rows.length > 0 ? (
-          <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onJump={jump} />
+          <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onFresh={toFirstNew} onJump={jump} />
         ) : null}
       </div>
     </>

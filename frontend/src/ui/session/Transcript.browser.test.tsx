@@ -67,6 +67,20 @@ describe('jump to latest', () => {
     expect(button()).toBeNull()
   })
 
+  it('the count of new messages takes the reader to the first of them, then goes', async () => {
+    const m = await mountTranscript(makeRows(60))
+    await readAt(m, 0.2)
+    const long = Array.from({ length: 6 }, () => 'A longer paragraph of new text that takes several lines to show in the reading column.'.repeat(3)).join('\n\n')
+    for (let i = 0; i < 4; i++) m.append(long)
+    await frames(2)
+    expect(pill()).toBe('4 new messages below')
+    document.querySelector<HTMLButtonElement>('.jump .pill')!.click()
+    await frames(40)
+    expect(Math.abs(topOf(m, 'new-1') - 16)).toBeLessThanOrEqual(1)
+    expect(pill()).toBeNull()
+    expect(button()?.textContent).toBe('Jump to latest')
+  })
+
   it('reaches the real end while a reply keeps growing, then follows it', async () => {
     const m = await mountTranscript(makeRows(40))
     m.grow(10)

@@ -90,6 +90,8 @@ export type ScrollKeeper = {
   jumpToEnd(smooth?: boolean): void
   /** Puts the view at `top`, as if the reader had scrolled there. */
   placeAt(top: number): void
+  /** Brings the row `key` to the top of the view, animated when `smooth`. */
+  toRow(key: string, smooth?: boolean): void
   detach(): void
 }
 
@@ -98,6 +100,9 @@ export function jumpIsSmooth(): boolean {
   if (typeof document !== 'undefined' && document.hidden) return false
   return !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
 }
+
+/** Space left above a row brought to the top of the view, in px. */
+const ROW_MARGIN = 16
 
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
@@ -128,10 +133,14 @@ export function keepScroll(
     controller.record(measure(scroller, content))
     onChange()
   }
-  const animate = () => {
+  /**
+   * Moves towards `target()`, read again every frame, and calls `finish`
+   * at the end. Any scroll by the reader on the way stops it for good.
+   */
+  const animate = (target: () => number, finish: () => void) => {
     jump?.stop()
     const v = measure(scroller, content).view
-    const from = jumpStart(v.scrollTop, v.contentHeight - v.viewHeight, v.viewHeight)
+    const from = jumpStart(v.scrollTop, target(), v.viewHeight)
     setScrollTop(scroller, from)
     controller.record(measure(scroller, content))
     const started = performance.now()
@@ -156,15 +165,25 @@ export function keepScroll(
     const step = (now: number) => {
       // Moved by something other than the jump: the reader scrolled.
       if (Math.abs(scroller.scrollTop - running.at) > 1) return stop()
-      const view = measure(scroller, content).view
-      const top = jumpPosition(from, view.contentHeight - view.viewHeight, now - started)
-      if (top === null) return jumpNow()
+      const top = jumpPosition(from, target(), now - started)
+      if (top === null) {
+        stop()
+        return finish()
+      }
       setScrollTop(scroller, top)
       controller.record(measure(scroller, content))
       running.at = scroller.scrollTop
       raf = requestAnimationFrame(step)
     }
     raf = requestAnimationFrame(step)
+  }
+  const endTop = () => scroller.scrollHeight - scroller.clientHeight
+  const rowTarget = (key: string) => () => Math.min(endTop(), Math.max(0, (rowTop(content, key) ?? scroller.scrollTop) - ROW_MARGIN))
+  const placeAt = (top: number) => {
+    jump?.stop()
+    setScrollTop(scroller, top)
+    controller.scrolled(measure(scroller, content))
+    onChange()
   }
   const onScroll = () => {
     controller.scrolled(measure(scroller, content))
@@ -176,12 +195,12 @@ export function keepScroll(
   return {
     prepare: () => controller.prepare(measure(scroller, content)),
     apply,
-    jumpToEnd: (smooth = false) => (smooth ? animate() : jumpNow()),
-    placeAt(top) {
-      jump?.stop()
-      setScrollTop(scroller, top)
-      controller.scrolled(measure(scroller, content))
-      onChange()
+    jumpToEnd: (smooth = false) => (smooth ? animate(endTop, jumpNow) : jumpNow()),
+    placeAt,
+    toRow(key, smooth = false) {
+      const target = rowTarget(key)
+      if (smooth) animate(target, () => placeAt(target()))
+      else placeAt(target())
     },
     detach() {
       jump?.stop()

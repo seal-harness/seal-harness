@@ -20,6 +20,14 @@ export function markSeen(rows: readonly MessageRow[]): SeenMark {
   return { lastFinished, live: last?.streaming ? last.key : null }
 }
 
+/** The first of the new messages, or null when there are none. */
+export function firstNew(rows: readonly MessageRow[], mark: SeenMark): string | null {
+  const from = mark.lastFinished === null ? 0 : rows.findIndex((r) => r.key === mark.lastFinished) + 1
+  if (from <= 0 && mark.lastFinished !== null) return null
+  for (let i = from; i < rows.length; i++) if (rows[i]!.key !== mark.live) return rows[i]!.key
+  return null
+}
+
 export function countNew(rows: readonly MessageRow[], mark: SeenMark): number {
   let from = 0
   if (mark.lastFinished !== null) {

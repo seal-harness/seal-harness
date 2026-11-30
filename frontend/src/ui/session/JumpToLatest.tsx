@@ -10,11 +10,21 @@ const Down = () => (
   </svg>
 )
 
-/** In its own space beside the reading column: how much is new below, and the way back to it. */
-export function JumpToLatest({ fresh, onJump }: { fresh: number; onJump: () => void }) {
+// The pill is a button here; it keeps the pill's own look.
+const PILL_BUTTON = { border: 'none', fontFamily: 'inherit' }
+
+/**
+ * In its own space beside the reading column: how much is new below, which
+ * takes the reader to the first new message, and the way to the end.
+ */
+export function JumpToLatest({ fresh, onFresh, onJump }: { fresh: number; onFresh: () => void; onJump: () => void }) {
   return (
     <div className="jump">
-      {fresh > 0 ? <span className="pill pill-acc" role="status"><Dot />{newBelowText(fresh)}</span> : null}
+      {fresh > 0 ? (
+        <span role="status">
+          <button type="button" className="pill pill-acc" style={PILL_BUTTON} onClick={onFresh}><Dot />{newBelowText(fresh)}</button>
+        </span>
+      ) : null}
       <button type="button" className="btn btn-sm" onClick={onJump}><Down />Jump to latest</button>
     </div>
   )
