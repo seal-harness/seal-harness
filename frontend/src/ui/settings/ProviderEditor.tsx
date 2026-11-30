@@ -31,6 +31,8 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
   const [at, setAt] = useState(0)
   const [asking, setAsking] = useState(false)
   const [tested, setTested] = useState<ProviderTest | null>(null)
+  /** The status line shows the result of the action pressed last. */
+  const [last, setLast] = useState<'save' | 'test'>('save')
   const edit = (f: ProviderForm) => { setForm(f); onTyped(f.key !== '' || Object.keys(changeOf(p, f)).length > 0) }
   const [save] = useState(() => createAction(async (f: ProviderForm) => {
     const r = await page.save(p.name, f)
@@ -56,7 +58,9 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
   const removing = useStore(remove)
   const changed = Object.keys(changeOf(p, form)).length > 0
   const problem = changeProblem(p, form)
-  const pill = providerPill(p)
+  // A failed test is newer than the state in the list, which may still say Running.
+  const testFailed = last === 'test' && (testing.phase === 'failed' || testing.phase === 'refused' || testing.phase === 'unknown' || (testing.phase === 'done' && tested?.ok === false))
+  const pill = testFailed ? { text: 'Test failed', tone: 'bad' as const } : providerPill(p)
   const lockedSave = (saving.phase === 'failed' || saving.phase === 'refused') && isVaultLocked(saving.error)
   const name = providerLabel(p)
   return (
@@ -103,14 +107,14 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
       <SaveFailed state={removing} at={at} title="The provider was not removed" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {saving.phase === 'pending' || saving.phase === 'unknown' || (saving.phase === 'done' && !changed)
+          {last === 'save' && (saving.phase === 'pending' || saving.phase === 'unknown' || (saving.phase === 'done' && !changed))
             ? <SaveStatus state={saving} at={at} what="the change" />
             : testing.phase !== 'idle' ? <ProviderTestResult state={testing} result={tested} />
             : <span className="hint" id="prWhy">{problem ?? (form.key ? 'Test connection uses the saved key. Save the new key first to test it.' : changed ? 'Nothing is stored until you press Save changes.' : '')}</span>}
         </div>
-        <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => void save.start(form)}>Save changes</button>
+        <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => { setLast('save'); test.reset(); setTested(null); void save.start(form) }}>Save changes</button>
         {changed ? <button type="button" className="btn" onClick={() => edit(formOf(p))}>Revert</button> : null}
-        <button type="button" className="btn" disabled={form.key !== '' || testing.phase === 'pending'} aria-describedby="prWhy" onClick={() => void test.start(undefined)}>Test connection</button>
+        <button type="button" className="btn" disabled={form.key !== '' || testing.phase === 'pending'} aria-describedby="prWhy" onClick={() => { setLast('test'); void test.start(undefined) }}>Test connection</button>
         {p.auth === 'keyless' ? null : <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove provider</button>}
       </div>
       {asking ? (

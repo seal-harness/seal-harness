@@ -288,6 +288,34 @@ test('providers: Test connection checks the saved setup and says what it found',
   await expect(settings(page).getByRole('status').filter({ hasText: 'Connected' })).toContainText('models', { timeout: 20_000 })
 })
 
+test('providers: after Save, Test connection shows its own result, and a failed test is not shown as Running', async ({ page }) => {
+  await page.goto('/settings/providers?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Providers' })
+  await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
+  const address = page.getByLabel('Address')
+  const before = await address.inputValue()
+  expect(before).not.toBe('')
+  const head = settings(page).locator('.editor .page-head')
+  const status = settings(page).locator('.editor-status')
+  try {
+    await address.fill('http://127.0.0.1:9')
+    await settings(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(status).toContainText('Saved')
+    await settings(page).getByRole('button', { name: 'Test connection' }).click()
+    await expect(status).toContainText('Test failed', { timeout: 20_000 })
+    await expect(status).not.toContainText('Saved')
+    await expect(head).not.toContainText('Running')
+    await expect(head).toContainText('Test failed')
+  } finally {
+    await page.request.put('/api/providers/ollama', { data: { base_url: before } })
+  }
+  await page.reload()
+  await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
+  await expect(address).toHaveValue(before)
+  await settings(page).getByRole('button', { name: 'Test connection' }).click()
+  await expect(status).toContainText('Connected', { timeout: 20_000 })
+})
+
 test('providers: a key is sent once on create, never shown, and removing takes only that provider', async ({ page }) => {
   const changes = sent(page, '/api/providers')
   await page.goto('/settings/providers?ui=new')
