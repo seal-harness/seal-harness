@@ -20,6 +20,7 @@ it('decodes the frames the gateway sends today', () => {
   expect(decodeFrame('{"protocolVersion":"v1","serverStartedAt":"2026-11-30T18:33:33.491Z","type":"hello"}')).toEqual({
     type: 'hello',
     serverStartedAt: '2026-11-30T18:33:33.491Z',
+    bootId: null,
   })
   expect(
     decodeFrame(
@@ -74,6 +75,48 @@ it('ignores unknown and damaged frames without throwing', () => {
 it('builds the focus message the gateway reads', () => {
   expect(JSON.parse(focusMessage('s1'))).toEqual({ op: 'focus', sessionId: 's1' })
   expect(JSON.parse(focusMessage('s1', '7'))).toEqual({ op: 'focus', sessionId: 's1', since: '7' })
+  expect(JSON.parse(focusMessage('s1', '7', { bootId: 'b1', afterSeq: 41 }))).toEqual({
+    op: 'focus',
+    sessionId: 's1',
+    since: '7',
+    bootId: 'b1',
+    afterSeq: 41,
+  })
+})
+
+it('reads the restart id, event numbers, the sync reply and an incomplete replay', () => {
+  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq'] }))).toEqual({
+    type: 'hello',
+    serverStartedAt: 't',
+    bootId: 'b1',
+  })
+  expect(decodeFrame(j({ type: 'entry', sessionId: 's1', seq: 12, entry: { ...entry, id: '4' } }))).toMatchObject({
+    type: 'entry',
+    seq: 12,
+  })
+  expect(decodeFrame(j({ type: 'sync', sessionId: 's1', bootId: 'b1', seq: 415, resync: true }))).toEqual({
+    type: 'sync',
+    sessionId: 's1',
+    bootId: 'b1',
+    seq: 415,
+    resync: true,
+  })
+  expect(decodeFrame(j({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: '9', resync: true }))).toEqual({
+    type: 'replay-end',
+    sessionId: 's1',
+    lastReplayedEntryId: '9',
+    resync: true,
+  })
+  // An older server's replay-end has no resync.
+  expect(decodeFrame(j({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null }))).toMatchObject({ resync: false })
+  for (const bad of [
+    { type: 'sync', sessionId: 's1', bootId: 'b1', seq: -1, resync: true },
+    { type: 'sync', sessionId: 's1', bootId: 'b1', seq: 3 },
+    { type: 'entry', sessionId: 's1', seq: '12', entry },
+    { type: 'hello', serverStartedAt: 't', bootId: 7 },
+  ]) {
+    expect(decodeFrame(j(bad))).toBeNull()
+  }
 })
 
 it('reads turn and needs-you activity, without any question text', () => {

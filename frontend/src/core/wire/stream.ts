@@ -34,17 +34,28 @@ export type ListsFrame = {
   thinkingSessionIds: string[]
 }
 
+/** A session event's number: counts that session's events since the server started. */
+export type Seq = { seq?: number }
+
 export type Frame =
-  | { type: 'hello'; serverStartedAt: string }
+  /** `bootId` changes when the server restarts; null from a server that doesn't send it. */
+  | { type: 'hello'; serverStartedAt: string; bootId: string | null }
   | { type: 'heartbeat' }
   | ListsFrame
-  | { type: 'activity'; sessionId: string; activity: Activity }
-  | { type: 'entry'; sessionId: string; entry: WireEntry }
+  | ({ type: 'activity'; sessionId: string; activity: Activity } & Seq)
+  | ({ type: 'entry'; sessionId: string; entry: WireEntry } & Seq)
   /** The live reply so far. `turnText` is every reply of the turn, when sent. */
-  | { type: 'entry-update'; sessionId: string; entry: WireEntry; turnText: string | null }
-  | { type: 'ask'; sessionId: string; ask: Ask }
-  | { type: 'ask_resolved'; sessionId: string; askId: string; resolution: string }
-  | { type: 'replay-end'; sessionId: string; lastReplayedEntryId: string | null }
+  | ({ type: 'entry-update'; sessionId: string; entry: WireEntry; turnText: string | null } & Seq)
+  | ({ type: 'ask'; sessionId: string; ask: Ask } & Seq)
+  | ({ type: 'ask_resolved'; sessionId: string; askId: string; resolution: string } & Seq)
+  /** `resync`: the replay may have left entries out, so the session must be reloaded. */
+  | { type: 'replay-end'; sessionId: string; lastReplayedEntryId: string | null; resync: boolean }
+  /**
+   * The answer to a focus that carried `afterSeq`: the session's current
+   * event number, and whether the client missed any event (or the server
+   * restarted) and must reload the session.
+   */
+  | { type: 'sync'; sessionId: string; bootId: string; seq: number; resync: boolean }
   | {
       type: 'entries-chunk'
       sessionId: string
@@ -57,10 +68,25 @@ export type Frame =
   | { type: 'overflow' }
   | { type: 'error'; code: string | null; message: string }
 
-/** The focus message: stream this session's entries, replaying after `since`. */
-export function focusMessage(sessionId: string, since?: string): string {
-  return JSON.stringify(since === undefined ? { op: 'focus', sessionId } : { op: 'focus', sessionId, since })
+/**
+ * The focus message: stream this session's entries, replaying after `since`.
+ * With `position` (the server's restart id and the last event number this
+ * client applied for the session), the server answers with `sync`.
+ */
+export function focusMessage(
+  sessionId: string,
+  since?: string,
+  position?: { bootId: string; afterSeq: number },
+): string {
+  return JSON.stringify({
+    op: 'focus',
+    sessionId,
+    ...(since === undefined ? {} : { since }),
+    ...(position === undefined ? {} : { bootId: position.bootId, afterSeq: position.afterSeq }),
+  })
 }
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 
 export function decodeFrame(text: string): Frame | null {
   let v: unknown
@@ -77,8 +103,11 @@ export function decodeFrame(text: string): Frame | null {
 function decodeFrameValue(v: Obj): Decoded<Frame> {
   const type = v.type
   switch (type) {
-    case 'hello':
-      return typeof v.serverStartedAt === 'string' ? ok({ type, serverStartedAt: v.serverStartedAt }) : fail('hello')
+    case 'hello': {
+      const bootId = strOrNull(v.bootId)
+      if (typeof v.serverStartedAt !== 'string' || bootId === undefined) return fail('hello')
+      return ok({ type, serverStartedAt: v.serverStartedAt, bootId })
+    }
     case 'heartbeat':
     case 'overflow':
       return ok({ type })
@@ -99,6 +128,22 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
   // Every remaining frame belongs to one session.
   const sessionId = v.sessionId
   if (!isNonEmptyString(sessionId)) return fail('sessionId')
+  const r = decodeSessionFrame(v, sessionId)
+  if (!r.ok || v.seq === undefined || v.seq === null) return r
+  if (!isCount(v.seq)) return fail('seq')
+  switch (r.value.type) {
+    case 'activity':
+    case 'entry':
+    case 'entry-update':
+    case 'ask':
+    case 'ask_resolved':
+      return ok({ ...r.value, seq: v.seq })
+  }
+  return r
+}
+
+function decodeSessionFrame(v: Obj, sessionId: string): Decoded<Frame> {
+  const type = v.type
   switch (type) {
     case 'activity': {
       const activity = decodeActivity(v.activity)
@@ -126,7 +171,14 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
     }
     case 'replay-end': {
       const last = strOrNull(v.lastReplayedEntryId)
-      return last === undefined ? fail('replay-end') : ok({ type, sessionId, lastReplayedEntryId: last })
+      const resync = v.resync ?? false
+      if (last === undefined || typeof resync !== 'boolean') return fail('replay-end')
+      return ok({ type, sessionId, lastReplayedEntryId: last, resync })
+    }
+    case 'sync': {
+      const { bootId, seq, resync } = v
+      if (!isNonEmptyString(bootId) || !isCount(seq) || typeof resync !== 'boolean') return fail('sync')
+      return ok({ type, sessionId, bootId, seq, resync })
     }
     case 'entries-chunk': {
       const requestBefore = strOrNull(v.requestBefore)
