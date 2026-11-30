@@ -7,8 +7,10 @@ import { getLists } from '../core/api/sessions'
 import { noSessions } from '../core/sessions/list'
 import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
+import { createSessionCache } from '../core/sessions/cache'
 import { createLiveLists } from '../core/sessions/liveLists'
 import { createLiveConnection } from '../core/stream/live'
+import { openTranscript } from '../core/transcript/session'
 import { AutomationPage } from '../ui/automation/AutomationPage'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
@@ -32,13 +34,15 @@ function App() {
   const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live))
   useEffect(() => listsResource.follow(), [listsResource])
   const [drafts] = useState(() => createDrafts(ports.tabStore))
+  // Sessions opened recently stay in memory, so switching back shows them at once.
+  const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
   return (
     <AppShell route={route} theme={theme} lists={lists}>
       <SessionRail lists={lists} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
       {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
-      {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} /> : null}
+      {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
       {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
       {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
     </AppShell>

@@ -6,7 +6,7 @@ import { isArchived } from '../../core/sessions/list'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
-import { openTranscript } from '../../core/transcript/session'
+import type { openTranscript } from '../../core/transcript/session'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
@@ -19,10 +19,14 @@ import { PageHead } from './PageHead'
 import { StatusBar, WorkingLine } from './StatusBar'
 import { Transcript } from './Transcript'
 
-export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | undefined; drafts: Drafts }) {
+export function SessionPage({ id, lists, drafts, transcripts }: {
+  id: string; lists: Lists | undefined; drafts: Drafts
+  /** Where the transcript comes from: the same one again when the session was opened recently. */
+  transcripts: { open(id: string): ReturnType<typeof openTranscript> }
+}) {
   const ports = usePorts()
   const live = useLive()
-  const [transcript] = useState(() => openTranscript(ports, id, live))
+  const [transcript] = useState(() => transcripts.open(id))
   const [place] = useState(() => readingPlace(ports.tabStore, id))
   const [seen] = useState(() => {
     const record = lastSeenFor(ports.sharedStore)

@@ -617,3 +617,22 @@ test('a reload returns to the place you were reading', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
   await page.locator('.page-head').getByRole('button', { name: 'Stop this turn' }).click()
 })
+
+test('switching back to a session shows its messages at once, before any new transcript load finishes', async ({ page }) => {
+  const stamp = Date.now()
+  const a = await sessionWithTurn(page, `Switch back A ${stamp}`)
+  await replied(page, a)
+  await sessionWithTurn(page, `Switch back B ${stamp}`)
+  await page.goto(`/sessions/${a}?ui=new`)
+  const messages = page.getByRole('region', { name: 'Messages' })
+  await expect(messages.getByRole('article')).toHaveCount(2)
+  const rail = page.getByRole('navigation', { name: 'Sessions' })
+  await rail.getByRole('link', { name: new RegExp(`Switch back B ${stamp}`) }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Switch back B ${stamp}`)
+  // From now on a transcript load for A never finishes.
+  await page.route(`**/api/sessions/${a}/transcript*`, () => new Promise(() => {}))
+  await rail.getByRole('link', { name: new RegExp(`Switch back A ${stamp}`) }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Switch back A ${stamp}`)
+  await expect(messages.getByRole('article')).toHaveCount(2)
+  await expect(messages).toContainText(`Switch back A ${stamp}`)
+})

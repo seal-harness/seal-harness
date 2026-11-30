@@ -7,11 +7,18 @@
  *   t.subscribe(fn)
  *   t.retry()        load again after a failure
  *   t.loadOlder()    load the messages before the first one shown
+ *   t.activate()     the session is shown again: take the live focus back
+ *   t.entries()      the finished entries held, oldest first
  *
  * The session starts streaming once its entries are loaded, replaying from
  * the newest loaded one, so nothing is missed and nothing lands out of
  * order. The reply being written is the last row; it keeps its key while it
  * grows, until the finished entry takes its place.
+ *
+ * `isOpen` says whether the session is the one shown: a load that ends
+ * after the person moved on keeps its entries but leaves the live focus
+ * where it is, so `activate()` takes it when the session is shown again,
+ * streaming from the newest entry held.
  *
  * `get()` returns the same object until something visible changes. Once
  * rows are shown, a failed or damaged reload leaves them as they are.
@@ -44,6 +51,9 @@ export type TranscriptView =
 
 export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void }
 
+/** A transcript that can be kept while another session is shown. */
+export type HeldTranscript = TranscriptStore & { activate(): void; entries(): readonly WireEntry[] }
+
 const LOADING: TranscriptView = { phase: 'loading' }
 
 function liveRow(live: LiveReply): MessageRow {
@@ -59,16 +69,24 @@ export function openTranscript(
   ports: Ports,
   sessionId: string,
   live: LiveConnection,
-): TranscriptStore {
+  isOpen: () => boolean = () => true,
+): HeldTranscript {
   let stream: Store<SessionStream> | null = null
   // Told when the stream store appears, after the first load.
   const streamListeners = new Set<() => void>()
+  let newestLoaded: string | undefined
+  let hasLoaded = false
+  const focus = () => {
+    stream = live.openSession(sessionId, newestLoaded)
+    streamListeners.forEach((fn) => fn())
+  }
   const loaded = createResource(async () => {
     const r = await getTranscript(ports, sessionId)
     if (r.ok) {
       live.addEntries(sessionId, r.value)
-      stream = live.openSession(sessionId, r.value[r.value.length - 1]?.id)
-      streamListeners.forEach((fn) => fn())
+      newestLoaded = r.value[r.value.length - 1]?.id
+      hasLoaded = true
+      if (isOpen()) focus()
     }
     return r
   })
@@ -142,5 +160,14 @@ export function openTranscript(
     },
     retry: loaded.reload,
     loadOlder: () => void loadOlder(),
+    activate() {
+      if (hasLoaded) focus()
+      else if (loaded.get().phase === 'failed') loaded.reload()
+    },
+    entries() {
+      const held = stream?.get().entries ?? loaded.get().data ?? []
+      const before = older.get().entries
+      return before.length > 0 ? [...before, ...held] : held
+    },
   }
 }
