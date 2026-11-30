@@ -1,5 +1,6 @@
 import type { SettingsSection } from '../../core/routes'
 import { AgentsPage } from './AgentsPage'
+import { SkillsPage } from './SkillsPage'
 import { EditorEmpty } from './states'
 import { SECTIONS, SubNav } from './SubNav'
 
@@ -11,6 +12,7 @@ export function SettingsPage({ section = 'agents' }: { section?: SettingsSection
     <main className="main" style={ROW} aria-label="Settings">
       <SubNav active={section} />
       {section === 'agents' ? <AgentsPage />
+        : section === 'skills' ? <SkillsPage />
         : <EditorEmpty text={known ? '' : 'This part of the settings is not in the new app yet.'} />}
     </main>
   )

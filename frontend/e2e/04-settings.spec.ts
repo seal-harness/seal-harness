@@ -61,3 +61,23 @@ test('an agent opens read only, and opening it writes nothing', async ({ page })
   await expect(head).toBeVisible()
   expect(changes).toEqual([])
 })
+
+/** A skill made through the API. */
+async function skill(page: Page, id: string, group: string | null, description: string, body = 'Do it well.'): Promise<void> {
+  const made = await page.request.post('/api/skills', { data: { id, group, description, body } })
+  expect(made.ok()).toBe(true)
+}
+
+test('skills are listed by group and one opens with its instructions', async ({ page }) => {
+  await skill(page, 'e2e-release/changelog-entry', 'e2e-release', 'Add one changelog line per merged change', '# Changelog\n\nOne line per change.')
+  await skill(page, 'e2e-loose', null, 'A skill without a group')
+  const changes = writes(page)
+  await page.goto('/settings/skills?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Skills' })
+  await expect(list).toContainText('e2e-release')
+  await list.getByRole('button', { name: /changelog-entry/ }).click()
+  await expect(settings(page).getByRole('heading', { name: 'changelog-entry' })).toBeVisible()
+  await expect(page.getByLabel('Name')).toHaveValue('user/e2e-release/changelog-entry')
+  await expect(page.getByLabel('Instructions')).toHaveValue('# Changelog\n\nOne line per change.')
+  expect(changes).toEqual([])
+})
