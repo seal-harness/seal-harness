@@ -265,7 +265,7 @@ test.describe('dark theme', () => {
   test('dialogs and panels draw with the dark tokens', async ({ page }) => {
     const id = await session(page, 'Dark dialogs')
     await page.goto(`/sessions/${id}?ui=new`)
-    await page.getByRole('button', { name: 'Files' }).click()
+    await page.getByRole('button', { name: 'Files', exact: true }).click()
     await expect(page.getByRole('complementary')).toBeVisible()
     await drawsDark(page)
     await page.keyboard.press('Control+k')

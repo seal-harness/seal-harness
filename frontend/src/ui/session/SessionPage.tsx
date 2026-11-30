@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Drafts } from '../../core/drafts/drafts'
 import { createArchive, putArchived } from '../../core/sessions/archive'
-import { agentName } from '../../core/sessions/agentName'
+import { agentName, providerName } from '../../core/sessions/agentName'
 import { openAsks } from '../../core/sessions/asks'
 import { isArchived, markFailed } from '../../core/sessions/list'
 import { sendBlock } from '../../core/sessions/sending'
@@ -72,7 +72,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
               {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} sessionId={id} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} label={agent} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
+          <Composer sessionId={id} drafts={drafts} label={agent} provider={providerName(session)} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
           <StatusBar status={state} offlineSince={offlineSince} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}

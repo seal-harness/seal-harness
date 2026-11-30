@@ -1,5 +1,5 @@
 import type { SessionInfo } from '../wire/session'
-import { agentName } from './agentName'
+import { agentName, providerName } from './agentName'
 
 const session = (agent: string | null): SessionInfo => ({
   id: 's1', agent, model: 'm', runtime: 'local', channel: 'web', channelUserId: null, repoUrl: null,
@@ -11,4 +11,11 @@ it("names the session's agent, and Seal when it has none or is not known yet", (
   expect(agentName(session(null))).toBe('Seal')
   expect(agentName(session(''))).toBe('Seal')
   expect(agentName(undefined)).toBe('Seal')
+})
+
+it('reads the provider from the runtime, and nothing from a runtime that names none', () => {
+  expect(providerName({ ...session(null), runtime: 'session:ollama' })).toBe('ollama')
+  expect(providerName({ ...session(null), runtime: 'session:' })).toBeNull()
+  expect(providerName(session(null))).toBeNull()
+  expect(providerName(undefined)).toBeNull()
 })

@@ -33,3 +33,10 @@ html, body, #root { height: 100%; margin: 0; }
 /* The app's dialogs cover the window and draw the design's scrim themselves; the browser's own backdrop
    would darken it a second time. */
 .seal dialog::backdrop { background: transparent; }
+
+/* A message box takes dropped files: while files are dragged over it, an outline says where they land. */
+.seal .composer { position: relative; }
+.seal .drop-zone { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;
+  border: 2px dashed var(--acc); border-radius: 10px; background: var(--acc-soft); color: var(--acc-text); pointer-events: none; }
+/* An attached image in the transcript: a fixed-size thumbnail, so the row's height is known before it loads. */
+.seal .att-thumb { display: block; width: 160px; height: 120px; object-fit: cover; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }

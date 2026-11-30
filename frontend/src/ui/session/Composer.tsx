@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sendMessage } from '../../core/api/sessions'
+import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
 import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import type { SendBlock } from '../../core/sessions/sending'
 import { usePorts, useStore } from '../bind/core'
+import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
 
 const BLOCKED: Record<SendBlock, string> = {
   offline: 'Sending is off until live updates are back',
@@ -12,8 +14,10 @@ const BLOCKED: Record<SendBlock, string> = {
 }
 
 /** The message box. It owns only its draft, so typing redraws nothing else. */
-export function Composer({ sessionId, drafts, label, readOnly = false, blocked = null }: {
+export function Composer({ sessionId, drafts, label, provider = null, readOnly = false, blocked = null }: {
   sessionId: string; drafts: Drafts; label: string
+  /** The provider that receives attached images. */
+  provider?: string | null
   /** An archived session takes no messages; its draft is kept. */
   readOnly?: boolean
   /** Why nothing can be sent now; the text stays in the box. */
@@ -21,17 +25,23 @@ export function Composer({ sessionId, drafts, label, readOnly = false, blocked =
 }) {
   const ports = usePorts()
   const draft = useStore(drafts.draft(sessionId))
-  const [send] = useState(() => createAction((text: string) => sendMessage(ports, sessionId, text)))
+  const [send] = useState(() => createAction((m: { text: string; ids: string[] }) => sendMessage(ports, sessionId, m.text, m.ids)))
   const state = useStore(send)
+  const tray = useTray(sessionId)
+  const files = useStore(tray)
+  const drop = useDropAndPaste(tray, !readOnly)
   const pending = state.phase === 'pending'
-  const blank = draft.text.trim() === ''
+  const filesBlock = tray.block(draft.text, isCommand)
+  const blank = draft.text.trim() === '' && files.chips.length === 0
+  const cannot = blank || pending || readOnly || blocked !== null || filesBlock !== null
 
   const submit = async () => {
-    if (blank || pending || readOnly || blocked) return
+    if (cannot) return
     const text = draft.text
+    const ids = tray.ids()
     drafts.sending(sessionId)
-    const done = await send.start(text)
-    if (done.phase === 'done') drafts.sent(sessionId, text)
+    const done = await send.start({ text, ids })
+    if (done.phase === 'done') { drafts.sent(sessionId, text); tray.sent(ids) }
     else if (done.phase === 'refused' || done.phase === 'failed') drafts.notSent(sessionId)
   }
   const dismiss = () => { send.reset(); drafts.dismiss(sessionId) }
@@ -47,13 +57,15 @@ export function Composer({ sessionId, drafts, label, readOnly = false, blocked =
     : state.phase === 'unknown' ? unsure("Couldn't confirm the message arrived.")
     : draft.unsure && !pending ? unsure('The last Send may not have arrived.')
     : blocked ? <span className="t-meta warn push" role="status">{BLOCKED[blocked]}</span>
-    : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{state.error.message} Your message is still here.</span>
+    : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{sendRefusalText(state.error)} Your message is still here.</span>
+    : filesBlock ? <span className="t-meta warn push" role="status">{TRAY_BLOCK_TEXT[filesBlock]}</span>
     : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
-    : isCommand(draft.text) ? <span className="t-meta push">Runs as a command</span>
+    : isCommand(draft.text) && files.chips.length === 0 ? <span className="t-meta push">Runs as a command</span>
     : <span className="t-meta push">Ctrl Enter sends</span>
 
   return (
-    <div className={readOnly ? 'composer is-off' : 'composer'}>
+    <div className={readOnly ? 'composer is-off' : 'composer'} {...drop.zone}>
+      <DropHint over={drop.over} />
       <textarea
         rows={1}
         aria-label={`Message to ${label}`}
@@ -62,10 +74,13 @@ export function Composer({ sessionId, drafts, label, readOnly = false, blocked =
         value={draft.text}
         onChange={(e) => { drafts.set(sessionId, e.target.value); if (state.phase === 'refused' || state.phase === 'failed') send.reset() }}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
+        onPaste={drop.onPaste}
       />
+      {!readOnly && <AttachedFiles tray={tray} provider={provider} />}
       <div className="composer-bar">
         {note}
-        <button type="button" className="btn btn-sm btn-primary" disabled={blank || pending || readOnly || blocked !== null} onClick={() => void submit()}>
+        {!readOnly && <AttachButton tray={tray} />}
+        <button type="button" className="btn btn-sm btn-primary" disabled={cannot} onClick={() => void submit()}>
           {pending && <span className="spin" aria-hidden="true" />}
           {pending ? 'Sending' : 'Send'}
         </button>
