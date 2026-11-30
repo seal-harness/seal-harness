@@ -2,62 +2,60 @@ import { test, expect } from '@playwright/test'
 import { addVirtualPasskey, authState, enrollmentToken } from './passkey'
 
 /**
- * First-run setup wizard, driven for real against the `seal serve` instance
- * started by `global-setup`.
+ * First-run setup in the new app, driven for real against the `seal serve`
+ * instance started by `global-setup`.
  *
- * This spec runs **before** `02-capstone.spec.ts` (Playwright orders files
+ * This spec runs **before** the others (Playwright orders files
  * alphabetically and `workers: 1` / `fullyParallel: false` serialise them), so
- * it is the spec that provisions the shared `SEAL_HOME`: the capstone then
- * finds a configured vault and provider instead of a wizard.
+ * it is the spec that provisions the shared `SEAL_HOME`: the specs after it
+ * find a configured vault and provider instead of setup.
  *
  * Dependencies: `age-keygen` and `age` on the gateway's PATH. Access control
- * is on, so the spec first enrolls a virtual passkey with the token the gateway
- * wrote, and saves the signed-in state for the specs after it.
+ * is on, so the spec first registers a virtual passkey through the enrolment
+ * link the gateway made, and saves the signed-in state for the specs after it.
  */
 
 test('first-run setup — passkey, vault, then a local provider', async ({ page }) => {
   await addVirtualPasskey(page)
-  await page.goto('/')
 
-  // ── Access control: enroll a passkey with the start-up token ─────────
-  await page.getByLabel('Enrollment token').fill(await enrollmentToken())
+  // ── Protect this page: open the enrolment link, as the terminal prints it ──
+  await page.goto(`/?ui=new#enroll=${await enrollmentToken()}`)
+  await expect(page.getByRole('heading', { level: 1, name: 'Protect this page' })).toBeVisible({ timeout: 20_000 })
+  // The token left the address at once.
+  expect(new URL(page.url()).hash).toBe('')
   await page.getByRole('button', { name: 'Register a passkey' }).click()
 
-  // The wizard, not the app. It says what it is before it asks anything.
-  await expect(
-    page.getByRole('heading', { level: 1, name: 'Seal Harness Setup Wizard' }),
-  ).toBeVisible({ timeout: 20_000 })
-
-  // The vault step is current.
-  await expect(page.getByRole('heading', { name: 'Create your vault' })).toBeVisible({
-    timeout: 20_000,
-  })
-  await expect(page.getByRole('navigation', { name: 'Setup steps' })).toBeVisible()
-
   // ── Vault: local age key ──────────────────────────────────────────────
-  await page.getByRole('button', { name: /local key/i }).click()
-  await page.getByRole('button', { name: /^create vault$/i }).click()
-
-  // The step flips to ready and the wizard advances to the provider step.
-  await expect(page.getByRole('heading', { name: 'Choose an LLM provider' })).toBeVisible({
-    timeout: 30_000,
-  })
+  await expect(page.getByRole('heading', { level: 1, name: 'Create your vault' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('list', { name: 'Setup steps' })).toContainText('Passkey registered')
+  await expect(page.getByRole('radio', { name: /local key/i })).toBeChecked()
+  await page.getByRole('button', { name: 'Create vault' }).click()
 
   // ── Provider: Ollama, answered by the scripted stand-in ──────────────
-  await page.getByRole('radio', { name: /^ollama$/i }).check()
-  await page.getByRole('button', { name: 'Use Ollama' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Choose a provider' })).toBeVisible({ timeout: 30_000 })
+  await page.getByRole('radio', { name: /^ollama \(local\)/i }).check()
+  await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
 
-  // Both steps ready → the completion screen, which does not auto-continue.
-  await expect(page.getByRole('heading', { name: 'Setup complete' })).toBeVisible({
-    timeout: 20_000,
-  })
+  // ── Connect: no key for a local Ollama; save, make default, test ─────
+  await expect(page.getByRole('heading', { level: 1, name: 'Connect Ollama (local)' })).toBeVisible()
+  await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
+  await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Finish setup' }).click()
 
-  // The gate only leaves the wizard when the operator says so.
-  await page.getByRole('button', { name: 'Start chatting' }).click()
+  // ── Done: the check list, then into the app without sending ──────────
+  await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('list', { name: 'Setup check' })).toContainText('Passkey registered')
+  await page.getByRole('button', { name: 'Open Seal without sending' }).click()
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('list', { name: 'Setup steps' })).toHaveCount(0)
 
-  // ...and the app shell is what is left.
+  // A reload stays signed in and skips setup.
+  await page.reload()
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
+
+  // The later specs start from today's app unless they ask for the new one,
+  // so leave that choice remembered in the saved state.
+  await page.goto('/?ui=old')
   await expect(page.getByText('Active Tabs').first()).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByRole('navigation', { name: 'Setup steps' })).toHaveCount(0)
-
   await page.context().storageState({ path: authState() })
 })
