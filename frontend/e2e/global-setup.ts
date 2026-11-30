@@ -88,13 +88,16 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     `[providers.ollama]\nbase_url = "${ollama.url}"\n`,
   )
 
-  // Spawn `nix develop --command cabal run seal -- serve`. The `--` after
-  // `seal` separates cabal's run-target args from the program's own args.
+  // A prebuilt binary when SEAL_BIN names one (CI passes the one it just
+  // built), run in the temp home so its log stays out of the repo. Otherwise
+  // `nix develop --command cabal run seal -- serve`; the `--` after `seal`
+  // separates cabal's run-target args from the program's own args.
+  const bin = process.env.SEAL_BIN
   const child = spawn(
-    'nix',
-    ['develop', '--command', 'cabal', 'run', 'seal', '--', 'serve'],
+    bin ?? 'nix',
+    bin ? ['serve'] : ['develop', '--command', 'cabal', 'run', 'seal', '--', 'serve'],
     {
-      cwd: WORKSPACE,
+      cwd: bin ? SEAL_HOME : WORKSPACE,
       env: { ...process.env, SEAL_HOME },
       stdio: 'pipe',
       detached: true, // create a new process group so teardown can kill the tree
