@@ -47,3 +47,50 @@ describe('reading', () => {
     expect(await worstGapToEnd(m, () => m.grow(80))).toBeLessThanOrEqual(1)
   })
 })
+
+describe('jump to latest', () => {
+  const button = () => document.querySelector<HTMLButtonElement>('.jump button')
+  const pill = () => document.querySelector('.jump .pill')?.textContent ?? null
+
+  it('appears while reading, says how many messages arrived below, and is gone at the end', async () => {
+    const m = await mountTranscript(makeRows(40))
+    expect(button()).toBeNull()
+    await readAt(m, 0.3)
+    expect(button()?.textContent).toBe('Jump to latest')
+    expect(pill()).toBeNull()
+    m.append()
+    m.append()
+    await frames(2)
+    expect(pill()).toBe('2 new messages below')
+    await readAt(m, 1)
+    expect(button()).toBeNull()
+  })
+
+  it('reaches the real end while a reply keeps growing, then follows it', async () => {
+    const m = await mountTranscript(makeRows(40))
+    m.grow(10)
+    await readAt(m, 0.2)
+    button()!.click()
+    for (let i = 0; i < 30; i++) {
+      m.grow(15)
+      await frame()
+    }
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+    expect(await worstGapToEnd(m, () => m.grow(60))).toBeLessThanOrEqual(1)
+    expect(button()).toBeNull()
+  })
+
+  it('a scroll by the reader during the jump stops it for good', async () => {
+    const m = await mountTranscript(makeRows(40))
+    await readAt(m, 0.2)
+    button()!.click()
+    await frames(3)
+    m.scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+    m.scroller.scrollTop -= 100
+    const stoppedAt = m.scroller.scrollTop
+    await frames(30)
+    expect(Math.abs(m.scroller.scrollTop - stoppedAt)).toBeLessThanOrEqual(1)
+    expect(gapToEnd(m)).toBeGreaterThan(100)
+    expect(button()).not.toBeNull()
+  })
+})

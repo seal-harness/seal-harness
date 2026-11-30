@@ -1,15 +1,19 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { Store } from '../../core/store'
+import type { MessageRow as Row } from '../../core/transcript/messages'
+import { countNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { TranscriptView } from '../../core/transcript/session'
 import { useStore } from '../bind/core'
-import { keepScroll, type ScrollKeeper } from '../platform/scrollDom'
+import { jumpIsSmooth, keepScroll, type ScrollKeeper } from '../platform/scrollDom'
+import { JumpToLatest } from './JumpToLatest'
 import { MessageRow } from './MessageRow'
 
 const SPIN = { width: 12, height: 12 }
 const EMPTY = { justifyContent: 'flex-start', padding: 0 }
 // The rows keep the transcript's own spacing inside the measured content box.
 const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
+const NO_ROWS: readonly Row[] = []
 
 const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -47,13 +51,23 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptSource
   const contentRef = useRef<HTMLDivElement>(null)
   const keeper = useRef<ScrollKeeper | null>(null)
   const [controller] = useState(() => createScrollController())
-  const [, setMode] = useState<ScrollMode>(controller.mode())
+  const [mode, setMode] = useState<ScrollMode>(controller.mode())
+  // What was on the page when the reader last left the end.
+  const seen = useRef<SeenMark | null>(null)
+  const shownRows = useRef<readonly Row[]>(NO_ROWS)
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current
     const content = contentRef.current
     if (!scroller || !content) return
-    const k = keepScroll(scroller, content, controller, () => setMode(controller.mode()))
+    let last = controller.mode()
+    const k = keepScroll(scroller, content, controller, () => {
+      const now = controller.mode()
+      if (now === last) return
+      last = now
+      seen.current = now === 'reading' ? markSeen(shownRows.current) : null
+      setMode(now)
+    })
     keeper.current = k
     // Subscribed before the page's own subscription, so the place is taken
     // from the page as it was, just before the new rows are drawn.
@@ -66,6 +80,8 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptSource
   }, [controller, transcript])
 
   const view = useStore(transcript)
+  const rows = view.phase === 'ready' ? view.rows : NO_ROWS
+  shownRows.current = rows
 
   // Every change to the rows is settled before the browser draws it.
   useLayoutEffect(() => keeper.current?.apply())
@@ -88,6 +104,9 @@ export function Transcript({ transcript, agent }: { transcript: TranscriptSource
           )}
         </div>
       </section>
+      {mode === 'reading' && rows.length > 0 ? (
+        <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onJump={() => keeper.current?.jumpToEnd(jumpIsSmooth())} />
+      ) : null}
     </div>
   )
 }

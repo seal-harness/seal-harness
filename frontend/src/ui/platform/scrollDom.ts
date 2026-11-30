@@ -5,6 +5,7 @@
  */
 import type { Layout } from '../../core/scroll/anchor'
 import type { ScrollController } from '../../core/scroll/controller'
+import { jumpPosition, jumpStart } from '../../core/scroll/jump'
 
 export function measure(scroller: HTMLElement, content: HTMLElement): Layout {
   const origin = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop
@@ -35,9 +36,21 @@ export type ScrollKeeper = {
   prepare(): void
   /** Run after every change to the rows, before the browser draws. */
   apply(): void
-  jumpToEnd(): void
+  /**
+   * Goes to the end and follows it from then on. Animated when `smooth`;
+   * any scroll by the reader during the animation stops it for good.
+   */
+  jumpToEnd(smooth?: boolean): void
   detach(): void
 }
+
+/** The jump is instant with reduced motion or in a hidden page. */
+export function jumpIsSmooth(): boolean {
+  if (typeof document !== 'undefined' && document.hidden) return false
+  return !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
+}
+
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 /**
  * Connects a controller to a scrolling box. The browser's own scroll
@@ -51,11 +64,58 @@ export function keepScroll(
   onChange: () => void = () => {},
 ): ScrollKeeper {
   scroller.style.overflowAnchor = 'none'
+  // The running jump: the position it last set, and how to stop it.
+  let jump: { at: number; stop(): void } | null = null
   const apply = () => {
     const target = controller.settle(measure(scroller, content))
     if (target !== null) setScrollTop(scroller, target)
     controller.record(measure(scroller, content))
+    if (jump) jump.at = scroller.scrollTop
     onChange()
+  }
+  const jumpNow = () => {
+    jump?.stop()
+    setScrollTop(scroller, controller.jumpToEnd(measure(scroller, content).view))
+    controller.record(measure(scroller, content))
+    onChange()
+  }
+  const animate = () => {
+    jump?.stop()
+    const v = measure(scroller, content).view
+    const from = jumpStart(v.scrollTop, v.contentHeight - v.viewHeight, v.viewHeight)
+    setScrollTop(scroller, from)
+    controller.record(measure(scroller, content))
+    const started = performance.now()
+    let raf = 0
+    const onKey = (e: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(e.key)) stop()
+    }
+    const stop = () => {
+      cancelAnimationFrame(raf)
+      scroller.removeEventListener('wheel', stop)
+      scroller.removeEventListener('touchstart', stop)
+      scroller.removeEventListener('pointerdown', stop)
+      scroller.removeEventListener('keydown', onKey)
+      jump = null
+    }
+    const running = { at: scroller.scrollTop, stop }
+    jump = running
+    scroller.addEventListener('wheel', stop, { passive: true })
+    scroller.addEventListener('touchstart', stop, { passive: true })
+    scroller.addEventListener('pointerdown', stop)
+    scroller.addEventListener('keydown', onKey)
+    const step = (now: number) => {
+      // Moved by something other than the jump: the reader scrolled.
+      if (Math.abs(scroller.scrollTop - running.at) > 1) return stop()
+      const view = measure(scroller, content).view
+      const top = jumpPosition(from, view.contentHeight - view.viewHeight, now - started)
+      if (top === null) return jumpNow()
+      setScrollTop(scroller, top)
+      controller.record(measure(scroller, content))
+      running.at = scroller.scrollTop
+      raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
   }
   const onScroll = () => {
     controller.scrolled(measure(scroller, content))
@@ -67,12 +127,9 @@ export function keepScroll(
   return {
     prepare: () => controller.prepare(measure(scroller, content)),
     apply,
-    jumpToEnd() {
-      setScrollTop(scroller, controller.jumpToEnd(measure(scroller, content).view))
-      controller.record(measure(scroller, content))
-      onChange()
-    },
+    jumpToEnd: (smooth = false) => (smooth ? animate() : jumpNow()),
     detach() {
+      jump?.stop()
       unobserve()
       scroller.removeEventListener('scroll', onScroll)
     },
