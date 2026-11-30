@@ -9,9 +9,10 @@ const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): Ses
 
 it('groups sessions by what they are doing, newest first, each once', () => {
   const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), c = s('c', '2026-01-01T09:00:00Z')
-  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], thinkingSessionIds: ['c'] })
+  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], thinkingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
+  expect(g.needsYou.map((x) => x.id)).toEqual(['b'])
   expect(g.working.map((x) => x.id)).toEqual(['c'])
-  expect(g.idle.map((x) => x.id)).toEqual(['b', 'a'])
+  expect(g.idle.map((x) => x.id)).toEqual(['a'])
   expect(g.archived.map((x) => x.id)).toEqual(['z'])
 })
 

@@ -39,6 +39,8 @@ export type Lists = {
   recentSessions: SessionInfo[]
   archivedSessions: SessionInfo[]
   thinkingSessionIds: string[]
+  /** Sessions waiting for a person (an open question or approval). */
+  needsYouSessionIds: string[]
 }
 
 export const lists: Decoder<Lists> = obj({
@@ -46,6 +48,7 @@ export const lists: Decoder<Lists> = obj({
   recentSessions: arr(sessionInfo),
   archivedSessions: arr(sessionInfo),
   thinkingSessionIds: arr(str),
+  needsYouSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
 })
 
 export function findSession(l: Lists, id: string): SessionInfo | undefined {

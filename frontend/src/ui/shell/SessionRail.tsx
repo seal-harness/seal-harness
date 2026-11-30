@@ -3,10 +3,12 @@ import { format } from '../../core/routes'
 import { groupSessions, sessionOrigin } from '../../core/sessions/list'
 import { formatAge } from '../../core/time'
 import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
-import { ChevronDown, ChevronRight, IdleDot } from '../kit/icons'
+import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
 import { navigate } from './router'
 
-function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: 'working' | 'idle'; active: boolean; now: number }) {
+type Kind = 'needs-you' | 'working' | 'idle'
+
+function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: Kind; active: boolean; now: number }) {
   return (
     <a
       href={format({ page: 'session', id: s.id })}
@@ -14,7 +16,9 @@ function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: 'working' 
       aria-current={active ? 'page' : undefined}
       onClick={(e) => { e.preventDefault(); navigate({ page: 'session', id: s.id }) }}
     >
-      {kind === 'working'
+      {kind === 'needs-you'
+        ? <span className="srow-icon warn" role="img" aria-label="Needs you"><WarnTriangle /></span>
+        : kind === 'working'
         ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
         : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
       <span className="grow">
@@ -27,7 +31,7 @@ function SessionRow({ s, kind, active, now }: { s: SessionInfo; kind: 'working' 
 }
 
 function Group({ label, rows, kind, activeId, now }: {
-  label: string; rows: SessionInfo[]; kind: 'working' | 'idle'; activeId?: string; now: number
+  label: string; rows: SessionInfo[]; kind: Kind; activeId?: string; now: number
 }) {
   if (rows.length === 0) return null
   return (
@@ -43,13 +47,14 @@ export function SessionRail({ lists, activeId, now }: { lists: Lists | undefined
   const [archivedOpen, setArchivedOpen] = useState(false)
   if (!lists) return <nav className="rail" aria-label="Sessions" />
   const g = groupSessions(lists)
-  const none = g.working.length + g.idle.length + g.archived.length === 0
+  const none = g.needsYou.length + g.working.length + g.idle.length + g.archived.length === 0
   return (
     <nav className="rail" aria-label="Sessions">
       {none ? (
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
         <div className="rail-scroll">
+          <Group label="Needs you" rows={g.needsYou} kind="needs-you" activeId={activeId} now={now} />
           <Group label="Working" rows={g.working} kind="working" activeId={activeId} now={now} />
           <Group label="Idle" rows={g.idle} kind="idle" activeId={activeId} now={now} />
           {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" activeId={activeId} now={now} />}

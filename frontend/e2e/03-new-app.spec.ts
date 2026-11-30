@@ -258,3 +258,19 @@ test('a working session shows Working with Stop; Stop shows Stopping until the t
   await expect(head.locator('.pill')).toHaveCount(0, { timeout: 15_000 })
   await expect(head.getByRole('button', { name: /Stop/ })).toHaveCount(0)
 })
+
+test('the session list follows the gateway: new sessions and questions appear without reloading', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'Already here')
+  await replied(page, id)
+  await page.goto(`/sessions/${id}?ui=new`)
+  const rail = page.getByRole('navigation', { name: 'Sessions' })
+  await expect(rail).toContainText('Already here')
+  const title = `Ship build ${Date.now()} now?`
+  const other = await sessionWithTurn(page, `ask: ${title} | Yes | No`)
+  const needsYou = rail.locator('.rail-group', { hasText: 'Needs you' })
+  const row = rail.getByRole('link', { name: new RegExp(title.replace(/[?]/g, '\\?')) })
+  await expect(row).toBeVisible()
+  await expect(needsYou).toBeVisible()
+  await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()
+  void other
+})

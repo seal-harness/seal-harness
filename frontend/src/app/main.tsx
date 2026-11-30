@@ -1,4 +1,4 @@
-import { StrictMode, useState } from 'react'
+import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/fonts.css'
 import '../styles/seal.css'
@@ -6,10 +6,10 @@ import '../styles/app.css'
 import { getLists } from '../core/api/sessions'
 import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
-import { createResource } from '../core/resources/resource'
+import { createLiveLists } from '../core/sessions/liveLists'
 import { createLiveConnection } from '../core/stream/live'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
-import { LiveProvider } from '../ui/bind/live'
+import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { SessionPage } from '../ui/session/SessionPage'
@@ -25,7 +25,9 @@ function App() {
   const ports = usePorts()
   const theme = useSystemTheme()
   const route = useRoute()
-  const [listsResource] = useState(() => createResource(() => getLists(ports)))
+  const live = useLive()
+  const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live))
+  useEffect(() => listsResource.follow(), [listsResource])
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
