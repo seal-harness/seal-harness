@@ -47,7 +47,7 @@ import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
   , methodPost, methodPut
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501, status502, status503 )
+  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
@@ -72,12 +72,13 @@ import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), mkChannelId, ch
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindToText)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, mkSystemSessionId, sessionIdText)
 import Seal.Core.MessageSource (MessageSource (..), mkUserId)
+import Seal.Providers.Class (ContentBlock (..), Message (..))
 import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
 import Seal.Config.Paths
-  ( SealPaths (..), repoKeysDir, securityFilePath, sessionMetaPath, sessionWorkdir
+  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionMetaPath, sessionWorkdir
   , workdirsRoot )
 import Seal.Config.Security
   ( SecurityConfig, untrustedExecConfigFromSecurity )
@@ -88,6 +89,7 @@ import Seal.Tools.Exec.Untrusted
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir (mkSessionExec, remoteSessionWorkdirPath, SessionExec (..))
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
+import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..))
 import Seal.SourceControl.Clone (CloneDeps (..))
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.Security.Path (lexicalCollapse, blockedSegment)
@@ -123,8 +125,11 @@ import Seal.Gateway.SessionJson
   ( sessionInfoJsonWithSnippet, tabToJson )
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
+import Seal.Attachment
+  ( AttachmentKind (..), AttachmentRef (..), maxAttachmentBytes, maxImageBytes, uploadNameText )
 import Seal.Gateway.Attachments
-  ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload )
+  ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
+  , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
@@ -533,6 +538,11 @@ dispatchApi deps req respond =
     -- the first answer.
     (m', ["api", "sessions", sid, "attachments"]) | m' == methodPost ->
       respond =<< handleAttachmentUpload deps sid req
+    -- GET /api/sessions/:id/attachments/:attachmentId — an attached image
+    -- served inline for preview (allowlisted raster type, nosniff), any
+    -- other attachment (or ?download=1) as a download.
+    (m', ["api", "sessions", sid, "attachments", aid]) | m' == methodGet ->
+      respond =<< handleAttachmentGet deps sid aid req
     (m', ["api", "sessions", sid, "workdir"]) | m' == methodGet ->
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
@@ -1822,6 +1832,87 @@ handleAttachmentUpload deps sidText req = case adSend deps of
           pure $ case r of
             Left err -> jsonLBS (attachmentErrorStatus err) (A.encode (attachmentErrorJson err))
             Right ref -> jsonOk (attachmentJson ref)
+
+-- | Handle GET /api/sessions/:id/attachments/:attachmentId.
+--
+-- The attachment is looked up among this session's uploads, then in the
+-- session's own transcript (so sent attachments survive a restart). Its
+-- bytes are read from the working copy and must still match the recorded
+-- hash; a changed or missing file is 410.
+--
+-- An image is served inline only when the existing preview allowlist
+-- ('inlineMediaTypeFor') types its stored name the same as its sniffed
+-- media type, and never as SVG: an image attachment is PNG, JPEG, WebP or
+-- GIF by its bytes. Everything else is the hardened download
+-- (octet-stream, attachment, nosniff).
+handleAttachmentGet :: ApiDeps -> Text -> Text -> Request -> IO Response
+handleAttachmentGet deps sidText aid req = case adSend deps of
+  Nothing -> pure (errJson status503 "attachments are not available")
+  Just sendDeps -> case mkSessionId sidText of
+    Left e -> pure (errJson status400 ("invalid session id: " <> e))
+    Right sid -> do
+      let paths = srPaths (adSessionRuntime deps)
+      exists <- doesFileExist (sessionMetaPath paths sid)
+      mRef <- if not exists then pure Nothing else do
+        known <- lookupAttachment (sdAttachments sendDeps) sid aid
+        case known of
+          Just r -> pure (Just r)
+          Nothing -> findTranscriptAttachment (sessionConversationPath paths sid) aid
+      case mRef of
+        Nothing -> pure (errJson status404 "no such attachment in this session")
+        Just ref -> do
+          exec <- sessionExecFor deps sendDeps sid
+          let limit = case _attachmentRef_kind ref of
+                KindImage -> maxImageBytes
+                KindFile -> maxAttachmentBytes
+          eBytes <- uioReadUpload (uieUntrustedIO (seUIOEnv exec)) (_attachmentRef_file ref) limit
+          pure $ case eBytes of
+            Right bytes | TE.decodeLatin1 (sha256Hash bytes) == _attachmentRef_sha256 ref ->
+              attachmentResponse (wantsDownload req) ref bytes
+            _ -> errJson status410 "the stored file was changed or removed"
+  where
+    wantsDownload r = case lookup "download" (queryString r) of
+      Just (Just v) -> v `elem` ["1", "true", "yes"]
+      _ -> False
+
+-- | The response for an attachment's bytes (see 'handleAttachmentGet').
+attachmentResponse :: Bool -> AttachmentRef -> BC.ByteString -> Response
+attachmentResponse forceDownload ref bytes =
+  case inlineMediaTypeFor (T.unpack stored) of
+    Just mt
+      | not forceDownload
+      , _attachmentRef_kind ref == KindImage
+      , not (imtNeedsSvgCsp mt)
+      , imtContentType mt == _attachmentRef_mediaType ref ->
+          responseLBS status200
+            [ (mkHN "Content-Type", TE.encodeUtf8 (imtContentType mt))
+            , (mkHN "Content-Disposition", TE.encodeUtf8 ("inline; filename=\"" <> stored <> "\""))
+            , nosniff
+            , (mkHN "Cache-Control", "no-store")
+            ] body
+    _ -> responseLBS status200
+           [ (mkHN "Content-Type", "application/octet-stream")
+           , (mkHN "Content-Disposition", TE.encodeUtf8 ("attachment; filename=\"" <> stored <> "\""))
+           , nosniff
+           ] body
+  where
+    -- The stored name is letters, digits, '.', '-' and '_' only, so it is
+    -- safe inside the quoted filename.
+    stored = uploadNameText (_attachmentRef_file ref)
+    nosniff = (mkHN "X-Content-Type-Options", "nosniff")
+    body = BL.fromStrict bytes
+
+-- | An attachment recorded in a session's conversation, by id.
+findTranscriptAttachment :: FilePath -> Text -> IO (Maybe AttachmentRef)
+findTranscriptAttachment convPath aid = do
+  present <- doesFileExist convPath
+  if not present then pure Nothing else do
+    raw <- BC.readFile convPath
+    let refs = [ r | line <- BC.lines raw
+                   , Just m <- [A.decodeStrict line :: Maybe Message]
+                   , CbAttachment r _ <- msgContent m
+                   , _attachmentRef_id r == aid ]
+    pure (listToMaybe refs)
 
 -- | Handle GET /api/sessions/:id/workdir — returns the session's workdir
 -- absolute path as JSON: @{"path": "<path>"}@. The path is computed from

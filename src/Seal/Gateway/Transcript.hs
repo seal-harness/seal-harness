@@ -628,6 +628,18 @@ cbToFrontend blk =
          , "content"     .= toolResultPartsToFrontend (KeyMap.lookup (k "parts") bo)
          , "is_error"    .= fromMaybe False (lookupB "isError" bo)
          ]
+       -- An attachment shows as its kind (@image@ or @file@) with what the
+       -- app needs to show or fetch it; never its bytes.
+       Just "CbAttachment" -> case KeyMap.lookup (k "attachment") bo of
+         Just (A.Object ao) -> object
+           [ "type"         .= fromMaybe "file" (lookupT "kind" ao)
+           , "attachmentId" .= fromMaybe "" (lookupT "attachmentId" ao)
+           , "name"         .= fromMaybe "" (lookupT "name" ao)
+           , "mediaType"    .= fromMaybe "" (lookupT "mediaType" ao)
+           , "path"         .= fromMaybe "" (lookupT "path" ao)
+           , "size"         .= fromMaybe A.Null (KeyMap.lookup (k "size") ao)
+           ]
+         _ -> fallback
        _ -> fallback
   where
      fallback = object ["type" .= ("text" :: Text), "text" .= TE.decodeUtf8 (BL.toStrict (A.encode blk))]

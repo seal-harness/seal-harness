@@ -64,6 +64,24 @@ run app req = do
       ResponseStream s _ _ -> s
       ResponseRaw _ r -> responseStatusOf r
 
+-- | Run a request; the status, the headers and the raw body.
+runRaw :: Application -> Request -> IO (Int, [Header], BL.ByteString)
+runRaw app req = do
+  mv <- newEmptyMVar
+  void $ app req $ \resp -> do
+    putMVar mv $ case resp of
+      ResponseBuilder s h b -> (statusCode s, h, BSB.toLazyByteString b)
+      ResponseFile s h _ _ -> (statusCode s, h, BL.empty)
+      ResponseStream s h _ -> (statusCode s, h, BL.empty)
+      ResponseRaw _ _ -> (0, [], BL.empty)
+    pure ResponseReceived
+  takeMVar mv
+
+getAttachment :: ApiTestEnv -> Text -> Text -> [(ByteString, Maybe ByteString)] -> IO (Int, [Header], BL.ByteString)
+getAttachment env sid aid query =
+  runRaw (ateApp env) defaultRequest
+    { pathInfo = ["api", "sessions", sid, "attachments", aid], queryString = query }
+
 upload :: ApiTestEnv -> Text -> Text -> Text -> ByteString -> IO (Int, Maybe A.Value)
 upload env sid name uploadId bytes = do
   req <- postChunks ["api", "sessions", sid, "attachments"]
@@ -80,6 +98,11 @@ sendWith env sid msg ids = do
   req <- postChunks ["api", "sessions", sid, "send"] [] []
     [BL.toStrict (A.encode (A.object ["message" A..= msg, "attachments" A..= ids]))]
   run (ateApp env) req
+
+attachmentIdText :: A.Value -> Text
+attachmentIdText = \case
+  A.String t -> t
+  _ -> ""
 
 newSession :: ApiTestEnv -> IO Text
 newSession env = callApiNewTab env "ollama" "llama3.2"
@@ -153,6 +176,9 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     conv <- BS.readFile (sessionConversationPath (atePaths env) sId)
     conv `shouldSatisfy` BS.isInfixOf "CbAttachment"
     conv `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 (attachmentIdText aid))
+    -- The transcript shows it as a file attachment, not as text.
+    entries <- getTranscript env sid
+    T.pack (show entries) `shouldSatisfy` T.isInfixOf "(\"type\",String \"file\")"
     -- Sent once only.
     (st2, again) <- sendWith env sid "again" [aid]
     st2 `shouldBe` 409
@@ -186,7 +212,34 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     fmap fst (sendWith env sidA "/help" [aid]) `shouldReturn` 400
     -- Still unsent after the refusals: it can go with a plain message.
     fmap fst (sendWith env sidA "hi" [aid]) `shouldReturn` 200
-  where
-    attachmentIdText = \case
-      A.String t -> t
-      _ -> ""
+
+  describe "previews an image inline and downloads files" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sid <- newSession env
+    (_, img) <- upload env sid "cat.png" "u1" pngBytes
+    (_, file) <- upload env sid "page.html" "u2" "<script>alert(1)</script>"
+    imgId <- maybe (fail "no id") (pure . attachmentIdText) (field "attachmentId" img)
+    fileId <- maybe (fail "no id") (pure . attachmentIdText) (field "attachmentId" file)
+    (st, hdrs, body) <- getAttachment env sid imgId []
+    st `shouldBe` 200
+    lookup "Content-Type" hdrs `shouldBe` Just "image/png"
+    lookup "X-Content-Type-Options" hdrs `shouldBe` Just "nosniff"
+    fmap (BS.isPrefixOf "inline") (lookup "Content-Disposition" hdrs) `shouldBe` Just True
+    body `shouldBe` BL.fromStrict pngBytes
+    (_, dl, _) <- getAttachment env sid imgId [("download", Just "1")]
+    lookup "Content-Type" dl `shouldBe` Just "application/octet-stream"
+    (st2, fh, fbody) <- getAttachment env sid fileId []
+    st2 `shouldBe` 200
+    lookup "Content-Type" fh `shouldBe` Just "application/octet-stream"
+    lookup "X-Content-Type-Options" fh `shouldBe` Just "nosniff"
+    fmap (BS.isPrefixOf "attachment") (lookup "Content-Disposition" fh) `shouldBe` Just True
+    fbody `shouldBe` "<script>alert(1)</script>"
+    -- Another session cannot fetch it; a changed stored file is refused.
+    (st3, _, _) <- getAttachment env "no-such-session" imgId []
+    st3 `shouldBe` 404
+    sId <- either (fail . T.unpack) pure (mkSessionId sid)
+    path <- case field "path" img of
+      Just (A.String p) -> pure (sessionWorkdir (atePaths env) sId </> T.unpack p)
+      _ -> fail "no path"
+    BS.writeFile path "changed"
+    (st4, _, _) <- getAttachment env sid imgId []
+    st4 `shouldBe` 410
