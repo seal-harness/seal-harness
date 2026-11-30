@@ -680,7 +680,7 @@ test('while a turn runs, a working line and "Working since" show; both go when i
   const id = await sessionWithTurn(page, `Status bar check ${Date.now()}`)
   await replied(page, id)
   await page.goto(`/sessions/${id}?ui=new`)
-  await expect(page.locator('.statusbar')).not.toContainText('Working since')
+  await expect(page.getByText(/Working since/)).toHaveCount(0)
   await page.getByRole('textbox', { name: /Message to/ }).fill('slow: write a long report')
   await page.getByRole('button', { name: 'Send' }).click()
   let startedAt = ''
@@ -696,7 +696,7 @@ test('while a turn runs, a working line and "Working since" show; both go when i
   await page.locator('.page-head').getByRole('button', { name: 'Stop this turn' }).click()
   await expect(page.getByText(/is working\. You can stop this turn at any time\./)).toHaveCount(0)
   await expect(page.locator('.page-head .pill')).toHaveCount(0, { timeout: 15_000 })
-  await expect(page.locator('.statusbar')).not.toContainText('Working since')
+  await expect(page.getByText(/Working since/)).toHaveCount(0)
 })
 
 /** The worst gap between the end of the messages and the bottom of the view, and how much they grew, over `frames` drawn frames. */
@@ -897,4 +897,16 @@ test('a session whose turn ended while another was shown has an unread dot until
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Unread A ${stamp}`)
   await expect(rowB.locator('[aria-label="Idle"]')).toBeVisible()
   await expect(rail.getByRole('link', { name: new RegExp(`Unread A ${stamp}`) }).locator('[aria-label="Idle, unread"]')).toHaveCount(0)
+})
+
+test('the page shows no session token figure, live or after a reload', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Token figure ${Date.now()}`)
+  await replied(page, id)
+  expect((await (await page.request.get('/api/sessions')).json() as { id: string; tokensUsed: number | null }[]).find((s) => s.id === id)?.tokensUsed).toBeGreaterThan(0)
+  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
+  await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('tokens used')
+  await page.reload()
+  await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
+  await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('tokens used')
 })

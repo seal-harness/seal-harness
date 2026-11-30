@@ -1,17 +1,17 @@
 import type { SessionStatus } from '../../core/sessions/status'
-import { clockTime, tokensText } from '../../core/transcript/messages'
-import type { SessionInfo } from '../../core/wire/session'
+import { clockTime } from '../../core/transcript/messages'
 
-/** The line under the message box: only figures the gateway sent; nothing when it sent none. */
-export function StatusBar({ session, status }: { session: SessionInfo | undefined; status: SessionStatus }) {
-  const tokens = session?.tokensUsed
+/**
+ * The line under the message box: only figures the gateway sent; nothing when it sent none.
+ * The session's token figure is left out: the gateway sends the size of the last request, not a total.
+ */
+export function StatusBar({ status }: { status: SessionStatus }) {
   const running = status.state.s === 'working' || status.state.s === 'stopping'
   const since = running && status.since ? clockTime(status.since) : ''
-  if (tokens == null && !since) return null
+  if (!since) return null
   return (
     <div className="statusbar">
-      {tokens != null && <span>{tokensText(tokens)} used</span>}
-      {since && <span className="push">Working since <time dateTime={status.since ?? undefined}>{since}</time></span>}
+      <span className="push">Working since <time dateTime={status.since ?? undefined}>{since}</time></span>
     </div>
   )
 }

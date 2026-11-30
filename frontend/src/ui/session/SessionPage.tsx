@@ -71,7 +71,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             </div>
           )}
           <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} />
-          <StatusBar session={session} status={state} />
+          <StatusBar status={state} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
       </div>
