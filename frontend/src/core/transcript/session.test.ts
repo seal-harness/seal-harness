@@ -27,7 +27,10 @@ function heldPorts() {
 }
 
 const settle = () => new Promise((done) => setTimeout(done))
-const texts = (t: ReturnType<typeof openTranscript>) => t.get().rows.map((r) => r.text)
+function texts(t: ReturnType<typeof openTranscript>): string[] {
+  const v = t.get()
+  return v.phase === 'ready' ? v.rows.map((r) => r.text) : []
+}
 
 beforeEach(() => resetRenderersForTests())
 
@@ -41,4 +44,33 @@ it('two sessions answered in reverse order each keep their own messages', async 
   await settle()
   expect(texts(a)).toEqual(['for a'])
   expect(texts(b)).toEqual(['for b'])
+})
+
+it('is loading until the first answer, then empty when the session has no messages', async () => {
+  const { ports, answer } = heldPorts()
+  const t = openTranscript(ports, 'a')
+  expect(t.get()).toEqual({ phase: 'loading' })
+  answer('/api/sessions/a/transcript', [])
+  await settle()
+  expect(t.get()).toEqual({ phase: 'ready', rows: [] })
+})
+
+it('a damaged body ends as failed, Try again loads again, and a later damaged body changes no rows', async () => {
+  const { ports, answer } = heldPorts()
+  const t = openTranscript(ports, 'a')
+  answer('/api/sessions/a/transcript', '<html>proxy error</html>')
+  await settle()
+  expect(t.get()).toMatchObject({ phase: 'failed' })
+
+  t.retry()
+  expect(t.get()).toEqual({ phase: 'loading' })
+  answer('/api/sessions/a/transcript', [said('0', 'hello')])
+  await settle()
+  const shown = t.get()
+  expect(texts(t)).toEqual(['hello'])
+
+  t.retry()
+  answer('/api/sessions/a/transcript', { not: 'a list' })
+  await settle()
+  expect(t.get()).toBe(shown)
 })

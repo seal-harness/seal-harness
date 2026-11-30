@@ -82,3 +82,36 @@ test('a session shows its messages: who wrote them, when, and the formatted repl
   await expect(reply.getByRole('listitem')).toHaveCount(2)
   await expect(reply.locator('code', { hasText: 'make check' })).toBeVisible()
 })
+
+test('a session without messages says so', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+  await page.goto(`/sessions/${created.session_id as string}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' })).toContainText('No messages yet.')
+})
+
+test('loading shows progress, a failed load offers Try again, and trying again shows the messages', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'Check the backup job')
+  await replied(page, id)
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  let attempt = 0
+  await page.route(`**/api/sessions/${id}/transcript*`, async (route) => {
+    attempt += 1
+    if (attempt === 1) {
+      await held
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<html>proxy error</html>' })
+    } else {
+      await route.continue()
+    }
+  })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const messages = page.getByRole('region', { name: 'Messages' })
+  await expect(messages.getByRole('status')).toHaveText('Loading messages…')
+  release()
+  const failure = messages.getByRole('alert')
+  await expect(failure).toContainText('Could not load messages')
+  await expect(messages.getByRole('article')).toHaveCount(0)
+  await failure.getByRole('button', { name: 'Try again' }).click()
+  await expect(messages.getByRole('article')).toHaveCount(2)
+  await expect(messages).toContainText('Check the backup job')
+})
