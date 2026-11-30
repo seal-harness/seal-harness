@@ -669,6 +669,7 @@ test-suite tests
          Seal.Tools.Exec.TypesSpec
          Seal.Tools.Exec.UntrustedSpec
          Seal.Tools.Exec.UntrustedIORemoteSpec
+         Seal.Tools.Exec.UntrustedIOUploadSpec
          Seal.Web.UrlSafetySpec
          Seal.Config.WorkdirSpec
          Seal.Tools.Exec.LocalSpec

@@ -55,6 +55,7 @@ import qualified Seal.Text.LineFileSpec
 import qualified Seal.Tools.Exec.TypesSpec
 import qualified Seal.Tools.Exec.UntrustedSpec
 import qualified Seal.Tools.Exec.UntrustedIORemoteSpec
+import qualified Seal.Tools.Exec.UntrustedIOUploadSpec
 import qualified Seal.Tools.Exec.LocalSpec
 import qualified Seal.Tools.Exec.LogRedactionSpec
 import qualified Seal.Tools.Exec.RemoteSpec
@@ -300,6 +301,7 @@ specs = do
   Seal.Tools.Exec.TypesSpec.spec
   Seal.Tools.Exec.UntrustedSpec.spec
   Seal.Tools.Exec.UntrustedIORemoteSpec.spec
+  Seal.Tools.Exec.UntrustedIOUploadSpec.spec
   Seal.Tools.Exec.LocalSpec.spec
   Seal.Tools.Exec.LogRedactionSpec.spec
   Seal.Tools.Exec.RemoteSpec.spec
