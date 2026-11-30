@@ -41,3 +41,25 @@ it('moves the choice up and down, stopping at the ends', () => {
   expect(moveChoice(r, 'session:b', -1)).toBe('session:a')
   expect(moveChoice(r, 'session:a', -1)).toBe('session:a')
 })
+
+it('lists sessions that need you, titled ones first, then text matches not already found, with their excerpt', () => {
+  const l = lists({ recentSessions: [s('a', 'Deploy key rotation'), s('b', 'Cron tests')], needsYouSessionIds: ['a'] })
+  const text = [
+    { session: s('a', 'Deploy key rotation'), archived: false, excerpt: '…the deploy key…' },
+    { session: s('c', 'Weekly notes'), archived: true, excerpt: '…rotate the deploy key…' },
+  ]
+  const r = jumpResults(l, 'deploy', SETTINGS, { textMatches: text })
+  expect(r.map((i) => i.key)).toEqual(['session:a', 'text:c'])
+  expect(r[0]!.detail).toMatch(/^Needs you/)
+  expect(r[1]).toMatchObject({ group: 'In messages', label: 'Weekly notes', detail: '…rotate the deploy key…', target: { page: 'session', id: 'c' } })
+  expect(jumpResults(l, '', SETTINGS, { textMatches: text }).some((i) => i.group === 'In messages')).toBe(false)
+})
+
+it('always lists the actions; the next one that needs you shows its key and where it leads', () => {
+  const l = lists({ recentSessions: [s('a', 'One'), s('b', 'Two')], needsYouSessionIds: ['a', 'b'] })
+  const r = jumpResults(l, 'zzz', SETTINGS, { actions: { openId: 'a' } })
+  expect(r.map((i) => i.key)).toEqual(['action:new', 'action:next-needs-you'])
+  expect(r[1]).toMatchObject({ detail: '2 sessions need you now', target: { page: 'session', id: 'b' }, keys: 'Alt Shift ↓' })
+  const none = jumpResults(lists({ recentSessions: [s('a', 'One')] }), '', [], { actions: { openId: undefined } })
+  expect(none.find((i) => i.key === 'action:next-needs-you')).toMatchObject({ detail: 'No session needs you now', target: null })
+})

@@ -55,7 +55,7 @@ export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' |
           )
         })}
       </nav>
-      <JumpTo lists={lists} />
+      <JumpTo lists={lists} openId={route.page === 'session' ? route.id : undefined} />
       {narrow ? null : <ConnectionStatus />}
     </header>
   )

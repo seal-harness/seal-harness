@@ -1,6 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import { chosenKey, jumpResults, moveChoice, type JumpItem } from '../../core/jump/search'
+import { chosenKey, jumpResults, moveChoice, type JumpGroup, type JumpItem } from '../../core/jump/search'
+import { createTextSearch } from '../../core/jump/textSearch'
+import { SESSION_KEYS } from '../../core/sessions/navigation'
 import type { Lists } from '../../core/wire/session'
+import { usePorts, useStore } from '../bind/core'
 import { SECTIONS } from '../settings/SubNav'
 import { navigate } from './router'
 
@@ -9,6 +12,8 @@ const COVER = { position: 'fixed', inset: 0, width: '100%', height: '100%', maxW
 const SCRIM = { alignItems: 'flex-start', padding: '120px 0 0' } as const
 const ROW = { flexDirection: 'row', alignItems: 'center', gap: 12 } as const
 const GROUP = { padding: '12px 16px 4px' } as const
+
+const KEY_NAMES: Record<string, string> = Object.fromEntries(Object.values(SESSION_KEYS).map((k) => [k.label, k.aria]))
 
 function Label({ item }: { item: JumpItem }) {
   if (!item.match) return <>{item.label}</>
@@ -27,17 +32,32 @@ function useModal(dialog: RefObject<HTMLDialogElement | null>, first: RefObject<
   }, [dialog, first])
 }
 
-function JumpDialog({ lists, onClose }: { lists: Lists | undefined; onClose: () => void }) {
+const GROUPS: readonly JumpGroup[] = ['Sessions', 'In messages', 'Settings', 'Actions']
+
+function JumpDialog({ lists, openId, onClose }: { lists: Lists | undefined; openId: string | undefined; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   useModal(ref, input)
   const id = useId()
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<string | undefined>()
-  const items = useMemo(() => jumpResults(lists, query, SECTIONS), [lists, query])
+  const ports = usePorts()
+  const [text] = useState(() => createTextSearch(ports))
+  useEffect(() => () => text.close(), [text])
+  useEffect(() => text.set(query), [text, query])
+  const found = useStore(text)
+  const textMatches = found.query === query.trim() ? found.matches : undefined
+  const items = useMemo(
+    () => jumpResults(lists, query, SECTIONS, { textMatches, actions: { openId } }),
+    [lists, query, textMatches, openId],
+  )
   const chosen = chosenKey(items, picked)
   const optionId = (key: string) => `${id}-${key}`
-  const open = (item: JumpItem) => { onClose(); navigate(item.target) }
+  const open = (item: JumpItem) => {
+    if (!item.target) return
+    onClose()
+    navigate(item.target)
+  }
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
@@ -49,8 +69,10 @@ function JumpDialog({ lists, onClose }: { lists: Lists | undefined; onClose: () 
     }
   }
   useEffect(() => { if (chosen) document.getElementById(optionId(chosen))?.scrollIntoView?.({ block: 'nearest' }) })
-  const groups = (['Sessions', 'Settings'] as const).map((g) => ({ g, rows: items.filter((i) => i.group === g) })).filter((x) => x.rows.length > 0)
+  const groups = GROUPS.map((g) => ({ g, rows: items.filter((i) => i.group === g) })).filter((x) => x.rows.length > 0)
   const q = query.trim()
+  const results = items.filter((i) => i.group !== 'Actions').length
+  const searching = q !== '' && found.query === q && found.phase === 'waiting'
   return (
     <dialog ref={ref} aria-labelledby={`${id}-title`} style={COVER} onClose={onClose} onCancel={(e) => { e.preventDefault(); onClose() }}>
       <div className="scrim" style={SCRIM}>
@@ -58,7 +80,7 @@ function JumpDialog({ lists, onClose }: { lists: Lists | undefined; onClose: () 
           <div className="col" style={{ padding: '16px 16px 12px', borderBottom: '1px solid var(--line)' }}>
             <div className="row">
               <h2 className="t-label" id={`${id}-title`}>Jump to</h2>
-              <span className="t-meta push" role="status">{q ? `${items.length} ${items.length === 1 ? 'result' : 'results'} for "${q}"` : ''}</span>
+              <span className="t-meta push" role="status">{q ? `${results} ${results === 1 ? 'result' : 'results'} for "${q}"${searching ? ', searching message text…' : ''}` : ''}</span>
             </div>
             <input
               type="text"
@@ -77,8 +99,8 @@ function JumpDialog({ lists, onClose }: { lists: Lists | undefined; onClose: () 
           </div>
           <div id={`${id}-list`} role="listbox" aria-label="Results" style={{ overflowY: 'auto' }}>
             {groups.map(({ g, rows }) => (
-              <div key={g} role="group" aria-labelledby={`${id}-${g}`}>
-                <div className="subnav-group" style={GROUP} id={`${id}-${g}`}>{g}</div>
+              <div key={g} role="group" aria-labelledby={`${id}-${g.replace(/ /g, '-')}`}>
+                <div className="subnav-group" style={GROUP} id={`${id}-${g.replace(/ /g, '-')}`}>{g}</div>
                 {rows.map((item) => (
                   <button
                     key={item.key}
@@ -87,26 +109,30 @@ function JumpDialog({ lists, onClose }: { lists: Lists | undefined; onClose: () 
                     role="option"
                     tabIndex={-1}
                     aria-selected={item.key === chosen}
+                    aria-disabled={item.target ? undefined : true}
+                    aria-keyshortcuts={item.keys ? KEY_NAMES[item.keys] : undefined}
                     className={item.key === chosen ? 'lrow is-active' : 'lrow'}
                     style={ROW}
                     onClick={() => open(item)}
                   >
                     <span className="grow col-4" style={{ gap: 0 }}>
                       <span className="clip"><Label item={item} /></span>
-                      <span className="t-meta clip">{item.detail}</span>
+                      {item.detail ? <span className="t-meta clip">{item.detail}</span> : null}
                     </span>
-                    {item.key === chosen ? <span className="kbd" aria-hidden="true">Enter</span> : null}
+                    {item.keys ? <span className="kbd" aria-hidden="true">{item.keys}</span> : null}
+                    {item.key === chosen && item.target ? <span className="kbd" aria-hidden="true">Enter</span> : null}
                   </button>
                 ))}
               </div>
             ))}
-            {items.length === 0 ? <p className="t-meta" style={{ padding: '12px 16px', margin: 0 }}>No session title or settings page matches.</p> : null}
+            {q && results === 0 && !searching ? <p className="t-meta" style={{ padding: '12px 16px', margin: 0 }}>{found.phase === 'failed' && found.query === q ? 'No session title or settings page matches, and message text could not be searched.' : 'No session or settings page matches.'}</p> : null}
           </div>
-          <div className="t-meta" style={{ padding: '12px 16px' }}>This searches session titles, not message text.</div>
+          <div className="t-meta" style={{ padding: '12px 16px' }}>Titles match as you type; message text is searched once you pause.</div>
           <div className="row-16 t-meta" style={{ padding: '12px 16px', background: 'var(--sunken)' }} aria-hidden="true">
             <span className="row" style={{ gap: 4 }}><span className="kbd">↑</span><span className="kbd">↓</span>move</span>
             <span className="row" style={{ gap: 4 }}><span className="kbd">Enter</span>open</span>
             <span className="row" style={{ gap: 4 }}><span className="kbd">Esc</span>close</span>
+            <span className="push">Actions are always listed</span>
           </div>
         </div>
       </div>
@@ -115,7 +141,7 @@ function JumpDialog({ lists, onClose }: { lists: Lists | undefined; onClose: () 
 }
 
 /** The top bar's "Jump to" button, also opened with Ctrl K or ⌘ K. */
-export function JumpTo({ lists }: { lists: Lists | undefined }) {
+export function JumpTo({ lists, openId }: { lists: Lists | undefined; openId?: string }) {
   const [open, setOpen] = useState(false)
   // Where focus was before the dialog opened; it goes back there on close.
   const returnTo = useRef<Element | null>(null)
@@ -149,7 +175,7 @@ export function JumpTo({ lists }: { lists: Lists | undefined }) {
       <button type="button" className="btn btn-sm push" aria-keyshortcuts="Control+K Meta+K" onClick={show}>
         <span className="muted">Jump to</span><span className="kbd" aria-hidden="true">Ctrl K</span>
       </button>
-      {open ? <JumpDialog lists={lists} onClose={close} /> : null}
+      {open ? <JumpDialog lists={lists} openId={openId} onClose={close} /> : null}
     </>
   )
 }
