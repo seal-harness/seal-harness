@@ -1,6 +1,6 @@
 import type { WireEntry } from '../wire/entry'
 import type { Frame } from '../wire/stream'
-import { emptySession, reduce, type SessionStream } from './reduce'
+import { addEntries, emptySession, reduce, type SessionStream } from './reduce'
 
 const entry = (id: string, direction: 'request' | 'response', text: string): WireEntry => ({
   id,
@@ -68,4 +68,24 @@ it('skips entries it already has and tracks open questions', () => {
   const asked = reduce(s, ask)
   expect(asked.asks.map((a) => a.id)).toEqual(['q1'])
   expect(reduce(asked, { type: 'ask_resolved', sessionId: 's1', askId: 'q1', resolution: 'answered' }).asks).toEqual([])
+})
+
+it('entries loaded later land in id order, not after what is shown', () => {
+  // A frame arrived before the load that holds the older entries.
+  let s = run(emptySession('s1'), [done('12', 'request', 'newest')])
+  s = addEntries(s, [entry('9', 'request', 'a'), entry('10', 'response', 'b'), entry('11', 'request', 'c'), entry('12', 'request', 'newest')])
+  expect(s.entries.map((e) => e.id)).toEqual(['9', '10', '11', '12'])
+  // Positions compare as numbers, not as text.
+  s = addEntries(s, [entry('100', 'request', 'x'), entry('2', 'request', 'y')])
+  expect(s.entries.map((e) => e.id)).toEqual(['2', '9', '10', '11', '12', '100'])
+})
+
+it('merging older history keeps the live reply; a newer finished response ends it', () => {
+  let s = run(emptySession('s1'), [done('20', 'request', 'go'), update('Writing')])
+  const live = s.live
+  s = addEntries(s, [entry('18', 'request', 'old'), entry('19', 'response', 'old reply')])
+  expect(s.live).toBe(live)
+  expect(s.entries.map((e) => e.id)).toEqual(['18', '19', '20'])
+  s = addEntries(s, [entry('21', 'response', 'Writing done')])
+  expect(s.live).toBeNull()
 })

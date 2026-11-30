@@ -53,7 +53,33 @@ export function lastEntryId(s: SessionStream): string | undefined {
   return s.entries[s.entries.length - 1]?.id
 }
 
-/** Adds entries not already present, keeping the existing objects. */
+/** An entry's place in its transcript, when its id is one; null for a saved id. */
+function position(id: string): number | null {
+  return /^\d+$/.test(id) ? Number(id) : null
+}
+
+/**
+ * Puts `e` after the last entry that comes before it. Ids that are
+ * positions are kept in order; an entry with another kind of id, and any
+ * entry after one, keeps the order it arrived in.
+ */
+function insertInOrder(entries: WireEntry[], e: WireEntry): void {
+  const at = position(e.id)
+  let i = entries.length
+  if (at !== null) {
+    for (; i > 0; i--) {
+      const before = position(entries[i - 1]!.id)
+      if (before === null || before < at) break
+    }
+  }
+  entries.splice(i, 0, e)
+}
+
+/**
+ * Adds entries not already present, in id order, keeping the existing
+ * objects. A new response entry ends the live reply only when it is the
+ * newest entry: older history merged in never clears it.
+ */
 export function addEntries(s: SessionStream, incoming: readonly WireEntry[]): SessionStream {
   const known = new Set(s.entries.map((e) => e.id))
   const fresh = incoming.filter((e) => {
@@ -62,8 +88,11 @@ export function addEntries(s: SessionStream, incoming: readonly WireEntry[]): Se
     return true
   })
   if (fresh.length === 0) return s
-  const finishesReply = s.live !== null && fresh.some((e) => e.direction === 'response')
-  return { ...s, entries: [...s.entries, ...fresh], live: finishesReply ? null : s.live }
+  const entries = [...s.entries]
+  fresh.forEach((e) => insertInOrder(entries, e))
+  const newest = entries[entries.length - 1]!
+  const finishesReply = s.live !== null && newest.direction === 'response' && fresh.includes(newest)
+  return { ...s, entries, live: finishesReply ? null : s.live }
 }
 
 export function reduce(s: SessionStream, f: Frame): SessionStream {
