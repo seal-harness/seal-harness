@@ -32,14 +32,27 @@ export type ListsFrame = {
   archivedSessions: (Obj & { id: string })[]
   tabSessions: (Obj & { id: string })[]
   thinkingSessionIds: string[]
+  /** Sessions with an unresolved problem; missing from older servers. */
+  failedSessionIds: string[]
 }
 
 /** A session event's number: counts that session's events since the server started. */
 export type Seq = { seq?: number }
 
+/** The Problems list changed: its new version and the server's counts. */
+export type ProblemsFrame = { type: 'problems'; version: number; counts: { unresolved: number; resolved: number } }
+
+export type HealthOverall = 'ok' | 'attention' | 'unknown'
+
+/** The health summary changed: the worst state, how many checks need attention, and the reason codes. */
+export type HealthFrame = { type: 'health'; overall: HealthOverall; attention: number; reasons: string[] }
+
 export type Frame =
-  /** `bootId` changes when the server restarts; null from a server that doesn't send it. */
-  | { type: 'hello'; serverStartedAt: string; bootId: string | null }
+  /**
+   * `bootId` changes when the server restarts; null from a server that doesn't send it.
+   * `features`: what the server offers, when it says.
+   */
+  | { type: 'hello'; serverStartedAt: string; bootId: string | null; features?: string[] }
   | { type: 'heartbeat' }
   | ListsFrame
   | ({ type: 'activity'; sessionId: string; activity: Activity } & Seq)
@@ -66,6 +79,8 @@ export type Frame =
     }
   | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' }
   | { type: 'overflow' }
+  | ProblemsFrame
+  | HealthFrame
   | { type: 'error'; code: string | null; message: string }
 
 /**
@@ -86,8 +101,6 @@ export function focusMessage(
   })
 }
 
-const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
-
 export function decodeFrame(text: string): Frame | null {
   let v: unknown
   try {
@@ -106,7 +119,20 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
     case 'hello': {
       const bootId = strOrNull(v.bootId)
       if (typeof v.serverStartedAt !== 'string' || bootId === undefined) return fail('hello')
-      return ok({ type, serverStartedAt: v.serverStartedAt, bootId })
+      const features = v.features
+      if (features === undefined) return ok({ type, serverStartedAt: v.serverStartedAt, bootId })
+      return isStrings(features) ? ok({ type, serverStartedAt: v.serverStartedAt, bootId, features }) : fail('hello features')
+    }
+    case 'problems': {
+      const c = v.counts
+      if (!isCount(v.version) || !isObj(c) || !isCount(c.unresolved) || !isCount(c.resolved)) return fail('problems')
+      return ok({ type, version: v.version, counts: { unresolved: c.unresolved, resolved: c.resolved } })
+    }
+    case 'health': {
+      const overall = v.overall
+      if (overall !== 'ok' && overall !== 'attention' && overall !== 'unknown') return fail('health overall')
+      if (!isCount(v.attention) || !isStrings(v.reasons)) return fail('health')
+      return ok({ type, overall, attention: v.attention, reasons: v.reasons })
     }
     case 'heartbeat':
     case 'overflow':
@@ -264,7 +290,17 @@ function decodeLists(v: Obj): Decoded<ListsFrame> {
   const archivedSessions = sessions(v.archivedSessions)
   const tabSessions = sessions(v.tabSessions)
   const thinking = v.thinkingSessionIds ?? []
+  const failed = v.failedSessionIds ?? []
   if (!Array.isArray(v.tabs) || !recentSessions || !archivedSessions || !tabSessions) return fail('lists')
   if (!Array.isArray(thinking) || !thinking.every((t) => typeof t === 'string')) return fail('lists thinking')
-  return ok({ type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions, thinkingSessionIds: thinking })
+  if (!isStrings(failed)) return fail('lists failed')
+  return ok({ type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions, thinkingSessionIds: thinking, failedSessionIds: failed })
+}
+
+function isStrings(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string')
+}
+
+function isCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0
 }

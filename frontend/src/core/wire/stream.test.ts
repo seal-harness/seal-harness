@@ -89,6 +89,7 @@ it('reads the restart id, event numbers, the sync reply and an incomplete replay
     type: 'hello',
     serverStartedAt: 't',
     bootId: 'b1',
+    features: ['seq'],
   })
   expect(decodeFrame(j({ type: 'entry', sessionId: 's1', seq: 12, entry: { ...entry, id: '4' } }))).toMatchObject({
     type: 'entry',
@@ -125,4 +126,24 @@ it('reads turn and needs-you activity, without any question text', () => {
   expect(decodeFrame('{"type":"activity","sessionId":"s1","activity":{"kind":"needs-you","questions":1,"approvals":0}}'))
     .toMatchObject({ activity: { kind: 'needs-you', questions: 1, approvals: 0 } })
   expect(decodeFrame('{"type":"activity","sessionId":"s1","activity":{"kind":"turn","turnId":"t_1","state":"odd","outcome":null}}')).toBeNull()
+})
+
+it('decodes what the server offers, the Problems count and the health summary', () => {
+  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: ['seq', 'problems'] }))).toEqual({
+    type: 'hello', serverStartedAt: 't', bootId: null, features: ['seq', 'problems'],
+  })
+  expect(decodeFrame(j({ type: 'problems', version: 4, counts: { unresolved: 2, resolved: 0 } }))).toEqual({
+    type: 'problems', version: 4, counts: { unresolved: 2, resolved: 0 },
+  })
+  expect(decodeFrame(j({ type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'] }))).toEqual({
+    type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'],
+  })
+  const lists = { type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [] }
+  expect(decodeFrame(j({ ...lists, failedSessionIds: ['s1'] }))).toMatchObject({ failedSessionIds: ['s1'] })
+  expect(decodeFrame(j(lists))).toMatchObject({ failedSessionIds: [] })
+  // A damaged count or summary is dropped rather than shown as a number.
+  expect(decodeFrame(j({ type: 'problems', version: 4, counts: { unresolved: -1, resolved: 0 } }))).toBeNull()
+  expect(decodeFrame(j({ type: 'problems', version: 4 }))).toBeNull()
+  expect(decodeFrame(j({ type: 'health', overall: 'fine', attention: 0, reasons: [] }))).toBeNull()
+  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: 'problems' }))).toBeNull()
 })

@@ -41,6 +41,8 @@ export type Lists = {
   thinkingSessionIds: string[]
   /** Sessions waiting for a person (an open question or approval). */
   needsYouSessionIds: string[]
+  /** Sessions with an unresolved problem; they stay marked failed until it is resolved. */
+  failedSessionIds?: string[]
 }
 
 export const lists: Decoder<Lists> = obj({
@@ -49,6 +51,7 @@ export const lists: Decoder<Lists> = obj({
   archivedSessions: arr(sessionInfo),
   thinkingSessionIds: arr(str),
   needsYouSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
+  failedSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
 })
 
 export function findSession(l: Lists, id: string): SessionInfo | undefined {

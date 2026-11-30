@@ -9,6 +9,7 @@ import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createSessionCache } from '../core/sessions/cache'
 import { lastSeenFor } from '../core/sessions/lastSeen'
+import { createProblemsSummary } from '../core/problems/summary'
 import { createLiveLists } from '../core/sessions/liveLists'
 import { createUnread } from '../core/sessions/unread'
 import { createLiveConnection } from '../core/stream/live'
@@ -18,6 +19,7 @@ import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
+import { ProblemsProvider, type ProblemsStores } from '../ui/problems/context'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
@@ -38,6 +40,9 @@ function App() {
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   // Sessions opened recently stay in memory, so switching back shows them at once.
   const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
+  const [summary] = useState(() => createProblemsSummary(ports, live))
+  useEffect(() => summary.follow(), [summary])
+  const [problems] = useState<ProblemsStores>(() => ({ summary }))
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
   const shown = useRef(activeId)
@@ -46,13 +51,15 @@ function App() {
     (id) => id === shown.current && document.visibilityState !== 'hidden'))
   useEffect(() => unread.follow(), [unread])
   return (
-    <AppShell route={route} theme={theme} lists={lists}>
-      <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
-      {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
-      {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
-      {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
-      {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
-    </AppShell>
+    <ProblemsProvider stores={problems}>
+      <AppShell route={route} theme={theme} lists={lists}>
+        <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
+        {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
+        {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
+        {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
+        {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
+      </AppShell>
+    </ProblemsProvider>
   )
 }
 
