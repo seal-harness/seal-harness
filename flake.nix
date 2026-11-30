@@ -77,6 +77,9 @@
         packageModules = [{
           packages.warp.flags.include-warp-version = false;
           packages.tzdata.patches = [ ./nix/tzdata-system-zoneinfo.patch ];
+          # The commit a release was built from, for Seal's version report.
+          # A build from uncommitted changes has no revision and says unknown.
+          packages.seal-harness.preBuild = "export SEAL_GIT_COMMIT=${self.rev or "unknown"}";
         }];
 
         overlays = [
