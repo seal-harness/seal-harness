@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startFakeOllama } from './fake-ollama'
+import { startFakeOpenAI } from './fake-openai'
 
 /**
  * Playwright globalSetup: boot a real `seal serve` Haskell gateway against
@@ -61,6 +62,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
 
   // A scripted stand-in for Ollama, so turns run without a real model.
   const ollama = await startFakeOllama()
+  // A scripted OpenAI-compatible server; the specs add it as a provider
+  // themselves, through SEAL_E2E_OPENAI_URL (its address, ending in /v1).
+  const openai = await startFakeOpenAI()
+  process.env.SEAL_E2E_OPENAI_URL = openai.url
   await mkdir(join(SEAL_HOME, 'config'), { recursive: true })
 
   // The gateway's bind address is a security setting: it lives in
@@ -124,6 +129,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     try { process.kill(-child.pid!, 'SIGKILL') } catch {}
     await rm(SEAL_HOME, { recursive: true, force: true })
     ollama.server.close()
+    await openai.close()
   }
 
   try {
