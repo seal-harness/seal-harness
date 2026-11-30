@@ -101,6 +101,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   child.stderr?.on('data', (d: Buffer) => {
     process.stderr.write(`[seal serve] ${d.toString()}`)
   })
+  // Read stdout too. The gateway prints a line to stdout on every transcript
+  // read; once an unread pipe fills, its next write blocks, and every request
+  // that prints (each transcript read) hangs with it.
+  child.stdout?.on('data', (d: Buffer) => {
+    process.stderr.write(`[seal serve] ${d.toString()}`)
+  })
   child.on('error', (e) => {
     throw new Error(`failed to spawn seal serve: ${e.message}`)
   })
