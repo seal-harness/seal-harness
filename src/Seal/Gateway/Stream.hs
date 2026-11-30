@@ -35,6 +35,7 @@ module Seal.Gateway.Stream
   , shapeChunk
   , handleRequestEntriesCore
   , sendErrorFrame
+  , errorFrameJson
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -74,7 +75,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Session.Meta (smModel, smCreatedAt)
 import Seal.Tabs (TabsHandle)
 
-import Seal.Gateway.Types.Stream (FocusOp (..), RequestEntriesOp (..), ClientMessage (..))
+import Seal.Gateway.Types.Stream (FocusOp (..), RequestEntriesOp (..), ClientMessage (..), StreamErrorCode (..))
 
 -- | The liveness of the WebSocket stream server, as reported by
 -- @\/api\/health@. The health endpoint used to report the CONFIGURED
@@ -276,10 +277,10 @@ streamApp guard broker pending = do
                         -- entries broadcast during the WS gap are recovered.
                         forM_ (foSince focusOp) $ \sinceId ->
                           replayEntriesSince conn (sgPaths guard) s sinceId
-                      Left _e  -> sendErrorFrame conn "invalid session id"
+                      Left _e  -> sendErrorFrame conn SecInvalidFrame "invalid session id"
                   Just (CmRequestEntries reqOp) ->
                     handleRequestEntries conn (sgPaths guard) reqOp
-                  Nothing -> sendErrorFrame conn "unknown op"
+                  Nothing -> sendErrorFrame conn SecInvalidOp "unknown op"
           -- 'race_', not 'concurrently_'. The reader loop catches its own
           -- exception and returns normally when the peer goes away, so
           -- 'concurrently_' would keep waiting on 'heartbeatLoop' forever:
@@ -463,7 +464,7 @@ handleRequestEntriesCore readEntries sendChunk mBefore limit = do
 handleRequestEntries :: Connection -> SealPaths -> RequestEntriesOp -> IO ()
 handleRequestEntries conn paths (RequestEntriesOp sidTxt mBefore mLimit) =
   case mkSessionId sidTxt of
-    Left _ -> sendErrorFrame conn "invalid session id"
+    Left _ -> sendErrorFrame conn SecInvalidFrame "invalid session id"
     Right sid ->
       handleRequestEntriesCore (readEntries sid) sendChunk
         mBefore (clampLimit mLimit)
@@ -511,11 +512,15 @@ entriesBeforeId beforeId = go
 clampLimit :: Maybe Int -> Int
 clampLimit = min 200 . max 1 . fromMaybe 50
 
--- | Send an error frame to the WS peer. Extracted from the inline
--- pattern in 'readerLoop' for reuse.
-sendErrorFrame :: Connection -> Text -> IO ()
-sendErrorFrame conn msg = sendTextData conn (A.encode (object
-  [ "type" .= ("error" :: Text), "message" .= msg ]))
+-- | Send an error frame to the WS peer: its stable code and a message.
+-- Extracted from the inline pattern in 'readerLoop' for reuse.
+sendErrorFrame :: Connection -> StreamErrorCode -> Text -> IO ()
+sendErrorFrame conn code msg = sendTextData conn (A.encode (errorFrameJson code msg))
+
+-- | The WS @error@ frame: @{"type": "error", "code": …, "message": …}@.
+errorFrameJson :: StreamErrorCode -> Text -> A.Value
+errorFrameJson code msg = object
+  [ "type" .= ("error" :: Text), "code" .= code, "message" .= msg ]
 
 -- | Look up a header value from the pending request headers (case-insensitive).
 lookupHeader :: Text -> WS.RequestHead -> Maybe String

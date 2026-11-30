@@ -22,6 +22,7 @@ import Seal.Config.Paths (SealPaths(..))
 import Seal.Gateway.Stream
 import Seal.Gateway.Transcript (ReadLimit (..))
 import Seal.Gateway.StreamBroker
+import Seal.Gateway.Types.Stream (ServerEvent (..), StreamErrorCode (..), decodeServerEvent)
 import Seal.Core.Types (mkSessionId)
 import Seal.Tabs (newTabsHandle)
 import Seal.TestHelpers.FreePort (withFreePort)
@@ -205,6 +206,10 @@ spec = describe "Seal.Gateway.Stream" $ do
       case frame of
         Just v -> jsonField "type" v `shouldBe` Just (A.String "heartbeat")
         Nothing -> expectationFailure "expected a {\"type\":\"heartbeat\"} frame"
+
+  it "sends error frames with a code the channel client can read" $
+    decodeServerEvent (A.encode (errorFrameJson SecInvalidOp "unknown op"))
+      `shouldBe` Just (SeError SecInvalidOp "unknown op")
 
   it "FocusOp parses the since field" $ do
     let msg = A.encode (object ["op" .= ("focus" :: T.Text), "sessionId" .= ("sess-1" :: T.Text), "since" .= ("entry-5" :: T.Text)])
