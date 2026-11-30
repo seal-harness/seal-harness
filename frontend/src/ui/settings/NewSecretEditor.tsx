@@ -5,6 +5,7 @@ import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Warn } from './icons'
 import { SaveFailed, SaveStatus } from './results'
+import { BackToList } from './steps'
 
 /** The Add secret form. Nothing typed here is kept anywhere but this form. */
 export function NewSecretEditor({ page, onTyped, onCancel }: { page: SecretsPage; onTyped: (typed: boolean) => void; onCancel: () => void }) {
@@ -29,7 +30,7 @@ export function NewSecretEditor({ page, onTyped, onCancel }: { page: SecretsPage
   const save = () => (taken ? setAsking(true) : void add.start({ name: n, value, confirmed: false }))
   return (
     <div className="editor">
-      <div className="page-head"><h2 className="t-head">Add secret</h2></div>
+      <div className="page-head"><BackToList /><h2 className="t-head">Add secret</h2></div>
       <div className="editor-body">
         <div className="editor-form">
           <div className="field">

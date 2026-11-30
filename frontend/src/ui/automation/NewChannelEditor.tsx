@@ -5,6 +5,7 @@ import { checkPhone } from '../../core/automation/people'
 import { usePorts, useStore } from '../bind/core'
 import { Plus } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { BackToList } from '../settings/steps'
 import { AddPersonDialog } from './AddPersonDialog'
 import { FieldError } from './FieldError'
 import { WhoMayWrite } from './WhoMayWrite'
@@ -35,6 +36,7 @@ export function NewChannelEditor({ page, onTyped, onCreated }: { page: ChannelsP
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">New channel</h2>
         <span className="t-meta">Nothing is created until you press Create channel</span>
       </div>

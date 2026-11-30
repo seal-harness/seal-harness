@@ -12,3 +12,6 @@ export const Check = ({ size = 12 }: { size?: number }) => (
 export const Warn = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M8 1.5 L15 14 H1 Z" /></svg>
 )
+export const ChevronLeft = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" {...stroke} strokeWidth="2" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M10 3 L5 8 L10 13" /></svg>
+)

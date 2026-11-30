@@ -3,6 +3,7 @@ import { createAction } from '../../core/actions/runner'
 import { fieldProblems, type SchedulesPage } from '../../core/automation/schedules'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { BackToList } from '../settings/steps'
 import { ScheduleFormFields } from './ScheduleFormFields'
 
 export function NewScheduleEditor({ page }: { page: SchedulesPage }) {
@@ -26,6 +27,7 @@ export function NewScheduleEditor({ page }: { page: SchedulesPage }) {
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">New schedule</h2>
         <span className="t-meta">Nothing is created until you press Create schedule</span>
       </div>

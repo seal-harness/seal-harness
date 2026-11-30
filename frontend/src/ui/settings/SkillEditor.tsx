@@ -5,6 +5,7 @@ import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SaveFailed, SaveStatus } from './results'
+import { BackToList } from './steps'
 
 export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage }) {
   const ports = usePorts()
@@ -30,6 +31,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{shortName(skill)}</h2>
         {skill.group ? <span className="pill">{skill.group}</span> : null}
         {draft ? <span className="unsaved">Unsaved</span> : null}

@@ -1,6 +1,7 @@
 import type { Channel } from '../../core/api/channels'
 import { channelTitle } from '../../core/automation/channels'
 import { Cross } from '../settings/icons'
+import { BackToList } from '../settings/steps'
 import { ChannelPill } from './ChannelPill'
 
 const CARD = { maxWidth: 640 }
@@ -13,6 +14,7 @@ export function ChannelLocked({ channel, onRetry }: { channel: Channel; onRetry:
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{channelTitle(channel)}</h2>
         <ChannelPill channel={channel} />
       </div>

@@ -10,6 +10,7 @@ import { AccessPill, PasskeyEditor, shortDate, SwitchOffHelp } from './PasskeyEd
 import { StatePill } from './StatePill'
 import { EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
 import { useLeaveGuard } from './useLeaveGuard'
+import { BackToList } from './steps'
 
 export function AccessPage() {
   const ports = usePorts()
@@ -45,7 +46,7 @@ export function AccessPage() {
         : open ? <PasskeyEditor key={open.id} passkey={open} page={page} onTyped={setTyped} />
         : state.data !== undefined ? (
           <div className="editor">
-            <div className="page-head"><h2 className="t-head">Access</h2><AccessPill status={status} /></div>
+            <div className="page-head"><BackToList /><h2 className="t-head">Access</h2><AccessPill status={status} /></div>
             <div className="editor-body"><SwitchOffHelp status={status} /></div>
           </div>
         )

@@ -12,6 +12,7 @@ import { ProviderTestResult } from './ProviderTestResult'
 import { SaveFailed, SaveStatus } from './results'
 import { StatePill } from './StatePill'
 import { VaultLocked } from './VaultLocked'
+import { BackToList } from './steps'
 
 function keyPlaceholder(p: Provider): string {
   if (p.auth === 'api-key') return 'A key is saved. Type a new one to replace it.'
@@ -61,6 +62,7 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{name}</h2>
         {p.isDefault ? <span className="pill pill-acc">Default</span> : null}
         {pill ? <StatePill {...pill} /> : null}

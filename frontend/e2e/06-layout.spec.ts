@@ -51,9 +51,9 @@ for (const size of SIZES) {
   test.describe(size.name, () => {
     test.use({ viewport: size.viewport, deviceScaleFactor: size.deviceScaleFactor })
 
-    test('the start page and a session fit the width and scroll as one page', async ({ page }) => {
+    test('every main page fits the width and scrolls as one page', async ({ page }) => {
       const id = await session(page, 'A narrow window session with a fairly long title to wrap or clip')
-      for (const path of ['/', `/sessions/${id}`]) {
+      for (const path of ['/', `/sessions/${id}`, '/settings/agents', '/settings/providers', '/settings/skills', '/settings/repositories', '/settings/secrets', '/settings/access', '/automation/schedules', '/automation/channels']) {
         await page.goto(`${path}?ui=new`)
         await expect(root(page)).toHaveClass(/is-narrow/)
         await expect(root(page)).toHaveClass(/is-slim/)
@@ -101,6 +101,77 @@ for (const size of SIZES) {
       await box.fill('typed in a narrow window')
       await expect(box).toHaveValue('typed in a narrow window')
       await fitsSideways(page)
+    })
+
+    test('settings: the menu is a select, and list and editor are two steps with a way back', async ({ page }) => {
+      await page.request.post('/api/agents', { data: { id: `e2e-agent-${size.tag}`, provider: 'ollama', model: 'gemma4:31b', system: 'Narrow.', tools: [] } })
+      await page.goto('/settings/agents?ui=new')
+      const main = page.getByRole('main', { name: 'Settings' })
+      await expect(page.getByRole('navigation', { name: 'Settings' })).toHaveCount(0)
+      const area = main.getByLabel('Settings area')
+      await expect(area).toHaveValue('agents')
+      const list = main.getByRole('region', { name: 'Agents' })
+      await expect(list).toBeVisible()
+      await expect(main.getByRole('button', { name: 'Agents' })).toHaveCount(0)
+      await list.getByRole('button', { name: new RegExp(`e2e-agent-${size.tag}`) }).click()
+      await expect(list).toBeHidden()
+      await expect(main.getByRole('heading', { name: `e2e-agent-${size.tag}` })).toBeVisible()
+      const back = main.getByRole('button', { name: 'Agents' })
+      await expect(back).toBeFocused()
+      await fitsSideways(page)
+      await back.click()
+      await expect(list).toBeVisible()
+      await expect(main.getByRole('heading', { name: `e2e-agent-${size.tag}` })).toBeHidden()
+      await expect(list.getByRole('button', { name: new RegExp(`e2e-agent-${size.tag}`) })).toBeFocused()
+      // The select opens another area at its own address, on its list step.
+      await area.selectOption('Skills')
+      await expect(page).toHaveURL(/\/settings\/skills/)
+      await expect(main.getByRole('region', { name: 'Skills' })).toBeVisible()
+    })
+
+    test('settings: what was typed in the editor survives going back to the list', async ({ page }) => {
+      await page.goto('/settings/repositories?ui=new')
+      const main = page.getByRole('main', { name: 'Settings' })
+      const list = main.getByRole('region', { name: 'Repositories' })
+      await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
+      await expect(list).toBeHidden()
+      await page.getByLabel('Owner').fill('narrow-owner')
+      await main.getByRole('button', { name: 'Repositories' }).click()
+      await expect(list).toBeVisible()
+      await list.getByRole('button', { name: /New repository/ }).click()
+      await expect(page.getByLabel('Owner')).toHaveValue('narrow-owner')
+    })
+
+    test('settings: a list that failed to load shows its failure card, with Try again, under it', async ({ page }) => {
+      let fail = true
+      await page.route('**/api/agents', (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }) : route.continue()))
+      await page.goto('/settings/agents?ui=new')
+      const main = page.getByRole('main', { name: 'Settings' })
+      await expect(main.getByRole('region', { name: 'Agents' })).toContainText('List not loaded')
+      const card = main.getByRole('alert')
+      await expect(card).toBeVisible()
+      fail = false
+      await card.getByRole('button', { name: 'Try again' }).click()
+      await expect(main.getByRole('region', { name: 'Agents' }).getByRole('button').first()).toBeVisible()
+      await expect(card).toBeHidden()
+    })
+
+    test('automation: schedules are two steps too, and an edit survives the list step', async ({ page }) => {
+      const made = await page.request.post('/api/cron', { data: { name: `e2e-narrow-${size.tag}`, schedule: '0 3 * * *', prompt: 'Check the dependencies.' } })
+      expect(made.ok()).toBe(true)
+      await page.goto('/automation/schedules?ui=new')
+      const main = page.getByRole('main', { name: 'Automation' })
+      await expect(main.getByLabel('Automation area')).toHaveValue('schedules')
+      const list = main.getByRole('region', { name: 'Schedules' })
+      await list.getByRole('button', { name: new RegExp(`e2e-narrow-${size.tag}`) }).click()
+      await expect(list).toBeHidden()
+      const message = main.getByLabel('Message to the agent')
+      await message.fill('Check the dependencies, then report.')
+      await fitsSideways(page)
+      await main.getByRole('button', { name: 'Schedules' }).click()
+      await expect(list.getByRole('button', { name: new RegExp(`e2e-narrow-${size.tag}`) })).toContainText('Unsaved')
+      await list.getByRole('button', { name: new RegExp(`e2e-narrow-${size.tag}`) }).click()
+      await expect(message).toHaveValue('Check the dependencies, then report.')
     })
   })
 }

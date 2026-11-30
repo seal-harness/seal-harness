@@ -7,6 +7,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { PublicKeyCard } from './PublicKeyCard'
 import { SaveFailed, SaveStatus } from './results'
 import { SignInOptions } from './SignInOptions'
+import { BackToList } from './steps'
 
 /** One repository. Its address can change; its sign-in is shown as stored; a token is write-only. */
 export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page: ReposPage; onTyped: (typed: boolean) => void }) {
@@ -37,6 +38,7 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{r.id}</h2>
         <span className="pill">{SIGN_IN[r.signIn].label}</span>
         {changed ? <span className="unsaved">Unsaved</span> : null}

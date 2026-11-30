@@ -6,6 +6,7 @@ import {
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'
 import { VaultLocked } from './VaultLocked'
+import { BackToList } from './steps'
 
 /** The Add provider form. Nothing typed here is kept anywhere but this form. */
 export function NewProviderEditor({ page, type, onTyped, onCancel }: {
@@ -33,6 +34,7 @@ export function NewProviderEditor({ page, type, onTyped, onCancel }: {
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">New provider</h2>
         <span className="t-meta">Nothing is created until you press Create provider</span>
       </div>

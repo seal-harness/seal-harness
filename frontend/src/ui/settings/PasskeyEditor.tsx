@@ -6,6 +6,7 @@ import { usePorts, useStore } from '../bind/core'
 import { CopyCommand } from '../setup/parts'
 import { clockTime, SaveFailed, SaveStatus } from './results'
 import { StatePill } from './StatePill'
+import { BackToList } from './steps'
 
 const NARROW = { maxWidth: 640 }
 
@@ -65,6 +66,7 @@ export function PasskeyEditor({ passkey: p, page, onTyped }: { passkey: Passkey;
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{p.label}</h2>
         <AccessPill status={status} />
       </div>

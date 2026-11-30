@@ -15,3 +15,9 @@ html, body, #root { height: 100%; margin: 0; }
 .seal.is-slim .session-split { flex-direction: column; }
 .seal.is-slim .session-split > aside { width: auto !important; border-left: none !important; border-top: 1px solid var(--line); }
 
+/* List and editor of a settings or automation area. Under 800 px they are two steps; until the list
+   has loaded, the editor's loading or failure card (with Try again) stands under it. */
+.seal .steps { display: contents; }
+.seal.is-slim .steps.is-list > :not(.list) { display: none; }
+.seal.is-slim .steps.is-editor > .list { display: none; }
+.seal.is-slim .steps.is-list:has(> .list[data-loaded="false"]) > .editor { display: flex; }

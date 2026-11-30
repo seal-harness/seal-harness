@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { ApiError } from '../../core/api/client'
 import { Cross } from './icons'
+import { BackHead, BackToList } from './steps'
 
 const SPIN = { width: 12, height: 12 }
 const PAD = { padding: '12px 16px' }
@@ -25,7 +26,7 @@ export function ListColumn({ title, noun, state, count, action, failed, children
 }) {
   const loaded = state.hasData
   return (
-    <section className="list" aria-label={title}>
+    <section className="list" aria-label={title} data-loaded={loaded}>
       <div className="list-head">
         <h2 className="t-head">{title}</h2>
         {loaded ? <span className="t-meta">{count}</span> : null}
@@ -43,6 +44,7 @@ export function EditorLoading({ text }: { text: string }) {
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <span className="result is-working" role="status"><span className="spin" aria-hidden="true" style={SPIN} />{text}</span>
       </div>
       <div className="editor-body" />
@@ -54,6 +56,7 @@ export function EditorLoading({ text }: { text: string }) {
 export function EditorLoadFailed({ what, error, onRetry }: { what: string; error: ApiError; onRetry: () => void }) {
   return (
     <div className="editor">
+      <BackHead />
       <div className="editor-body">
         <div className="fail" style={CARD} role="alert">
           <div className="fail-head">
@@ -80,6 +83,7 @@ export function EditorLoadFailed({ what, error, onRetry }: { what: string; error
 export function EditorEmpty({ text }: { text: string }) {
   return (
     <div className="editor">
+      <BackHead />
       <div className="empty" style={{ ...TOP, padding: 24 }}><span className="muted">{text}</span></div>
     </div>
   )

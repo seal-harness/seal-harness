@@ -4,7 +4,7 @@ import { navigate } from '../shell/router'
 
 export type AutomationSection = 'schedules' | 'channels'
 
-const SECTIONS: { section: AutomationSection; label: string }[] = [
+export const SECTIONS: { section: AutomationSection; label: string }[] = [
   { section: 'schedules', label: 'Schedules' },
   { section: 'channels', label: 'Channels' },
 ]

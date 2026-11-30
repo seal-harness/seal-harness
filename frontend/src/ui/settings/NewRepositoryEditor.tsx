@@ -4,6 +4,7 @@ import { emptyNewRepo, HOSTS, newRepoProblem, repoIdFor, splitAddress, type NewR
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'
 import { SignInOptions } from './SignInOptions'
+import { BackToList } from './steps'
 
 /** The Add repository form. A token typed here goes to Seal once and is kept nowhere else. */
 export function NewRepositoryEditor({ page, onTyped, onCancel }: { page: ReposPage; onTyped: (typed: boolean) => void; onCancel: () => void }) {
@@ -31,6 +32,7 @@ export function NewRepositoryEditor({ page, onTyped, onCancel }: { page: ReposPa
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">New repository</h2>
         <span className="t-meta">Nothing is created until you press Create repository</span>
       </div>

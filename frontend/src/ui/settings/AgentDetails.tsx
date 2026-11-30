@@ -1,4 +1,5 @@
 import type { Agent } from '../../core/api/agents'
+import { BackToList } from './steps'
 
 const TAG = { paddingRight: 12 }
 const val = (v: string | null) => v ?? ''
@@ -8,6 +9,7 @@ export function AgentDetails({ agent }: { agent: Agent }) {
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{agent.id}</h2>
         {agent.isDefault ? <span className="pill pill-acc">Default</span> : null}
         {agent.group ? <span className="pill">{agent.group}</span> : null}

@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react'
+import { useId, type MouseEvent } from 'react'
 import { format, type Route, type SettingsSection } from '../../core/routes'
 import { navigate } from '../shell/router'
 
@@ -29,5 +29,28 @@ export function SubNav({ active }: { active: SettingsSection }) {
         )
       })}
     </nav>
+  )
+}
+
+/** In a narrow window the menu becomes one select above the list, as "Settings area". */
+export function SubNavSelect<T extends string>({ label, options, active, onChoose }: {
+  label: string
+  options: { value: T; label: string }[]
+  active: T
+  onChoose: (value: T) => void
+}) {
+  const id = useId()
+  return (
+    <div style={{ padding: 16 }}>
+      <div className="field">
+        <label htmlFor={id}>{label}</label>
+        <select id={id} className="select" value={active} onChange={(e) => {
+          const chosen = options.find((o) => o.value === e.target.value)
+          if (chosen) onChoose(chosen.value)
+        }}>
+          {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      </div>
+    </div>
   )
 }

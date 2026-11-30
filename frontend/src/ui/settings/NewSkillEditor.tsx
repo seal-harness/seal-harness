@@ -3,6 +3,7 @@ import { createAction } from '../../core/actions/runner'
 import { newSkillProblem, type SkillsPage } from '../../core/settings/skills'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'
+import { BackToList } from './steps'
 
 export function NewSkillEditor({ page }: { page: SkillsPage }) {
   const ports = usePorts()
@@ -20,6 +21,7 @@ export function NewSkillEditor({ page }: { page: SkillsPage }) {
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">New skill</h2>
         <span className="t-meta">Nothing is created until you press Create skill</span>
       </div>

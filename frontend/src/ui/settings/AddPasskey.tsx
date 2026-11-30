@@ -4,6 +4,7 @@ import { useStore } from '../bind/core'
 import { copyText } from '../platform/clipboard'
 import { Check, Warn } from './icons'
 import { clockTime } from './results'
+import { BackToList } from './steps'
 
 const NARROW = { maxWidth: 640 }
 
@@ -69,7 +70,7 @@ export function AddPasskey({ page, onDone }: { page: AccessPage; onDone: () => v
   if (status !== null && !(status.state === 'passkey' && status.authenticated)) {
     return (
       <div className="editor">
-        <div className="page-head"><h2 className="t-head">Add a passkey</h2></div>
+        <div className="page-head"><BackToList /><h2 className="t-head">Add a passkey</h2></div>
         <div className="editor-body">
           <p className="muted" style={NARROW}>Access control is off, so a passkey can't be added from this page. To turn it on, run <span className="mono">seal access-control enroll</span> in a terminal on the machine that runs Seal Harness and open the link it prints.</p>
         </div>
@@ -79,6 +80,7 @@ export function AddPasskey({ page, onDone }: { page: AccessPage; onDone: () => v
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">Add a passkey</h2>
         <span className="t-meta">For another device, or for this computer</span>
       </div>

@@ -6,6 +6,7 @@ import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Plus } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { BackToList } from '../settings/steps'
 import { ActionFailed } from './ActionFailed'
 import { AddPersonDialog } from './AddPersonDialog'
 import { ChannelPill } from './ChannelPill'
@@ -53,6 +54,7 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{channelTitle(channel)}</h2>
         <ChannelPill channel={channel} />
         {changed ? <span className="unsaved">Unsaved</span> : null}

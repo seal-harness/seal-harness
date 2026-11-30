@@ -5,6 +5,7 @@ import { fieldProblems, fieldsOf, type SchedulesPage } from '../../core/automati
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { SaveFailed, SaveStatus } from '../settings/results'
+import { BackToList } from '../settings/steps'
 import { ActionFailed } from './ActionFailed'
 import { ScheduleFigures } from './ScheduleFigures'
 import { ScheduleFormFields } from './ScheduleFormFields'
@@ -45,6 +46,7 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
   return (
     <div className="editor">
       <div className="page-head">
+        <BackToList />
         <h2 className="t-head">{schedule.name}</h2>
         <ScheduleStatePill schedule={schedule} />
         {draft ? <span className="unsaved">Unsaved</span> : null}

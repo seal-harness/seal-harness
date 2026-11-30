@@ -9,6 +9,7 @@ import { NewSecretEditor } from './NewSecretEditor'
 import { SecretEditor } from './SecretEditor'
 import { VaultLocked } from './VaultLocked'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
+import { BackHead } from './steps'
 import { useLeaveGuard } from './useLeaveGuard'
 
 export function SecretsPage() {
@@ -50,7 +51,7 @@ export function SecretsPage() {
       {sel.kind === 'new' && state.data !== undefined ? <NewSecretEditor page={page} onTyped={setTyped} onCancel={() => choose({ kind: 'none' })} />
         : sel.kind === 'item' ? <SecretEditor key={sel.id} name={sel.id} page={page} onTyped={setTyped} />
         : state.data !== undefined ? <EditorEmpty text="Nothing to edit yet. A new secret opens here." />
-        : locked ? <div className="editor"><div className="editor-body"><VaultLocked what="secret names can't be listed, added or changed" onReopen={page.reopenVault} /></div></div>
+        : locked ? <div className="editor"><BackHead /><div className="editor-body"><VaultLocked what="secret names can't be listed, added or changed" onReopen={page.reopenVault} /></div></div>
         : state.phase === 'failed' ? <EditorLoadFailed what="secrets" error={state.error} onRetry={page.list.reload} />
         : <EditorLoading text="Loading secrets…" />}
     </>

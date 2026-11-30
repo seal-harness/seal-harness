@@ -4,6 +4,7 @@ import type { SecretsPage } from '../../core/settings/secrets'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SaveFailed, SaveStatus } from './results'
+import { BackToList } from './steps'
 
 /**
  * One secret. The stored value is never shown; a new value is typed into a
@@ -32,7 +33,7 @@ export function SecretEditor({ name, page, onTyped }: { name: string; page: Secr
   const removing = useStore(remove)
   return (
     <div className="editor">
-      <div className="page-head"><h2 className="t-head mono">{name}</h2></div>
+      <div className="page-head"><BackToList /><h2 className="t-head mono">{name}</h2></div>
       <div className="editor-body">
         <div className="editor-form">
           <div className="field">
