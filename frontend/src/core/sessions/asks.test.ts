@@ -108,3 +108,54 @@ it('loads once, and stops following frames when nothing listens', async () => {
   expect(quiet.get()).toEqual([])
   expect(asks.get()).not.toBe(shown)
 })
+
+/** One question open and shown. */
+async function asking(options: string[] = ['Blue', 'Green'], kind = 'ask_human') {
+  const s = setup()
+  const { asks } = open(s)
+  s.reply('GET /api/sessions/a/questions', [question('q1', 'Which colour?', options, kind)])
+  await s.settle()
+  return { ...s, asks }
+}
+
+it('a choice answers that question with its label, and the card goes once accepted', async () => {
+  const s = await asking()
+  const done = s.asks.answer('q1', 'Green')
+  expect(s.asks.get()[0]!.state).toEqual({ phase: 'sending', answer: 'Green' })
+  const post = s.sent[s.sent.length - 1]!
+  expect(post).toMatchObject({ method: 'POST', path: '/api/sessions/a/questions/q1/answer', body: { answer: 'Green' } })
+  s.reply('POST /api/sessions/a/questions/q1/answer', { ok: true, accepted: true })
+  await done
+  expect(s.asks.get()).toEqual([])
+})
+
+it('an answer the server did not accept says the question is no longer open', async () => {
+  const s = await asking()
+  const done = s.asks.answer('q1', 'Blue')
+  s.reply('POST /api/sessions/a/questions/q1/answer', { ok: true, accepted: false })
+  await done
+  expect(s.asks.get()).toMatchObject([{ id: 'q1', state: { phase: 'closed' } }])
+})
+
+it('a failed answer keeps the question open to try again', async () => {
+  const s = await asking()
+  const done = s.asks.answer('q1', 'Blue')
+  s.reply('POST /api/sessions/a/questions/q1/answer', { error: 'down' }, 503)
+  await done
+  expect(s.asks.get()).toMatchObject([{ id: 'q1', state: { phase: 'failed', message: 'down' } }])
+  void s.asks.answer('q1', 'Blue')
+  expect(s.sent.filter((r) => r.method === 'POST')).toHaveLength(2)
+})
+
+it('a second answer while one is being sent sends nothing', async () => {
+  const s = await asking()
+  void s.asks.answer('q1', 'Blue')
+  void s.asks.answer('q1', 'Green')
+  expect(s.sent.filter((r) => r.method === 'POST')).toHaveLength(1)
+})
+
+it('an approval is never answered from here', async () => {
+  const s = await asking([], 'gate')
+  await s.asks.answer('q1', 'once')
+  expect(s.sent.filter((r) => r.method === 'POST')).toEqual([])
+})

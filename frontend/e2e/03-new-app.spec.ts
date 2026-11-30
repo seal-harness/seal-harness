@@ -180,3 +180,37 @@ test('a question asked while the page is open appears without reloading', async 
   await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'ask: Ship it today? | Yes | No' } })
   await expect(page.getByRole('region', { name: 'Question' })).toContainText('Ship it today?')
 })
+
+test('a choice answers the question: the card closes and the turn continues with that answer', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Which colour should the badge be? | Blue | Green')
+  const answers: string[] = []
+  page.on('request', (r) => { if (r.url().endsWith('/answer')) answers.push(r.postData() ?? '') })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Question' })
+  await card.getByRole('button', { name: 'Green' }).click()
+  await expect(card).toHaveCount(0)
+  expect(answers.map((a) => JSON.parse(a))).toEqual([{ answer: 'Green' }])
+  const reply = page.getByRole('region', { name: 'Messages' }).getByRole('article').filter({ hasText: 'Answer received:' })
+  await expect(reply).toContainText('Green')
+  await expect(reply).not.toContainText('Blue')
+})
+
+test('a question answered elsewhere first says it is no longer open', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
+  // Pass the live stream through, but hold back the frame that would close the card,
+  // so this page still offers the question after it was answered elsewhere.
+  await page.routeWebSocket(/./, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((m) => server.send(m))
+    server.onMessage((m) => { if (!String(m).includes('"ask_resolved"')) ws.send(m) })
+  })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Question' })
+  await expect(card).toContainText('Merge now?')
+  const [q] = await (await page.request.get(`/api/sessions/${id}/questions`)).json()
+  const elsewhere = await page.request.post(`/api/sessions/${id}/questions/${q.id}/answer`, { data: { answer: 'No' } })
+  expect(await elsewhere.json()).toMatchObject({ accepted: true })
+  await card.getByRole('button', { name: 'Yes' }).click()
+  await expect(card).toContainText('This question is no longer open.')
+  await expect(card.getByRole('button')).toHaveCount(0)
+})

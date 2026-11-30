@@ -26,7 +26,7 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
       <Transcript view={view} agent={agent} onRetry={transcript.retry} />
       {open.length > 0 && (
         <div className="dock">
-          {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} />)}
+          {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
         </div>
       )}
       <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} />

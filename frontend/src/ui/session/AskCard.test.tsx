@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import type { OpenAsk } from '../../core/sessions/asks'
 import { AskCard } from './AskCard'
 
@@ -12,7 +12,7 @@ const ask = (over: Partial<OpenAsk> = {}): OpenAsk => ({
 })
 
 it('shows the question and one button per choice', () => {
-  render(<AskCard ask={ask()} agent="seal-coder" />)
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} />)
   const card = screen.getByRole('region', { name: 'Question' })
   expect(card).toHaveTextContent('seal-coder is waiting for your answer')
   expect(card).toHaveTextContent('Update the pull request description?')
@@ -21,8 +21,26 @@ it('shows the question and one button per choice', () => {
 })
 
 it('an approval says it is waiting and offers nothing that could decide it', () => {
-  const { container } = render(<AskCard ask={ask({ answerable: false, options: [], question: 'Run rm -rf build?' })} agent="seal-coder" />)
+  const { container } = render(<AskCard ask={ask({ answerable: false, options: [], question: 'Run rm -rf build?' })} agent="seal-coder" onAnswer={() => {}} />)
   expect(container).toHaveTextContent('An approval is waiting. Decide it in the current app.')
   expect(container).not.toHaveTextContent('rm -rf')
   expect(container.querySelector('button, input, textarea, select, a')).toBeNull()
+})
+
+it('a choice answers with its label; while sending, no second answer can start', () => {
+  const answers: string[] = []
+  const { rerender } = render(<AskCard ask={ask()} agent="seal-coder" onAnswer={(t) => answers.push(t)} />)
+  fireEvent.click(screen.getByRole('button', { name: 'No, leave it' }))
+  expect(answers).toEqual(['No, leave it'])
+  rerender(<AskCard ask={ask({ state: { phase: 'sending', answer: 'No, leave it' } })} agent="seal-coder" onAnswer={(t) => answers.push(t)} />)
+  expect(screen.getByRole('button', { name: 'Yes, update it' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /No, leave it/ })).toBeDisabled()
+})
+
+it('a question the server no longer had says so, without a failure or buttons', () => {
+  render(<AskCard ask={ask({ state: { phase: 'closed' } })} agent="seal-coder" onAnswer={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  expect(card).toHaveTextContent('This question is no longer open')
+  expect(card).not.toHaveTextContent(/fail|error/i)
+  expect(card.querySelector('button')).toBeNull()
 })
