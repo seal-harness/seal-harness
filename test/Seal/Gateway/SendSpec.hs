@@ -48,7 +48,8 @@ import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
-  , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn )
+  , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
+  , SendMode (..), parseSendMode )
 import Seal.Tools.Args (branchNameText)
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), newStreamBroker, subscribe, thinkingSessions )
@@ -758,7 +759,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         _ <- subscribe broker (mkSid "any") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
         let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
         seedSession paths sid
-        handleSendTurn deps "t_1" sid Nothing "hello" `shouldReturn` SendAssistant
+        handleSendTurn deps "t_1" SendAnswersQuestion sid Nothing "hello" `shouldReturn` SendAssistant
         ended <- waitFor 5000000 (readIORef eventsRef) (any ((== Just ("t_1", "ended", Just "completed")) . turnFrame))
         ended `shouldBe` True
         frames <- reverse . mapMaybe turnFrame <$> readIORef eventsRef
@@ -1085,6 +1086,31 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- ... and no turn was started.
         threadDelay 200000
         readIORef recRef `shouldReturn` []
+
+    it "with mode queue, starts a turn and leaves the question open" $
+      withSystemTempDirectory "ask-send" $ \tmp -> do
+        let paths = askPaths tmp
+        recRef <- newIORef []
+        firstRef <- newIORef True
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing)
+              , ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261104-080418-098"
+        seedSession paths sid
+        _ <- forkPendingAsk (sdAskReply sendDeps) sid "What is your content focus?" []
+        handleSendTurn sendDeps "t_q" SendQueued sid Nothing "run the tests"
+          `shouldReturn` SendAssistant
+        eventually 500 (not . null <$> readIORef recRef)
+        map pqiQuestion <$> pendingForSession (sdAskReply sendDeps) sid
+          `shouldReturn` ["What is your content focus?"]
+
+    it "reads mode queue from a send body, and the default otherwise" $ do
+      parseSendMode (A.encode (A.object ["message" .= ("hi" :: Text), "mode" .= ("queue" :: Text)]))
+        `shouldBe` SendQueued
+      parseSendMode (A.encode (A.object ["message" .= ("hi" :: Text)])) `shouldBe` SendAnswersQuestion
 
     it "resolves a numbered reply to the chosen option's label" $
       withSystemTempDirectory "ask-send" $ \tmp -> do
@@ -1626,7 +1652,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         _ <- subscribe broker (mkSid "any") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
         let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
         seedSession paths sid
-        handleSendTurn deps "t_stop" sid Nothing "hello" `shouldReturn` SendAssistant
+        handleSendTurn deps "t_stop" SendAnswersQuestion sid Nothing "hello" `shouldReturn` SendAssistant
         eventually 500 (not . null <$> pendingForSession (sdAskReply deps) sid)
         _ <- handleSend deps sid Nothing "/stop"
         ended <- waitFor 2000000 (readIORef eventsRef) (any ((== Just ("t_stop", "ended", Just "stopped")) . turnFrame))

@@ -19,6 +19,8 @@ module Seal.Gateway.Send
   , mkSendMessageSource
   , mkWebMessageSource
   , parseSendBody
+  , SendMode (..)
+  , parseSendMode
   , plainTurn
   , plainTurnWithCaps
   , handleSetupRepo
@@ -621,6 +623,21 @@ parseSendBody body =
     messageText (Just (A.String t)) = t
     messageText _                   = ""
 
+-- | Whether a plain message may answer the session's open question.
+data SendMode
+  = SendAnswersQuestion
+    -- ^ An open ordinary question takes the text first (the default).
+  | SendQueued
+    -- ^ The text is never offered to a question; it always starts a turn.
+  deriving stock (Eq, Show)
+
+-- | Read the optional @mode@ of a POST /send body: @"queue"@ is
+-- 'SendQueued'; anything else, or none, is the default.
+parseSendMode :: BL.ByteString -> SendMode
+parseSendMode body = case A.decode body :: Maybe Value of
+  Just (A.Object o) | KeyMap.lookup (Key.fromText "mode") o == Just (A.String "queue") -> SendQueued
+  _ -> SendAnswersQuestion
+
 -- | Handle POST /api/sessions/:id/send. Loads the session meta by id, routes
 -- the text, runs the turn, and returns the 'SendOutcome'. A missing session
 -- -> 404; an unknown provider / vault error -> 400; an internal failure ->
@@ -642,11 +659,12 @@ parseSendBody body =
 handleSend :: SendDeps -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
 handleSend deps sid mSrc rawText = do
   tid <- newTurnId
-  handleSendTurn deps tid sid mSrc rawText
+  handleSendTurn deps tid SendAnswersQuestion sid mSrc rawText
 
--- | 'handleSend' with the id a started turn gets.
-handleSendTurn :: SendDeps -> Text -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
-handleSendTurn deps tid sid mSrc rawText = do
+-- | 'handleSend' with the id a started turn gets, and whether the text may
+-- answer an open question.
+handleSendTurn :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
+handleSendTurn deps tid mode sid mSrc rawText = do
   mMeta <- loadSessionMeta (sdPaths deps) sid
   case mMeta of
     Nothing -> pure (SendError 404 "session not found")
@@ -663,7 +681,9 @@ handleSendTurn deps tid sid mSrc rawText = do
         -- question for this session first, and start a turn only if there is
         -- none. A numbered reply ("2") resolves to that option's label, which
         -- is how a medium without inline keyboards answers a multi-choice ask.
-        mAnswered <- deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+        mAnswered <- case mode of
+          SendQueued -> pure Nothing
+          SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
         case mAnswered of
           Just (qid, answer, True) -> do
             broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"

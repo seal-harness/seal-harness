@@ -105,7 +105,7 @@ import Seal.Handles.AskReply
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSendTurn, mkWebMessageSource, newTurnId, parseSendBody
+  ( SendDeps (..), handleSendTurn, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastTurnsStopping)
@@ -384,7 +384,7 @@ dispatchApi deps req respond =
                     Just src -> Just (augmentMessageSource src passkey ip)
                     Nothing  -> mkWebMessageSource sId passkey ip
               tid <- newTurnId
-              outcome <- handleSendTurn sendDeps tid sId mSrc msg
+              outcome <- handleSendTurn sendDeps tid (parseSendMode body) sId mSrc msg
               let (code, val) = sendOutcomeJsonForTurn tid outcome
               respond (jsonLBS (statusFromInt code) (A.encode val))
     -- POST /api/sessions/:id/stop — abort the session's in-flight tool call
