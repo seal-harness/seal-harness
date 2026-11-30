@@ -165,7 +165,8 @@ export function useNewTabSpec(
 
   useEffect(() => {
     let cancelled = false
-    fetch('/api/machines')
+    const poll = () => {
+      fetch('/api/machines')
       .then((r) => (r.ok ? r.json() : null))
       .then((body: { machines?: Array<{ name: string; selectable?: boolean }>; default?: string | null } | null) => {
         if (cancelled || !body) return
@@ -180,7 +181,10 @@ export function useNewTabSpec(
       // degradation: the session still starts on the configured default,
       // decided server-side.
       .catch(() => {})
-    return () => { cancelled = true }
+    }
+    poll()
+    const id = setInterval(poll, 10_000)
+    return () => { cancelled = true; clearInterval(id) }
   }, [])
 
   // Shown only when there is something to choose. The requirement is explicit:
