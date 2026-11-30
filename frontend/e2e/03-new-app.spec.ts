@@ -60,6 +60,7 @@ test('each session keeps its own draft, also after a reload', async ({ page }) =
 
 test('Send posts the message once and clears the box', async ({ page }) => {
   const id = await sessionWithTurn(page, 'First message')
+  await replied(page, id)
   const sends: string[] = []
   page.on('request', (r) => { if (r.url().endsWith('/send')) sends.push(r.postData() ?? '') })
   await page.goto(`/sessions/${id}?ui=new`)
@@ -234,20 +235,58 @@ test('an answer typed on the card answers the question and the turn continues wi
   await expect(reply).toContainText('staging-eu')
 })
 
-test('text in the message box is sent as a message, never as the answer', async ({ page }) => {
+test('while a question is open, the message box points to the question and sends nothing; the text stays, also after a reload', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
-  const posts: { url: string; body: string }[] = []
-  page.on('request', (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() ?? '' }) })
+  const posts: string[] = []
+  page.on('request', (r) => { if (r.method() === 'POST') posts.push(new URL(r.url()).pathname) })
   await page.goto(`/sessions/${id}?ui=new`)
   await expect(page.getByRole('region', { name: 'Question' })).toContainText('Merge now?')
   const box = page.getByRole('textbox', { name: /Message to/ })
-  await box.fill('Yes')
-  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  const composer = page.locator('.composer')
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  await box.fill('Yes, and add a note')
+  await expect(composer).toContainText('Answer the question above first. This box does not answer it.')
+  await expect(send).toBeDisabled()
+  await box.press('Control+Enter')
+  await expect(box).toHaveValue('Yes, and add a note')
+  await page.reload()
+  await expect(page.getByRole('region', { name: 'Question' })).toContainText('Merge now?')
+  await expect(box).toHaveValue('Yes, and add a note')
+  await expect(composer).toContainText('Answer the question above first.')
+  await expect(send).toBeDisabled()
+  expect(posts.filter((p) => p.endsWith('/send') || p.endsWith('/answer'))).toEqual([])
+  expect((await (await page.request.get(`/api/sessions/${id}/questions`)).json()).length).toBe(1)
+})
+
+test('while a turn runs, the message box says so and sends nothing; the text stays, and Send works once the turn ended', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Busy box ${Date.now()}`)
+  await replied(page, id)
+  const sends: string[] = []
+  page.on('request', (r) => { if (r.url().endsWith('/send')) sends.push(JSON.parse(r.postData() ?? '{}').message) })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const head = page.locator('.page-head')
+  const box = page.getByRole('textbox', { name: /Message to/ })
+  const composer = page.locator('.composer')
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  await box.fill('slow: write a long report')
+  await send.click()
+  await expect(head.locator('.pill')).toHaveText('Working')
+  await box.fill('and also this')
+  await expect(composer).toContainText('A turn is running. Wait for it to end, or stop it.')
+  await expect(send).toBeDisabled()
+  await box.press('Control+Enter')
+  await page.reload()
+  await expect(head.locator('.pill')).toHaveText('Working')
+  await expect(box).toHaveValue('and also this')
+  await expect(composer).toContainText('A turn is running.')
+  await head.getByRole('button', { name: 'Stop this turn' }).click()
+  await expect(head.locator('.pill')).toHaveCount(0, { timeout: 15_000 })
+  await expect(composer).not.toContainText('A turn is running.')
+  await expect(box).toHaveValue('and also this')
+  expect(sends).toEqual(['slow: write a long report'])
+  await send.click()
   await expect(box).toHaveValue('')
-  // Today's gateway still delivers this text to the open question; it ignores
-  // `mode`. What the app controls is that it asks for a queued message only.
-  expect(posts.filter((p) => p.url.includes('/answer'))).toEqual([])
-  expect(posts.filter((p) => p.url.endsWith('/send')).map((p) => JSON.parse(p.body))).toEqual([{ message: 'Yes', mode: 'queue' }])
+  expect(sends).toEqual(['slow: write a long report', 'and also this'])
 })
 
 test('a working session shows Working with Stop; Stop shows Stopping until the turn ends', async ({ page }) => {

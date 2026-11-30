@@ -3,6 +3,7 @@ import type { Drafts } from '../../core/drafts/drafts'
 import { createArchive, putArchived } from '../../core/sessions/archive'
 import { openAsks } from '../../core/sessions/asks'
 import { isArchived, markFailed } from '../../core/sessions/list'
+import { sendBlock } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
@@ -70,7 +71,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
               {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} />
+          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} readOnly={archived} blocked={sendBlock(state, open.length)} />
           <StatusBar status={state} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
