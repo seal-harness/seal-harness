@@ -58,6 +58,7 @@ export function jumpResults(
     const rows = [
       ...g.needsYou.map((s) => ({ s, state: 'Needs you' })),
       ...g.working.map((s) => ({ s, state: 'Working' })),
+      ...g.failed.map((s) => ({ s, state: 'Failed' })),
       ...g.idle.map((s) => ({ s, state: 'Idle' })),
       ...g.archived.map((s) => ({ s, state: 'Archived' })),
     ]

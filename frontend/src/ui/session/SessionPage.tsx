@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { Drafts } from '../../core/drafts/drafts'
 import { createArchive, putArchived } from '../../core/sessions/archive'
 import { openAsks } from '../../core/sessions/asks'
-import { isArchived } from '../../core/sessions/list'
+import { isArchived, markFailed } from '../../core/sessions/list'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
@@ -54,7 +54,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       <PageHead
         sessionId={id}
         session={session}
-        status={state}
+        status={lists ? markFailed(state, lists, id) : state}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
         archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}

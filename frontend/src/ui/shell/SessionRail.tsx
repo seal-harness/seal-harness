@@ -10,7 +10,11 @@ import { useLayout } from './layout'
 import { navigate } from './router'
 import { useSessionKeys } from './useSessionKeys'
 
-type Kind = 'needs-you' | 'working' | 'idle'
+const FailedCross = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M4 4 L12 12 M12 4 L4 12" /></svg>
+)
+
+type Kind = 'needs-you' | 'working' | 'failed' | 'idle'
 
 const UnreadDot = () => (
   <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="4" /></svg>
@@ -28,6 +32,8 @@ function SessionRow({ s, kind, active, unread, now }: { s: SessionInfo; kind: Ki
         ? <span className="srow-icon warn" role="img" aria-label="Needs you"><WarnTriangle /></span>
         : kind === 'working'
         ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
+        : kind === 'failed'
+        ? <span className="srow-icon bad" role="img" aria-label="Failed"><FailedCross /></span>
         : unread
         ? <span className="srow-icon acc" role="img" aria-label="Idle, unread"><UnreadDot /></span>
         : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
@@ -136,7 +142,7 @@ function RailList({ lists, unread: record, activeId, starting = false, now, styl
   const unread = (s: SessionInfo) => record.isUnread(s.id)
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
-  const none = g.needsYou.length + g.working.length + g.idle.length + g.archived.length === 0
+  const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length === 0
   return (
     <nav className="rail" aria-label="Sessions" style={style}>
       <NewSessionButton current={starting} />
@@ -146,6 +152,7 @@ function RailList({ lists, unread: record, activeId, starting = false, now, styl
         <div className="rail-scroll">
           <Group label="Needs you" rows={g.needsYou} kind="needs-you" activeId={activeId} unread={unread} now={now} />
           <Group label="Working" rows={g.working} kind="working" activeId={activeId} unread={unread} now={now} />
+          <Group label="Failed" rows={g.failed} kind="failed" activeId={activeId} unread={unread} now={now} />
           <Group label="Idle" rows={g.idle} kind="idle" activeId={activeId} unread={unread} now={now} />
           {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" activeId={activeId} unread={unread} now={now} />}
         </div>

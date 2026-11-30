@@ -1,19 +1,27 @@
 import type { Lists, SessionInfo } from '../wire/session'
+import type { SessionStatus } from './status'
 
-export type SessionGroups = { needsYou: SessionInfo[]; working: SessionInfo[]; idle: SessionInfo[]; archived: SessionInfo[] }
+export type SessionGroups = { needsYou: SessionInfo[]; working: SessionInfo[]; failed: SessionInfo[]; idle: SessionInfo[]; archived: SessionInfo[] }
 
 const newestFirst = (a: SessionInfo, b: SessionInfo) => Date.parse(b.lastActive) - Date.parse(a.lastActive)
 
-/** Sessions grouped by what they need, each group newest first; a session is in one group. */
+/**
+ * Sessions grouped by what they need, each group newest first; a session is
+ * in one group. A failed session stays in Failed while it has an unresolved
+ * problem, as the server says; waiting for a person or working comes first.
+ */
 export function groupSessions(l: Lists): SessionGroups {
   const seen = new Set<string>()
   const open = [...l.tabSessions, ...l.recentSessions].filter((s) => !seen.has(s.id) && seen.add(s.id))
   const needsYou = new Set(l.needsYouSessionIds)
   const working = new Set(l.thinkingSessionIds)
+  const failed = new Set(l.failedSessionIds ?? [])
+  const busy = (s: SessionInfo) => needsYou.has(s.id) || working.has(s.id)
   return {
     needsYou: open.filter((s) => needsYou.has(s.id)).sort(newestFirst),
     working: open.filter((s) => !needsYou.has(s.id) && working.has(s.id)).sort(newestFirst),
-    idle: open.filter((s) => !needsYou.has(s.id) && !working.has(s.id)).sort(newestFirst),
+    failed: open.filter((s) => !busy(s) && failed.has(s.id)).sort(newestFirst),
+    idle: open.filter((s) => !busy(s) && !failed.has(s.id)).sort(newestFirst),
     archived: l.archivedSessions.filter((s) => !seen.has(s.id)).sort(newestFirst),
   }
 }
@@ -37,4 +45,10 @@ export function noSessions(l: Lists): boolean {
 /** Whether the session is in the Archived group of the lists. */
 export function isArchived(l: Lists, id: string): boolean {
   return groupSessions(l).archived.some((s) => s.id === id)
+}
+
+/** An idle session the server lists as failed stays marked failed, also after a reload. */
+export function markFailed(status: SessionStatus, l: Lists, id: string): SessionStatus {
+  const listed = l.failedSessionIds?.includes(id) ?? false
+  return listed && status.state.s === 'idle' && status.waiting === 0 ? { ...status, state: { s: 'failed' } } : status
 }

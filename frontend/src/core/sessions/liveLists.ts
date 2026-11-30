@@ -8,7 +8,7 @@ import { lists as decodeLists, type Lists } from '../wire/session'
  * The session lists, kept current by the gateway: `lists` frames replace
  * them, a `needs-you` update moves its session in or out of that group, and
  * a session being created, or a turn starting to run or ending, leads to
- * one reload (titles change then). A reconnect also reloads once, as frames may have been missed.
+ * one reload (titles change then), as does a change to the Problems list (failed sessions). A reconnect also reloads once, as frames may have been missed.
  * Reloads asked for while one is running become a single later one.
  */
 export function createLiveLists(load: () => Promise<Result<Lists>>, live: LiveConnection): Store<Resource<Lists>> & {
@@ -53,6 +53,8 @@ export function createLiveLists(load: () => Promise<Result<Lists>>, live: LiveCo
           else if (a.kind === 'session-created' || (a.kind === 'turn' && (a.state === 'running' || a.state === 'ended'))) reload()
           return
         }
+        // A failure was saved: which sessions are marked failed may have changed.
+        if (f.type === 'problems') { reload(); return }
         if (f.type !== 'lists') return
         try {
           const data = decodeLists(f)
