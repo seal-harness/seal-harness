@@ -1,0 +1,31 @@
+import type { Agent } from '../api/agents'
+import { defaultAgentId, modelOptions, startChoice } from './choices'
+
+const agent = (id: string, more: Partial<Agent> = {}): Agent => ({
+  id, displayName: null, provider: null, model: null, instructions: null, tools: 'all', group: null, isDefault: false, ...more,
+})
+
+it('lists the models of usable providers only, once each', () => {
+  expect(modelOptions([
+    { name: 'ollama', configured: true, models: ['gemma4:31b', 'gemma4:31b', 'qwen3'] },
+    { name: 'anthropic', configured: false, models: ['claude'] },
+  ])).toEqual([{ provider: 'ollama', model: 'gemma4:31b' }, { provider: 'ollama', model: 'qwen3' }])
+})
+
+it('sends nothing when nothing was chosen, so Seal uses its defaults', () => {
+  expect(startChoice([agent('coder', { isDefault: true })], null, null)).toEqual({})
+})
+
+it('a chosen agent brings its own model unless a model is chosen too', () => {
+  const agents = [agent('coder', { isDefault: true }), agent('writer', { provider: 'ollama', model: 'qwen3' }), agent('plain')]
+  expect(startChoice(agents, 'writer', null)).toEqual({ agent: 'writer', provider: 'ollama', model: 'qwen3' })
+  expect(startChoice(agents, 'plain', null)).toEqual({ agent: 'plain' })
+  expect(startChoice(agents, 'writer', { provider: 'ollama', model: 'gemma4:31b' }))
+    .toEqual({ agent: 'writer', provider: 'ollama', model: 'gemma4:31b' })
+  expect(startChoice(agents, null, { provider: 'ollama', model: 'gemma4:31b' })).toEqual({ provider: 'ollama', model: 'gemma4:31b' })
+})
+
+it('names the default agent, if there is one', () => {
+  expect(defaultAgentId([agent('a'), agent('b', { isDefault: true })])).toBe('b')
+  expect(defaultAgentId([agent('a')])).toBeNull()
+})

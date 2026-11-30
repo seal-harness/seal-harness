@@ -28,3 +28,8 @@ export function sessionOrigin(s: SessionInfo): string {
     : `${s.channel[0]!.toUpperCase()}${s.channel.slice(1)}${s.channelUserId ? `: ${s.channelUserId}` : ''}`
   return [from, repoName(s.repoUrl)].filter(Boolean).join(' · ')
 }
+
+/** True when there isn't a single session yet, archived ones included. */
+export function noSessions(l: Lists): boolean {
+  return l.tabSessions.length + l.recentSessions.length + l.archivedSessions.length === 0
+}

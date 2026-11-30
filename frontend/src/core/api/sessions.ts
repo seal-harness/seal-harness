@@ -1,5 +1,5 @@
 import type { Ports } from '../ports'
-import { obj, str } from '../decode'
+import { arr, obj, str } from '../decode'
 import { lists, type Lists } from '../wire/session'
 import { request, type Result } from './client'
 
@@ -15,4 +15,21 @@ export const sendMessage = (ports: Ports, sessionId: string, message: string): P
     ports,
     { method: 'POST', path: `/api/sessions/${encodeURIComponent(sessionId)}/send`, body: { message, mode: 'queue' } },
     obj({ kind: str }),
+  )
+
+/** Create an empty session. Fields left out use Seal's defaults. */
+export const createSession = (
+  ports: Ports,
+  choice: { agent?: string; provider?: string; model?: string },
+): Promise<Result<{ session_id: string }>> =>
+  request(ports, { method: 'POST', path: '/api/sessions/new', body: choice }, obj({ session_id: str }))
+
+/** A provider as the new-session page needs it: whether it can be used, and its models. */
+export type ProviderModels = { name: string; configured: boolean; models: string[] }
+
+export const listProviderModels = (ports: Ports): Promise<Result<ProviderModels[]>> =>
+  request(
+    ports,
+    { method: 'GET', path: '/api/providers' },
+    arr(obj({ name: str, configured: (v: unknown) => v === true, models: (v, at) => (v == null ? [] : arr(str)(v, at)) })),
   )

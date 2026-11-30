@@ -1,0 +1,78 @@
+import type { ApiError, Result } from '../api/client'
+import { createStore, type Store } from '../store'
+
+/** What a person chose for the new session; a field left out uses Seal's default. */
+export type StartChoice = { agent?: string; provider?: string; model?: string }
+
+export type StartApi = {
+  create(choice: StartChoice): Promise<Result<{ session_id: string }>>
+  send(sessionId: string, message: string): Promise<Result<unknown>>
+}
+
+/**
+ * Where starting a session stands:
+ * - `refused`: Seal said no; no session was made.
+ * - `unsure`: no clear answer to the create; a session may exist.
+ * - `not-sent`: the session exists, but Seal didn't take the first message.
+ * - `send-unsure`: the session exists; the first message may or may not have arrived.
+ */
+export type StartState =
+  | { phase: 'idle' }
+  | { phase: 'creating' }
+  | { phase: 'sending'; sessionId: string }
+  | { phase: 'started'; sessionId: string }
+  | { phase: 'refused'; error: ApiError }
+  | { phase: 'unsure'; error: ApiError }
+  | { phase: 'not-sent'; sessionId: string; error: ApiError }
+  | { phase: 'send-unsure'; sessionId: string }
+
+/**
+ * Start a session with its first message: create it, then send the
+ * message to it. One start runs at a time, and once a session may exist
+ * nothing creates another one by itself: after an unclear answer only an
+ * explicit `anyway` does, and a message that wasn't taken is sent again
+ * to the same session.
+ */
+export function createStart(api: StartApi): Store<StartState> & {
+  start(message: string, choice: StartChoice, opts?: { anyway?: boolean }): Promise<StartState>
+  sendAgain(message: string): Promise<StartState>
+  /** Forget a refusal, e.g. once the text changes. Does nothing while a session may exist. */
+  reset(): void
+} {
+  const store = createStore<StartState>({ phase: 'idle' })
+  const settle = (next: StartState) => { store.set(next); return next }
+
+  const send = async (sessionId: string, message: string): Promise<StartState> => {
+    store.set({ phase: 'sending', sessionId })
+    const r = await api.send(sessionId, message)
+    if (r.ok) return settle({ phase: 'started', sessionId })
+    if (r.error.kind === 'unknown') return settle({ phase: 'send-unsure', sessionId })
+    return settle({ phase: 'not-sent', sessionId, error: r.error })
+  }
+
+  return {
+    get: store.get,
+    subscribe: store.subscribe,
+    async start(message, choice, opts = {}) {
+      const now = store.get()
+      const free = now.phase === 'idle' || now.phase === 'refused' || (now.phase === 'unsure' && opts.anyway === true)
+      if (!free) return now
+      store.set({ phase: 'creating' })
+      const r = await api.create(choice)
+      if (!r.ok) {
+        // Only a plain "no" proves nothing was made; anything else may have made a session.
+        const no = r.error.kind === 'refused' || r.error.kind === 'signed-out'
+        return settle(no ? { phase: 'refused', error: r.error } : { phase: 'unsure', error: r.error })
+      }
+      return send(r.value.session_id, message)
+    },
+    async sendAgain(message) {
+      const now = store.get()
+      if (now.phase !== 'not-sent') return now
+      return send(now.sessionId, message)
+    },
+    reset() {
+      if (store.get().phase === 'refused') store.set({ phase: 'idle' })
+    },
+  }
+}

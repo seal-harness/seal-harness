@@ -406,3 +406,45 @@ test('a session whose working copy does not exist yet says so', async ({ page })
   const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
   await expect(panel).toContainText(/isn't there|empty/)
 })
+
+test('New session opens the start page; Start makes one session, sends the message and opens it', async ({ page }) => {
+  const id = await sessionWithTurn(page, 'Some earlier session')
+  await page.goto(`/sessions/${id}?ui=new`)
+  const creates: string[] = []
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/sessions/new')) creates.push(r.postData() ?? '') })
+  await page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: 'New session', exact: true }).click()
+  await expect(page).toHaveURL(/\/$|\/\?/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('What should the agent do?')
+  const title = `Write the changelog ${Date.now()}`
+  await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
+  const start = page.getByRole('button', { name: 'Start session' })
+  await start.dblclick()
+  await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
+  await expect(page.getByRole('region', { name: 'Messages' })).toContainText(title)
+  expect(creates).toHaveLength(1)
+  await expect(page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: new RegExp(title) })).toBeVisible()
+  // The start page is empty again for the next session.
+  await page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: 'New session', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'First message to the agent' })).toHaveValue('')
+})
+
+test('a start with no answer is not repeated by itself; only Start anyway tries again', async ({ page }) => {
+  let calls = 0
+  await page.route('**/api/sessions/new', async (route) => {
+    calls += 1
+    if (calls === 1) await route.abort('connectionreset')
+    else await route.continue()
+  })
+  await page.goto('/?ui=new')
+  const title = `Lost answer task ${Date.now()}`
+  await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
+  await page.getByRole('button', { name: 'Start session' }).click()
+  await expect(page.getByRole('status').filter({ hasText: "Seal didn't confirm that the session was started." })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Start session' })).toBeDisabled()
+  await page.getByRole('textbox', { name: 'First message to the agent' }).press('Control+Enter')
+  expect(calls).toBe(1)
+  await page.getByRole('button', { name: 'Start anyway' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
+  expect(calls).toBe(2)
+})

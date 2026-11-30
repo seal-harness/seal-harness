@@ -4,6 +4,7 @@ import '../styles/fonts.css'
 import '../styles/seal.css'
 import '../styles/app.css'
 import { getLists } from '../core/api/sessions'
+import { noSessions } from '../core/sessions/list'
 import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createLiveLists } from '../core/sessions/liveLists'
@@ -13,6 +14,7 @@ import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
+import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
 import { AccessGate } from '../ui/setup/AccessGate'
@@ -34,7 +36,8 @@ function App() {
   const activeId = route.page === 'session' ? route.id : undefined
   return (
     <AppShell route={route} theme={theme} lists={lists}>
-      <SessionRail lists={lists} activeId={activeId} now={ports.clock.now()} />
+      <SessionRail lists={lists} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
+      {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
       {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} /> : null}
       {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
       {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}

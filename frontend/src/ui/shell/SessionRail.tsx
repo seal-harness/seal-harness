@@ -42,14 +42,36 @@ function Group({ label, rows, kind, activeId, now }: {
   )
 }
 
+const Plus = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M8 3 V13 M3 8 H13" /></svg>
+)
+
+/** Opens the page every session starts from. */
+function NewSessionButton({ current }: { current: boolean }) {
+  return (
+    <a
+      href={format({ page: 'start' })}
+      className={current ? 'btn btn-sm is-current' : 'btn btn-sm'}
+      aria-current={current ? 'page' : undefined}
+      style={{ margin: '0 0 4px' }}
+      onClick={(e) => { e.preventDefault(); navigate({ page: 'start' }) }}
+    >
+      <Plus />New session
+    </a>
+  )
+}
+
 /** The session list on every app screen. */
-export function SessionRail({ lists, activeId, now }: { lists: Lists | undefined; activeId?: string; now: number }) {
+export function SessionRail({ lists, activeId, starting = false, now }: {
+  lists: Lists | undefined; activeId?: string; starting?: boolean; now: number
+}) {
   const [archivedOpen, setArchivedOpen] = useState(false)
-  if (!lists) return <nav className="rail" aria-label="Sessions" />
+  if (!lists) return <nav className="rail" aria-label="Sessions"><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
   const none = g.needsYou.length + g.working.length + g.idle.length + g.archived.length === 0
   return (
     <nav className="rail" aria-label="Sessions">
+      <NewSessionButton current={starting} />
       {none ? (
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
