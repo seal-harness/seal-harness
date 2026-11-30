@@ -34,7 +34,7 @@ export function ConnectResult({ label, card, state }: { label: string; card: Pro
           <div className="okcard-head">
             <span className="mark mark-ok"><CheckIcon /></span>
             <span className="t-head">Connected to {label}</span>
-            <span className="muted push">{state.models !== null ? `${state.models} models listed · ` : ''}no tokens spent</span>
+            <span className="muted push">{state.models !== null ? `${state.models} ${state.models === 1 ? 'model' : 'models'} listed · ` : ''}no tokens spent</span>
           </div>
           {card.default_model ? (
             <div className="card-row"><span className="faint">Default model</span><span className="code">{card.default_model}</span><span className="muted">used for new sessions</span></div>

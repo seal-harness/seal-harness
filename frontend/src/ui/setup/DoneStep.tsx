@@ -13,18 +13,20 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
   const vault = stepOf(data, 'vault')
   const provider = stepOf(data, 'provider')
   const tested = connect.phase === 'connected'
-  return [
+  // The server's provider line reads "<provider> · <model>": the model new sessions use.
+  const model = card?.default_model ?? (provider?.status === 'ready' ? plain(provider.detail).split(' · ')[1]?.split(' ')[0] : undefined)
+  const list: Row[] = [
     { name: 'Access', ok: isProtected, text: isProtected ? 'Passkey registered for this address' : 'Not protected: anyone who can reach this address can use Seal' },
     { name: 'Vault', ok: vault?.status === 'ready', text: vault?.status === 'ready' ? `Open. ${plain(vault.detail)}` : plain(vault?.detail) || 'Not ready' },
     {
       name: 'Provider',
       ok: provider?.status === 'ready' && tested,
       text: !card ? plain(provider?.detail) || 'Not chosen'
-        : tested ? `${providerName(card)} passed the test${connect.models !== null ? ` with ${connect.models} models` : ''}`
+        : tested ? `${providerName(card)} passed the test${connect.models !== null ? ` and listed ${connect.models} ${connect.models === 1 ? 'model' : 'models'}` : ''}`
         : `${providerName(card)} is saved, not tested`,
     },
-    { name: 'Model', ok: !!card?.default_model, text: card?.default_model ? `${card.default_model} is the default for new sessions` : 'No default model yet' },
   ]
+  return model ? [...list, { name: 'Model', ok: true, text: `${model} is used for new sessions` }] : list
 }
 
 export function DoneStep({ rail, data, isProtected, card, connect, onSend, onOpen }: {
