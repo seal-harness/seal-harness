@@ -1,66 +1,51 @@
 # engram — semantic memory / RAG over plain-text and Markdown files.
 #
-# Not in nixpkgs, and the project publishes no crate we can `cargo install`
-# reproducibly (its Cargo.toml is workspace-less and the repo gitignores
-# Cargo.lock, so `buildRustPackage` has no lockfile to vendor from). Upstream
-# ships prebuilt single binaries per platform instead, which is what we pin
-# here.
+# Built from source. Upstream now commits a Cargo.lock and a Cargo.toml, so
+# `buildRustPackage` has what it needs to build reproducibly — this replaces
+# the pinned prebuilt binaries this file used before.
 #
-# Security note: these are third-party native binaries, not built from source
-# in this repo. The hashes below pin the exact bytes, but pinning is not
-# reviewing — nothing here has audited engram's implementation. engram reads
-# the Markdown/text files it is pointed at and writes only its own SQLite
-# index; it is invoked by Seal as a subprocess for embedding search
-# (Seal.Memory.EngramBackend) and never receives vault or credential material.
+# Source comes from the `engram` flake input (flake.nix, `flake = false` so it
+# is a plain source tree), pinned by flake.lock. Bumping engram is therefore
+# `nix flake update engram`, not an edit here.
+#
+# Why the build expression lives here rather than reusing upstream's
+# `packages.<system>.default`: that one is evaluated against their own nixpkgs
+# pin (nixos-25.11). Restating it against our `rustPlatform` keeps engram on the
+# same nixpkgs as the rest of the shell, which is what lets it compose with
+# haskell.nix. The one deviation their expression needs against nixpkgs-unstable
+# is `buildInputs` below.
+#
+# Invoked by Seal as a subprocess for embedding search
+# (Seal.Memory.EngramBackend). It reads the Markdown/text files it is pointed
+# at and writes only its own SQLite index; it is never given vault or
+# credential material.
 #
 # Runtime requirement: engram's default embedding provider is a local Ollama
 # with `nomic-embed-text` pulled. Without a reachable Ollama it falls back to
 # OpenAI-compatible cloud embeddings when OPENAI_API_KEY is set, and otherwise
 # fails per-command — which Seal's backend treats as "no results" and falls
 # back from, so a missing Ollama degrades rather than breaks.
-{ lib, stdenv, fetchurl }:
+{ lib, rustPlatform, sqlite, engramSrc }:
 
-let
+rustPlatform.buildRustPackage {
+  pname = "engram";
   version = "0.2.0";
 
-  sources = {
-    x86_64-linux = {
-      url = "https://github.com/equitek/engram/releases/download/v${version}/engram-v${version}-x86_64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-UH4zKsGgv0gxdupY0gmpLk5baiK6zdFtVHGEEONNHUY=";
-    };
-    aarch64-linux = {
-      url = "https://github.com/equitek/engram/releases/download/v${version}/engram-v${version}-aarch64-unknown-linux-gnu.tar.gz";
-      hash = "sha256-Jbr4tShLvCXzbDoqbElyoutiTeXX21JsgsGTLTOcMdw=";
-    };
-    aarch64-darwin = {
-      url = "https://github.com/equitek/engram/releases/download/v${version}/engram-v${version}-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-Uwx1mgdscujauAodmzEX2hvjQApGAHQ3f1SaIJ3CmZQ=";
-    };
-    x86_64-darwin = {
-      url = "https://github.com/equitek/engram/releases/download/v${version}/engram-v${version}-x86_64-apple-darwin.tar.gz";
-      hash = "sha256-ebUEW6OH6qdWdu9b/YanVN6PCSyo0z9YYjfUfS8eAUA=";
-    };
-  };
+  src = engramSrc;
 
-  source = sources.${stdenv.hostPlatform.system}
-    or (throw "engram: no prebuilt binary for ${stdenv.hostPlatform.system}");
-in
-stdenv.mkDerivation {
-  pname = "engram";
-  inherit version;
+  cargoLock.lockFile = "${engramSrc}/Cargo.lock";
 
-  src = fetchurl { inherit (source) url hash; };
+  # `sqlite-vec` links with `-lsqlite3`. Upstream's own build expression does
+  # not put it on the link path — its comment says the bundled SQLite covers
+  # it, and under their nixos-25.11 pin that holds. Against nixpkgs-unstable,
+  # which is what this repo builds with, the link fails with "ld: library not
+  # found for -lsqlite3", so the library is supplied explicitly here.
+  buildInputs = [ sqlite.out ];
 
-  # The tarball is a bare `engram` binary at its root, with no enclosing
-  # directory to strip.
-  sourceRoot = ".";
-  dontConfigure = true;
-  dontBuild = true;
-
-  installPhase = ''
-    runHook preInstall
-    install -Dm 755 engram $out/bin/engram
-    runHook postInstall
+  # Integration tests spawn the built binary; they set ENGRAM_TEST_EMBED=1
+  # themselves, so they need no network access and no Ollama server.
+  preCheck = ''
+    export RUST_BACKTRACE=1
   '';
 
   meta = {
@@ -68,7 +53,6 @@ stdenv.mkDerivation {
     homepage = "https://github.com/equitek/engram";
     license = lib.licenses.mit;
     mainProgram = "engram";
-    sourceProvenance = with lib.sourceTypes; [ binaryNativeCode ];
-    platforms = builtins.attrNames sources;
+    platforms = lib.platforms.unix;
   };
 }

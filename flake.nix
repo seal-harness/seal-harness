@@ -24,9 +24,23 @@
     nixpkgs.follows = "haskellNix/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     haskellNix.url = "github:input-output-hk/haskell.nix";
+
+    # Upstream now commits a Cargo.lock and its own Nix build definition, so
+    # engram is built from source rather than from pinned prebuilt binaries.
+    # Only the pinned *source* is used — nix/engram.nix supplies the build
+    # expression, evaluated against our own nixpkgs. See that file for why
+    # upstream's expression cannot be reused as-is.
+    engram.url = "github:equitek/engram";
+    engram.flake = false;
   };
 
-  outputs = { self, nixpkgs, flake-utils, haskellNix }:
+  outputs = { self, nixpkgs, flake-utils, haskellNix, engram }:
+    let
+      # `engram` is a plain source tree (flake = false), so it is a path, not
+      # a flake with outputs. Bound under a distinct name so it cannot be
+      # confused with the package attribute the overlay defines below.
+      engramSrc = engram;
+    in
     flake-utils.lib.eachDefaultSystem (system:
       let
         # Package-level fixes shared by the glibc (developer/default) build and
@@ -60,7 +74,9 @@
           # packages in an unusable form. See each file for why.
           (final: prev: {
             seal-codegraph = final.callPackage ./nix/codegraph.nix { };
-            engram = final.callPackage ./nix/engram.nix { };
+            engram = final.callPackage ./nix/engram.nix {
+              inherit engramSrc;
+            };
           })
           (final: _prev: {
             sealHarnessProject =
@@ -157,9 +173,16 @@
                   #   agent-browser — BROWSER_MANAGE (Seal.ISA.Ops.Browser).
                   #   codegraph     — the Haskell-capable fork; see nix/codegraph.nix.
                   #   engram        — embedding backend; see nix/engram.nix.
+                  #
+                  # NOTE: these two are referenced as `seal-codegraph` /
+                  # `final.engram` inside `with final;` on purpose. A bare
+                  # `engram` here resolves to the attribute the overlay is
+                  # *defining* (a recursive attrset), yielding a thunk that
+                  # haskell.nix rejects with "Dependency is not of a valid
+                  # type". Qualifying the attribute breaks that cycle.
                   agent-browser
-                  seal-codegraph
-                  engram
+                  final.seal-codegraph
+                  final.engram
                 ]);
               };
           })
