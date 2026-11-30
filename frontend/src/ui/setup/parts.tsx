@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight } from '../kit/icons'
 import { Logo } from '../kit/Logo'
 import { copyText } from '../platform/clipboard'
+import { useSlim } from '../shell/useNarrow'
 import { useSystemTheme } from '../shell/useSystemTheme'
 
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
@@ -16,22 +17,14 @@ export const WarnIcon = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 )
 
-const NARROW = '(max-width: 760px)'
-function useNarrow(): boolean {
-  return useSyncExternalStore(
-    (fn) => { const m = window.matchMedia(NARROW); m.addEventListener('change', fn); return () => m.removeEventListener('change', fn) },
-    () => window.matchMedia(NARROW).matches,
-  )
-}
-
 export type RailStep = { title: string; hint: string; state: 'todo' | 'current' | 'done' | 'failed'; tone?: 'ok' | 'acc' | 'faint' | 'warn' }
 
 /** The page frame of sign-in and setup: brand and steps on the side, the step on the right. */
 export function Frame({ subtitle, steps, foot, children }: { subtitle: string; steps?: RailStep[]; foot?: ReactNode; children: ReactNode }) {
   const theme = useSystemTheme()
-  const narrow = useNarrow()
+  const slim = useSlim()
   return (
-    <div className={`seal-app seal seal-${theme} onb${narrow ? ' is-slim' : ''}`}>
+    <div className={`seal-app seal seal-${theme} onb${slim ? ' is-slim' : ''}`}>
       <div className="onb-rail">
         <div className="onb-brand">
           <Logo theme={theme} size={40} />

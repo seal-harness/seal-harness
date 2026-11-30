@@ -1,2 +1,17 @@
 html, body, #root { height: 100%; margin: 0; }
 .seal-app { height: 100%; }
+
+/* In a narrow window the top bar has two lines, as drawn: list button, brand and status, then the
+   menu and Jump to. The break takes a line of its own, and its negative margin gives back that line's gap. */
+.seal .topbar-break { display: none; }
+.seal.is-narrow .topbar-break { display: block; flex-basis: 100%; height: 0; margin-top: -8px; }
+
+/* The session page: the conversation column, and the files panel beside it. */
+.seal .session-split { flex: 1; min-height: 0; display: flex; }
+.seal .session-column { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* Under 800 px the page scrolls as one, and the files panel goes under the conversation at full width
+   (its own width is an inline style, hence the override). */
+.seal.is-slim .session-split, .seal.is-slim .session-column { flex: none; }
+.seal.is-slim .session-split { flex-direction: column; }
+.seal.is-slim .session-split > aside { width: auto !important; border-left: none !important; border-top: 1px solid var(--line); }
+

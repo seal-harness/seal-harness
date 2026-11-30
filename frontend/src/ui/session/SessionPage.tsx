@@ -50,8 +50,8 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
         archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
       />
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
-      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <div className="grow" style={{ display: 'flex', flexDirection: 'column' }}>
+      <div className="session-split">
+        <div className="session-column">
           <Transcript view={view} agent={agent} onRetry={transcript.retry} />
           <WorkingLine agent={agent} status={state} />
           {(open.length > 0 || offline) && (

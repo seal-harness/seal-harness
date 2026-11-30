@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { format } from '../../core/routes'
 import { groupSessions, sessionOrigin } from '../../core/sessions/list'
 import { formatAge } from '../../core/time'
 import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
+import { useLayout } from './layout'
 import { navigate } from './router'
 
 type Kind = 'needs-you' | 'working' | 'idle'
@@ -61,16 +62,70 @@ function NewSessionButton({ current }: { current: boolean }) {
   )
 }
 
-/** The session list on every app screen. */
-export function SessionRail({ lists, activeId, starting = false, now }: {
+// The dialog covers the window; the scrim and the panel inside it carry the design's look.
+const COVER = { position: 'fixed', inset: 0, width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', margin: 0, padding: 0, border: 0, background: 'transparent' } as const
+const SCRIM = { alignItems: 'stretch', justifyContent: 'flex-start' } as const
+const PANEL = { width: 320, maxWidth: '100%', display: 'flex', flexDirection: 'column', background: 'var(--surface)' } as const
+const IN_PANEL = { width: '100%', flex: 1, minHeight: 0, borderRight: 'none' } as const
+
+const Close = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M4 4 L12 12 M12 4 L4 12" /></svg>
+)
+
+/** The session list over the page in a narrow window: Esc, the close button or a click beside it closes it. */
+function RailPanel({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const close = useRef<HTMLButtonElement>(null)
+  // Where focus was before the panel opened; it goes back there once the panel is gone.
+  const before = useRef(document.activeElement)
+  useEffect(() => {
+    const d = ref.current
+    const back = before.current
+    if (d && !d.open) {
+      if (typeof d.showModal === 'function') d.showModal()
+      else d.setAttribute('open', '')
+    }
+    close.current?.focus()
+    return () => { if (back instanceof HTMLElement && back.isConnected) back.focus() }
+  }, [])
+  const beside = (e: MouseEvent<HTMLDialogElement>) => {
+    // A click beside the panel, or on a link in it (even to the page already open).
+    if (e.target instanceof Element && (e.target.classList.contains('scrim') || e.target.closest('a'))) onClose()
+  }
+  return (
+    <dialog ref={ref} aria-label="Session list" style={COVER} onClick={beside} onCancel={(e) => { e.preventDefault(); onClose() }}>
+      <div className="scrim" style={SCRIM}>
+        <div style={PANEL}>
+          <div className="list-head">
+            <h2 className="t-label grow">Sessions</h2>
+            <button ref={close} type="button" className="icon-btn" aria-label="Close session list" onClick={onClose}><Close /></button>
+          </div>
+          {children}
+        </div>
+      </div>
+    </dialog>
+  )
+}
+
+/** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
+export function SessionRail(props: {
   lists: Lists | undefined; activeId?: string; starting?: boolean; now: number
 }) {
+  const layout = useLayout()
+  if (!layout.narrow) return <RailList {...props} />
+  if (!layout.railOpen) return null
+  return <RailPanel onClose={layout.hideRail}><RailList {...props} style={IN_PANEL} /></RailPanel>
+}
+
+function RailList({ lists, activeId, starting = false, now, style }: {
+  lists: Lists | undefined; activeId?: string; starting?: boolean; now: number; style?: CSSProperties
+}) {
   const [archivedOpen, setArchivedOpen] = useState(false)
-  if (!lists) return <nav className="rail" aria-label="Sessions"><NewSessionButton current={starting} /></nav>
+  if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
   const none = g.needsYou.length + g.working.length + g.idle.length + g.archived.length === 0
   return (
-    <nav className="rail" aria-label="Sessions">
+    <nav className="rail" aria-label="Sessions" style={style}>
       <NewSessionButton current={starting} />
       {none ? (
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
