@@ -1,0 +1,64 @@
+import { arr, DecodeError, nullable, obj, str, type Decoder } from '../decode'
+import type { Ports } from '../ports'
+import { request, type Result } from './client'
+
+/** How Seal signs in to a repository: its own deploy key, an access token, or a bot account's token. */
+export type RepoSignIn = 'deploy_key' | 'pat' | 'machine_user'
+
+/** One repository as the settings page sees it. Only the vault key's name is known here, never a token. */
+export type Repo = {
+  id: string
+  url: string
+  vcsKind: string
+  signIn: RepoSignIn
+  vaultKey: string
+  username: string | null
+  /** The deploy key's public half, when Seal made one. */
+  publicKey: string | null
+}
+
+const signIn: Decoder<RepoSignIn> = (v, at = '') => {
+  if (v === 'deploy_key' || v === 'pat' || v === 'machine_user') return v
+  throw new DecodeError(`${at}: unknown sign-in kind`)
+}
+
+const wire = obj({
+  id: str,
+  url: str,
+  vcs_kind: str,
+  credential: obj({ kind: signIn, vault_key: str, username: nullable(str) }),
+  deploy_key_public: nullable(str),
+})
+
+const repo: Decoder<Repo> = (v, at) => {
+  const w = wire(v, at)
+  return {
+    id: w.id, url: w.url, vcsKind: w.vcs_kind, signIn: w.credential.kind, vaultKey: w.credential.vault_key,
+    username: w.credential.username, publicKey: w.deploy_key_public,
+  }
+}
+
+/** The body Seal takes for a repository. `token` is write-only and goes straight to the vault. */
+export type RepoBody = {
+  id?: string
+  url: string
+  vcs_kind: string
+  credential: { kind: RepoSignIn; vault_key: string; username?: string }
+  token?: string
+  generate_key?: boolean
+}
+
+const path = (id: string) => `/api/repos/${encodeURIComponent(id)}`
+
+export const listRepos = (ports: Ports): Promise<Result<Repo[]>> =>
+  request(ports, { method: 'GET', path: '/api/repos' }, arr(repo))
+
+/** Create a repository. Seal replaces one with the same id, so callers check first. */
+export const createRepo = (ports: Ports, body: RepoBody): Promise<Result<Repo>> =>
+  request(ports, { method: 'POST', path: '/api/repos', body }, repo, 60_000)
+
+export const updateRepo = (ports: Ports, id: string, body: RepoBody): Promise<Result<Repo>> =>
+  request(ports, { method: 'PUT', path: path(id), body }, repo)
+
+export const deleteRepo = (ports: Ports, id: string): Promise<Result<null>> =>
+  request(ports, { method: 'DELETE', path: path(id) }, () => null)

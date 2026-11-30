@@ -1,0 +1,25 @@
+import type { RepoSignIn } from '../../core/api/repos'
+import { SIGN_IN } from '../../core/settings/repos'
+
+const KINDS: RepoSignIn[] = ['deploy_key', 'pat', 'machine_user']
+
+/** How Seal signs in, as option rows. Without `onChange` the rows only show the stored choice. */
+export function SignInOptions({ value, onChange, id }: { value: RepoSignIn; onChange?: (k: RepoSignIn) => void; id: string }) {
+  return (
+    <div className="field" role="radiogroup" aria-labelledby={`${id}L`} aria-describedby={onChange ? undefined : `${id}H`}>
+      <span className="field-label" id={`${id}L`}>How Seal signs in</span>
+      {KINDS.map((k) => (
+        <label key={k} className={`option${k === value ? ' is-selected' : ''}`}>
+          <input type="radio" name={id} checked={k === value} disabled={!onChange} onChange={() => onChange?.(k)} />
+          <span className="strong nowrap">{SIGN_IN[k].label}</span>
+          <span className="muted clip">{SIGN_IN[k].about}</span>
+        </label>
+      ))}
+      {onChange ? null : (
+        <span className="hint" id={`${id}H`}>
+          The sign-in can't be changed here: switching in place deletes the old key before the new one is stored. To switch, remove this repository and add it again with the new sign-in.
+        </span>
+      )}
+    </div>
+  )
+}
