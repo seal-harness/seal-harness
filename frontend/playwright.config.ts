@@ -19,7 +19,7 @@ export default defineConfig({
   reporter: process.env.CI ? 'line' : 'list',
   globalSetup: './e2e/global-setup.ts',
   use: {
-    baseURL: process.env.SEAL_E2E_BASE_URL ?? 'http://localhost:18080',
+    baseURL: process.env.SEAL_E2E_BASE_URL ?? `http://localhost:${process.env.SEAL_E2E_PORT ?? 18080}`,
     headless: true,
     trace: 'on-first-retry',
   },

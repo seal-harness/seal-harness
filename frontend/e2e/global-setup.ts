@@ -15,7 +15,7 @@ import { startFakeOllama } from './fake-ollama'
  * we don't rebuild here.
  */
 
-const PORT = 18080
+const PORT = Number(process.env.SEAL_E2E_PORT ?? 18080)
 const BASE_URL = process.env.SEAL_E2E_BASE_URL ?? `http://localhost:${PORT}`
 
 
