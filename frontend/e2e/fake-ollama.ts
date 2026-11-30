@@ -1,0 +1,81 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+/**
+ * A stand-in for Ollama that answers from a script, so tests and the dev
+ * gateway can run real turns without a model. It speaks the two routes Seal
+ * uses: GET /api/tags and POST /api/chat (streamed as NDJSON).
+ *
+ * Run it alone with: node frontend/e2e/fake-ollama.ts [port]
+ */
+
+export const FAKE_MODEL = 'fake:latest'
+
+/** The reply to a user message. Echoes it so a test can find its own turn. */
+export function replyTo(text: string): string {
+  return [
+    `**Received:** ${text}`,
+    '',
+    'Here is what I would do next:',
+    '',
+    '- read the relevant files',
+    '- write a failing test first',
+    '',
+    'Run `make check` when you are done.',
+  ].join('\n')
+}
+
+type ChatMessage = { role: string; content?: string }
+
+function lastUserText(messages: ChatMessage[]): string {
+  return [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+}
+
+export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; server: Server }> {
+  const server = createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/api/tags') {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ models: [{ name: FAKE_MODEL, model: FAKE_MODEL, size: 1 }] }))
+      return
+    }
+    if (req.method === 'POST' && req.url === '/api/chat') {
+      let body = ''
+      req.on('data', (c: Buffer) => (body += c.toString()))
+      req.on('end', async () => {
+        const parsed = JSON.parse(body) as { stream?: boolean; messages: ChatMessage[] }
+        const reply = replyTo(lastUserText(parsed.messages))
+        res.setHeader('content-type', 'application/x-ndjson')
+        const chunk = (content: string, done: boolean) =>
+          JSON.stringify({
+            model: FAKE_MODEL,
+            message: { role: 'assistant', content },
+            done,
+            ...(done ? { done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 } : {}),
+          }) + '\n'
+        if (parsed.stream === false) {
+          res.end(chunk(reply, true))
+          return
+        }
+        for (const piece of reply.split(/(?<= )/)) {
+          res.write(chunk(piece, false))
+          await new Promise((r) => setTimeout(r, delayMs))
+        }
+        res.end(chunk('', true))
+      })
+      return
+    }
+    res.statusCode = 404
+    res.end()
+  })
+  return new Promise((resolve) => {
+    server.listen(port, '127.0.0.1', () => {
+      const { port: actual } = server.address() as AddressInfo
+      resolve({ url: `http://127.0.0.1:${actual}`, server })
+    })
+  })
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const { url } = await startFakeOllama(Number(process.argv[2] ?? 11500))
+  console.log(`fake Ollama at ${url}`)
+}

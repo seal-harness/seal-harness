@@ -15,7 +15,7 @@ import { addVirtualPasskey, authState, enrollmentToken } from './passkey'
  * wrote, and saves the signed-in state for the specs after it.
  */
 
-test('first-run setup — passkey, vault, then provider', async ({ page }) => {
+test('first-run setup — passkey, vault, then a local provider', async ({ page }) => {
   await addVirtualPasskey(page)
   await page.goto('/')
 
@@ -43,10 +43,9 @@ test('first-run setup — passkey, vault, then provider', async ({ page }) => {
     timeout: 30_000,
   })
 
-  // ── Provider: anthropic with a placeholder credential ────────────────
-  await page.getByRole('radio', { name: /anthropic/i }).check()
-  await page.getByLabel(/api key/i).fill('e2e-placeholder-key')
-  await page.getByRole('button', { name: 'Save' }).click()
+  // ── Provider: Ollama, answered by the scripted stand-in ──────────────
+  await page.getByRole('radio', { name: /^ollama$/i }).check()
+  await page.getByRole('button', { name: 'Use Ollama' }).click()
 
   // Both steps ready → the completion screen, which does not auto-continue.
   await expect(page.getByRole('heading', { name: 'Setup complete' })).toBeVisible({

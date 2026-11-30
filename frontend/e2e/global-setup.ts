@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startFakeOllama } from './fake-ollama'
 
 /**
  * Playwright globalSetup: boot a real `seal serve` Haskell gateway against
@@ -57,6 +58,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   // returned below. The specs find it through SEAL_E2E_HOME.
   const SEAL_HOME = await mkdtemp(join(tmpdir(), 'seal-e2e-'))
   process.env.SEAL_E2E_HOME = SEAL_HOME
+
+  // A scripted stand-in for Ollama, so turns run without a real model.
+  const ollama = await startFakeOllama()
   await mkdir(join(SEAL_HOME, 'config'), { recursive: true })
 
   // The gateway's bind address is a security setting: it lives in
@@ -72,6 +76,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     '',
   ].join('\n')
   await writeFile(join(SEAL_HOME, 'security.toml'), securityToml, { mode: 0o600 })
+
+  // Point the Ollama provider at the stand-in instead of a real local Ollama.
+  await writeFile(
+    join(SEAL_HOME, 'config', 'config.toml'),
+    `[providers.ollama]\nbase_url = "${ollama.url}"\n`,
+  )
 
   // Spawn `nix develop --command cabal run seal -- serve`. The `--` after
   // `seal` separates cabal's run-target args from the program's own args.
@@ -107,6 +117,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     await new Promise((r) => setTimeout(r, 800))
     try { process.kill(-child.pid!, 'SIGKILL') } catch {}
     await rm(SEAL_HOME, { recursive: true, force: true })
+    ollama.server.close()
   }
 
   try {
