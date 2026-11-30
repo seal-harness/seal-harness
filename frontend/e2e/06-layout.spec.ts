@@ -273,6 +273,8 @@ test.describe('dark theme', () => {
     await expect(jump).toBeVisible()
     await drawsDark(page)
     await expect(jump.getByRole('heading', { name: 'Jump to' })).toHaveCSS('color', 'rgb(230, 237, 247)')
+    // The scrim is drawn once, by the design's own scrim; the browser adds no backdrop of its own.
+    expect(await jump.evaluate((d) => getComputedStyle(d, '::backdrop').backgroundColor)).toBe('rgba(0, 0, 0, 0)')
     await page.keyboard.press('Escape')
     await page.setViewportSize({ width: 700, height: 900 })
     await page.getByRole('button', { name: 'Session list', exact: true }).click()

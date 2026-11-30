@@ -24,3 +24,6 @@ html, body, #root { height: 100%; margin: 0; }
 /* The browser draws a dialog's text in its own system colour (pure white in dark, black in light); the
    design's dialogs are plain boxes in the theme's text colour. */
 .seal dialog { color: inherit; }
+/* The app's dialogs cover the window and draw the design's scrim themselves; the browser's own backdrop
+   would darken it a second time. */
+.seal dialog::backdrop { background: transparent; }
