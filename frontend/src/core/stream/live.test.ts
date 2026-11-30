@@ -64,11 +64,13 @@ it('publishes many frames once per drawn frame, and nothing for other sessions',
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
 const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String(from + i))
+const loads = (t: ReturnType<typeof setup>) => t.requests.filter((r) => r.path.includes('/transcript'))
 const sent = (t: ReturnType<typeof setup>) => t.lastSocket().sent.map((m) => JSON.parse(m) as Record<string, unknown>)
 
 /** A gateway whose transcript holds entries `0..last`, answering the newest 50 or all. */
 function transcriptOf(t: ReturnType<typeof setup>, last: () => number) {
   t.answerHttp((req) => {
+    if (req.path.endsWith('/state')) return { status: 200, body: { turn: null } }
     const all = ids(0, last()).map((id) => entry(id, Number(id) % 2 === 0 ? 'request' : 'response', `m${id}`))
     return { status: 200, body: req.path.endsWith('?limit=50') ? all.slice(-50) : all }
   })
@@ -101,7 +103,7 @@ it('after a reconnect, sends its position, and reloads every missed entry once w
 
   await settle()
   t.flushFrames()
-  expect(t.requests.map((r) => r.path)).toEqual(['/api/sessions/s1/transcript?limit=50', '/api/sessions/s1/transcript'])
+  expect(loads(t).map((r) => r.path)).toEqual(['/api/sessions/s1/transcript?limit=50', '/api/sessions/s1/transcript'])
   expect(s.get().entries.map((e) => e.id)).toEqual(ids(0, 89))
   expect(s.get().gap).toBe('none')
   expect(t.live.catchingUp.get()).toBe(false)
@@ -109,7 +111,7 @@ it('after a reconnect, sends its position, and reloads every missed entry once w
   // Numbered events go on from the sync's number.
   t.lastSocket().push({ type: 'entry', sessionId: 's1', seq: 171, entry: entry('90', 'request', 'm90') })
   await settle()
-  expect(t.requests).toHaveLength(2)
+  expect(loads(t)).toHaveLength(2)
 })
 
 it('a skipped event number reloads once, even when more are skipped while it loads', async () => {
@@ -121,14 +123,14 @@ it('a skipped event number reloads once, even when more are skipped while it loa
   t.lastSocket().push({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null })
   t.lastSocket().push({ type: 'entry', sessionId: 's1', seq: 1, entry: entry('3', 'request', 'm3') })
   t.lastSocket().push({ type: 'activity', sessionId: 's1', seq: 2, activity: { kind: 'harness-status', status: 'thinking' } })
-  expect(t.requests).toHaveLength(0)
+  expect(loads(t)).toHaveLength(0)
   t.lastSocket().push({ type: 'activity', sessionId: 's1', seq: 5, activity: { kind: 'harness-status', status: 'idle' } })
   t.lastSocket().push({ type: 'activity', sessionId: 's1', seq: 9, activity: { kind: 'harness-status', status: 'idle' } })
   // Another session's numbers are not this one's.
   t.lastSocket().push({ type: 'activity', sessionId: 's2', seq: 50, activity: { kind: 'harness-status', status: 'idle' } })
   await settle()
   t.flushFrames()
-  expect(t.requests).toHaveLength(1)
+  expect(loads(t)).toHaveLength(1)
   expect(s.get().entries.map((e) => e.id)).toEqual(ids(0, 5))
 })
 
@@ -147,7 +149,7 @@ it('a restarted server reloads the session; a failed reload says so and can be t
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b2' })
   await settle()
   t.flushFrames()
-  expect(t.requests).toHaveLength(1)
+  expect(loads(t)).toHaveLength(1)
   expect(s.get().gap).toBe('failed')
 
   transcriptOf(t, () => 3)
