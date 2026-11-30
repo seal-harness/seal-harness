@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process'
-import { mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /**
  * Playwright globalSetup: boot a real `seal serve` Haskell gateway against
  * a temp SEAL_HOME, wait for `/api/health` to go 200, and expose the URL +
- * the spawned PID for `global-teardown` to clean up.
+ * a teardown that stops it and removes the home.
  *
  * The frontend must already be built (`frontend/dist/` present); the
  * `test:e2e` npm script runs `npm run build` before `playwright test`, so
@@ -14,12 +15,8 @@ import { join } from 'node:path'
  */
 
 const PORT = 18080
-const BASE_URL = process.env.SEAL_E2E_BASE_URL ?? `http://127.0.0.1:${PORT}`
+const BASE_URL = process.env.SEAL_E2E_BASE_URL ?? `http://localhost:${PORT}`
 
-// Fixed path under /tmp so global-teardown can find the PID + SEAL_HOME
-// without having to thread module-level state (Playwright runs setup +
-// teardown in separate module instances).
-const SEAL_HOME = process.env.SEAL_E2E_HOME ?? '/tmp/seal-e2e'
 
 // The workspace root (parent of `frontend/`). Resolve from the cwd at setup
 // time — Playwright runs globalSetup with cwd = the config dir
@@ -48,7 +45,7 @@ async function pollHealth(): Promise<void> {
   )
 }
 
-export default async function globalSetup(): Promise<void> {
+export default async function globalSetup(): Promise<() => Promise<void>> {
   // Sanity: the frontend must have been built.
   if (!existsSync(join(STATIC_DIR, 'index.html'))) {
     throw new Error(
@@ -56,8 +53,10 @@ export default async function globalSetup(): Promise<void> {
     )
   }
 
-  // (Re)create a fresh SEAL_HOME with the gateway config.
-  await rm(SEAL_HOME, { recursive: true, force: true })
+  // A fresh, uniquely named SEAL_HOME per run, removed again by the teardown
+  // returned below. The specs find it through SEAL_E2E_HOME.
+  const SEAL_HOME = await mkdtemp(join(tmpdir(), 'seal-e2e-'))
+  process.env.SEAL_E2E_HOME = SEAL_HOME
   await mkdir(join(SEAL_HOME, 'config'), { recursive: true })
 
   // The gateway's bind address is a security setting: it lives in
@@ -69,14 +68,7 @@ export default async function globalSetup(): Promise<void> {
     `port = ${PORT}`,
     'host = "127.0.0.1"',
     `static_dir = "${STATIC_DIR}"`,
-    `allowed_origins = ["http://127.0.0.1:${PORT}"]`,
-    '',
-    // Access control: the e2e suite drives the API directly and has no
-    // authenticator, so it runs in the explicitly-waived "none" mode. Without
-    // this the gateway would serve only the setup screen and every spec would
-    // 403.
-    '[access_control]',
-    'mode = "none"',
+    `allowed_origins = ["http://localhost:${PORT}"]`,
     '',
   ].join('\n')
   await writeFile(join(SEAL_HOME, 'security.toml'), securityToml, { mode: 0o600 })
@@ -103,18 +95,25 @@ export default async function globalSetup(): Promise<void> {
     throw new Error(`failed to spawn seal serve: ${e.message}`)
   })
 
-  // Persist the child's PID + the SEAL_HOME so teardown can find them.
-  await writeFile(join(SEAL_HOME, 'server.pid'), String(child.pid))
 
   // Expose the base URL to the tests via an env var (Playwright picks up
   // env vars set in globalSetup for the test workers).
   process.env.SEAL_E2E_BASE_URL = BASE_URL
 
+  // Stop the gateway's process group (cabal run starts seal as a child),
+  // then remove the home with everything the run wrote.
+  const teardown = async (): Promise<void> => {
+    try { process.kill(-child.pid!, 'SIGTERM') } catch {}
+    await new Promise((r) => setTimeout(r, 800))
+    try { process.kill(-child.pid!, 'SIGKILL') } catch {}
+    await rm(SEAL_HOME, { recursive: true, force: true })
+  }
+
   try {
     await pollHealth()
   } catch (e) {
-    // Kill the half-booted server so we don't leak a process.
-    try { process.kill(-child.pid!, 'SIGTERM') } catch {}
+    await teardown()
     throw e
   }
+  return teardown
 }

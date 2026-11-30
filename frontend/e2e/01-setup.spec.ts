@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { addVirtualPasskey, authState, enrollmentToken } from './passkey'
 
 /**
  * First-run setup wizard, driven for real against the `seal serve` instance
@@ -9,14 +10,18 @@ import { test, expect } from '@playwright/test'
  * it is the spec that provisions the shared `SEAL_HOME`: the capstone then
  * finds a configured vault and provider instead of a wizard.
  *
- * Dependencies: `age-keygen` and `age` on the gateway's PATH. `global-setup`
- * writes `[access_control] mode = "none"`, which is the explicit operator
- * waiver the wizard's API requires — without it the setup routes answer 403 by
- * design and this spec cannot pass.
+ * Dependencies: `age-keygen` and `age` on the gateway's PATH. Access control
+ * is on, so the spec first enrolls a virtual passkey with the token the gateway
+ * wrote, and saves the signed-in state for the specs after it.
  */
 
-test('first-run setup wizard — vault then provider', async ({ page }) => {
+test('first-run setup — passkey, vault, then provider', async ({ page }) => {
+  await addVirtualPasskey(page)
   await page.goto('/')
+
+  // ── Access control: enroll a passkey with the start-up token ─────────
+  await page.getByLabel('Enrollment token').fill(await enrollmentToken())
+  await page.getByRole('button', { name: 'Register a passkey' }).click()
 
   // The wizard, not the app. It says what it is before it asks anything.
   await expect(
@@ -54,4 +59,6 @@ test('first-run setup wizard — vault then provider', async ({ page }) => {
   // ...and the app shell is what is left.
   await expect(page.getByText('Active Tabs').first()).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('navigation', { name: 'Setup steps' })).toHaveCount(0)
+
+  await page.context().storageState({ path: authState() })
 })

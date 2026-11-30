@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { authState } from './passkey'
 
 /**
  * Phase 7b capstone — the full milestone loop, driven end-to-end against a
@@ -16,6 +17,8 @@ import { test, expect } from '@playwright/test'
  * repeated rows, optional steps guarded with
  * `isVisible({ timeout }).catch(() => false)`.
  */
+
+test.use({ storageState: async ({}, use) => use(authState()) })
 
 test('Phase 7b capstone — full loop', async ({ page }) => {
   await page.goto('/')

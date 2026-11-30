@@ -7,7 +7,7 @@ import { defineConfig, devices } from '@playwright/test'
  * API + the WS stream) needs the Nix dev shell + a `cabal run` build, so we
  * can't use Playwright's built-in `webServer` (it has no notion of nix).
  * Instead `globalSetup` spawns `nix develop --command cabal run seal -- serve`
- * as a child process and waits for `/api/health` to go 200; `globalTeardown`
+ * as a child process and waits for `/api/health` to go 200; the teardown it returns
  * kills the process tree.
  */
 export default defineConfig({
@@ -18,9 +18,8 @@ export default defineConfig({
   workers: 1, // serialize; the shared server can't handle concurrent runs
   reporter: process.env.CI ? 'line' : 'list',
   globalSetup: './e2e/global-setup.ts',
-  globalTeardown: './e2e/global-teardown.ts',
   use: {
-    baseURL: process.env.SEAL_E2E_BASE_URL ?? 'http://127.0.0.1:18080',
+    baseURL: process.env.SEAL_E2E_BASE_URL ?? 'http://localhost:18080',
     headless: true,
     trace: 'on-first-retry',
   },
