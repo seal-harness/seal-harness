@@ -3,12 +3,21 @@ import { createRoot } from 'react-dom/client'
 import '../styles/fonts.css'
 import '../styles/seal.css'
 import '../styles/app.css'
+import { normaliseAddress, useRoute } from '../ui/shell/router'
+import { SessionPage } from '../ui/session/SessionPage'
 import { useSystemTheme } from '../ui/shell/useSystemTheme'
 
 function App() {
   const theme = useSystemTheme()
-  return <div className={`seal-app seal seal-${theme}`} />
+  const route = useRoute()
+  return (
+    <div className={`seal-app seal seal-${theme}`}>
+      {route.page === 'session' ? <SessionPage key={route.id} id={route.id} /> : null}
+    </div>
+  )
 }
+
+normaliseAddress()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

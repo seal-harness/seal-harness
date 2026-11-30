@@ -1,0 +1,29 @@
+import { format, parse, type Route } from './routes'
+
+it('each route survives a trip to its path and back', () => {
+  const routes: Route[] = [
+    { page: 'start' },
+    { page: 'session', id: '20261130-183333-627' },
+    { page: 'session', id: 'a/b c' },
+    { page: 'automation' },
+    { page: 'automation', section: 'channels' },
+    { page: 'settings' },
+    { page: 'settings', section: 'repositories' },
+    { page: 'problems' },
+  ]
+  for (const r of routes) expect(parse(format(r))).toEqual(r)
+})
+
+it("today's paths lead to their new place", () => {
+  expect(format(parse('/session/abc'))).toBe('/sessions/abc')
+  expect(format(parse('/agents'))).toBe('/settings/agents')
+  expect(format(parse('/repos'))).toBe('/settings/repositories')
+  expect(format(parse('/cron'))).toBe('/automation/schedules')
+  expect(format(parse('/channels/telegram'))).toBe('/automation/channels')
+})
+
+it('unknown or broken paths lead to the start page', () => {
+  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3']) {
+    expect(parse(p)).toEqual({ page: 'start' })
+  }
+})

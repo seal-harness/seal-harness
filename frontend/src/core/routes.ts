@@ -1,0 +1,60 @@
+/** Every page of the new app, and the path each lives at. */
+export type Route =
+  | { page: 'start' }
+  | { page: 'session'; id: string }
+  | { page: 'automation'; section?: 'schedules' | 'channels' }
+  | { page: 'settings'; section?: SettingsSection }
+  | { page: 'problems' }
+
+export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access'
+
+const SETTINGS: readonly SettingsSection[] = ['agents', 'skills', 'providers', 'repositories', 'secrets', 'access']
+
+/** Today's app's top-level paths and where they live now. */
+const OLD_SECTIONS: Record<string, Route> = {
+  agents: { page: 'settings', section: 'agents' },
+  skills: { page: 'settings', section: 'skills' },
+  providers: { page: 'settings', section: 'providers' },
+  repos: { page: 'settings', section: 'repositories' },
+  secrets: { page: 'settings', section: 'secrets' },
+  access: { page: 'settings', section: 'access' },
+  channels: { page: 'automation', section: 'channels' },
+  cron: { page: 'automation', section: 'schedules' },
+}
+
+function decode(part: string): string | null {
+  try { return decodeURIComponent(part) } catch { return null }
+}
+
+/** The route for a path. Unknown paths lead to the start page. */
+export function parse(path: string): Route {
+  const parts = path.split('/').filter(Boolean)
+  const [first, second, ...rest] = parts
+  if (!first) return { page: 'start' }
+  if ((first === 'sessions' || first === 'session') && second && rest.length === 0) {
+    const id = decode(second)
+    return id ? { page: 'session', id } : { page: 'start' }
+  }
+  if (first === 'automation' && rest.length === 0) {
+    if (!second) return { page: 'automation' }
+    if (second === 'schedules' || second === 'channels') return { page: 'automation', section: second }
+  }
+  if (first === 'settings' && rest.length === 0) {
+    if (!second) return { page: 'settings' }
+    const section = SETTINGS.find((s) => s === second)
+    if (section) return { page: 'settings', section }
+  }
+  if (first === 'problems' && !second) return { page: 'problems' }
+  return OLD_SECTIONS[first] ?? { page: 'start' }
+}
+
+/** The path for a route. */
+export function format(route: Route): string {
+  switch (route.page) {
+    case 'start': return '/'
+    case 'session': return `/sessions/${encodeURIComponent(route.id)}`
+    case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
+    case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
+    case 'problems': return '/problems'
+  }
+}
