@@ -1,0 +1,20 @@
+import type { ActionState } from '../../core/actions/runner'
+import type { ProviderTest } from '../../core/api/providers'
+import { Check, Warn } from './icons'
+
+/** What a test of the saved key found. It says what was checked, nothing more. */
+export function ProviderTestResult({ state, result }: { state: ActionState; result: ProviderTest | null }) {
+  if (state.phase === 'pending') return <span className="result is-working"><span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Testing the saved key…</span>
+  if (state.phase === 'done' && result?.ok) {
+    return (
+      <span className="row-12">
+        <span className="result"><Check />Connected</span>
+        <span className="t-meta nowrap">The saved key works{result.models === null ? '' : ` · ${result.models} models`}</span>
+      </span>
+    )
+  }
+  const why = state.phase === 'done' ? result?.error ?? 'The provider did not accept the saved key.'
+    : state.phase === 'idle' ? null : state.error.message
+  if (why === null) return null
+  return <span className="row warn"><Warn /><span>Test failed: {why}</span></span>
+}

@@ -1,0 +1,111 @@
+import type { Provider } from '../api/providers'
+import { createFakePorts } from '../connection/fakePorts'
+import type { HttpRequest, HttpResponse } from '../ports'
+import {
+  addModel, changeOf, createProvidersPage, isVaultLocked, newProviderProblem, offerable, providerPill, splitProviders,
+} from './providers'
+
+const tick = () => new Promise((done) => setTimeout(done))
+
+const wire = (name: string, extra: Record<string, unknown> = {}) => ({
+  name, type: name, isDefault: false, defaultModel: null, models: [], baseUrl: null, authStatus: 'none',
+  requiresBaseUrl: false, requiresName: false, ...extra,
+})
+
+const prov = (name: string, extra: Partial<Provider> = {}): Provider => ({
+  name, type: name, isDefault: false, defaultModel: null, models: [], baseUrl: null, auth: 'none',
+  requiresBaseUrl: false, requiresName: false, readiness: null, readinessModels: null, ...extra,
+})
+
+function gateway(rows: Record<string, unknown>[], answer: (req: HttpRequest) => HttpResponse | undefined = () => undefined) {
+  const fake = createFakePorts()
+  const stored: string[] = []
+  const set = fake.ports.tabStore.set
+  fake.ports.tabStore.set = (k, v) => { stored.push(`${k}=${v}`); set(k, v) }
+  const reqs: HttpRequest[] = []
+  fake.ports.http = (req) => {
+    reqs.push(req)
+    const custom = answer(req)
+    if (custom) return Promise.resolve(custom)
+    if (req.method === 'GET') return Promise.resolve({ status: 200, body: rows })
+    if (req.method === 'DELETE') return Promise.resolve({ status: 204, body: null })
+    return Promise.resolve({ status: 200, body: wire('anthropic', { authStatus: 'api-key' }) })
+  }
+  return { ports: fake.ports, stored, reqs }
+}
+
+it('a provider is never shown as working before a test: a saved key says only that', () => {
+  expect(providerPill(prov('anthropic', { auth: 'api-key' }))).toEqual({ text: 'Key saved', tone: 'plain' })
+  expect(providerPill(prov('anthropic', { auth: 'vault-locked' }))).toEqual({ text: 'Vault locked', tone: 'bad' })
+  expect(providerPill(prov('ollama', { auth: 'keyless', readiness: 'not-running' }))?.tone).toBe('warn')
+})
+
+it('lists set-up providers with the default first, and the rest as not set up', () => {
+  const { setUp, notSetUp } = splitProviders([
+    prov('anthropic', { auth: 'api-key' }), prov('openai'), prov('ollama', { auth: 'keyless', isDefault: true }),
+    prov('team-llm', { type: 'openai-compatible', requiresBaseUrl: true }), prov('openai-compatible', { type: 'openai-compatible' }),
+  ])
+  expect(setUp.map((p) => p.name)).toEqual(['ollama', 'anthropic', 'team-llm'])
+  expect(notSetUp.map((p) => p.name)).toEqual(['openai', 'openai-compatible'])
+})
+
+it('the Add form refuses an empty or space-only key, a taken name and a plain-http remote address', () => {
+  const all = [prov('openai'), prov('anthropic', { auth: 'api-key' }), prov('team-llm', { type: 'openai-compatible' })]
+  expect(offerable(all)).toEqual(['openai', 'openai-compatible'])
+  expect(newProviderProblem({ type: 'openai', name: '', address: '', key: '   ', model: '' }, all)).toBe('Add the API key.')
+  expect(newProviderProblem({ type: 'anthropic', name: '', address: '', key: 'k', model: '' }, all)).toBe('Choose a provider.')
+  const custom = { type: 'openai-compatible', name: 'team-llm', address: 'https://llm.example.com/v1', key: '', model: 'm' }
+  expect(newProviderProblem(custom, all)).toMatch(/already exists/)
+  expect(newProviderProblem({ ...custom, name: 'default' }, all)).toMatch(/Seal uses itself/)
+  expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'http://llm.example.com' }, all)).toMatch(/https/)
+  expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'http://localhost:8000/v1' }, all)).toBeNull()
+})
+
+it('a save sends only what changed, and a key only when one was typed', () => {
+  const p = prov('anthropic', { auth: 'api-key', defaultModel: 'a', models: ['a'] })
+  expect(changeOf(p, { key: '', address: '', defaultModel: 'a', models: ['a'] })).toEqual({})
+  expect(changeOf(p, { key: '  sk-new  ', address: 'https://x', defaultModel: 'b', models: ['a', 'b'] }))
+    .toEqual({ api_key: 'sk-new', default_model: 'b', models: ['a', 'b'] })
+  expect(addModel(['a'], ' a ')).toEqual(['a'])
+  expect(addModel(['a'], 'b')).toEqual(['a', 'b'])
+})
+
+it('a new key is sent once, trimmed, and never written to the tab', async () => {
+  const g = gateway([wire('anthropic', { authStatus: 'api-key' }), wire('openai')], (req) =>
+    req.method === 'POST' ? { status: 201, body: wire('openai', { authStatus: 'api-key' }) } : undefined)
+  const page = createProvidersPage(g.ports)
+  await tick()
+  expect((await page.save('anthropic', { key: ' sk-ant-secret ', address: '', defaultModel: '', models: [] })).ok).toBe(true)
+  expect((await page.create({ type: 'openai', name: '', address: '', key: 'sk-oai-secret', model: '' })).ok).toBe(true)
+  expect(g.reqs.find((r) => r.method === 'PUT')).toMatchObject({ path: '/api/providers/anthropic', body: { api_key: 'sk-ant-secret' } })
+  expect(g.reqs.find((r) => r.method === 'POST')).toMatchObject({ path: '/api/providers', body: { name: 'openai', api_key: 'sk-oai-secret' } })
+  expect(g.reqs.filter((r) => JSON.stringify(r.body ?? '').includes('secret'))).toHaveLength(2)
+  expect(g.stored.join('\n')).not.toMatch(/secret/)
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'openai' })
+})
+
+it('a refused removal changes nothing on the page; a removal Seal confirms reloads the list', async () => {
+  const rows = [wire('anthropic', { authStatus: 'api-key' })]
+  let refuse = true
+  const g = gateway(rows, (req) => (req.method === 'DELETE' && refuse
+    ? { status: 500, body: { error: "the provider's key could not be removed from the vault; nothing was changed" } } : undefined))
+  const page = createProvidersPage(g.ports)
+  await tick()
+  page.selection.choose({ kind: 'item', id: 'anthropic' })
+  const before = page.list.get()
+  expect(await page.remove('anthropic')).toMatchObject({ ok: false, error: { kind: 'failed' } })
+  expect(page.list.get()).toBe(before)
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'anthropic' })
+  expect(g.reqs.map((r) => r.method)).toEqual(['GET', 'DELETE'])
+  refuse = false
+  rows[0] = wire('anthropic')
+  expect((await page.remove('anthropic')).ok).toBe(true)
+  expect(g.reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/providers/all', 'DELETE /api/providers/anthropic', 'DELETE /api/providers/anthropic', 'GET /api/providers/all'])
+  expect(page.list.get().data?.[0]?.auth).toBe('none')
+})
+
+it('tells a locked vault apart from other failures', () => {
+  expect(isVaultLocked({ kind: 'failed', message: 'VaultLocked' })).toBe(true)
+  expect(isVaultLocked({ kind: 'failed', message: 'the vault is not open' })).toBe(true)
+  expect(isVaultLocked({ kind: 'failed', message: 'vault not configured — run /vault setup' })).toBe(false)
+})

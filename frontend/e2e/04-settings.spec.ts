@@ -257,3 +257,110 @@ test('adding a secret with a name in use asks before replacing it; Cancel sends 
   await expect(list.getByRole('button', { name: 'E2E_FRESH' })).toBeVisible()
   expect(changes).toEqual(['PUT /api/secrets/E2E_SHARED', 'POST /api/secrets'])
 })
+
+/** Every request to a route under `prefix` that would change something, with its body. */
+function sent(page: Page, prefix: string): string[] {
+  const seen: string[] = []
+  page.on('request', (r) => {
+    if (r.method() !== 'GET' && new URL(r.url()).pathname.startsWith(prefix)) seen.push(`${r.method()} ${new URL(r.url()).pathname} ${r.postData() ?? ''}`.trim())
+  })
+  return seen
+}
+
+test('providers: set-up ones first with their state, the rest offered to set up', async ({ page }) => {
+  const changes = sent(page, '/api/providers')
+  await page.goto('/settings/providers?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Providers' })
+  const ollama = list.getByRole('button', { name: /Ollama \(local\)/ })
+  await expect(ollama).toContainText('Default')
+  await expect(ollama).toContainText('Running')
+  await expect(list).toContainText('Not set up yet')
+  await expect(list.getByRole('button', { name: /OpenRouter.*Set up/ })).toBeVisible()
+  await expect(settings(page).getByRole('heading', { name: 'Ollama (local)' })).toBeVisible()
+  await expect(page.getByLabel('Use this provider for new sessions')).toBeChecked()
+  expect(changes).toEqual([])
+})
+
+test('providers: Test connection checks the saved setup and says what it found', async ({ page }) => {
+  await page.goto('/settings/providers?ui=new')
+  await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
+  await settings(page).getByRole('button', { name: 'Test connection' }).click()
+  await expect(settings(page).getByRole('status').filter({ hasText: 'Connected' })).toContainText('models', { timeout: 20_000 })
+})
+
+test('providers: a key is sent once on create, never shown, and removing takes only that provider', async ({ page }) => {
+  const changes = sent(page, '/api/providers')
+  await page.goto('/settings/providers?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Providers' })
+  await list.getByRole('button', { name: /OpenRouter.*Set up/ }).click()
+  await expect(page.getByLabel('Provider', { exact: true })).toHaveValue('openrouter')
+  const create = settings(page).getByRole('button', { name: 'Create provider' })
+  await page.getByLabel('API key').fill('   ')
+  await expect(create).toBeDisabled()
+  await page.getByLabel('API key').fill('sk-or-example-key')
+  await expect(page.getByLabel('API key')).toHaveAttribute('type', 'password')
+  await create.click()
+  const row = list.getByRole('button', { name: /OpenRouter/ }).first()
+  await expect(row).toContainText('Key saved')
+  await expect(settings(page).getByRole('heading', { name: 'OpenRouter' })).toBeVisible()
+  await expect(page.getByLabel('API key')).toHaveValue('')
+  await expect(settings(page)).not.toContainText('sk-or-example-key')
+  expect(changes.filter((c) => c.includes('sk-or-example-key'))).toHaveLength(1)
+  expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).not.toContain('example-key')
+
+  // A refused removal changes nothing.
+  let refuse = true
+  await page.route('**/api/providers/openrouter', (route) => (refuse && route.request().method() === 'DELETE'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: "the provider's key could not be removed from the vault; nothing was changed" }) })
+    : route.continue()))
+  await settings(page).getByRole('button', { name: 'Remove provider' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Remove OpenRouter?' })
+  await expect(dialog).toContainText('Other providers and secrets are not touched')
+  await dialog.getByRole('button', { name: 'Remove provider' }).click()
+  await expect(settings(page).getByRole('alert')).toContainText('nothing was changed')
+  await expect(row).toContainText('Key saved')
+
+  refuse = false
+  await settings(page).getByRole('button', { name: 'Remove provider' }).click()
+  await dialog.getByRole('button', { name: 'Remove provider' }).click()
+  await expect(list.getByRole('button', { name: /OpenRouter.*Set up/ })).toBeVisible()
+  await expect(list.getByRole('button', { name: /Ollama \(local\)/ })).toContainText('Default')
+  expect(changes.filter((c) => c.startsWith('DELETE'))).toEqual(['DELETE /api/providers/openrouter', 'DELETE /api/providers/openrouter'])
+})
+
+test('providers: choosing the provider for new sessions is its own action', async ({ page }) => {
+  await page.request.post('/api/providers', { data: { name: 'openai', api_key: 'sk-openai-example' } })
+  const changes = sent(page, '/api/providers')
+  await page.goto('/settings/providers?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Providers' })
+  await list.getByRole('button', { name: /OpenAI/ }).first().click()
+  await page.getByLabel('Use this provider for new sessions').click()
+  await expect(list.getByRole('button', { name: /OpenAI/ }).first()).toContainText('Default')
+  await expect(page.getByLabel('Use this provider for new sessions')).toBeDisabled()
+  expect(changes).toEqual(['PUT /api/providers/default {"provider":"openai"}'])
+
+  // Put things back for the specs after this one.
+  await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
+  await page.getByLabel('Use this provider for new sessions').click()
+  await expect(list.getByRole('button', { name: /Ollama \(local\)/ })).toContainText('Default')
+  await page.request.delete('/api/providers/openai')
+})
+
+test('providers: a provider whose key sits in a locked vault says so and offers to reopen it', async ({ page }) => {
+  await page.route('**/api/providers/all', async (route) => {
+    const res = await route.fetch()
+    const rows = (await res.json()) as { name: string; authStatus: string }[]
+    await route.fulfill({ response: res, json: rows.map((r) => (r.name === 'openai' ? { ...r, authStatus: 'vault-locked' } : r)) })
+  })
+  const reopened: string[] = []
+  await page.route('**/api/setup/vault/reopen', (route) => { reopened.push(route.request().method()); return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
+  await page.goto('/settings/providers?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Providers' })
+  const row = list.getByRole('button', { name: /^OpenAI/ }).first()
+  await expect(row).toContainText('Vault locked')
+  await row.click()
+  const card = settings(page).getByRole('alert').filter({ hasText: 'The vault is locked' })
+  await expect(card).toContainText('Nothing is lost')
+  await card.getByRole('button', { name: 'Reopen the vault' }).click()
+  await expect.poll(() => reopened).toEqual(['POST'])
+})

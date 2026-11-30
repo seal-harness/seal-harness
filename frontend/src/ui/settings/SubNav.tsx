@@ -6,6 +6,7 @@ import { navigate } from '../shell/router'
 export const SECTIONS: { section: SettingsSection; label: string; group?: string }[] = [
   { section: 'agents', label: 'Agents' },
   { section: 'skills', label: 'Skills' },
+  { section: 'providers', label: 'Providers', group: 'Connections' },
   { section: 'secrets', label: 'Secrets', group: 'Security' },
 ]
 

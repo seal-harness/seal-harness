@@ -1,0 +1,127 @@
+import { useState } from 'react'
+import { createAction } from '../../core/actions/runner'
+import type { Provider, ProviderTest } from '../../core/api/providers'
+import {
+  changeOf, changeProblem, formOf, hasAddress, isVaultLocked, providerLabel, providerPill, type ProviderForm, type ProvidersPage,
+} from '../../core/settings/providers'
+import { usePorts, useStore } from '../bind/core'
+import { ConfirmDialog } from './ConfirmDialog'
+import { DefaultToggle } from './DefaultToggle'
+import { ModelTags } from './ModelTags'
+import { ProviderTestResult } from './ProviderTestResult'
+import { SaveFailed, SaveStatus } from './results'
+import { StatePill } from './StatePill'
+import { VaultLocked } from './VaultLocked'
+
+function keyPlaceholder(p: Provider): string {
+  if (p.auth === 'api-key') return 'A key is saved. Type a new one to replace it.'
+  if (p.auth === 'oauth') return 'Signed in. Type an API key to use one instead.'
+  if (p.auth === 'vault-locked') return "The vault is locked, so Seal can't tell whether a key is saved."
+  return 'No key saved yet.'
+}
+
+/**
+ * One provider. The key field is write-only: it starts empty, is sent once
+ * on Save, and is cleared after Seal confirms it. Test uses the saved key.
+ */
+export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provider; page: ProvidersPage; onTyped: (typed: boolean) => void }) {
+  const ports = usePorts()
+  const [form, setForm] = useState<ProviderForm>(() => formOf(p))
+  const [at, setAt] = useState(0)
+  const [asking, setAsking] = useState(false)
+  const [tested, setTested] = useState<ProviderTest | null>(null)
+  const edit = (f: ProviderForm) => { setForm(f); onTyped(f.key !== '' || Object.keys(changeOf(p, f)).length > 0) }
+  const [save] = useState(() => createAction(async (f: ProviderForm) => {
+    const r = await page.save(p.name, f)
+    setAt(ports.clock.now())
+    if (r.ok) { setForm(formOf(r.value)); onTyped(false) }
+    return r
+  }))
+  const [test] = useState(() => createAction(async () => {
+    setTested(null)
+    const r = await page.test(p.name)
+    if (r.ok) setTested(r.value)
+    return r
+  }))
+  const [remove] = useState(() => createAction(async () => {
+    const r = await page.remove(p.name)
+    setAt(ports.clock.now())
+    setAsking(false)
+    if (r.ok) onTyped(false)
+    return r
+  }))
+  const saving = useStore(save)
+  const testing = useStore(test)
+  const removing = useStore(remove)
+  const changed = Object.keys(changeOf(p, form)).length > 0
+  const problem = changeProblem(p, form)
+  const pill = providerPill(p)
+  const lockedSave = (saving.phase === 'failed' || saving.phase === 'refused') && isVaultLocked(saving.error)
+  const name = providerLabel(p)
+  return (
+    <div className="editor">
+      <div className="page-head">
+        <h2 className="t-head">{name}</h2>
+        {p.isDefault ? <span className="pill pill-acc">Default</span> : null}
+        {pill ? <StatePill {...pill} /> : null}
+        {changed ? <span className="unsaved">Unsaved</span> : null}
+      </div>
+      <div className="editor-body">
+        {p.auth === 'vault-locked' || lockedSave
+          ? <VaultLocked what={lockedSave ? 'the key was not saved. It is still in the form' : `Seal can't use ${name} now`} onReopen={page.reopenVault} />
+          : null}
+        <div className="editor-form">
+          {p.auth === 'keyless' ? <p className="muted">Ollama on this machine needs no key.</p> : (
+            <div className="field">
+              <label htmlFor="prKey">API key</label>
+              <input id="prKey" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.key}
+                placeholder={keyPlaceholder(p)} onChange={(e) => edit({ ...form, key: e.target.value })} aria-describedby="prKeyHint" />
+              <span className="hint" id="prKeyHint">Stored in the vault and never shown again. Leave empty to keep the current key.</span>
+            </div>
+          )}
+          {hasAddress(p) ? (
+            <div className="field">
+              <label htmlFor="prAddr">Address</label>
+              <input id="prAddr" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} value={form.address}
+                placeholder="https://models.example.com/v1" onChange={(e) => edit({ ...form, address: e.target.value })} />
+            </div>
+          ) : null}
+          <div className="field">
+            <label htmlFor="prModel">Default model</label>
+            <input id="prModel" className="input mono" type="text" autoComplete="off" spellCheck={false} list="prModelList" value={form.defaultModel}
+              onChange={(e) => edit({ ...form, defaultModel: e.target.value })} aria-describedby="prModelHint" />
+            <datalist id="prModelList">{form.models.map((m) => <option key={m} value={m} />)}</datalist>
+            <span className="hint" id="prModelHint">Type the name exactly as the provider writes it.</span>
+          </div>
+          <ModelTags models={form.models} onChange={(models) => edit({ ...form, models })} />
+          <DefaultToggle provider={p} onMake={() => page.makeDefault(p.name)} />
+        </div>
+      </div>
+      {lockedSave ? null : <SaveFailed state={saving} at={at} />}
+      <SaveFailed state={removing} at={at} title="The provider was not removed" />
+      <div className="editor-actions">
+        <div className="editor-status" role="status">
+          {saving.phase === 'pending' || saving.phase === 'unknown' || (saving.phase === 'done' && !changed)
+            ? <SaveStatus state={saving} at={at} what="the change" />
+            : testing.phase !== 'idle' ? <ProviderTestResult state={testing} result={tested} />
+            : <span className="hint" id="prWhy">{problem ?? (form.key ? 'Test connection uses the saved key. Save the new key first to test it.' : changed ? 'Nothing is stored until you press Save changes.' : '')}</span>}
+        </div>
+        <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => void save.start(form)}>Save changes</button>
+        {changed ? <button type="button" className="btn" onClick={() => edit(formOf(p))}>Revert</button> : null}
+        <button type="button" className="btn" disabled={form.key !== '' || testing.phase === 'pending'} aria-describedby="prWhy" onClick={() => void test.start(undefined)}>Test connection</button>
+        {p.auth === 'keyless' ? null : <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove provider</button>}
+      </div>
+      {asking ? (
+        <ConfirmDialog title={<>Remove {name}?</>} confirm="Remove provider" busy={removing.phase === 'pending'}
+          onConfirm={() => void remove.start(undefined)} onCancel={() => setAsking(false)}>
+          <p className="muted">This removes {name}'s key from the vault{p.type === 'openai-compatible' && p.name !== 'openai-compatible' ? ' and its settings' : ''}. Other providers and secrets are not touched.</p>
+          <ul className="muted" style={{ paddingLeft: 20 }}>
+            <li>Agents and sessions that use {name} stop working until it is set up again.</li>
+            {p.isDefault ? <li>New sessions have no provider until you choose another one for them.</li> : null}
+            <li>If Seal can't remove the key, nothing is changed.</li>
+          </ul>
+        </ConfirmDialog>
+      ) : null}
+    </div>
+  )
+}

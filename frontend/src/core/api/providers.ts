@@ -1,8 +1,16 @@
-import { bool, nullable, num, obj, str, type Decoder } from '../decode'
+import { arr, bool, nullable, num, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { request, type Result } from './client'
+import type { Readiness } from './setup'
 
-export type NewProvider = { name: string; type?: 'openai-compatible'; api_key?: string; base_url?: string }
+export type NewProvider = {
+  name: string
+  type?: 'openai-compatible'
+  api_key?: string
+  base_url?: string
+  default_model?: string
+  models?: string[]
+}
 
 const anything: Decoder<unknown> = (v) => v
 
@@ -10,6 +18,7 @@ const anything: Decoder<unknown> = (v) => v
 export const saveProvider = (ports: Ports, p: NewProvider): Promise<Result<unknown>> =>
   request(ports, { method: 'POST', path: '/api/providers', body: p }, anything)
 
+/** Make a provider the one new sessions use. */
 export const setDefaultProvider = (ports: Ports, name: string): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: '/api/providers/default', body: { provider: name } }, anything)
 
@@ -20,5 +29,80 @@ const providerTest: Decoder<ProviderTest> = obj({ ok: bool, error: nullable(str)
 
 const TEST_DEADLINE_MS = 30_000
 
+const path = (name: string) => `/api/providers/${encodeURIComponent(name)}`
+
 export const testProvider = (ports: Ports, name: string): Promise<Result<ProviderTest>> =>
-  request(ports, { method: 'POST', path: `/api/providers/${encodeURIComponent(name)}/test`, body: {} }, providerTest, TEST_DEADLINE_MS)
+  request(ports, { method: 'POST', path: `${path(name)}/test`, body: {} }, providerTest, TEST_DEADLINE_MS)
+
+/**
+ * Where a provider's sign-in stands, as the gateway reads the vault:
+ * a key or sign-in is stored, none is needed, none is stored, or the vault
+ * is locked so it can't tell.
+ */
+export type ProviderAuth = 'api-key' | 'oauth' | 'keyless' | 'none' | 'vault-locked'
+
+/** One provider as the settings page sees it. A key is never part of it. */
+export type Provider = {
+  name: string
+  /** The kind of provider: a built-in name, or `openai-compatible`. */
+  type: string
+  isDefault: boolean
+  defaultModel: string | null
+  models: string[]
+  baseUrl: string | null
+  auth: ProviderAuth
+  requiresBaseUrl: boolean
+  requiresName: boolean
+  readiness: Readiness | null
+  readinessModels: number | null
+}
+
+const AUTH: readonly ProviderAuth[] = ['api-key', 'oauth', 'keyless', 'none', 'vault-locked']
+const READINESS: readonly Readiness[] = ['pending', 'unknown', 'not-installed', 'not-running', 'no-models', 'no-fitting-model', 'ready', 'cloud']
+
+/** An unknown sign-in state counts as none, so it never looks set up. */
+const auth: Decoder<ProviderAuth> = (v) => ((AUTH as unknown[]).includes(v) ? (v as ProviderAuth) : 'none')
+const readiness: Decoder<Readiness | null> = (v) => ((READINESS as unknown[]).includes(v) ? (v as Readiness) : null)
+const flag: Decoder<boolean> = (v) => v === true
+const strings: Decoder<string[]> = (v, at) => (v === null || v === undefined ? [] : arr(str)(v, at))
+
+const wire = obj({
+  name: str,
+  type: nullable(str),
+  isDefault: flag,
+  defaultModel: nullable(str),
+  models: strings,
+  baseUrl: nullable(str),
+  authStatus: auth,
+  requiresBaseUrl: flag,
+  requiresName: flag,
+  readiness,
+  readinessModels: nullable(num),
+})
+
+export const provider: Decoder<Provider> = (v, at) => {
+  const w = wire(v, at)
+  return {
+    name: w.name, type: w.type ?? w.name, isDefault: w.isDefault, defaultModel: w.defaultModel,
+    models: w.models, baseUrl: w.baseUrl, auth: w.authStatus, requiresBaseUrl: w.requiresBaseUrl,
+    requiresName: w.requiresName, readiness: w.readiness, readinessModels: w.readinessModels,
+  }
+}
+
+/** Every provider Seal knows, set up or not. */
+export const listProviders = (ports: Ports): Promise<Result<Provider[]>> =>
+  request(ports, { method: 'GET', path: '/api/providers/all' }, arr(provider))
+
+/** Create a provider and get it back as stored. */
+export const createProvider = (ports: Ports, p: NewProvider): Promise<Result<Provider>> =>
+  request(ports, { method: 'POST', path: '/api/providers', body: p }, provider)
+
+/** What a save changes. A field left out stays as it is; a key is sent only when typed. */
+export type ProviderChange = { api_key?: string; base_url?: string; default_model?: string; models?: string[] }
+
+export const updateProvider = (ports: Ports, name: string, change: ProviderChange): Promise<Result<Provider>> =>
+  request(ports, { method: 'PUT', path: path(name), body: change }, provider)
+
+/** Remove a provider's stored key. The gateway changes nothing when the key can't be removed. */
+export const removeProvider = (ports: Ports, name: string): Promise<Result<null>> =>
+  request(ports, { method: 'DELETE', path: path(name) }, () => null)
