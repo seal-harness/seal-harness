@@ -77,6 +77,8 @@ import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
+import Katip (Severity (DebugS), ls)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionMetaPath, sessionWorkdir
   , workdirsRoot )
@@ -3442,7 +3444,7 @@ handleTranscript deps sidTxt req =
       active <- readIORef (srActive (adSessionRuntime deps))
       tReadStart <- getCurrentTime
       let mLimit = parseLimitQuery req
-      putStrLn $ "[http] handleTranscript: mLimit=" <> show mLimit
+      globalLogIO DebugS $ ls $ "[http] handleTranscript: mLimit=" <> show mLimit
       (entries, tt0) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid (limitFromMaybe mLimit)
       tEncStart <- getCurrentTime
       -- When a limit was applied, readTranscriptEntriesTimed already

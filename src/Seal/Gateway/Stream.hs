@@ -358,6 +358,7 @@ replayEntriesSince conn paths sid sinceId = do
         -- with thousands of entry events on large sessions. When the
         -- client's since entry is older than that, the replay-end says
         -- resync, so the client reloads instead of trusting the replay.
+        globalLogIO DebugS "[ws] replayEntriesSince: calling readTranscriptEntriesTimed (ReadLastN 50)"
         (entries, _tt) <- readTranscriptEntriesTimed paths model fallbackTs sid (ReadLastN 50)
         let (after, resync) = replayAfterId sinceId entries
         forM_ after $ \entry -> do
@@ -475,7 +476,7 @@ handleRequestEntriesCore
   -> Int
   -> IO ()
 handleRequestEntriesCore readEntries sendChunk mBefore limit = do
-  putStrLn $ "[ws] request-entries: limit=" <> show limit <> " mBefore=" <> show mBefore
+  globalLogIO DebugS $ ls $ "[ws] request-entries: limit=" <> show limit <> " mBefore=" <> show mBefore
   (window, totalCount) <- readEntries (readLimitFor mBefore limit)
   let (chunk, hasMore) = shapeChunk mBefore limit totalCount window
   sendChunk chunk hasMore totalCount mBefore

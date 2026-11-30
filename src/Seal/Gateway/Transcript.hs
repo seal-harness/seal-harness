@@ -51,6 +51,8 @@ import System.Directory (doesFileExist)
 import System.Posix.Process (getProcessID)
 import System.Process (readProcess)
 
+import Katip (Severity (DebugS), ls)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   (SealPaths, sessionConversationPath, sessionConversationIndexPath
   , sessionEntriesPath, sessionTranscriptPath)
@@ -258,7 +260,7 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
             idxResult <- ensureIndex convPath idxPath
             tIdx1 <- getCurrentTime
             rssIdx1 <- vmRSS
-            putStrLn $ "[transcript] ensureIndex " <> show idxResult
+            globalLogIO DebugS $ ls $ "[transcript] ensureIndex " <> show idxResult
                      <> " (" <> show (ms tIdx0 tIdx1 :: Integer) <> "ms) rss=" <> T.unpack rssIdx0 <> " -> " <> T.unpack rssIdx1
             -- Trailing conv entries: read lines [maxConvLen..totalLines) via index
             totalLines <- convLineCount idxPath
@@ -309,21 +311,21 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
               then do
                 let readStart = maxConvLen + trailingStart
                     readEnd = maxConvLen + min trailingCount (trailingStart + trailingLimit)
-                putStrLn $ "[transcript] trailing-read readStart=" <> show readStart <> " readEnd=" <> show readEnd <> " (convLines " <> show readStart <> ".." <> show (readEnd - 1) <> ")"
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read readStart=" <> show readStart <> " readEnd=" <> show readEnd <> " (convLines " <> show readStart <> ".." <> show (readEnd - 1) <> ")"
                 eTrailingVals <- readConvLinesRaw convPath idxPath readStart readEnd
                 let trailingVals = case eTrailingVals of
                       Right vs -> vs
                       Left err -> trace ("[transcript] trailing-read ERROR: " <> T.unpack err) []
-                putStrLn $ "[transcript] trailing-read got " <> show (length trailingVals) <> " values"
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read got " <> show (length trailingVals) <> " values"
                 pure (trailingConvEntries model fallbackTs (maxConvLen + trailingStart) trailingVals)
               else do
-                putStrLn $ "[transcript] trailing-read SKIPPED trailingCount=" <> show trailingCount <> " trailingLimit=" <> show trailingLimit
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read SKIPPED trailingCount=" <> show trailingCount <> " trailingLimit=" <> show trailingLimit
                 pure []
             let frontend = reconFrontend <> trailing
             rssRecon1 <- vmRSS
             tRc1 <- getCurrentTime
             tEnd <- getCurrentTime
-            putStrLn $ "[transcript] conv+entries sid=" <> show sid
+            globalLogIO DebugS $ ls $ "[transcript] conv+entries sid=" <> show sid
                      <> " evs=" <> show (length evs)
                      <> " totalLines=" <> show totalLines
                      <> " maxConvLen=" <> show maxConvLen
