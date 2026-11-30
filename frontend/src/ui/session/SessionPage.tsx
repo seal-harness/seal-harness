@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Drafts } from '../../core/drafts/drafts'
 import { openAsks } from '../../core/sessions/asks'
 import { createSessionStatus } from '../../core/sessions/status'
@@ -9,6 +9,7 @@ import { useLive } from '../bind/live'
 import { AskCard } from './AskCard'
 import { DisconnectedNotice, useConnection } from '../shell/Connection'
 import { Composer } from './Composer'
+import { FilesPanel } from './FilesPanel'
 import { PageHead } from './PageHead'
 import { Transcript } from './Transcript'
 
@@ -26,17 +27,31 @@ export function SessionPage({ id, lists, drafts }: { id: string; lists: Lists | 
   const offline = conn.s === 'reconnecting' || conn.s === 'closed'
   const session = lists && findSession(lists, id)
   const agent = session?.agent ?? 'Seal'
+  const [filesOpen, setFilesOpen] = useState(false)
+  const filesId = useId()
+  const filesButton = useRef<HTMLButtonElement>(null)
   return (
     <main className="main" aria-label="Session">
-      <PageHead sessionId={id} session={session} status={state} onStopped={status.stopRequested} />
-      <Transcript view={view} agent={agent} onRetry={transcript.retry} />
-      {(open.length > 0 || offline) && (
-        <div className="dock">
-          <DisconnectedNotice />
-          {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
+      <PageHead
+        sessionId={id}
+        session={session}
+        status={state}
+        onStopped={status.stopRequested}
+        files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
+      />
+      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+        <div className="grow" style={{ display: 'flex', flexDirection: 'column' }}>
+          <Transcript view={view} agent={agent} onRetry={transcript.retry} />
+          {(open.length > 0 || offline) && (
+            <div className="dock">
+              <DisconnectedNotice />
+              {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} />)}
+            </div>
+          )}
+          <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} />
         </div>
-      )}
-      <Composer sessionId={id} drafts={drafts} label={session?.agent ?? 'the agent'} />
+        {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
+      </div>
     </main>
   )
 }

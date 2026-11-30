@@ -1,4 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { authState } from './passkey'
 
 test.use({ storageState: async ({}, use) => use(authState()) })
@@ -335,3 +337,72 @@ test('Jump to filters sessions by title and opens the chosen one, without writin
   expect(writes).toEqual([])
 })
 
+/** A session whose working copy holds a few files, written straight to disk. */
+async function sessionWithFiles(page: Page, title: string): Promise<{ id: string; root: string }> {
+  const id = await sessionWithTurn(page, title)
+  const { path: root } = await (await page.request.get(`/api/sessions/${id}/workdir`)).json() as { path: string }
+  await mkdir(join(root, 'src', 'Seal'), { recursive: true })
+  await writeFile(join(root, 'README.md'), '# Read me <b>not bold</b>\nsecond line\n')
+  await writeFile(join(root, 'src', 'Seal', 'Cache.hs'), 'module Seal.Cache where\n')
+  await symlink('/etc', join(root, 'outside')).catch(() => {})
+  return { id, root }
+}
+
+test('Files opens the working copy beside the transcript; folders, crumbs and a file shown as text; close gives focus back', async ({ page }) => {
+  const { id, root } = await sessionWithFiles(page, 'Files panel session')
+  const asked: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/files')) asked.push(new URL(r.url()).searchParams.get('path') ?? '') })
+  await page.goto(`/sessions/${id}?ui=new`)
+  const files = page.getByRole('button', { name: 'Files', exact: true })
+  await files.click()
+  await expect(files).toHaveAttribute('aria-expanded', 'true')
+  const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
+  const table = panel.getByRole('table')
+  await expect(table.getByRole('row')).toHaveCount(4)
+  await expect(table.getByRole('row').nth(1)).toContainText('src')
+  // A link could lead anywhere: it is listed but can't be opened.
+  await expect(table.getByRole('row', { name: /outside/ })).toContainText('link')
+  await expect(table.getByRole('row', { name: /outside/ }).getByRole('button')).toHaveCount(0)
+  await table.getByRole('button', { name: /src/ }).click()
+  await table.getByRole('button', { name: /Seal/ }).click()
+  const crumbs = panel.getByRole('navigation', { name: 'Folder' })
+  await expect(crumbs.locator('[aria-current=page]')).toHaveText('Seal')
+  await table.getByRole('button', { name: /Cache\.hs/ }).click()
+  await expect(panel.getByLabel('Text of Cache.hs')).toHaveText('module Seal.Cache where\n')
+  await crumbs.getByRole('button', { name: root.split('/').pop()! }).click()
+  await table.getByRole('button', { name: /README\.md/ }).click()
+  const text = panel.getByLabel('Text of README.md')
+  await expect(text).toContainText('# Read me <b>not bold</b>')
+  await expect(panel.locator('b')).toHaveCount(0)
+  // Every path asked for is inside the session's folder.
+  expect(asked.length).toBeGreaterThan(0)
+  for (const p of asked) expect(p === root || p.startsWith(`${root}/`)).toBe(true)
+  await panel.getByRole('button', { name: 'Close files panel' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(files).toBeFocused()
+  await expect(page.getByRole('region', { name: 'Messages' })).toContainText('Files panel session')
+})
+
+test('Download saves the shown file through a request, once', async ({ page }) => {
+  const { id } = await sessionWithFiles(page, 'Files download session')
+  const downloads: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/files/download')) downloads.push(r.url()) })
+  await page.goto(`/sessions/${id}?ui=new`)
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
+  await panel.getByRole('button', { name: /README\.md/ }).click()
+  const saved = page.waitForEvent('download')
+  await panel.getByRole('button', { name: 'Download' }).click()
+  const file = await saved
+  expect(file.suggestedFilename()).toBe('README.md')
+  await expect(panel.getByText('Downloaded.')).toBeVisible()
+  expect(downloads).toHaveLength(1)
+})
+
+test('a session whose working copy does not exist yet says so', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+  await page.goto(`/sessions/${created.session_id as string}?ui=new`)
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
+  await expect(panel).toContainText(/isn't there|empty/)
+})

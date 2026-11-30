@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sessionOrigin } from '../../core/sessions/list'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
@@ -16,11 +16,14 @@ function startedBy(s: SessionInfo): string {
   return [from, s.agent, ...origin.slice(1)].filter(Boolean).join(' · ')
 }
 
-export function PageHead({ sessionId, session, status, onStopped }: {
+export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLButtonElement>; toggle(): void }
+
+export function PageHead({ sessionId, session, status, onStopped, files }: {
   sessionId: string
   session: SessionInfo | undefined
   status: SessionStatus
   onStopped: (turnId: string | null) => void
+  files: FilesToggle
 }) {
   const ports = usePorts()
   const [stop] = useState(() => createAction(async () => {
@@ -51,6 +54,16 @@ export function PageHead({ sessionId, session, status, onStopped }: {
           <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Stopping…
         </button>
       )}
+      <button
+        ref={files.buttonRef}
+        type="button"
+        className={['btn btn-sm', state.s === 'working' || state.s === 'stopping' ? '' : 'push', files.open ? 'is-current' : ''].filter(Boolean).join(' ')}
+        aria-expanded={files.open}
+        aria-controls={files.open ? files.panelId : undefined}
+        onClick={files.toggle}
+      >
+        Files{files.open ? <span className="t-meta" aria-hidden="true">open</span> : null}
+      </button>
       {(stopping.phase === 'refused' || stopping.phase === 'failed' || stopping.phase === 'unknown') && (
         <span className="t-meta bad" role="status">{stopping.error.message}</span>
       )}
