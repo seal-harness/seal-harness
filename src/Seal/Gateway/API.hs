@@ -1983,6 +1983,7 @@ parseDefaultAgentBody _ = DefaultClear
 -- @updated_at@ is always re-stamped. The body may supply @name@ (defaults to
 -- the id), @provider@ (default @""@), @model@ (default @""@), @system@
 -- (default 'Nothing' when absent or @null@), and @tools@ (default 'AllowAll').
+-- The spawn setting isn't edited here: an existing def keeps its own.
 stampAgentDef :: ApiDeps -> AgentDefId -> A.Value -> Maybe AgentDef -> IO AgentDef
 stampAgentDef _deps aid v mExisting = do
   now <- getCurrentTime
@@ -2027,7 +2028,7 @@ stampAgentDef _deps aid v mExisting = do
     , adGroup     = group_
     , adRole      = role_
     , adDescription = description_
-    , adAllowSpawn = Nothing
+    , adAllowSpawn = mExisting >>= adAllowSpawn
     , adCreatedAt = createdAt
     , adUpdatedAt = now
     , adSession   = session

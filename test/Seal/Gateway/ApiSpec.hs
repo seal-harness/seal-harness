@@ -37,7 +37,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
-import Seal.Agent.Def.Backend (AgentDefBackend, noneBackend, adbUpdate)
+import Seal.Agent.Def.Backend (AgentDefBackend, noneBackend, adbRead, adbUpdate)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId, mkAgentDefId)
 import Seal.Channel.Cli (Backends (..), newBackends)
 import Seal.Command.Provider (ProviderRuntime (..))
@@ -2957,6 +2957,17 @@ spec = describe "Seal.Gateway.API" $ do
           Just (A.String t) -> t `shouldSatisfy` ("2026-01-01" `T.isInfixOf`)
           _ -> expectationFailure "expected created_at string"
       _ -> expectationFailure "expected JSON object for PUT"
+
+  it "PUT /api/agents/:id keeps the agent's spawn setting" $ do
+    deps <- mkDepsFor fakePaths
+    let t0 = UTCTime (fromGregorian 2026 1 1) 0
+        aid = case mkAgentDefId "eddy" of Right x -> x; Left _ -> error "aid"
+        seed = AgentDef aid "Eddy" "ollama" (ModelId "llama3.2") Nothing AllowAll Nothing Nothing Nothing (Just False) t0 t0 (mkSystemSessionId "manual")
+    adbUpdate (adAgentDefs deps) seed
+    req <- testPut ["api", "agents", "eddy"]
+      (A.encode (A.object [ "description" .= ("a new description" :: T.Text) ]))
+    runAppStatus (apiApp deps) req `shouldReturn` 200
+    fmap adAllowSpawn <$> adbRead (adAgentDefs deps) aid `shouldReturn` Just (Just False)
 
   it "PUT /api/agents/:id on a missing def returns 404" $ do
     app <- mkApp
