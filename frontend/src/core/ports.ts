@@ -41,4 +41,6 @@ export interface Ports {
   openSocket(url: string): SocketPort
   /** This tab only (drafts, positions). */
   tabStore: KeyValuePort
+  /** Every tab of this browser, kept across restarts (what was last seen). */
+  sharedStore: KeyValuePort
 }

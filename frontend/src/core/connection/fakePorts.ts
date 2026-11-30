@@ -49,12 +49,12 @@ export function createFakePorts() {
   let frameQueue: (() => void)[] = []
   const sockets: FakeSocket[] = []
   const requests: HttpRequest[] = []
-  const tab = new Map<string, string>()
-  const tabStore: KeyValuePort = {
-    get: (k) => tab.get(k) ?? null,
-    set: (k, v) => void tab.set(k, v),
-    remove: (k) => void tab.delete(k),
+  const memory = (): KeyValuePort => {
+    const m = new Map<string, string>()
+    return { get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v), remove: (k) => void m.delete(k) }
   }
+  const tabStore = memory()
+  const sharedStore = memory()
   const ports: Ports = {
     clock: {
       now: () => now,
@@ -82,6 +82,7 @@ export function createFakePorts() {
       return s
     },
     tabStore,
+    sharedStore,
   }
   /** Moves time forward, running each timer that falls due, in order. */
   const advance = (ms: number) => {

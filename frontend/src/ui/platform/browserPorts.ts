@@ -41,4 +41,5 @@ export const browserPorts: Ports = {
   },
   openSocket: socket,
   tabStore: storage(() => sessionStorage),
+  sharedStore: storage(() => localStorage),
 }
