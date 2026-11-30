@@ -12,7 +12,7 @@ NIX := $(if $(IN_NIX_SHELL),,nix develop --command)
 ARGS ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test dev-backend dev-frontend dist package static
+.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test dev-backend dev-frontend e2e dist package static
 
 help: ## List the available targets
 	@echo "seal-harness — make targets:"
@@ -49,6 +49,9 @@ frontend-install: frontend/node_modules/.package-lock.json ## Install frontend n
 
 frontend/node_modules/.package-lock.json: frontend/package-lock.json
 	$(NIX) npm --prefix frontend ci --ignore-scripts
+
+e2e: frontend-install ## Run the browser tests: fresh gateway home, passkey setup, then the app
+	$(NIX) npm --prefix frontend run test:e2e
 
 # The dev gateway gets a fresh home, apart from your real ~/.seal, so setup
 # runs from scratch. It survives restarts and is removed when make exits.
