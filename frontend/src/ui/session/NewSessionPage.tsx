@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { listAgents } from '../../core/api/agents'
+import type { Result } from '../../core/api/client'
+import { listProviders } from '../../core/api/providers'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
-import type { Drafts } from '../../core/drafts/drafts'
+import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
+import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import { createResource } from '../../core/resources/resource'
 import { NO_AGENT } from '../../core/sessions/agentName'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
 import { createStart, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
 import { navigate } from '../shell/router'
+import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
 
 /** The draft of the first message lives beside the sessions' own drafts. */
 export const NEW_SESSION_DRAFT = 'new-session'
@@ -82,13 +86,30 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const models = modelOptions(useStore(modelsRes).data ?? [])
   const [agentId, setAgentId] = useState<string | null>(null)
   const [model, setModel] = useState<ModelOption | null>(null)
+  const [providersRes] = useState(() => createResource(() => listProviders(ports)))
+  const defaultProvider = useStore(providersRes).data?.find((p) => p.isDefault)?.name ?? null
+  // Files wait in the tray until the session exists; then they upload, and the first message names them.
+  const tray = useTray(null)
+  const files = useStore(tray)
   const [start] = useState(() => createStart({
     create: (choice) => createSession(ports, choice),
-    send: (id, text) => sendMessage(ports, id, text),
+    send: async (id, text): Promise<Result<unknown>> => {
+      if (!(await tray.uploadTo(id))) {
+        return { ok: false, error: { kind: 'refused', message: TRAY_BLOCK_TEXT[tray.block(text, isCommand) ?? 'failed'] } }
+      }
+      const ids = tray.ids()
+      const r = await sendMessage(ports, id, text, ids)
+      if (r.ok) tray.sent(ids)
+      return r.ok ? r : { ok: false, error: { ...r.error, message: sendRefusalText(r.error) } }
+    },
   }))
   const state = useStore(start)
   const busy = state.phase === 'creating' || state.phase === 'sending'
-  const blank = draft.text.trim() === ''
+  const blank = draft.text.trim() === '' && files.chips.length === 0
+  const filesBlock = tray.block(draft.text, isCommand)
+  // Before Start the files only wait; a failed or unconfirmed one, or a command, stops the start.
+  const filesStop = filesBlock === 'uploading' ? null : filesBlock
+  const drop = useDropAndPaste(tray, !busy)
 
   const open = (id: string, keepText: boolean) => {
     if (keepText) drafts.set(id, draft.text)
@@ -100,10 +121,11 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   // Only a finished start leaves the page, and only while the page is still shown.
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
   const submit = async (anyway = false) => {
-    if (blank) return
+    if (blank || filesStop) return
     leaveIfStarted(await start.start(draft.text, startChoice(agents, agentId, model), { anyway }))
   }
   const def = defaultAgentId(agents)
+  const provider = startChoice(agents, agentId, model).provider ?? defaultProvider
   const modelKey = (m: ModelOption) => `${m.provider}/${m.model}`
 
   return (
@@ -112,7 +134,8 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
       <div className="col-16" style={{ padding: '48px 32px 0', maxWidth: 784, overflowY: 'auto' }}>
         {first && <p className="t-body muted">Setup is complete. Every session starts here, with a message.</p>}
         <h1 className="t-title">What should the agent do?</h1>
-        <div className="composer is-large" style={{ margin: '8px 0 0' }}>
+        <div className="composer is-large" style={{ margin: '8px 0 0' }} {...drop.zone}>
+          <DropHint over={drop.over} />
           <textarea
             rows={5}
             aria-label="First message to the agent"
@@ -121,7 +144,9 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
             readOnly={busy}
             onChange={(e) => { drafts.set(NEW_SESSION_DRAFT, e.target.value); start.reset() }}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
+            onPaste={drop.onPaste}
           />
+          <AttachedFiles tray={tray} provider={provider} waitsForSession={state.phase === 'idle' || state.phase === 'refused' || state.phase === 'creating' || state.phase === 'unsure'} />
           <div className="composer-bar">
             <Picker
               label="Agent"
@@ -136,12 +161,15 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
               onChange={(v) => setModel(models.find((m) => modelKey(m) === v) ?? null)}
               options={[{ value: '', text: agentId ? "The agent's" : 'Default' }, ...models.map((m) => ({ value: modelKey(m), text: m.model }))]}
             />
+            <span className="push" />
+            <AttachButton tray={tray} disabled={busy} />
           </div>
         </div>
         <p className="hint">Agent and model come from setup unless you choose others here.</p>
+        {filesStop && <p className="t-meta warn" role="status">{TRAY_BLOCK_TEXT[filesStop]}</p>}
         <Outcome state={state} onAnyway={() => void submit(true)} onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)} onOpen={(id) => open(id, state.phase === 'not-sent')} />
         <div className="row-16">
-          <button type="button" className="btn btn-primary" disabled={blank || busy || (state.phase !== 'idle' && state.phase !== 'refused')} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary" disabled={blank || busy || filesStop !== null || (state.phase !== 'idle' && state.phase !== 'refused')} onClick={() => void submit()}>
             {busy && <span className="spin" aria-hidden="true" />}
             {busy ? 'Starting…' : 'Start session'}
           </button>
