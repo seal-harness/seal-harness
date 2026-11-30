@@ -5212,6 +5212,29 @@ spec = describe "Seal.Gateway.API" $ do
           vhGet vh "OPENAI_API_KEY" `shouldReturn` Right "sk-old"
       BS.readFile cfgPath `shouldReturn` original
 
+  it "channel changes are refused while the settings file can't be read" $
+    withSystemTempDirectory "seal-chan" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      BS.writeFile cfgPath "default_provider = [unclosed"
+      original <- BS.readFile cfgPath
+      vault <- makeFakeVaultRuntime [("TELEGRAM_BOT_TOKEN_tg", "old-token")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      createReq <- testPost ["api", "channels"]
+        (A.encode (A.object
+          [ "id" .= ("tg" :: T.Text), "kind" .= ("telegram" :: T.Text)
+          , "token" .= ("new-token" :: T.Text) ]))
+      runAppStatus app createReq `shouldReturn` 503
+      runAppStatus app (testRequest methodDelete ["api", "channels", "tg"]) `shouldReturn` 503
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> vhGet vh "TELEGRAM_BOT_TOKEN_tg" `shouldReturn` Right "old-token"
+      BS.readFile cfgPath `shouldReturn` original
+
   it "DELETE /api/providers/:name with unknown provider returns 400" $ do
     vault <- makeFakeVaultRuntime []
     deps <- mkProviderTestDeps "/tmp/seal-prov-err" "/tmp/seal-prov-err" vault

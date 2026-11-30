@@ -3845,9 +3845,7 @@ handleChannelCreate deps body =
                         Just xs -> AllowOnly (Set.fromList xs)
                         Nothing -> AllowAll
                   -- duplicate check (after migration so legacy ids conflict)
-                  eCfg <- loadRuntimeConfig cfgPath
-                  let cfg0 = fromRight defaultRuntimeConfig eCfg
-                  if Map.member cid (rcChannels cfg0)
+                  withReadableConfig cfgPath $ \cfg0 -> if Map.member cid (rcChannels cfg0)
                     then pure (errJson status409 ("channel already exists: " <> channelIdText cid))
                     else do
                       -- store token in vault (Telegram only)
@@ -3959,40 +3957,39 @@ handleChannelDelete deps cidTxt =
     Left e -> pure (errJson status400 ("invalid id: " <> e))
     Right cid -> do
       let cfgPath = srConfigPath (adSessionRuntime deps)
-      eCfg <- loadRuntimeConfig cfgPath
-      let cfg0 = fromRight defaultRuntimeConfig eCfg
-          mExisting = Map.lookup cid (rcChannels cfg0)
-          isLegacySignal = channelIdText cid == "signal"
-          isLegacyTelegram = channelIdText cid == "telegram"
-      -- delete the Telegram vault key (idempotent — missing key is fine)
-      forM_ mExisting $ \c -> case ccKind c of
-        Telegram -> do
-          mh <- readIORef (vrHandleRef (adVault deps))
-          forM_ mh $ \vh -> void (vhDelete vh (telegramVaultKeyFor cid))
-        _ -> pure ()
-      -- Skip the write entirely when there is nothing to persist (the
-      -- channel is absent AND no legacy field needs nullifying). This keeps
-      -- DELETE idempotent without requiring the config dir to pre-exist.
-      let needsWrite = isJust mExisting
-            || (isLegacySignal && isJust (rcSignal cfg0))
-            || (isLegacyTelegram && isJust (rcTelegram cfg0))
-      if not needsWrite
-        then pure noContent
-        else do
-          -- remove the channel + nullify the matching legacy field
-          let updateCfg c0 =
-                let c1 = deleteChannel cid c0
-                    c2 = if isLegacySignal
-                           then c1 { rcSignal = Nothing }
-                           else c1
-                    c3 = if isLegacyTelegram
-                           then c2 { rcTelegram = Nothing }
-                           else c2
-                in c3
-          eRes <- updateRuntimeConfig cfgPath updateCfg
-          case eRes of
-            Left e  -> pure (errJson status500 e)
-            Right _ -> pure noContent
+      withReadableConfig cfgPath $ \cfg0 -> do
+        let mExisting = Map.lookup cid (rcChannels cfg0)
+            isLegacySignal = channelIdText cid == "signal"
+            isLegacyTelegram = channelIdText cid == "telegram"
+        -- delete the Telegram vault key (idempotent — missing key is fine)
+        forM_ mExisting $ \c -> case ccKind c of
+          Telegram -> do
+            mh <- readIORef (vrHandleRef (adVault deps))
+            forM_ mh $ \vh -> void (vhDelete vh (telegramVaultKeyFor cid))
+          _ -> pure ()
+        -- Skip the write entirely when there is nothing to persist (the
+        -- channel is absent AND no legacy field needs nullifying). This keeps
+        -- DELETE idempotent without requiring the config dir to pre-exist.
+        let needsWrite = isJust mExisting
+              || (isLegacySignal && isJust (rcSignal cfg0))
+              || (isLegacyTelegram && isJust (rcTelegram cfg0))
+        if not needsWrite
+          then pure noContent
+          else do
+            -- remove the channel + nullify the matching legacy field
+            let updateCfg c0 =
+                  let c1 = deleteChannel cid c0
+                      c2 = if isLegacySignal
+                             then c1 { rcSignal = Nothing }
+                             else c1
+                      c3 = if isLegacyTelegram
+                             then c2 { rcTelegram = Nothing }
+                             else c2
+                  in c3
+            eRes <- updateRuntimeConfig cfgPath updateCfg
+            case eRes of
+              Left e  -> pure (errJson status500 e)
+              Right _ -> pure noContent
 
 -- | Handle GET /api/providers/default — returns the configured
 -- @default_provider@ from config.toml as @{"provider": "anthropic"}@ or
