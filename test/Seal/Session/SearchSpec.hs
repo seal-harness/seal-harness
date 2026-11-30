@@ -235,6 +235,23 @@ spec = describe "Seal.Session.Search" $ do
           archived <- ssbSearch ripgrepSessionSearchBackend paths "auth" True
           length archived `shouldBe` 1
 
+  describe "firstMatchingText" $ do
+    it "returns the whole matching message text, not a shortened snippet" $ do
+      withSystemTempDirectory "seal-search" $ \tmp -> do
+        let paths = mkPaths tmp
+            long = T.replicate 300 "a" <> " the Needle is here"
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        seedConversation paths (smId meta) [userMsg "Hello", assistantMsg long, userMsg "needle again"]
+        firstMatchingText paths (smId meta) "needle" `shouldReturn` Just long
+
+    it "finds nothing for a blank query or a session without the text" $ do
+      withSystemTempDirectory "seal-search" $ \tmp -> do
+        let paths = mkPaths tmp
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        seedConversation paths (smId meta) [userMsg "Hello"]
+        firstMatchingText paths (smId meta) "   " `shouldReturn` Nothing
+        firstMatchingText paths (smId meta) "absent" `shouldReturn` Nothing
+
   describe "resolveSessionSearchBackend" $ do
     it "returns in-memory backend when embedding is null and rg is unavailable" $ do
       withSystemTempDirectory "seal-search" $ \tmp -> do

@@ -269,6 +269,7 @@ library
          Seal.Gateway.Route
          Seal.Gateway.Send
          Seal.Gateway.SessionJson
+         Seal.Gateway.SessionSearch
          Seal.Gateway.ListsSnapshot
          Seal.Gateway.MediaType
          Seal.Gateway.Broadcast
@@ -514,6 +515,7 @@ test-suite tests
         Seal.Gateway.EntryCursorSpec
         Seal.Gateway.PatIngestionSpec
         Seal.Gateway.SendSpec
+        Seal.Gateway.SessionSearchSpec
         Seal.Gateway.ServerSpec
         Seal.Gateway.StreamBrokerSpec
         Seal.Gateway.StreamSpec

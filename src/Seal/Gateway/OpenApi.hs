@@ -90,6 +90,7 @@ openApiMeta = \case
   RouteLists -> api (match "lists" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionsList -> api (match "sessions" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionsArchived -> api (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteSessionsSearch -> api (match "sessions" ./ match "search" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionTranscript -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionSend -> api (match "sessions" ./ capture oaSessionId ./ match "send" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSessionStop -> api (match "sessions" ./ capture oaSessionId ./ match "stop" ./ end) qend bodyless (resp (one ffBody)) M.post

@@ -1429,6 +1429,30 @@ spec = describe "Seal.Gateway.API" $ do
     status <- runAppStatus app (testRequest methodGet ["api", "sessions", "archived"])
     status `shouldBe` 200
 
+  it "GET /api/sessions/search finds a session and refuses an overlong text" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-052"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing
+                  (Just "About the purple unicorn") True Nothing Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+      saveSessionMeta paths meta
+      app <- apiApp <$> mkDepsFor paths
+      (status, body) <- runAppBody app (testRequestWithQuery ["api", "sessions", "search"] [("q", Just "UNICORN")])
+      status `shouldBe` 200
+      case A.decode body :: Maybe [A.Value] of
+        Just [A.Object o] -> do
+          lookupK "excerpt" o `shouldBe` Just (A.String "About the purple unicorn")
+          case lookupK "session" o of
+            Just (A.Object so) -> lookupK "id" so `shouldBe` Just (A.String sidTxt)
+            other -> error ("unexpected session: " ++ show other)
+        other -> error ("unexpected search body: " ++ show other)
+      (status2, _) <- runAppBody app (testRequestWithQuery ["api", "sessions", "search"] [("q", Just (BC.replicate 201 'a'))])
+      status2 `shouldBe` 400
+
   it "GET /api/sessions/<sid>/transcript returns 200 with [] (no file)" $ do
     app <- mkApp
     status <- runAppStatus app (testRequest methodGet ["api", "sessions", "sess1", "transcript"])
