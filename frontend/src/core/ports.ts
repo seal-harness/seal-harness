@@ -1,0 +1,42 @@
+/**
+ * Everything the core needs from outside. The core never touches the
+ * browser directly; the app passes real ports in, tests pass fakes.
+ */
+
+export type HttpRequest = {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  path: string
+  body?: unknown
+  signal?: AbortSignal
+}
+
+export type HttpResponse = { status: number; body: unknown }
+
+export interface SocketPort {
+  send(data: string): void
+  close(): void
+  onOpen(fn: () => void): void
+  onMessage(fn: (data: string) => void): void
+  onClose(fn: () => void): void
+}
+
+export interface KeyValuePort {
+  get(key: string): string | null
+  /** Throws when the value can't be stored. */
+  set(key: string, value: string): void
+  remove(key: string): void
+}
+
+export interface Ports {
+  clock: {
+    now(): number
+    /** Calls `fn` once after `ms`; the returned function cancels it. */
+    setTimer(ms: number, fn: () => void): () => void
+  }
+  /** Calls `fn` before the next drawn frame; the returned function cancels it. */
+  frames: { request(fn: () => void): () => void }
+  http(req: HttpRequest): Promise<HttpResponse>
+  openSocket(url: string): SocketPort
+  /** This tab only (drafts, positions). */
+  tabStore: KeyValuePort
+}
