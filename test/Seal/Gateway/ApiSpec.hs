@@ -5235,6 +5235,18 @@ spec = describe "Seal.Gateway.API" $ do
         Just vh -> vhGet vh "TELEGRAM_BOT_TOKEN_tg" `shouldReturn` Right "old-token"
       BS.readFile cfgPath `shouldReturn` original
 
+  it "provider and channel lists report unreadable settings instead of an empty list" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      BS.writeFile (cfgRoot </> "config.toml") "default_provider = [unclosed"
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      runAppStatus app (testRequest methodGet ["api", "providers"]) `shouldReturn` 503
+      runAppStatus app (testRequest methodGet ["api", "providers", "all"]) `shouldReturn` 503
+      runAppStatus app (testRequest methodGet ["api", "channels"]) `shouldReturn` 503
+
   it "DELETE /api/providers/:name with unknown provider returns 400" $ do
     vault <- makeFakeVaultRuntime []
     deps <- mkProviderTestDeps "/tmp/seal-prov-err" "/tmp/seal-prov-err" vault

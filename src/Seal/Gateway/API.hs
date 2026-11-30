@@ -718,24 +718,23 @@ dispatchApi deps req respond =
     (m', ["api", "providers"]) | m' == methodGet -> do
       configured <- adProviders deps
       let cfgPath = srConfigPath (adSessionRuntime deps)
-      eCfg <- loadRuntimeConfig cfgPath
-      let cfg = fromRight defaultRuntimeConfig eCfg
-      mh <- readIORef (vrHandleRef (adVault deps))
-      customs <- configuredCustomProviderNames mh cfg
-      let cfgSet = Set.fromList (map providerLabel configured <> customs)
-          customInfos =
-            [ object
-                [ "name" .= name
-                , "type" .= ("openai-compatible" :: Text)
-                , "configured" .= True
-                , "models" .= providerModels cfg name
-                ]
-            | name <- customs
-            ]
-      readiness <- adOllamaReadiness deps
-      respond (jsonLBS status200 (A.encode
-        (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
-          <> customInfos)))
+      respond =<< withReadableConfig cfgPath (\cfg -> do
+        mh <- readIORef (vrHandleRef (adVault deps))
+        customs <- configuredCustomProviderNames mh cfg
+        let cfgSet = Set.fromList (map providerLabel configured <> customs)
+            customInfos =
+              [ object
+                  [ "name" .= name
+                  , "type" .= ("openai-compatible" :: Text)
+                  , "configured" .= True
+                  , "models" .= providerModels cfg name
+                  ]
+              | name <- customs
+              ]
+        readiness <- adOllamaReadiness deps
+        pure (jsonLBS status200 (A.encode
+          (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
+            <> customInfos))))
     -- GET /api/providers/all -> ALL known providers with full status
     -- details (authStatus, isDefault, defaultModel, baseUrl) for the
     -- ProvidersView CRUD page. Literal "all" must precede :p/models.
@@ -3383,13 +3382,12 @@ readinessFields mReadiness name casing = case (name, mReadiness) of
 handleProvidersAll :: ApiDeps -> IO Response
 handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg <- loadRuntimeConfig cfgPath
-  let cfg = fromRight defaultRuntimeConfig eCfg
-  mh <- readIORef (vrHandleRef (adVault deps))
-  readiness <- adOllamaReadiness deps
-  details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
-  custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
-  pure (jsonLBS status200 (A.encode (details <> custom)))
+  withReadableConfig cfgPath $ \cfg -> do
+    mh <- readIORef (vrHandleRef (adVault deps))
+    readiness <- adOllamaReadiness deps
+    details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
+    custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
+    pure (jsonLBS status200 (A.encode (details <> custom)))
 
 -- | Build the detailed JSON object for a single built-in provider, including
 -- its auth status (derived from the vault + config), default-model, base-URL,
@@ -3754,11 +3752,10 @@ handleProviderIconWith cache deps name = do
 handleChannelsList :: ApiDeps -> IO Response
 handleChannelsList deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg <- loadRuntimeConfig cfgPath
-  let cfg = fromRight defaultRuntimeConfig eCfg
-  mh <- readIORef (vrHandleRef (adVault deps))
-  details <- mapM (channelDetailJson mh) (Map.toList (rcChannels cfg))
-  pure (jsonLBS status200 (A.encode details))
+  withReadableConfig cfgPath $ \cfg -> do
+    mh <- readIORef (vrHandleRef (adVault deps))
+    details <- mapM (channelDetailJson mh) (Map.toList (rcChannels cfg))
+    pure (jsonLBS status200 (A.encode details))
 
 -- | Build the camelCase detail JSON for one channel. Wire keys match the
 -- frontend's @ChannelDetail@ TS type 1:1 (no mapping function): @id@,
