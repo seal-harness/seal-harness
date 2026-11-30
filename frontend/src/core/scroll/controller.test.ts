@@ -85,6 +85,13 @@ describe('following and reading', () => {
     expect(c.mode()).toBe('following')
   })
 
+  it('a scroll away from the end between prepare and settle starts reading and is kept', () => {
+    const c = createScrollController()
+    c.prepare(layout(4600, rows))
+    expect(c.settle(layout(4400, rows, 5300))).toBeNull()
+    expect(c.mode()).toBe('reading')
+  })
+
   it('coming back to the end follows again', () => {
     const c = createScrollController({ mode: 'reading' })
     c.record(layout(3000, rows))

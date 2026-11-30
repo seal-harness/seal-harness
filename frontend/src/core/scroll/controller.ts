@@ -72,8 +72,13 @@ export function createScrollController({ mode = 'following', slack = 2 }: Scroll
       prepared = now.view.scrollTop
     },
     settle(now) {
-      const base = prepared ?? now.view.scrollTop
-      if (prepared === null) noticeReader(now.view)
+      const v = now.view
+      // The browser may have pulled the position up to a new, shorter end
+      // while the change was on the page uncorrected; the position read in
+      // prepare() is the real one then. Any other move since was the reader.
+      const clamped = prepared !== null && v.scrollTop < prepared && v.scrollTop >= endOf(v) - 0.5
+      const base = clamped && prepared !== null ? prepared : v.scrollTop
+      if (!clamped) noticeReader(v)
       prepared = null
       if (current === 'following') {
         const end = endOf(now.view)
