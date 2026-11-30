@@ -323,6 +323,24 @@ spec = describe "Seal.Skills.Backend" $ do
           Just s -> skDescription s `shouldBe` "design greeting"
           Nothing -> expectationFailure "design/greet not found"
 
+    it "sbDelete removes only the named skill when groups share a name" $
+      withSystemTempDirectory "seal-skill" $ \root -> do
+        let cfgRoot = root </> "config"
+            skillsDir = cfgRoot </> "skills"
+            sidOf t = case mkSkillId t of Right i -> i; Left _ -> sampleSkillId
+            mk grp = (mkSkill "d" "b") { skId = sidOf "greet", skGroup = grp }
+            exists p = doesFileExist (skillsDir </> p)
+        ensureConfigRepo cfgRoot
+        backend <- markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
+        mapM_ (sbCreate backend . mk) [Just "core", Just "design", Nothing]
+        -- A bare name shared by several files deletes nothing.
+        sbDelete backend (sidOf "greet")
+        mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [True, True, True]
+        sbDelete backend (sidOf "user/core/greet")
+        mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [False, True, True]
+        sbDelete backend (sidOf "user/greet")
+        mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [False, True, False]
+
     it "sbRead with a bare id returns Nothing when the id is ambiguous" $
       withSystemTempDirectory "seal-skill" $ \root -> do
         let cfgRoot = root </> "config"

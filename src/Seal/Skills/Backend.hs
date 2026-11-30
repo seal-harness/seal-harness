@@ -629,22 +629,34 @@ listGroupedAgentSkills fs = do
   pure (concat results)
 
 -- | Delete one skill file and auto-commit. Idempotent (no-op if the file is
--- absent). Searches both the grouped and flat layouts: a skill written
--- under a group is deleted from its group directory; a flat-layout skill
--- is deleted from the root. If a file exists in both, both are removed.
+-- absent). Exactly one file is removed: a group-qualified id (@core/greet@,
+-- or the listing's @user/core/greet@) names the file in that group; the
+-- listing's id for an ungrouped skill (@user/greet@) names the flat file; a
+-- bare name (@greet@) is deleted only when exactly one file has it, and
+-- otherwise nothing is deleted. Files are only chosen among the store's
+-- real group directories.
 --
 -- This is a user-store /write/ operation: it stays on local 'FilePath'
 -- ('removeFile', 'doesFileExist') — 'WorkdirFs' is a read-only discovery
 -- handle. The group enumeration ('listSubdirs') goes through the
 -- 'WorkdirFs' handle (via 'userDirFs') so the read path stays unified.
 deleteSkill :: FilePath -> ConfigRepo -> SkillId -> IO ()
-deleteSkill dir repo sid = do
+deleteSkill dir repo sid0 = do
   let fs = userDirFs dir
+      sid = stripUserPrefix sid0
       base = T.unpack (bareSkillIdText sid) <.> "md"
+      flatPath = skillFile dir sid
+      groupedPath g = dir </> T.unpack g </> base
   groups <- listSubdirs fs
-  let groupedPaths = [ dir </> T.unpack g </> base | g <- groups ]
-      flatPath     = skillFile dir sid
-  candidates <- filterM' doesFileExist (groupedPaths ++ [flatPath])
+  candidates <- case skillIdGroup sid of
+    Just g -> filterM' doesFileExist [ groupedPath g | g `elem` groups ]
+    Nothing
+      | sid /= sid0 -> filterM' doesFileExist [flatPath]
+      | otherwise -> do
+          found <- filterM' doesFileExist (map groupedPath groups ++ [flatPath])
+          pure (case found of
+                  [one] -> [one]
+                  _     -> [])
   forM_ candidates $ \path -> do
     removeFile path
     let rel = "skills" </> fromMaybe base (stripRoot dir path)
