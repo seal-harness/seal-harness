@@ -18,7 +18,7 @@ import {
   markdownCacheSize,
   type MdBlock,
   type MdInline,
-} from '../markdown'
+} from './parse'
 
 function blocks(text: string): MdBlock[] {
   return parseMarkdown(text)
