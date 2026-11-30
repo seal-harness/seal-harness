@@ -4,14 +4,17 @@ import '../styles/fonts.css'
 import '../styles/seal.css'
 import '../styles/app.css'
 import { getLists } from '../core/api/sessions'
+import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createResource } from '../core/resources/resource'
 import { createLiveConnection } from '../core/stream/live'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
+import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
+import { AccessGate } from '../ui/setup/AccessGate'
 import { AppShell } from '../ui/shell/AppShell'
 import { normaliseAddress, useRoute } from '../ui/shell/router'
 import { SessionRail } from '../ui/shell/SessionRail'
@@ -40,16 +43,23 @@ function streamUrl(): string {
   return `${proto}//${window.location.host}${import.meta.env.DEV ? '/api/stream' : '/'}`
 }
 
+/** The live stream opens only once this browser may use the app. */
+let live: ReturnType<typeof createLiveConnection> | null = null
+function Live() {
+  live ??= createLiveConnection(browserPorts, streamUrl())
+  return <LiveProvider live={live}><App /></LiveProvider>
+}
+
 normaliseAddress()
 
-const live = createLiveConnection(browserPorts, streamUrl())
+const gate = createGate(browserPorts, browserPasskeys)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <PortsProvider ports={browserPorts}>
-      <LiveProvider live={live}>
-        <App />
-      </LiveProvider>
+      <AccessGate gate={gate} support={browserPasskeys.support()}>
+        {() => <Live />}
+      </AccessGate>
     </PortsProvider>
   </StrictMode>,
 )

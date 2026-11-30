@@ -46,7 +46,9 @@ export type GateState = {
 }
 
 export type GateScreen =
-  | { kind: 'checking' | 'unreachable' | 'sign-in' }
+  | { kind: 'checking' }
+  | { kind: 'unreachable' }
+  | { kind: 'sign-in' }
   | { kind: 'pass'; protected: boolean }
   | { kind: 'enrol'; mode: 'first' | 'add' }
 
@@ -62,7 +64,7 @@ function screenFor(status: AuthStatus, token: string | null, addingDevice: boole
 
 /** What the gate shows. Once the app is open, a failed re-check keeps it open. */
 export function gateScreen(s: GateState): GateScreen {
-  if (s.status === null) return { kind: s.load === 'unreachable' ? 'unreachable' : 'checking' }
+  if (s.status === null) return s.load === 'unreachable' ? { kind: 'unreachable' } : { kind: 'checking' }
   const screen = screenFor(s.status, s.token, s.addingDevice)
   if (s.load === 'unreachable' && screen.kind !== 'pass') return { kind: 'unreachable' }
   return screen
