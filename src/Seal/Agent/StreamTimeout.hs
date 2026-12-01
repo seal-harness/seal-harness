@@ -98,7 +98,7 @@ streamEventBytes ev = case ev of
   StreamTextChunk t      -> utf8Len t
   StreamThinkingChunk t -> utf8Len t
   StreamToolDelta _ t   -> utf8Len t
-  StreamToolEnd _ _ _   -> 0  -- args already counted via the deltas
+  StreamToolEnd{}       -> 0  -- args already counted via the deltas
   StreamToolStart _ _  -> 0
   StreamDone _ _       -> 0
   where

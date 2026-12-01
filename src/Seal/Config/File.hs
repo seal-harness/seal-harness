@@ -503,7 +503,7 @@ streamTimeoutConfig cfg = case rcStreamTimeout cfg of
   where
     idleDefault = truncate (stcIdleSeconds  defaultStreamTimeoutConfig) :: Int
     totalDefault = truncate (stcTotalSeconds defaultStreamTimeoutConfig) :: Int
-    clampMin n = if n < 1 then 1 else n
+    clampMin n = max n 1
 
 -- ---------------------------------------------------------------------------
 -- Codec
