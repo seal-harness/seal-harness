@@ -3598,6 +3598,55 @@ spec = describe "Seal.Gateway.API" $ do
     status <- runAppStatus app req
     status `shouldBe` 400
 
+  it "renaming the default agent moves the default to the new id" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, cfgPath) <- defaultAgentApp tmp ["zoe"]
+      put0 <- testPut ["api", "agents", "default"] (A.encode (A.object [ "agent" .= ("zoe" :: T.Text) ]))
+      runAppStatus app put0 >>= (`shouldBe` 200)
+      req <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "new_id" .= ("zara" :: T.Text) ]))
+      runAppStatus app req >>= (`shouldBe` 200)
+      fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right (Just "zara")
+
+  it "renaming an agent onto another agent's id is refused and keeps both" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, _) <- defaultAgentApp tmp ["zoe", "max"]
+      req <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "new_id" .= ("max" :: T.Text), "name" .= ("Zoe" :: T.Text) ]))
+      runAppStatus app req >>= (`shouldBe` 409)
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "agents"])
+      let ids = case A.decode body :: Maybe [A.Value] of
+            Just xs -> [ i | A.Object o <- xs, Just (A.String i) <- [lookupK "id" o] ]
+            Nothing -> []
+      ids `shouldBe` ["max", "zoe"]
+      (_, maxBody) <- runAppBody app (testRequest methodGet ["api", "agents", "max"])
+      case A.decode maxBody :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "displayName" o `shouldBe` Just (A.String "max")
+        _ -> expectationFailure "expected max"
+
+  it "an agent or skill group that isn't a plain name is refused" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, _) <- defaultAgentApp tmp ["zoe"]
+      forM_ ["../up", "a/b", ".hidden"] $ \g -> do
+        post <- testPost ["api", "agents"] (A.encode (A.object [ "id" .= ("new1" :: T.Text), "group" .= (g :: T.Text) ]))
+        runAppStatus app post >>= (`shouldBe` 400)
+        put <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "group" .= (g :: T.Text) ]))
+        runAppStatus app put >>= (`shouldBe` 400)
+        skill <- testPost ["api", "skills"] (A.encode (A.object [ "id" .= ("s1" :: T.Text), "group" .= (g :: T.Text), "description" .= ("d" :: T.Text), "body" .= ("b" :: T.Text) ]))
+        runAppStatus app skill >>= (`shouldBe` 400)
+      ok <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "group" .= ("core-1" :: T.Text) ]))
+      runAppStatus app ok >>= (`shouldBe` 200)
+
+  it "deleting the default agent clears the default" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, cfgPath) <- defaultAgentApp tmp ["zoe", "max"]
+      put0 <- testPut ["api", "agents", "default"] (A.encode (A.object [ "agent" .= ("zoe" :: T.Text) ]))
+      runAppStatus app put0 >>= (`shouldBe` 200)
+      delOther <- testDelete ["api", "agents", "max"]
+      runAppStatus app delOther >>= (`shouldBe` 204)
+      fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right (Just "zoe")
+      del <- testDelete ["api", "agents", "zoe"]
+      runAppStatus app del >>= (`shouldBe` 204)
+      fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right Nothing
+
   -- ── Agent CRUD ───────────────────────────────────────────────────────
   -- GET /api/agents now returns the full def (provider/model/system/tools)
   -- so the Agents UI can render + edit every field. POST creates, PUT
@@ -8636,3 +8685,66 @@ toolResultPart e = do
   A.Array ps <- lookupK "content" bo
   A.Object part <- listToMaybe (V.toList ps)
   pure part
+
+-- | An app whose default agent is read from and written to a real
+-- config.toml under @tmp@, seeded with one empty def per id. Returns the
+-- app and the config path.
+defaultAgentApp :: FilePath -> [T.Text] -> IO (Application, FilePath)
+defaultAgentApp tmp ids = do
+  let cfgRoot = tmp </> "config"
+      cfgPath = cfgRoot </> "config.toml"
+  createDirectoryIfMissing True cfgRoot
+  ensureConfigRepo cfgRoot
+  let repo = openConfigRepo cfgRoot
+  backends <- newBackends (SealPaths { spHome = cfgRoot, spState = cfgRoot </> "state", spConfig = cfgRoot, spKeys = cfgRoot </> "keys", spCache = cfgRoot </> "cache" }) repo nullEmbeddingBackend
+  tabsH <- newTabsHandle
+  reg <- newHarnessRegistry
+  activeRef <- newIORef fakeMeta
+  uiState <- newUiStateHandle (fakePaths { spState = tmp })
+  let now = UTCTime (fromGregorian 2026 7 1) 0
+      adb = bAgentDefs backends
+  forM_ ids $ \t -> case mkAgentDefId t of
+    Right aid -> adbUpdate adb (AgentDef aid t "" (ModelId "") Nothing AllowAll Nothing Nothing Nothing Nothing now now (mkSystemSessionId "manual"))
+    Left e -> expectationFailure (T.unpack e)
+  let paths = fakePaths { spState = tmp, spConfig = cfgRoot }
+      sr = SessionRuntime { srPaths = paths, srConfigPath = cfgPath, srActive = activeRef }
+      deps = ApiDeps
+        { adSessionRuntime = sr
+        , adTabsHandle = tabsH
+        , adHarnessRegistry = reg
+        , adAdoptConsent = Just CcWeb
+        , adAgentDefs = adb
+        , adSkills = bSkills backends
+        , adProviders = pure knownProviders
+        , adOllamaReadiness = noOllamaReadiness
+        , adUiState = uiState
+        , adSend = Nothing
+        , adDefaultAgent = do
+            c <- loadRuntimeConfig cfgPath
+            pure (case c of Right cfg -> rcDefaultAgent cfg; Left _ -> Nothing)
+        , adBroker = Nothing
+        , adTabCloseNotifier = noTabCloseNotifier
+        , adRepoRegistry = fakeRepoRegistryHandle
+        , adAgentRegistry = fakeAgentRegH
+        , adConfigRepo = openConfigRepo "/tmp/nonexistent-seal-test"
+        , adVault = fakeLockedVaultRuntime
+        , adCanonicalOrigin = Nothing
+        , adSetup = stubSetupDeps
+        , adPaths = fakePaths
+        , adWsHealth = pure (StreamHealth "up" 8081)
+        , adAbortReg = testAbortReg
+        , adCronStore = stubCronStore
+        , adFileExplorer = mkFailClosedFileExplorer
+        , adFileExplorerEnabled = False
+        , adDownloadPromptBytes = 268435456
+        , adDownloadChunkBytes = 4194304
+        , adMediaPreviewBytes = 33554432
+        , adDownloadAllowBlocked = False
+        , adHttpManager = Nothing
+        , adIconCache = Nothing
+        , adHealth = Nothing
+        , adPartCache = Nothing
+        , adSecurityConfig = defaultSecurityConfig
+        , adMkSessionExec = Nothing
+        }
+  pure (apiApp deps, cfgPath)
