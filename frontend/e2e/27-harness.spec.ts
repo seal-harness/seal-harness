@@ -7,6 +7,11 @@ const tabs = async (request: APIRequestContext): Promise<Tab[]> => (await (await
 
 /** A harness tab, as Seal registers one (its name goes in `harness_id`); no tmux window is needed for the list. */
 async function newHarness(request: APIRequestContext, label: string): Promise<number> {
+  // Earlier tests in this worker's gateway open sessions as tabs, and the gateway has 36 slots: free one by
+  // closing a session's tab (the session itself stays).
+  const open = await tabs(request)
+  const spare = open.find((t) => t.kind !== 'harness')
+  if (open.length >= 35 && spare) expect((await request.post(`/api/tabs/${spare.index}/close`)).ok()).toBe(true)
   const res = await request.post('/api/tabs/new', { data: { kind: 'harness', harness_id: label } })
   expect(res.ok()).toBe(true)
   // The answer's tab_index is not the listed index once other tabs are open, so the list says where it is.
