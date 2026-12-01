@@ -132,6 +132,7 @@ library
         Seal.Providers.OllamaReadiness
         Seal.Providers.OllamaReadinessProbe
         Seal.Providers.Registry
+        Seal.Providers.ListedModels
         Seal.Providers.OpenRouter
         Seal.Providers.OpenAIStream
         Seal.Util.AesonUtils

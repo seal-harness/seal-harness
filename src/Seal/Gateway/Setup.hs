@@ -78,6 +78,7 @@ import Seal.Providers.OllamaReadiness (OllamaReadiness (..), readinessWire)
 import Seal.Providers.Registry
   ( KnownProvider, customProviderNames, listSome, parseProvider
   , resolveDefaultModelForName )
+import Seal.Providers.ListedModels (capListed)
 import Seal.Security.Vault
   ( UnlockMode (UnlockStartup), VaultConfig (..), VaultHandle (..), openVault )
 import Seal.Security.Vault.Age
@@ -438,7 +439,10 @@ handleProviderTest env rawName req = do
                   , "detail" .= ("credentials resolved" :: Text)
                   , "models" .= length models
                   , "verified" .= asked
-                  ] <> [ "latencyMs" .= latencyMs | asked ]))
+                  ] <> [ "latencyMs" .= latencyMs | asked ]
+                    -- Names only from a real listing, in the provider's
+                    -- order; a built-in list says nothing worth offering.
+                    <> [ "modelNames" .= capListed models | asked ]))
 
 asksProvider :: SomeProvider -> Bool
 asksProvider (SomeProvider p) = modelListAsksProvider p

@@ -369,6 +369,26 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains "\"latencyMs\":"
         body `shouldSatisfy` contains "\"models\":1"
 
+    it "names the models the provider listed, in its order, only when the provider was asked" $ do
+      let listed = ["qwen3-coder:480b", "gpt-oss:120b", "deepseek-v3.1:671b"]
+      withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        modelNamesOf body `shouldBe` Just listed
+        body `shouldSatisfy` contains "\"models\":3"
+      withHarness defaultHarness { hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldNotSatisfy` hasField "modelNames"
+
+    it "caps the named models but still counts them all" $ do
+      let listed = [ "m" <> T.pack (show i) | i <- [1 .. 600 :: Int] ]
+      withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        modelNamesOf body `shouldBe` Just (take 500 listed)
+        body `shouldSatisfy` contains "\"models\":600"
+
     it "names a failed resolve by its cause code and never echoes the resolver's text" $
       withHarness defaultHarness { hcResolverFails = True } $ \h -> do
         publishHandle h
@@ -426,6 +446,7 @@ data HarnessConfig = HarnessConfig
   , hcResolverFails    :: Bool
   , hcListFails        :: Maybe Text
   , hcAsksProvider     :: Bool
+  , hcListed           :: Maybe [Text]
   }
 
 defaultHarness :: HarnessConfig
@@ -439,6 +460,7 @@ defaultHarness = HarnessConfig
   , hcResolverFails = False
   , hcListFails = Nothing
   , hcAsksProvider = False
+  , hcListed = Nothing
   }
 
 data Harness = Harness
@@ -498,6 +520,8 @@ harnessAppWith config paths ref calls = do
           then Left "provider refused"
           else Right (maybe scripted (SomeProvider . ListFails) (hcListFails config))
       scripted
+        | Just names <- hcListed config =
+            SomeProvider (Lists (hcAsksProvider config) (map ModelId names))
         | hcAsksProvider config = SomeProvider (AsksProvider script)
         | otherwise = SomeProvider (ScriptProvider script)
       deps = ApiDeps
@@ -738,6 +762,25 @@ instance Provider AsksProvider where
   listModels (AsksProvider s) = listModels (ScriptProvider s)
   complete (AsksProvider s) = complete (ScriptProvider s)
   modelListAsksProvider _ = True
+
+-- | A provider with a fixed model list; the flag says whether reading it
+-- asks the provider.
+data Lists = Lists !Bool ![ModelId]
+
+instance Provider Lists where
+  listModels (Lists _ names) = pure (Right names)
+  complete _ _ = pure (Left "not scripted")
+  modelListAsksProvider (Lists asks _) = asks
+
+-- | The @modelNames@ of a test response, when present.
+modelNamesOf :: BL.ByteString -> Maybe [Text]
+modelNamesOf body = case A.decode body of
+  Just (Object o) -> case KeyMap.lookup "modelNames" o of
+    Just v -> case A.fromJSON v of
+      A.Success names -> Just names
+      A.Error _ -> Nothing
+    Nothing -> Nothing
+  _ -> Nothing
 
 hasBoolField :: Text -> Bool -> BL.ByteString -> Bool
 hasBoolField name value =
