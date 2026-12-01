@@ -10,10 +10,12 @@ export function formatSize(bytes: number | null): string {
 const pad = (n: number) => String(n).padStart(2, '0')
 const dayStart = (ms: number) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
 
-/** When a file changed, in local time: "Today 14:08", "Yesterday", "5 days ago". */
+/** When a file changed, in local time: "Today 14:08", "Yesterday", "5 days ago"; a future time as a full date. */
 export function formatModified(nowMs: number, iso: string | null): string {
   const ms = iso ? Date.parse(iso) : NaN
   if (Number.isNaN(ms)) return ''
+  // A time still to come (a clock set differently) is given as it is.
+  if (ms > nowMs) return new Date(ms).toLocaleString()
   const days = Math.round((dayStart(nowMs) - dayStart(ms)) / 86_400_000)
   if (days <= 0) { const d = new Date(ms); return `Today ${pad(d.getHours())}:${pad(d.getMinutes())}` }
   return days === 1 ? 'Yesterday' : `${days} days ago`
@@ -24,3 +26,29 @@ export function formatClock(ms: number): string {
   const d = new Date(ms)
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
+
+/** A size on the Files page, counted in 1024s as it always was there: "2.1 KB". Empty when unknown. */
+export function formatFileSize(bytes: number | null): string {
+  if (bytes === null) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
+
+/** When a file changed on the Files page: the full local date and time. Empty when unknown. */
+export function formatFileTime(iso: string | null): string {
+  const ms = iso ? Date.parse(iso) : NaN
+  return Number.isNaN(ms) ? '' : new Date(ms).toLocaleString()
+}
+
+function binary(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
+  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`
+}
+
+/** The name the first part of a file is saved under: "data.bin.256.0 MiB-of-2.98 GiB.partial". */
+export const partialName = (name: string, saved: number, total: number): string =>
+  `${name}.${binary(saved)}-of-${binary(total)}.partial`
