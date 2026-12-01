@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { HttpRequest } from '../ports'
 import { createFakePorts } from '../connection/fakePorts'
-import { createChunkedDownload, DOWNLOAD_CONFIRM_BYTES, needsConfirm } from './chunked'
+import { createChunkedDownload, describeDownload, DOWNLOAD_CONFIRM_BYTES, needsConfirm } from './chunked'
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 const hashBlob = async (b: Blob) => sha(await b.text())
@@ -163,4 +163,18 @@ it('the confirm limit is 256 MiB, and only a larger file needs it', () => {
   expect(needsConfirm(DOWNLOAD_CONFIRM_BYTES)).toBe(false)
   expect(needsConfirm(DOWNLOAD_CONFIRM_BYTES + 1)).toBe(true)
   expect(needsConfirm(10, 5)).toBe(true)
+})
+
+it('says how a download is going in words', () => {
+  const base = { path: '/srv/data.bin', name: 'data.bin' }
+  expect(describeDownload({ phase: 'idle' })).toBe('')
+  expect(describeDownload({ ...base, phase: 'preparing' })).toBe('Getting data.bin ready to download…')
+  expect(describeDownload({ ...base, phase: 'running', done: 12_000_000, total: 30_000_000, bytesPerSecond: 1_500_000, secondsLeft: 12 })).toBe('Downloading data.bin: 40 % · 12.0 MB of 30.0 MB · 12 s left')
+  expect(describeDownload({ ...base, phase: 'running', done: 0, total: 30_000_000, bytesPerSecond: null, secondsLeft: null })).toBe('Downloading data.bin: 0 % · 0 B of 30.0 MB')
+  expect(describeDownload({ ...base, phase: 'running', done: 1, total: 2, bytesPerSecond: 1, secondsLeft: 150 })).toContain('3 min left')
+  expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin', partial: false, total: 30 })).toBe('Downloaded data.bin.')
+  expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin.partial', partial: true, total: 268_435_456 })).toBe('Saved the first 268.4 MB as data.bin.partial.')
+  expect(describeDownload({ ...base, phase: 'failed', done: 4, total: 10, message: 'Couldn\'t reach Seal.', canResume: true })).toBe("Download of data.bin stopped at 40 %: Couldn't reach Seal.")
+  expect(describeDownload({ ...base, phase: 'failed', done: 0, total: 0, message: 'No.', canResume: false })).toBe("Couldn't download data.bin: No.")
+  expect(describeDownload({ ...base, phase: 'cancelled' })).toBe('Download of data.bin cancelled.')
 })

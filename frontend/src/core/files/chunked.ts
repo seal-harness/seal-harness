@@ -17,6 +17,7 @@
 import { getManifest, getChunk, type FileManifest } from '../api/files'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
+import { formatSize } from './format'
 import { problemOf } from './problem'
 
 /** Above this size a download asks first. */
@@ -183,5 +184,30 @@ export function createChunkedDownload(deps: {
       pendingManifest = null
       store.set({ phase: 'idle' })
     },
+  }
+}
+
+const percent = (done: number, total: number) => (total > 0 ? Math.floor((done / total) * 100) : 0)
+
+function timeLeft(seconds: number): string {
+  if (seconds < 60) return `${Math.ceil(seconds)} s left`
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min left`
+  return `${Math.ceil(seconds / 3600)} h left`
+}
+
+/** One line on how the download is going; empty when there is none. */
+export function describeDownload(s: ChunkedState): string {
+  switch (s.phase) {
+    case 'idle':
+    case 'confirm': return ''
+    case 'preparing': return `Getting ${s.name} ready to download…`
+    case 'running': {
+      const parts = [`${percent(s.done, s.total)} %`, `${formatSize(s.done)} of ${formatSize(s.total)}`]
+      if (s.secondsLeft !== null) parts.push(timeLeft(s.secondsLeft))
+      return `Downloading ${s.name}: ${parts.join(' · ')}`
+    }
+    case 'done': return s.partial ? `Saved the first ${formatSize(s.total)} as ${s.savedAs}.` : `Downloaded ${s.name}.`
+    case 'failed': return s.total > 0 ? `Download of ${s.name} stopped at ${percent(s.done, s.total)} %: ${s.message}` : `Couldn't download ${s.name}: ${s.message}`
+    case 'cancelled': return `Download of ${s.name} cancelled.`
   }
 }
