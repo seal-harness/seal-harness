@@ -8,6 +8,8 @@ export type Route =
   | { page: 'settings'; section?: SettingsSection }
   /** Whether the parts of Seal are working now. */
   | { page: 'health' }
+  /** The host's files; `path` is absolute and already tidy. Without one the page opens the home folder. */
+  | { page: 'files'; path?: string }
 
 export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access' | 'attachments' | 'appearance'
 
@@ -29,11 +31,40 @@ function decode(part: string): string | null {
   try { return decodeURIComponent(part) } catch { return null }
 }
 
-/** The route for a path. Unknown paths lead to the start page. */
-export function parse(path: string): Route {
+/**
+ * The absolute path named by a files address's segments, or null when one
+ * would climb (`.` or `..`), hides a slash or a NUL, or can't be decoded.
+ */
+function filesPath(segments: string[]): string | null {
+  const names: string[] = []
+  for (const s of segments) {
+    const name = decode(s)
+    if (name === null || name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) return null
+    names.push(name)
+  }
+  return `/${names.join('/')}`
+}
+
+/** Today's app keeps the files path in the query: `/files?path=/home/rs`. */
+function oldFilesPath(search: string): string | null {
+  const path = new URLSearchParams(search).get('path')
+  return path?.startsWith('/') ? filesPath(path.split('/').filter(Boolean)) : null
+}
+
+/** The route for a path (and its query, which only today's files address uses). Unknown paths lead to the start page. */
+export function parse(path: string, search = ''): Route {
   const parts = path.split('/').filter(Boolean)
   const [first, second, ...rest] = parts
   if (!first) return { page: 'start' }
+  if (first === 'files') {
+    if (path === '/files/') return { page: 'files', path: '/' }
+    if (!second) {
+      const old = oldFilesPath(search)
+      return old === null ? { page: 'files' } : { page: 'files', path: old }
+    }
+    const p = filesPath(parts.slice(1))
+    return p === null ? { page: 'files' } : { page: 'files', path: p }
+  }
   if ((first === 'sessions' || first === 'session') && second && rest.length === 0) {
     const id = decode(second)
     return id ? { page: 'session', id } : { page: 'start' }
@@ -64,6 +95,9 @@ export function format(route: Route): string {
     case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'
+    case 'files':
+      if (route.path === undefined) return '/files'
+      return `/files/${route.path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`
   }
 }
 

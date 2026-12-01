@@ -12,6 +12,10 @@ it('each route survives a trip to its path and back', () => {
     { page: 'settings', section: 'repositories' },
     { page: 'settings', section: 'appearance' },
     { page: 'health' },
+    { page: 'files' },
+    { page: 'files', path: '/' },
+    { page: 'files', path: '/home/rs/repo/README.md' },
+    { page: 'files', path: '/tmp/a b/50% #1?.txt' },
   ]
   for (const r of routes) expect(parse(format(r))).toEqual(r)
 })
@@ -34,4 +38,25 @@ it("today's app opens a session at its own address, and the link switches to it"
   expect(currentAppSession('20261130-221508-338')).toBe('/session/20261130-221508-338?ui=old')
   expect(currentAppSession('a b/c')).toBe('/session/a%20b%2Fc?ui=old')
   expect(parse(currentAppSession('a b/c').split('?')[0]!)).toEqual({ page: 'session', id: 'a b/c' })
+})
+
+it('the files page holds an absolute path in its address, one segment at a time', () => {
+  expect(format({ page: 'files' })).toBe('/files')
+  expect(format({ page: 'files', path: '/' })).toBe('/files/')
+  expect(format({ page: 'files', path: '/home/rs/a b' })).toBe('/files/home/rs/a%20b')
+  expect(parse('/files/home/rs/a%20b')).toEqual({ page: 'files', path: '/home/rs/a b' })
+  expect(parse('/files//home///rs/')).toEqual({ page: 'files', path: '/home/rs' })
+})
+
+it('a files address that would climb, or hides a slash in a segment, opens the home folder', () => {
+  for (const p of ['/files/home/../etc', '/files/./x', '/files/a/%2e%2e/b', '/files/a%2Fb', '/files/a%00b', '/files/%E0%A4%A']) {
+    expect(parse(p)).toEqual({ page: 'files' })
+  }
+})
+
+it("today's files address, with the path in the query, leads to the same place", () => {
+  expect(parse('/files', '?path=%2Fhome%2Frs%2Fnotes.md')).toEqual({ page: 'files', path: '/home/rs/notes.md' })
+  expect(parse('/files', '?ui=new&path=/srv')).toEqual({ page: 'files', path: '/srv' })
+  expect(parse('/files', '?path=relative')).toEqual({ page: 'files' })
+  expect(parse('/files', '?path=/a/../b')).toEqual({ page: 'files' })
 })
