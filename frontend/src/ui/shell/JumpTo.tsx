@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { chosenKey, jumpResults, moveChoice, type JumpGroup, type JumpItem } from '../../core/jump/search'
 import { createTextSearch } from '../../core/jump/textSearch'
 import { SESSION_KEYS } from '../../core/sessions/navigation'
 import type { Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
+import { useModal } from '../kit/useModal'
 import { SECTIONS } from '../settings/SubNav'
 import { navigate } from './router'
 
@@ -19,17 +20,6 @@ function Label({ item }: { item: JumpItem }) {
   if (!item.match) return <>{item.label}</>
   const [a, b] = item.match
   return <>{item.label.slice(0, a)}<span className="acc strong">{item.label.slice(a, b)}</span>{item.label.slice(b)}</>
-}
-
-/** Opens the browser's own modal dialog: focus stays inside, Esc closes. */
-function useModal(dialog: RefObject<HTMLDialogElement | null>, first: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const d = dialog.current
-    if (!d || d.open) return
-    if (typeof d.showModal === 'function') d.showModal()
-    else d.setAttribute('open', '')
-    first.current?.focus()
-  }, [dialog, first])
 }
 
 const GROUPS: readonly JumpGroup[] = ['Sessions', 'In messages', 'Settings', 'Actions']
