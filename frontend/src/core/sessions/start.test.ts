@@ -100,3 +100,40 @@ it('a first message with no answer is unsure and is never sent again by itself',
   expect(sends).toHaveLength(1)
   expect(creates).toHaveLength(1)
 })
+
+it('sets the session up between create and the first message', async () => {
+  const { api, creates, sends } = fakeApi()
+  const start = createStart(api)
+  const prepares: Pending<unknown>[] = []
+  const ids: string[] = []
+  const done = start.start('Fix it', {}, { prepare: (id) => new Promise((resolve) => { ids.push(id); prepares.push({ resolve }) }) })
+  creates[0]!.done.resolve({ ok: true, value: { session_id: 's4' } })
+  await flush()
+  expect(start.get()).toEqual({ phase: 'preparing', sessionId: 's4' })
+  expect(ids).toEqual(['s4'])
+  expect(sends).toHaveLength(0)
+  prepares[0]!.resolve({ ok: true, value: null })
+  await flush()
+  expect(sends.map((s) => [s.id, s.text])).toEqual([['s4', 'Fix it']])
+  sends[0]!.done.resolve({ ok: true, value: null })
+  expect(await done).toEqual({ phase: 'started', sessionId: 's4' })
+})
+
+it('a failed setup keeps the message unsent; Send anyway sends it to the same session, and nothing makes another', async () => {
+  const { api, creates, sends } = fakeApi()
+  const start = createStart(api)
+  const failed = { ok: false, error: { kind: 'refused', status: 400, message: "Seal couldn't set up git://h/r: clone failed" } } as const
+  const first = start.start('Fix it', {}, { prepare: async () => failed })
+  creates[0]!.done.resolve({ ok: true, value: { session_id: 's5' } })
+  expect(await first).toEqual({ phase: 'not-prepared', sessionId: 's5', error: failed.error })
+  expect(sends).toHaveLength(0)
+  await start.start('Fix it', {}, { prepare: async () => failed })
+  await start.start('Fix it', {}, { anyway: true })
+  start.reset()
+  expect(creates).toHaveLength(1)
+  expect(start.get().phase).toBe('not-prepared')
+  const anyway = start.sendAnyway('Fix it')
+  expect(sends.map((s) => s.id)).toEqual(['s5'])
+  sends[0]!.done.resolve({ ok: true, value: null })
+  expect(await anyway).toEqual({ phase: 'started', sessionId: 's5' })
+})
