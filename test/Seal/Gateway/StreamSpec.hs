@@ -10,6 +10,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Aeson qualified as A
 import Data.ByteString.Lazy qualified as BL
 import Data.Text qualified as T
+import Data.Vector qualified as V
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status404)
@@ -234,6 +235,44 @@ spec = describe "Seal.Gateway.Stream" $ do
       nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool False))
       sendFocus 1 (Just ("b_other" :: T.Text))
       nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool True))
+
+  it "shortens tool results only on a connection whose focus asked for it" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+        big = T.replicate 100 "x"
+        part = object ["type" .= ("text" :: T.Text), "text" .= big]
+        entry = object
+          [ "id" .= ("7" :: T.Text)
+          , "payload" .= object ["messages" .= [object ["role" .= ("user" :: T.Text), "content" .=
+              [object ["type" .= ("tool_result" :: T.Text), "tool_use_id" .= ("c" :: T.Text), "content" .= [part]]]]]]
+          ]
+        partText v = case v of
+          A.Object _ -> jsonField "entry" v >>= jsonField "payload" >>= jsonField "messages" >>= first
+            >>= jsonField "content" >>= first >>= jsonField "content" >>= first >>= jsonField "text"
+          _ -> Nothing
+        first = \case
+          A.Array xs | not (null xs) -> Just (xs V.! 0)
+          _ -> Nothing
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      _lists <- receiveData conn :: IO BL.ByteString
+      sid <- either (fail . T.unpack) pure (mkSessionId "s1")
+      let focusWith extra = sendTextData conn $ A.encode $ object
+            ([ "op" .= ("focus" :: T.Text), "sessionId" .= ("s1" :: T.Text), "afterSeq" .= (0 :: Int) ] <> extra)
+          next want = do
+            raw <- receiveData conn :: IO BL.ByteString
+            case A.decode raw :: Maybe A.Value of
+              Just v | jsonField "type" v == Just (A.String want) -> pure v
+              _ -> next want
+      focusWith []
+      _ <- next "sync"
+      broadcast broker (BeEntryRecorded sid entry)
+      (partText <$> next "entry") `shouldReturn` Just (A.String big)
+      focusWith ["previewBytes" .= (16 :: Int)]
+      _ <- next "sync"
+      broadcast broker (BeEntryRecorded sid entry)
+      (partText <$> next "entry") `shouldReturn` Just (A.String (T.take 16 big))
 
   it "sends error frames with a code the channel client can read" $
     decodeServerEvent (A.encode (errorFrameJson SecInvalidOp "unknown op"))

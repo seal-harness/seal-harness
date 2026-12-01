@@ -40,12 +40,14 @@ module Seal.Gateway.Stream
   , errorFrameJson
   , gatewayFeatures
   , syncFrameJson
+  , focusPreviewBytes
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race_)
 import Control.Exception (SomeException, catch, finally)
 import Control.Monad (forM_, forever)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
 import Data.Aeson (object, (.=))
 import Data.Aeson qualified as A
@@ -75,6 +77,7 @@ import Seal.Gateway.Broadcast (broadcastListsSnapshot)
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession
   , withSessionSendLock )
+import Seal.Gateway.ToolResultPreview (clampPreviewBytes, previewEntry)
 import Seal.Gateway.Transcript (readTranscriptEntriesTimed, ttEntryCount, showIso, ReadLimit (..))
 import Seal.Gateway.AccessControl
   ( AccessControlHandle, AuthDecision (..), accessControlAuthorize )
@@ -199,6 +202,9 @@ streamApp guard broker pending = do
     acceptConn = do
       conn <- acceptRequest pending
       startedAt <- getCurrentTime
+      -- How many bytes of each tool-result part this connection's last focus
+      -- asked for; 'Nothing' sends them whole.
+      previewRef <- newIORef Nothing
       sendTextData conn (A.encode (object
         [ "type" .= ("hello" :: Text)
         , "protocolVersion" .= ("v1" :: Text)
@@ -257,9 +263,11 @@ streamApp guard broker pending = do
           frameOf (BeProblems v) = v
           frameOf (BeHealth v) = v
           -- A session event carries its session's event number.
-          sendEvent mSeq ev = sendTextData conn (A.encode (case (mSeq, frameOf ev) of
-            (Just n, A.Object o) -> A.Object (KeyMap.insert (Key.fromText "seq") (A.toJSON n) o)
-            (_, frame) -> frame))
+          sendEvent mSeq ev = do
+            shorten <- previewWith previewRef
+            sendTextData conn (A.encode (case (mSeq, frameOf (shortenEvent shorten ev)) of
+              (Just n, A.Object o) -> A.Object (KeyMap.insert (Key.fromText "seq") (A.toJSON n) o)
+              (_, frame) -> frame))
       let defaultSid = case mkSessionId "default" of Right s -> s; Left _ -> error "sid"
           closeConn = sendClose conn ("subscriber evicted" :: Text)
       subSessionRef <- subscribeSeq broker defaultSid sendEvent closeConn
@@ -285,12 +293,14 @@ streamApp guard broker pending = do
                     case mkSessionId (foSession focusOp) of
                       Right s  -> do
                         globalLogIO InfoS ("[ws] focus → " <> ls (sessionIdText s))
+                        writeIORef previewRef (focusPreviewBytes msg)
                         updateSubscriberSession subSessionRef s
+                        shorten <- previewWith previewRef
                         -- When the client sends a `since` entry id, replay
                         -- all transcript entries after that id from disk so
                         -- entries broadcast during the WS gap are recovered.
                         forM_ (foSince focusOp) $ \sinceId ->
-                          replayEntriesSince conn (sgPaths guard) s sinceId
+                          replayEntriesSince conn (sgPaths guard) shorten s sinceId
                         -- A client that already holds this session up to
                         -- event @afterSeq@ learns whether it missed any. The
                         -- reply is sent under the session's send lock, so it
@@ -300,8 +310,9 @@ streamApp guard broker pending = do
                             sendTextData conn (A.encode
                               (syncFrameJson (sbBootId broker) s current mBoot afterSeq))
                       Left _e  -> sendErrorFrame conn SecInvalidFrame "invalid session id"
-                  Just (CmRequestEntries reqOp) ->
-                    handleRequestEntries conn (sgPaths guard) reqOp
+                  Just (CmRequestEntries reqOp) -> do
+                    shorten <- previewWith previewRef
+                    handleRequestEntries conn (sgPaths guard) shorten reqOp
                   Nothing -> sendErrorFrame conn SecInvalidOp "unknown op"
           -- 'race_', not 'concurrently_'. The reader loop catches its own
           -- exception and returns normally when the peer goes away, so
@@ -352,8 +363,8 @@ heartbeatLoop conn intervalSeconds = forever $ do
 -- compare by the @id@ field in the frontend JSON shape, which is the same
 -- shape @readTranscriptEntries@ returns.
 replayEntriesSince
-  :: Connection -> SealPaths -> SessionId -> Text -> IO ()
-replayEntriesSince conn paths sid sinceId = do
+  :: Connection -> SealPaths -> (A.Value -> A.Value) -> SessionId -> Text -> IO ()
+replayEntriesSince conn paths shorten sid sinceId = do
   let go = do
         mMeta <- loadSessionMeta paths sid
         let model = maybe "" smModel mMeta
@@ -369,7 +380,7 @@ replayEntriesSince conn paths sid sinceId = do
           sendTextData conn (A.encode (object
             [ "type" .= ("entry" :: Text)
             , "sessionId" .= sessionIdText sid
-            , "entry" .= entry
+            , "entry" .= shorten entry
             ]))
         -- The last replayed entry id is null when no entries were
         -- replayed: the client keeps its current lastEntryId then.
@@ -490,8 +501,8 @@ handleRequestEntriesCore readEntries sendChunk mBefore limit = do
 -- catch handler so a corrupt/missing transcript sends an error frame
 -- instead of propagating to the readerLoop's top-level catch and
 -- disconnecting the entire WS connection.
-handleRequestEntries :: Connection -> SealPaths -> RequestEntriesOp -> IO ()
-handleRequestEntries conn paths (RequestEntriesOp sidTxt mBefore mLimit) =
+handleRequestEntries :: Connection -> SealPaths -> (A.Value -> A.Value) -> RequestEntriesOp -> IO ()
+handleRequestEntries conn paths shorten (RequestEntriesOp sidTxt mBefore mLimit) =
   case mkSessionId sidTxt of
     Left _ -> sendErrorFrame conn SecInvalidFrame "invalid session id"
     Right sid ->
@@ -517,7 +528,7 @@ handleRequestEntries conn paths (RequestEntriesOp sidTxt mBefore mLimit) =
       sendTextData conn (A.encode (A.object
         [ "type" A..= ("entries-chunk" :: Text)
         , "sessionId" A..= sidTxt
-        , "entries" A..= chunk
+        , "entries" A..= map shorten chunk
         , "hasMore" A..= hasMore
         , "totalCount" A..= totalCount
         , "requestBefore" A..= before
@@ -545,6 +556,25 @@ clampLimit = min 200 . max 1 . fromMaybe 50
 -- list is in the @hello@ frame and @GET /api/health@.
 gatewayFeatures :: [Text]
 gatewayFeatures = ["seq", "response-ids", "state", "previews", "problems", "fork"]
+
+-- | The preview size a @focus@ op asks for (@previewBytes@), clamped;
+-- 'Nothing' when it asks for none, so tool results go whole.
+focusPreviewBytes :: BL.ByteString -> Maybe Int
+focusPreviewBytes raw = do
+  o <- A.decode raw
+  n <- parseMaybe (.: "previewBytes") o
+  clampPreviewBytes n
+
+-- | How this connection shortens an entry right now.
+previewWith :: IORef (Maybe Int) -> IO (A.Value -> A.Value)
+previewWith ref = maybe id previewEntry <$> readIORef ref
+
+-- | A transcript entry event with its long tool results shortened.
+shortenEvent :: (A.Value -> A.Value) -> BrokerEvent -> BrokerEvent
+shortenEvent shorten = \case
+  BeEntryRecorded sid v -> BeEntryRecorded sid (shorten v)
+  BeEntryUpdate sid v -> BeEntryUpdate sid (shorten v)
+  ev -> ev
 
 -- | The restart id and @afterSeq@ a @focus@ op may carry; 'Nothing' when it
 -- has no @afterSeq@.
