@@ -1,4 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
 -- | The model names a provider really listed, remembered in memory per
 -- provider name so every model picker can offer them, not only the screen
 -- that ran the test. Only names are kept: never a key, never a response
