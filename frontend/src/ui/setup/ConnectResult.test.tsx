@@ -30,9 +30,16 @@ it('the default model can be chosen from the models the provider listed', async 
   const chosen: string[] = []
   show({ phase: 'connected', saved: true, models: 2, verified: true, latencyMs: 9, modelNames: ['gemma4:31b', 'qwen3-coder:480b'] },
     (m) => { chosen.push(m); return Promise.resolve(true) })
-  const pick = screen.getByRole('combobox', { name: 'Default model' })
+  const pick = screen.getByRole('combobox', { name: 'Model for new sessions' })
   expect(pick).toHaveValue('gemma4:31b')
   fireEvent.change(pick, { target: { value: 'qwen3-coder:480b' } })
   fireEvent.click(screen.getByRole('button', { name: 'Use this model' }))
   expect(chosen).toEqual(['qwen3-coder:480b'])
+})
+
+it('a local Ollama, which needs no key, claims nothing about a key', () => {
+  render(<ConnectResult label="Ollama (local)" card={{ ...card, id: 'ollama', label: 'Ollama (local)' }} name="ollama" onToVault={() => {}} onTestAgain={() => {}}
+    state={{ phase: 'connected', saved: true, models: 3, verified: true, latencyMs: 4, modelNames: [] }} />)
+  fireEvent.click(screen.getByRole('button', { name: /Technical details/ }))
+  expect(document.body).not.toHaveTextContent(/Key checked: yes|saved key/)
 })

@@ -58,7 +58,7 @@ function ChooseModel({ current, listed, onChoose }: { current: string | null; li
   }
   return (
     <div className="card-row">
-      <label className="faint nowrap" htmlFor="connect-model">Default model</label>
+      <label className="faint nowrap" htmlFor="connect-model">Model for new sessions</label>
       <select id="connect-model" className="select mono" value={pick} disabled={phase === 'saving'} onChange={(e) => { setPick(e.target.value); setPhase('idle') }}>
         {options.map((m) => <option key={m} value={m}>{m}</option>)}
       </select>
@@ -85,6 +85,8 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
   onChooseModel?: (model: string) => Promise<boolean>
 }) {
   const testRequest = `POST /api/providers/${name}/test`
+  // Ollama on this machine needs no key, so its pass says nothing about one.
+  const keyless = card.id === 'ollama'
   const closed = vaultClosed(state)
   if (closed && state.phase === 'failed') {
     const report = <ReportButton facts={{ step: 'connect', request: 'POST /api/providers', status: state.error.status, code: state.error.code ?? null, provider: card.id, at: state.at }} />
@@ -194,10 +196,10 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
           ) : card.default_model ? (
             <div className="card-row"><span className="faint">Default model</span><span className="code">{card.default_model}</span><span className="muted">used for new sessions</span></div>
           ) : null}
-          <Details inCard summary={`Seal asked ${label} for its model list with the saved key`} lines={[
+          <Details inCard summary={keyless ? `Seal asked ${label} for its model list` : `Seal asked ${label} for its model list, and checked the saved key`} lines={[
             ...(state.latencyMs !== null ? [`Response time: ${state.latencyMs} ms`] : []),
             ...(state.models !== null ? [`Models listed: ${state.models}`] : []),
-            'Key checked: yes',
+            keyless ? 'Key checked: none needed' : 'Key checked: yes',
           ]} />
         </div>
       )
