@@ -174,6 +174,12 @@ data SendDeps = SendDeps
     -- store until the medium delivers an answer (web: POST
     -- /api/sessions/:id/questions/:qid/answer; Signal/Telegram: the next
     -- inbound message). Set by 'runServeMain'; tests use a fresh store.
+  , sdAfterTabBeforeTurn :: IO ()
+    -- ^ Fires after the amendment-A1 send-start tab insertion and BEFORE the
+    -- turn is forked. Production passes 'pure ()'; it exists so a test can
+    -- observe the exact window that proves the tab is created at send start
+    -- rather than at turn end (which forks, so it is unobservable from
+    -- 'handleSend'\'s caller). This is a testability seam, not behaviour.
   , sdApprovals :: ApprovalCache
     -- ^ The approval cache for Untrusted opcodes under 'Supervised' autonomy.
     -- Records "for this session" and "always" approvals so subsequent calls
@@ -697,7 +703,27 @@ handleSend deps sid mSrc rawText = do
             pure (SendAnswer answer)
           -- No pending question (or it was resolved concurrently, in which
           -- case nothing was delivered): route the text as a normal turn.
-          _ -> startPlainTurn deps meta mSrc t
+          --
+          -- Amendment A1: a send to a session of ANY status brings it back
+          -- into Active Tabs immediately. The turn-end call inside
+          -- 'startPlainTurn' forks, so it fires when the turn FINISHES — far
+          -- too late for "immediately". This call is synchronous and ahead of
+          -- the fork. 'ensureTabForSession' is idempotent, so the turn-end
+          -- call stays harmless.
+          --
+          -- 'Plain' only: '/new' can return SendError 400 before starting any
+          -- turn, and starts none, so its existing post-turn call is right.
+          -- '/tab' can never reach here (route returns Plain only for
+          -- non-slash input).
+          _ -> do
+            when (shouldAutoTab meta) $ do
+              ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
+              triggerBroadcast deps
+              -- The seam: a test asserts the tab is already visible here,
+              -- i.e. before the forked turn can have run its own turn-end
+              -- insertion. See 'sdAfterTabBeforeTurn'.
+              sdAfterTabBeforeTurn deps
+            startPlainTurn deps meta mSrc t
       Right (SlashCommand cmdName) -> do
         -- W5: no srActive swap bracket. The per-request call/skill
         -- dispatcher closes over the request's explicit sid (see

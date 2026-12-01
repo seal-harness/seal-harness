@@ -90,9 +90,11 @@ import Seal.Handles.Transcript
   , withIndexedTranscript )
 import Data.ByteString qualified as BS
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
+import Seal.Session.Status (SessionStatus (..))
+import Seal.Session.Store
+  ( SessionRuntime (..), readSessionStatus, saveSessionMeta, updateSessionStatus )
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
-import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)
+import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tabCount, tRef)
 import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier)
 import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter, noStopTranscriptWriter)
 import Seal.Vault.Commands (VaultRuntime (..))
@@ -312,6 +314,7 @@ mkSendDepsWith paths resolveStub = do
         , sdTmuxRunner  = tmuxR
         , sdHttpManager = Just mgr
         , sdAskReply    = askReply
+        , sdAfterTabBeforeTurn = pure ()
         , sdApprovals   = approvals
         , sdReplies     = testReplies
         , sdLocks       = testLocks
@@ -342,6 +345,12 @@ seedSessionChannel paths channel sid = do
   saveSessionMeta paths meta
 
 -- | Seed a session.json on disk for the given sid (channel @web@).
+-- | The temp-dir 'SealPaths' shape the existing tests use inline.
+testPathsFor :: FilePath -> SealPaths
+testPathsFor tmp = SealPaths
+  { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+  , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+
 seedSession :: SealPaths -> SessionId -> IO ()
 seedSession paths = seedSessionChannel paths "web"
 
@@ -469,6 +478,71 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             Map.lookup "channel" m `shouldBe` Just (A.String "telegram")
             Map.lookup "userId" m `shouldBe` Just (A.String "12345")
             Map.lookup "conversationId" m `shouldBe` Just (A.String "tg:12345")
+
+  -- ── amendment A1: a send brings a parked session back into Active Tabs ──
+
+  describe "send-start auto-tab (amendment A1)" $ do
+    it "a parked session has a tab BEFORE the turn is forked" $
+      -- The seam is the point: 'startPlainTurn' forks the turn and its
+      -- turn-end auto-tab therefore fires after 'handleSend' has returned, so
+      -- a naive "tab exists after handleSend" assertion passes even for a
+      -- turn-end-only implementation. 'sdAfterTabBeforeTurn' fires in the
+      -- window BETWEEN the send-start insertion and the fork, so this test
+      -- fails if the insertion moves to turn end.
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = testPathsFor tmp
+            sid = mkSid "20261201-140000-001"
+        seedSession paths sid
+        _ <- updateSessionStatus paths sid StBacklog
+        providerRef <- newIORef [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        base <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        seenRef <- newIORef False
+        let deps = base
+              { sdTabsHandle = tabsH
+              , sdAfterTabBeforeTurn = do
+                  tl <- snapshotTabs tabsH
+                  writeIORef seenRef $
+                    BoundSession sid `elem` map tRef (tlTabs tl) }
+        _ <- handleSend deps sid Nothing "hello"
+        readIORef seenRef `shouldReturn` True
+
+    it "a /bg session does NOT auto-tab, whatever its status" $
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = testPathsFor tmp
+            sid = mkSid "20261201-140000-002"
+            meta = SessionMeta sid "ollama" "llama3.2" "bg"
+                     Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                     sampleTime sampleTime
+        saveSessionMeta paths meta
+        _ <- updateSessionStatus paths sid StBacklog
+        providerRef <- newIORef [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        base <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        seenRef <- newIORef False
+        let deps = base
+              { sdTabsHandle = tabsH
+              , sdAfterTabBeforeTurn = writeIORef seenRef True }
+        _ <- handleSend deps sid Nothing "hello"
+        readIORef seenRef `shouldReturn` False
+        tl <- snapshotTabs (sdTabsHandle deps)
+        tlTabs tl `shouldBe` []
+
+    it "a send to an archived session leaves its stored status at archived" $
+      -- The deleted unarchive-on-send block rewrote the status; A1 says a send
+      -- restores a TAB and leaves the status alone, so closing that tab
+      -- re-parks the session in Archived rather than Recent.
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = testPathsFor tmp
+            sid = mkSid "20261201-140000-003"
+        seedSession paths sid
+        _ <- updateSessionStatus paths sid StArchived
+        providerRef <- newIORef [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        base <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let deps = base { sdTabsHandle = tabsH }
+        _ <- handleSend deps sid Nothing "hello"
+        readSessionStatus paths sid `shouldReturn` StArchived
 
   describe "ensureTabForSession" $ do
     it "inserts a BoundSession tab when none exists" $ do

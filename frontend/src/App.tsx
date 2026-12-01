@@ -806,10 +806,13 @@ export default function App() {
 
   const handleSend = useCallback(async (message: string) => {
     if (!currentSessionId) return
-    // Unarchive on send into an archived session (mirrors reference behavior).
-    if (archivedSessions.some((s) => s.id === currentSessionId)) {
-      void setSessionArchived(currentSessionId, false)
-    }
+    // NOTE: there used to be an "unarchive on send" block here. It is gone on
+    // purpose (requirements amendment A1): a send brings a session into Active
+    // Tabs by giving it a tab, and leaves its stored status ALONE. The old
+    // block issued a PUT /archived false, i.e. it rewrote the status, so an
+    // Archived session came back as Recent and landed in Recent on tab close
+    // instead of returning to Archived. Sendability never depended on the
+    // marker — readSessionMeta never consults it.
     entryCountAtSend.current = entries.length
     // Capture the model so the pending-thinking block labels itself.
     const sessionModel = sessions.find((s) => s.id === currentSessionId)?.model

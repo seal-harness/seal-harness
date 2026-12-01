@@ -647,6 +647,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdTmuxRunner  = tmuxR
         , sdHttpManager = Just mgr
         , sdAskReply    = askReply
+        , sdAfterTabBeforeTurn = pure ()
         , sdApprovals   = approvals
         , sdReplies     = cdReplies chanDeps
         , sdTurnComplete = turnComplete

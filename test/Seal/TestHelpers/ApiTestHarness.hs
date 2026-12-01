@@ -581,6 +581,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , sdTmuxRunner = tmuxR
         , sdHttpManager = Just mgr
         , sdAskReply = askReply
+        , sdAfterTabBeforeTurn = pure ()
         , sdApprovals = approvals
         , sdReplies = testReplies
         , sdLocks = testLocks
