@@ -1,7 +1,12 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: draft — rev 1, not yet gated.
+**Status**: rev 2 — Design Review Gate round 1 running (5 reviewers).
+Rev 2 folds in six corrections found by re-reading against source before the
+gate returned: the child/sub-agent registry gap (§4), the verified call-site
+table, the `limit` ambiguity (§6.3), the idle-wake marker change (§3.4), the
+`readConvIndexed` error cases (§7), and the date-parsing specification (§6.2).
+
 **Scope**: `SESSION_MANAGE action=search`. No new `/`-command, no frontend change.
 
 ---
@@ -111,11 +116,12 @@ redefined in terms of it — `continuationPrompt = injectionMarker InContinuatio
 `Send.hs:499` uses `idleWakeText` instead of a literal `"."`. Editing a prompt
 then edits the recogniser, and they cannot drift.
 
-`classifyInjected` matches on the marker. `InCompletion`'s marker is its
-fixed prefix `"[subagent "` (the rest of the header is variable), so
-`classifyInjected` is specified as: prefix-match for `InContinuation`,
-`InTruncationNotice`, `InSkillFollowUp`, `InCompletion`; exact-equality for
-`InIdleWake`.
+`classifyInjected` matches on the marker. Four markers are fixed prefixes
+(`InCompletion`'s is `"[subagent "` because the rest of its header is
+variable); `InIdleWake`'s marker is the whole message. So `classifyInjected` is
+prefix-match for `InContinuation`, `InTruncationNotice`, `InSkillFollowUp`,
+`InCompletion`, and exact-equality for `InIdleWake` — where the marker is a
+distinct string (§3.4), not `"."`.
 
 ### 3.3 The classifier
 
@@ -130,12 +136,24 @@ classifyMessage :: Message -> (Author, [Text])
   CLI turns have none, F5.)
 - `Assistant` + `CbText` → `AuthorAssistant`.
 
-### 3.4 F4 is in scope
+### 3.4 F4 is in scope — and the marker must change, not just be named
 
-The idle wake-up's `"."` is a harness message wearing user clothing — precisely
-what Constraint 3 forbids. It becomes `InIdleWake` and is excluded from
-`from: user`. Fixing it is a two-line change (named constant + recogniser), not
-a behaviour change: the text still reaches the model.
+The idle wake-up writes `"."` (`Send.hs:504`). As a harness message wearing
+user clothing it must be excluded from `from: user` (Constraint 3). But
+exact-matching `"."` **misclassifies a human who types a bare "."** — trading a
+harness false-positive for a user false-negative.
+
+So the wake text changes, not just its spelling: `idleWakeText` becomes a
+marked constant (`"[harness: idle wake]"`), which is unmatchable by ordinary
+prose and self-documenting. This is safe because the wake text is a pure
+placeholder — the real content the model sees is the sidecar completions
+injected by `runTurnBody` (`Send.hs:491-493`), and the turn is only triggered
+by the presence of a user message, not its content. It is also a small
+improvement: the model is told why it was woken.
+
+**Flagged for the operator**: this changes one model-visible string, beyond a
+pure rename. It is the only way to satisfy Constraint 3 for this message
+without also excluding real user input.
 
 ---
 
@@ -155,6 +173,28 @@ are deleted. `sessionManageOp`/`sessionSearchOp` drop their
 `SessionSearchBackend` parameter; `buildSessionRegistry` and
 `Backends.hs:97` stop passing one.
 
+**Every call site, verified** (`bSessionSearch` has no others):
+
+| Site | Path |
+|---|---|
+| `Backends.hs:50` | the field declaration |
+| `Backends.hs:97,102` | construction from `resolveSessionSearchBackend` |
+| `TurnEngine.hs:341,343` | the top-level session registry |
+| `TurnEngine.hs:1633` | the **sub-agent child** registry |
+| `Session.hs:594,736` | the two opcode signatures |
+| `SessionSpec.hs` (~20 lines), `SearchSpec.hs` | fixtures pinning the argument |
+
+`TurnEngine.hs:1633` is the one that matters: the child registry registers
+`sessionSearchOp` but **not** `sessionManageOp`. So today a delegated
+sub-agent has only the legacy shim — `query` and `archived`, no filters, no
+author, no hit indices. A chat request handled inside a sub-agent would get
+none of this feature.
+
+**Correction (rev 2).** `sessionSearchOp` becomes a thin delegation to the same
+`handleSearch` the consolidated opcode uses (it already delegates for `get`),
+and the child registry gains `sessionManageOp`. One implementation, no path
+that can drift. This is DoD 1/5 coverage, not new scope.
+
 **Consequence to state plainly**: ripgrep's speed on very large stores is given
 up. In exchange the match set becomes identical regardless of environment, which
 is what makes the author/index/count requirements testable at all. The batched
@@ -173,7 +213,6 @@ knowledge of `Value` or `OpResult`.
 ```haskell
 module Seal.Session.Search
   ( SearchQuery (..)
-  , SearchScope (..)
   , AuthorFilter (..)
   , Hit (..)
   , SessionHits (..)
@@ -301,6 +340,17 @@ surface — noted so a reviewer does not read it as scope.
 2. Apply `repo`, `channel`, `agent`, `since`, `before`, `sessions` as a pure
    `SessionMeta -> Bool` filter. A malformed date is an authorize-time error,
    not a silent no-match.
+
+Date parsing: `parseTimeM True defaultTimeLocale "%Y-%m-%d"` into a `Day`;
+the bounds are `UTCTime` values built from that day (start of day, local
+zone, for `since`; the same plus one day for `before`) — the same
+`Data.Time.Format` idiom already used throughout the repo
+(`AccessControl.hs:319`, `EnrollmentGrant.hs:322`). A
+`YYYY-MM-DD` is a *local day*: `since` compares `smLastActive >= start of that
+day`, `before` compares `<= end of that day`. Timezone is the process's local
+zone, consistent with how `smLastActive` is rendered elsewhere
+(`Session.hs:823-824`).
+
 3. Subtract the lineage (`lineage` argument, already threaded) — unchanged.
 4. Child sessions are enumerated only when `include_children` is true, and they
    are additionally lineage-filtered.
@@ -320,9 +370,25 @@ Row cap: `limit` sessions (default 20, max 50) — this is the `searchResultCap`
 replacement; the constant is deleted. Footer when cut:
 `(showing N of M sessions — narrow by repo, date, or author)`.
 
-Empty: `(no sessions found)` — unchanged string, so the existing test
-(`SessionSpec.hs:512`) still holds. When `from: user` was applied, the message
-says so: `(no sessions found — searched only what you typed)`.
+**`limit` counts sessions, and the requirements are ambiguous here.** The field
+table labels it "max result rows"; the worked example says *"84 sessions match.
+Here are the 20 most recent"* — a session count. The two disagree, so this
+design takes the example as authoritative (it is the behaviour the operator
+described, and it is what makes the "narrow it" advice meaningful). Recorded
+explicitly rather than silently chosen. Per-session snippet count is fixed at
+`sqMaxSnippets = 3` and is not caller-tunable, matching Decision 3.
+
+Empty, matching the requirements' examples exactly:
+
+| Case | Rendered |
+|---|---|
+| `from: any` / `assistant` | `(no sessions found)` — unchanged, so the existing test (`SessionSpec.hs:512`) still holds |
+| `from: user` | `No sessions match "<query>" in your own messages.` |
+
+The `from: user` wording is taken verbatim from the requirements' worked
+example, because it does real work: it tells the person the query *was* run and
+that the author filter is why nothing came back, rather than implying the
+store is empty.
 
 `[user]` is used for `AuthorUser`, `[assistant]` for `AuthorAssistant`,
 `[harness]` for `AuthorHarness`, giving the agent a truthful signal about what
@@ -359,6 +425,9 @@ text, so they are the regression guard that the constants did not change.
 
 Red: malformed line between two valid lines ⇒ surviving entries keep their true
 absolute indices; empty range ⇒ `[]`; missing index ⇒ `Left`.
+Also: corrupt index (`IndexCorrupt`) ⇒ `Left`, and a range whose end exceeds
+the line count clamps rather than erroring — both mirror `readConvLines`
+(`ConvIndex.hs:70-91`) so the new reader is not laxer than the old one.
 
 ### WU-3 — the engine (§5)
 
@@ -414,7 +483,7 @@ assistant text and one in user text; `from: user` returns only the second
 | **Removing rg slows search on large stores.** Real cost | Batched 500-line windows; index-only reads. If it proves too slow, a `from: any`-only fast path could reintroduce rg *behind* the same engine — the engine's match semantics stay authoritative |
 | **Retiring the handle is a wide edit** (Backends, TurnEngine, two ops, specs) | Compiler-driven; `-Werror` catches every missed call site. WU-5 is one commit |
 | **Marker literals still drift** if a new injection is added without a constructor | `InjectionSpec` is exhaustive over a closed ADT; adding an injection requires adding a constructor, which the spec forces through `injectionMarker` |
-| **`from: user` false positives** — a human genuinely typing `"."` or `"[subagent x completed]"` | Accepted: exact-match on `"."` and prefix-match on `"[subagent "` are narrow. A human typing exactly `"."` is indistinguishable by design; documented in §3.4, bounded to that one string |
+| **`from: user` false positives** — a human typing `"[subagent …"` or `"[System: …"` at the start of a message | Accepted and narrow: the injected markers are machine-shaped prefixes a person does not type. `InIdleWake` no longer exact-matches `"."` (§3.4), so no ordinary input is swept up. The one residual case — a human deliberately reproducing an injected marker verbatim — is indistinguishable by design and costs a missed hit, never a leak |
 | **RepeatDetect blocks the 4th identical search** | Distinct narrowing queries are distinct canonical keys, so iteration is unaffected. Add a test: four *distinct* searches in one session all dispatch (`RepeatDetect` uses `canonicalKey`, `RepeatDetect.hs:113`) |
 
 ---
@@ -445,9 +514,9 @@ Nothing in this design worsens any of them. Search snippets gain redaction
 | `src/Seal/Session/Search.hs` | **rewrite** as the engine; delete backends |
 | `src/Seal/ISA/Ops/Session.hs` | schema, filters, rendering, redaction |
 | `src/Seal/Core/Backends.hs` | drop `bSessionSearch` |
-| `src/Seal/Core/TurnEngine.hs` | drop the backend argument |
+| `src/Seal/Core/TurnEngine.hs` | drop the backend argument at `:341,343,1633`; add `sessionManageOp` to the child registry |
 | `test/Seal/Agent/InjectionSpec.hs` | **new** |
-| `test/Seal/Session/SearchSpec.hs` | rewrite to the engine API |
+| `test/Seal/Session/SearchSpec.hs` | rewrite to the engine API; child-registry coverage |
 | `test/Seal/Transcript/ConvIndexSpec.hs` | add `readConvIndexed` cases |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | filter + render + redaction cases |
 | `seal-harness.cabal`, `test/Main.hs` | module wiring |
