@@ -12,6 +12,10 @@ export type Route =
   | { page: 'files'; path?: string }
   /** The machines sessions run on. */
   | { page: 'machines' }
+  /** One open harness (or raw shell) tab, by its place in the tab list. */
+  | { page: 'harness'; index: number }
+  /** Today's app's address of an open tab; it leads on to the tab's session or harness. */
+  | { page: 'tab'; index: number }
 
 export type AutomationSection = 'schedules' | 'channels'
 
@@ -76,6 +80,11 @@ export function parse(address: string, query = ''): Route {
     const p = filesPath(parts.slice(1))
     return p === null ? { page: 'files' } : { page: 'files', path: p }
   }
+  const index = (n: string | undefined) => (n !== undefined && /^\d{1,6}$/.test(n) ? Number(n) : null)
+  if (first === 'sessions' && second === 'harness' && rest.length === 1 && index(rest[0]) !== null) return { page: 'harness', index: index(rest[0])! }
+  if ((first === 'harness' || first === 'tab') && rest.length === 0 && index(second) !== null) {
+    return first === 'harness' ? { page: 'harness', index: index(second)! } : { page: 'tab', index: index(second)! }
+  }
   if ((first === 'sessions' || first === 'session') && second && rest.length === 0) {
     const id = decode(second)
     return id ? { page: 'session', id } : { page: 'start' }
@@ -110,6 +119,8 @@ export function format(route: Route): string {
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'
     case 'machines': return '/machines'
+    case 'harness': return `/sessions/harness/${route.index}`
+    case 'tab': return `/tab/${route.index}`
     case 'files':
       return route.path === undefined ? '/files' : `/files?${new URLSearchParams({ path: route.path }).toString()}`
   }
@@ -132,7 +143,7 @@ export function normalAddress(route: Route, pathname: string, search: string): s
 
 /** Whether the session list sits beside this page: only where sessions are started or read. */
 export function showsSessions(route: Route): boolean {
-  return route.page === 'start' || route.page === 'session' || route.page === 'fork'
+  return route.page === 'start' || route.page === 'session' || route.page === 'fork' || route.page === 'harness' || route.page === 'tab'
 }
 
 /** Where today's app opens a session, and the switch to it. */

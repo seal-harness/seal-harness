@@ -6,7 +6,7 @@ import { useLayout } from './layout'
 import { navigate } from './router'
 
 const AREAS: { label: string; route: Route; matches: Route['page'][] }[] = [
-  { label: 'Sessions', route: { page: 'start' }, matches: ['start', 'session', 'fork'] },
+  { label: 'Sessions', route: { page: 'start' }, matches: ['start', 'session', 'fork', 'harness', 'tab'] },
   { label: 'Files', route: { page: 'files' }, matches: ['files'] },
   { label: 'Machines', route: { page: 'machines' }, matches: ['machines'] },
   { label: 'Settings', route: { page: 'settings' }, matches: ['settings', 'automation'] },
