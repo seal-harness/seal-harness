@@ -1011,17 +1011,17 @@ dispatchApi deps req respond =
     -- POST /api/cron -> create a new cron job (disabled by default).
     (m', ["api", "cron"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleCronCreate deps body
+      respond =<< announceSaved deps ChangedSchedules =<< handleCronCreate deps body
     -- GET /api/cron/:id -> read a single cron job (full fields + next_fire).
     (m', ["api", "cron", jid]) | m' == methodGet ->
       respond =<< handleCronGet deps jid
     -- PUT /api/cron/:id -> update a cron job (partial patch).
     (m', ["api", "cron", jid]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleCronUpdate deps jid body
+      respond =<< announceSaved deps ChangedSchedules =<< handleCronUpdate deps jid body
     -- DELETE /api/cron/:id -> delete a cron job (idempotent, 204).
     (m', ["api", "cron", jid]) | m' == methodDelete ->
-      respond =<< handleCronDelete deps jid
+      respond =<< announceSaved deps ChangedSchedules =<< handleCronDelete deps jid
     -- A preflight for a mutation no longer gets a CORS grant (see below), so a
     -- cross-origin ``simple'' request never reaches the handler either.
     (_m', _) | requestMethod req == methodOptions ->

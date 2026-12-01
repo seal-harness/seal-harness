@@ -61,12 +61,14 @@ data ChangedArea
   | ChangedSecrets
   | ChangedChannels
   | ChangedAttachments
+  | ChangedSchedules
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The wire @type@ of a 'BeChanged' frame, in the @\<area\>-changed@ form
 -- the existing invalidation frames use.
 changedFrameType :: ChangedArea -> Text
 changedFrameType = \case
+  ChangedSchedules -> "schedules-changed"
   ChangedAttachments -> "attachments-changed"
   ChangedChannels -> "channels-changed"
   ChangedSecrets -> "secrets-changed"

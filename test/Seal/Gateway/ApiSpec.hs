@@ -680,6 +680,31 @@ changedSpec = describe "changed broadcasts" $ do
       runAppStatus app (testRequest methodDelete ["api", "channels", "sig1"]) `shouldReturn` 204
       seen `shouldReturn` replicate 3 ChangedChannels
 
+  it "schedules: a create, an update and a delete each announce schedules; a refused create does not" $
+    withSystemTempDirectory "seal-cron-changed" $ \tmp -> do
+      let paths = fakePaths { spState = tmp </> "state", spConfig = tmp </> "config" }
+      createDirectoryIfMissing True (spState paths </> "sessions")
+      createDirectoryIfMissing True (spConfig paths)
+      base <- mkDepsFor paths
+      store <- memoryCronStore
+      (deps, seen) <- withChangeCapture (base { adCronStore = store })
+      let app = apiApp deps
+      refused <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("not a schedule" :: T.Text), "prompt" .= ("x" :: T.Text) ]))
+      refusedStatus <- runAppStatus app refused
+      refusedStatus `shouldSatisfy` (>= 400)
+      seen `shouldReturn` []
+      create <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
+      (createStatus, body) <- runAppBody app create
+      createStatus `shouldBe` 201
+      jid <- case A.decode body :: Maybe A.Value of
+        Just (A.Object o) | Just (A.String i) <- lookupK "id" o -> pure i
+        _ -> expectationFailure "expected a cron job with an id" >> pure ""
+      update <- testPut ["api", "cron", jid] (A.encode (A.object [ "prompt" .= ("summarize again" :: T.Text) ]))
+      runAppStatus app update `shouldReturn` 200
+      deleteStatus <- runAppStatus app (testRequest methodDelete ["api", "cron", jid])
+      deleteStatus `shouldSatisfy` (\c -> c >= 200 && c < 300)
+      seen `shouldReturn` replicate 3 ChangedSchedules
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
   changedSpec
