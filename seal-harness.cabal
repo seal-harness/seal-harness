@@ -146,6 +146,7 @@ library
         Seal.Transcript.Entries
         Seal.Transcript.Error
         Seal.Transcript.Origin
+        Seal.Transcript.ToolPairing
         Seal.Transcript.InFlight
         Seal.Transcript.LastTurn
         Seal.Transcript.TurnFailure
@@ -548,6 +549,7 @@ test-suite tests
         Seal.Transcript.ConvIndexSpec
         Seal.Transcript.EntriesSpec
         Seal.Transcript.OriginSpec
+        Seal.Transcript.ToolPairingSpec
         Seal.Transcript.InFlightSpec
         Seal.Transcript.LastTurnSpec
         Seal.Transcript.TurnFailureSpec

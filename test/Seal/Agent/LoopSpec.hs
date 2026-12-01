@@ -2286,6 +2286,70 @@ spec = describe "Seal.Agent.Loop" $ do
     -- (8 pre + 1 ask + 2 post = 11 > 10) and never reach the final text.
     sentMsgs `shouldSatisfy` any ("finished after human input" `T.isInfixOf`)
 
+  -- A turn that ends while its question is open (the gateway restarted, or
+  -- the dispatch threw) leaves the tool use without a result on disk.
+  -- Providers refuse such a request, so the next turn closes it in what it
+  -- sends — and only there: the transcript keeps what happened.
+  it "a later turn sends an error result for a question left open, and the transcript keeps no result" $
+    withSystemTempDirectory "seal-loop-open-ask" $ \dir -> do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef
+        [ CompletionResponse
+            [CbToolUse (ToolCallId "ask1") (OpName "ASK_HUMAN")
+                (object ["question" .= ("Proceed?" :: Text)])]
+            StopToolUse (Usage 0 0)
+        , CompletionResponse [CbText "hello again"] StopEnd (Usage 0 0)
+        ]
+      stopFanoutDoneRef <- newIORef False
+      let askOp = TrustedOpcode (OpName "ASK_HUMAN") Trusted "ask"
+                    (object []) (object []) (const (Right ())) True
+                    (\_ _ -> liftIO (ioError (userError "the gateway went away")))
+      withIndexedTranscript dir $ \h -> do
+        let env = AgentEnv
+              { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+              , aeProviderLabel = "ollama"
+              , aeModel = ModelId "m"
+              , aeSystem = Nothing
+              , aeRegistry = mkRegistry [askOp]
+              , aeTranscript = h
+              , aeBackend = localBackend
+              , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+              , aeCaps = def
+              , aeSession = either (error "sid") id (mkSessionId "s1")
+              , aeMaxTurns = 8
+              , aeChannel = "test"
+              , aeMessageSource = Nothing
+              , aeAutonomy = Full
+              , aeApprovals = approvals
+              , aeDebugRequestsPath = Nothing
+              , aeDebugResponsePath = Nothing
+              , aeOnEntry = pure ()
+              , aeMaxModelRetries = 3
+              , aeRetryBaseDelayMs = 1000
+              , aeOnUserMessage = Nothing
+              , aeOnStop = Nothing
+              , aeStopFanoutDone = stopFanoutDoneRef
+              , aeOnToolCall = \_ _ -> pure ()
+              , aeOnTextDelta = Nothing
+              , aeOnDemandSchemas = False
+              , aeLogPath = Nothing
+              , aeAbortFlag = testAbortFlag
+              , aeRepeatTrack = testRepeatTrack
+              , aeToolTimeout = defaultToolTimeoutConfig
+              }
+        first <- try (runTestApp (runTurn env "start")) :: IO (Either IOError ())
+        first `shouldSatisfy` either (const True) (const False)
+        runTestApp (runTurn env "hello")
+      reqs <- readIORef reqRef
+      case reqs of
+        [_, second] ->
+          [ (i, ps, e) | m <- crMessages second, CbToolResult (ToolCallId i) ps e <- msgContent m ]
+            `shouldBe` [("ask1", [TrpText "The turn ended before this tool finished."], True)]
+        other -> expectationFailure ("expected two requests, got " <> show (length other))
+      conv <- readConversation <$> BS8.readFile (dir </> "conversation.jsonl")
+      [ () | m <- conv, CbToolResult{} <- msgContent m ] `shouldBe` []
+
   -- ── StopMaxTokens handling (continued) ──────────────────────────────────
 
   -- A truncated text response (StopMaxTokens, no tool calls) must trigger an

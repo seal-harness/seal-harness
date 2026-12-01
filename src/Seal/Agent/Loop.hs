@@ -72,6 +72,7 @@ import Seal.Session.Log
 import Seal.Transcript.Entries
   ( EnvelopeDelta (..), EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin (annotateOrigins, originFromSource)
+import Seal.Transcript.ToolPairing (closeOpenToolCalls)
 import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..), classifyProviderError)
 import Seal.Types.App (App)
 
@@ -402,10 +403,15 @@ runTurnWithAttachments env userText attachments = do
       -- group chat stay attributable too. This is the only place the tag is
       -- applied: the transcript keeps the clean text plus the structured
       -- origin, and @requests.jsonl@ (below) records exactly what was sent.
+      --
+      -- A tool use the transcript holds no result for (its turn ended while
+      -- the tool ran: a restart during a question, a failed dispatch) gets
+      -- an error result here, in the request only. Providers refuse a tool
+      -- use without a result, which would fail every later turn.
       let req0 = CompletionRequest
                   { crModel = aeModel env
                   , crSystem = aeSystem env
-                  , crMessages = annotateOrigins sendMsgs
+                  , crMessages = annotateOrigins (closeOpenToolCalls sendMsgs)
                   , crTools = tools
                   , crToolChoice = ToolAuto
                   , crMaxTokens = defaultMaxTokens
