@@ -581,3 +581,35 @@ test('live: a repository whose address changed elsewhere while edited asks which
   await expect(page.getByLabel('Owner')).toHaveValue('theirs')
   await expect(notice).toHaveCount(0)
 })
+
+test('attachments: a lower limit set here refuses a larger file in the message box before any upload', async ({ page }) => {
+  try {
+    await page.goto('/settings/attachments?ui=new')
+    const field = page.getByLabel('Largest file (MB)')
+    await expect(field).toHaveValue('20')
+    await field.fill('0')
+    await expect(settings(page).getByRole('status')).toContainText('The largest file is a whole number of MB from 1 to')
+    await expect(settings(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    await field.fill('1')
+    await expect(settings(page).getByText('Unsaved', { exact: true })).toBeVisible()
+    await settings(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(settings(page).getByRole('status')).toHaveText(/^Saved \d\d:\d\d$/)
+    expect(await (await page.request.get('/api/settings/attachments')).json()).toMatchObject({ maxFileMb: 1 })
+
+    const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
+    const uploads: string[] = []
+    page.on('request', (r) => { if (r.url().includes('/api/sessions/') && r.url().includes('/attachments')) uploads.push(r.url()) })
+    await page.goto(`/sessions/${id}?ui=new`)
+    await page.locator('input[type=file]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
+    await expect(page.locator('.composer')).toContainText('big.bin is larger than 1 MB, so it was not added.')
+    expect(uploads).toEqual([])
+
+    await page.goto('/settings/attachments?ui=new')
+    await settings(page).getByRole('button', { name: 'Reset to default' }).first().click()
+    await settings(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(settings(page).getByRole('status')).toHaveText(/^Saved/)
+    await expect(page.getByLabel('Largest file (MB)')).toHaveValue('20')
+  } finally {
+    await page.request.put('/api/settings/attachments', { data: { maxFileMb: null } })
+  }
+})

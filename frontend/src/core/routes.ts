@@ -6,9 +6,9 @@ export type Route =
   | { page: 'settings'; section?: SettingsSection }
   | { page: 'problems'; section?: 'health' }
 
-export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access'
+export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access' | 'attachments'
 
-const SETTINGS: readonly SettingsSection[] = ['agents', 'skills', 'providers', 'repositories', 'secrets', 'access']
+const SETTINGS: readonly SettingsSection[] = ['agents', 'skills', 'providers', 'repositories', 'secrets', 'access', 'attachments']
 
 /** Today's app's top-level paths and where they live now. */
 const OLD_SECTIONS: Record<string, Route> = {

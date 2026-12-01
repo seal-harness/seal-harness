@@ -10,6 +10,7 @@ export const SECTIONS: { section: SettingsSection; label: string; group?: string
   { section: 'repositories', label: 'Repositories' },
   { section: 'secrets', label: 'Secrets', group: 'Security' },
   { section: 'access', label: 'Access' },
+  { section: 'attachments', label: 'Attachments', group: 'Sessions' },
 ]
 
 export function SubNav({ active }: { active: SettingsSection }) {
