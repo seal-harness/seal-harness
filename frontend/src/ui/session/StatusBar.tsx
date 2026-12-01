@@ -1,34 +1,56 @@
+import { useEffect, useState } from 'react'
+import { contextText, elapsedText } from '../../core/sessions/model'
 import type { SessionStatus } from '../../core/sessions/status'
 import { clockTime, tokensText } from '../../core/transcript/messages'
+import { usePorts } from '../bind/core'
+
+/** How long the session has existed, counting each second. */
+function SessionAge({ createdAt }: { createdAt: string }) {
+  const ports = usePorts()
+  const [now, setNow] = useState(() => ports.clock.now())
+  useEffect(() => ports.clock.setTimer(1000 - (now % 1000), () => setNow(ports.clock.now())), [now, ports])
+  const text = elapsedText(now - Date.parse(createdAt))
+  return text ? <span data-clock="" title="How long this session has existed">Session <time dateTime={createdAt}>{text}</time></span> : null
+}
 
 /**
  * The line under the message box: only figures the gateway sent; nothing when it sent none.
  * The token figure is the session's total (`tokensTotal`), never the size of the last request.
+ * `context`: the last request's size (`tokensUsed`) against the model's context window, when known.
  */
-export function StatusBar({ status, offlineSince = null, tokensTotal = null }: {
+export function StatusBar({ status, offlineSince = null, tokensTotal = null, context = null, createdAt = null }: {
   status: SessionStatus; offlineSince?: string | null; tokensTotal?: number | null
+  context?: { used: number; window: number | null } | null
+  createdAt?: string | null
 }) {
   const tokens = tokensTotal !== null && <span>{tokensText(tokensTotal)} used</span>
+  const window = context && <span title="The last request against the model's context window">Context {contextText(context.used, context.window ?? 0)}</span>
+  const age = createdAt && <SessionAge createdAt={createdAt} />
   if (offlineSince) {
-    return <div className="statusbar">{tokens}<span className="push">Disconnected since <time dateTime={offlineSince}>{clockTime(offlineSince)}</time></span></div>
+    return <div className="statusbar">{window}{tokens}{age}<span className="push">Disconnected since <time dateTime={offlineSince}>{clockTime(offlineSince)}</time></span></div>
   }
   const running = status.state.s === 'working' || status.state.s === 'stopping'
   const since = running && status.since ? clockTime(status.since) : ''
-  if (!since && !tokens) return null
+  if (!since && !tokens && !window && !age) return null
   return (
     <div className="statusbar">
+      {window}
       {tokens}
+      {age}
       {since && <span className="push">Working since <time dateTime={status.since ?? undefined}>{since}</time></span>}
     </div>
   )
 }
 
-/** Under the transcript while a turn runs. */
-export function WorkingLine({ agent, status }: { agent: string; status: SessionStatus }) {
+/** Under the transcript while a turn runs; names the tool running now, when the gateway said. */
+export function WorkingLine({ agent, status, tool = null }: { agent: string; status: SessionStatus; tool?: string | null }) {
   if (status.state.s !== 'working' || status.waiting > 0) return null
   return (
     <div style={{ margin: '0 32px 12px', flexShrink: 0 }}>
-      <span className="result is-working"><span className="spin" aria-hidden="true" />{agent} is working. You can stop this turn at any time.</span>
+      <span className="result is-working">
+        <span className="spin" aria-hidden="true" />
+        {tool ? <>{agent} is running <span className="code clip">{tool}</span></> : <>{agent} is working. You can stop this turn at any time.</>}
+      </span>
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import type { WireEntry } from '../wire/entry'
-import { messageRows, tokensText } from './messages'
+import { messageRows, tokensSplitText, tokensText } from './messages'
 import { resetRenderersForTests } from './rows'
 
 const base = { harness: null, model: null, convLen: null, channel: null, userId: null, internal: null, raw: '' }
@@ -32,7 +32,7 @@ it('lists who wrote each message, when, and its text; setup rows are left out', 
   ])
   expect(rows).toEqual([
     { kind: 'message', key: '0-user', entry: '0', from: 'you', sender: 'You', at: '2026-11-30T14:02:00Z', model: null, tokens: null, text: 'hello there', streaming: false },
-    { kind: 'message', key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, text: '**Received:** hello', streaming: false },
+    { kind: 'message', key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, split: { in: 18000, out: 400 }, text: '**Received:** hello', streaming: false },
   ])
 })
 
@@ -109,4 +109,9 @@ it('a repository set up for the session is its own row, saying what was cloned a
     ['seal', 'Clone failed from `git://h/r`'],
     ['you', 'hello'],
   ])
+})
+
+it('says how a reply\'s tokens split into in and out', () => {
+  expect(tokensSplitText(18_400, { in: 18_000, out: 400 })).toBe('18.4k tokens (18k in, 400 out)')
+  expect(tokensSplitText(30)).toBe('30 tokens')
 })

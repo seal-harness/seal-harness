@@ -43,6 +43,8 @@ export type MessageRow = {
   at: string
   model: string | null
   tokens: number | null
+  /** The reply's tokens in and out, when the reply said; left out otherwise. */
+  split?: { in: number; out: number }
   /** Markdown. */
   text: string
   /** Files the person attached; left out when there are none. */
@@ -92,13 +94,13 @@ function attachmentsOf(m: Message, sessionId: string): RowAttachment[] {
   })
 }
 
-function usageOf(e: WireEntry): number | null {
+function splitOf(e: WireEntry): { in: number; out: number } | null {
   const p = e.payload
   if (typeof p !== 'object') return null
   const u = p.usage as { input_tokens?: unknown; output_tokens?: unknown } | undefined
   if (typeof u !== 'object' || u === null) return null
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-  return n(u.input_tokens) + n(u.output_tokens)
+  return { in: n(u.input_tokens), out: n(u.output_tokens) }
 }
 
 /** What setting up the session's repository did: e.g. "Cloned into repo", and from where. */
@@ -124,9 +126,10 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
   if (m.id === e.id || m.id === `${e.id}-asst`) {
     const stopped = e.direction === 'response' && e.outcome === 'stopped'
     const forkAt = e.direction === 'response' && e.convLen !== null && callsOf(e).length === 0 ? e.convLen : null
+    const split = splitOf(e)
     return {
-      kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false,
-      ...(stopped ? { stopped: true as const } : {}), ...(forkAt !== null ? { forkAt } : {}),
+      kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: split && split.in + split.out, text, streaming: false,
+      ...(split ? { split } : {}), ...(stopped ? { stopped: true as const } : {}), ...(forkAt !== null ? { forkAt } : {}),
     }
   }
   const failed = m.kind === 'turn-failure'
@@ -236,6 +239,13 @@ export function tokensText(n: number): string {
   if (n < 1000) return `${n} tokens`
   const k = Math.round(n / 100) / 10
   return `${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}k tokens`
+}
+
+/** "18.4k tokens (18k in, 400 out)": the total, and how it splits when known. */
+export function tokensSplitText(total: number, split?: { in: number; out: number }): string {
+  if (!split) return tokensText(total)
+  const short = (n: number) => tokensText(n).replace(/ tokens$/, '')
+  return `${tokensText(total)} (${short(split.in)} in, ${short(split.out)} out)`
 }
 
 /** The local time of day, "14:02"; empty when the time is unknown. */
