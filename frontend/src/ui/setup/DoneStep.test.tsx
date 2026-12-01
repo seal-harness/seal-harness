@@ -1,5 +1,6 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
+import type { ConnectState } from '../../core/setup/flow'
 import { DoneStep } from './DoneStep'
 import { stubMatchMedia } from './testing'
 
@@ -21,8 +22,11 @@ const data: SetupState = {
   providers: [],
 }
 
-function show(card: ProviderCard) {
-  render(<DoneStep rail={[]} data={data} isProtected card={card} connect={{ phase: 'connected', saved: true, models: 1 }} onSend={async () => null} onOpen={() => {}} />)
+const noop = () => {}
+
+function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1 }, more: { onFixProvider?: () => void } = {}) {
+  render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} onSend={async () => null} onOpen={noop}
+    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} />)
   return within(screen.getByRole('list', { name: 'Setup check' }))
 }
 
@@ -38,4 +42,25 @@ it('names the model chosen for new sessions', () => {
   const check = show(ollama('fake:latest'))
   const row = check.getByText('Model').closest('li')!
   expect(row).toHaveTextContent('fake:latest is used for new sessions')
+})
+
+it('a provider that did not answer fails its check, says so, and offers to fix it', () => {
+  const fixed: string[] = []
+  const check = show(ollama('fake:latest'), { phase: 'test-failed', saved: true, cause: 'provider-unreachable', at: 0 }, { onFixProvider: () => fixed.push('provider') })
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is almost ready')
+  expect(screen.getByText('3 of 4 checks passed')).toBeVisible()
+  const row = check.getByText('Provider').closest('li')!
+  expect(row).toHaveTextContent('Ollama (local) did not answer')
+  expect(row).toHaveTextContent('Needs attention')
+  fireEvent.click(within(row).getByRole('button', { name: 'Fix this' }))
+  expect(fixed).toEqual(['provider'])
+  expect(screen.getByRole('button', { name: 'Check again' })).toBeVisible()
+})
+
+it('a throttled test is not a failed check and never says the key works', () => {
+  const check = show(ollama('fake:latest'), { phase: 'test-failed', saved: true, cause: 'provider-rate-limited', at: 0 })
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is ready')
+  const row = check.getByText('Provider').closest('li')!
+  expect(row).toHaveTextContent('not tested')
+  expect(row).not.toHaveTextContent(/works|passed/)
 })

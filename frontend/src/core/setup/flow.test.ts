@@ -132,3 +132,20 @@ it('a key refused because the vault is closed can reopen the vault, then the key
   expect(t.flow.get()).toMatchObject({ page: 'connect', connect: { phase: 'idle' }, vaultFailure: null })
 })
 
+it('checking again on the last page tests the provider again', async () => {
+  let answer: Record<string, unknown> = { ok: true, models: 3 }
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: answer }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({})
+  await t.flow.finish()
+  expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
+  answer = { ok: false, cause: 'provider-unreachable' }
+  await t.flow.recheck()
+  expect(t.flow.get()).toMatchObject({ page: 'done', connect: { phase: 'test-failed', cause: 'provider-unreachable' } })
+  expect(t.seen.filter((s) => s.endsWith('/test'))).toHaveLength(2)
+})

@@ -68,7 +68,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
         onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} />
     case 'done':
       return <DoneStep rail={setupRail('done', done)} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
-        onOpen={flow.enter}
+        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toKey}
         onSend={async (text) => {
           const created = await newSession(ports)
           if (!created.ok) return created.error.message

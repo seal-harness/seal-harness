@@ -98,7 +98,11 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Reopen the vault after a key save it refused; the key is typed again. */
   reopenForKey(): Promise<void>
   toVault(): void
+  /** Back to the key from the last page. */
+  toKey(): void
   finish(): Promise<void>
+  /** The last page's Check again: read setup and test the provider again. */
+  recheck(): Promise<void>
   enter(): void
 }
 
@@ -175,6 +179,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       patch(store.get().vaultFailure ? { page: 'vault' } : { page: 'connect', connect: { phase: 'idle' } })
     },
     toVault: () => patch({ page: 'vault', vaultFailure: null }),
+    toKey: () => patch({ page: 'connect' }),
     selectProvider: (id) => patch({ provider: id }),
     toConnect() {
       if (providerBlocked(card())) return
@@ -208,6 +213,11 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     async finish() {
       patch({ page: 'done' })
       await reload()
+    },
+    async recheck() {
+      if (store.get().connect.phase === 'testing') return
+      await reload()
+      if (savedName ?? store.get().provider) await test()
     },
     enter: () => patch({ open: true }),
   }
