@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { ProviderCard } from '../../core/api/setup'
 import { vaultClosed, type ConnectState } from '../../core/setup/flow'
 import { testFailureSentence } from '../../core/settings/providers'
@@ -43,10 +44,36 @@ export function connectFailed(state: ConnectState, label: string): string | fals
   }
 }
 
+/**
+ * The default model, chosen from the models the provider listed. Nothing
+ * changes until "Use this model"; a name the provider did not list stays as it is.
+ */
+function ChooseModel({ current, listed, onChoose }: { current: string | null; listed: string[]; onChoose: (model: string) => Promise<boolean> }) {
+  const options = current && !listed.includes(current) ? [current, ...listed] : listed
+  const [pick, setPick] = useState(current ?? listed[0] ?? '')
+  const [phase, setPhase] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const use = async () => {
+    setPhase('saving')
+    setPhase((await onChoose(pick)) ? 'idle' : 'failed')
+  }
+  return (
+    <div className="card-row">
+      <label className="faint nowrap" htmlFor="connect-model">Default model</label>
+      <select id="connect-model" className="select mono" value={pick} disabled={phase === 'saving'} onChange={(e) => { setPick(e.target.value); setPhase('idle') }}>
+        {options.map((m) => <option key={m} value={m}>{m}</option>)}
+      </select>
+      {pick === current
+        ? <span className="muted">used for new sessions</span>
+        : <button type="button" className="btn btn-sm" disabled={phase === 'saving' || !pick} onClick={() => void use()}>Use this model</button>}
+      {phase === 'failed' ? <span className="warn">Not changed. Try again.</span> : null}
+    </div>
+  )
+}
+
 const reportNote = <span className="hint">You see the report before it is copied.</span>
 
 /** Progress, success or failure of saving and testing the provider. */
-export function ConnectResult({ label, card, state, name, onToVault, onTestAgain }: {
+export function ConnectResult({ label, card, state, name, onToVault, onTestAgain, onChooseModel }: {
   label: string
   card: ProviderCard
   state: ConnectState
@@ -54,6 +81,8 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
   name: string
   onToVault: () => void
   onTestAgain: () => void
+  /** Make a listed model the default; resolves to whether that worked. */
+  onChooseModel?: (model: string) => Promise<boolean>
 }) {
   const testRequest = `POST /api/providers/${name}/test`
   const closed = vaultClosed(state)
@@ -160,7 +189,9 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
             <span className="t-head">Connected to {label}</span>
             <span className="muted push">{state.models !== null ? `${state.models} ${state.models === 1 ? 'model' : 'models'} available · ` : ''}{state.latencyMs !== null ? `${state.latencyMs} ms · ` : ''}no tokens spent</span>
           </div>
-          {card.default_model ? (
+          {onChooseModel && state.modelNames.length > 0 ? (
+            <ChooseModel current={card.default_model} listed={state.modelNames} onChoose={onChooseModel} />
+          ) : card.default_model ? (
             <div className="card-row"><span className="faint">Default model</span><span className="code">{card.default_model}</span><span className="muted">used for new sessions</span></div>
           ) : null}
           <Details inCard summary={`Seal asked ${label} for its model list with the saved key`} lines={[

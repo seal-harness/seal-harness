@@ -9,7 +9,7 @@ import { ConnectResult, testOutcome } from './ConnectResult'
 const NAME_OK = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const RESERVED = ['all', 'default', 'anthropic', 'ollama', 'ollama-cloud', 'openrouter', 'openai', 'openai-compatible']
 
-export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFinish, onReopen, onToVault }: {
+export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFinish, onReopen, onToVault, onChooseModel }: {
   rail: RailStep[]
   card: ProviderCard
   state: ConnectState
@@ -19,6 +19,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   onFinish: () => void
   onReopen: () => void
   onToVault: () => void
+  onChooseModel?: (model: string) => Promise<boolean>
 }) {
   const [apiKey, setApiKey] = useState('')
   const [name, setName] = useState('')
@@ -102,7 +103,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
               : saved ? null : <span className="hint">It is hidden as you type.</span>}
           </div>
         ) : null}
-        <ConnectResult label={label} card={card} state={state} name={card.requires_name ? name.trim() : card.id} onToVault={onToVault} onTestAgain={onTest} />
+        <ConnectResult label={label} card={card} state={state} name={card.requires_name ? name.trim() : card.id} onToVault={onToVault} onTestAgain={onTest} onChooseModel={onChooseModel} />
         {state.phase === 'idle' ? <Details summary="What the test will send. Nothing is sent until you press the button." lines={[
           ...(keyed || !card.configured ? ['POST /api/providers: save the provider (and key) to this server'] : []),
           'PUT /api/providers/default: use it for new sessions',

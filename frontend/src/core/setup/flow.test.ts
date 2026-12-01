@@ -151,7 +151,7 @@ it('checking again on the last page tests the provider again', async () => {
 })
 
 it('a passed test says whether the provider was really asked, with its time', async () => {
-  let answer: Record<string, unknown> = { ok: true, models: 38, verified: true, latencyMs: 212 }
+  let answer: Record<string, unknown> = { ok: true, models: 38, verified: true, latencyMs: 212, modelNames: ['gpt-oss:120b', 'qwen3-coder:480b'] }
   const t = setup((req) => {
     if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ configured: true, isDefault: true })]) }
     if (req.path.endsWith('/test')) return { status: 200, body: answer }
@@ -160,8 +160,29 @@ it('a passed test says whether the provider was really asked, with its time', as
   await t.flow.reload()
   t.flow.toConnect()
   await t.flow.connect({})
-  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212 })
-  answer = { ok: true, models: 1 }
+  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212, modelNames: ['gpt-oss:120b', 'qwen3-coder:480b'] })
+  answer = { ok: true, models: 1, modelNames: ['not-asked'] }
   await t.flow.test()
-  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 1, verified: false, latencyMs: null })
+  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 1, verified: false, latencyMs: null, modelNames: [] })
+})
+
+it('a model the provider listed can be made the default, and the step then shows it', async () => {
+  let chosen: unknown = null
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'ollama-cloud', configured: true, isDefault: true, default_model: chosen as string | null })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: true, models: 2, verified: true, latencyMs: 5, modelNames: ['a', 'b'] } }
+    if (req.method === 'PUT' && req.path === '/api/providers/ollama-cloud') {
+      chosen = (req.body as { default_model: string }).default_model
+      return { status: 200, body: { name: 'ollama-cloud', defaultModel: chosen } }
+    }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('ollama-cloud')
+  t.flow.toConnect()
+  await t.flow.connect({})
+  const r = await t.flow.chooseModel('b')
+  expect(r.ok).toBe(true)
+  expect(chosen).toBe('b')
+  expect(t.flow.get().data?.providers[0]?.default_model).toBe('b')
 })

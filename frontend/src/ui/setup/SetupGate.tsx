@@ -65,7 +65,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
       if (!card) return null
       return <ConnectStep rail={connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect)} card={card} state={s.connect}
         onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()} onBack={flow.back} onFinish={() => void flow.finish()}
-        onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} />
+        onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} onChooseModel={async (m) => (await flow.chooseModel(m)).ok} />
     case 'done':
       return <DoneStep rail={setupRail('done', done)} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
         onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toKey}

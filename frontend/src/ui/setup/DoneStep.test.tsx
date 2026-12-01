@@ -24,7 +24,7 @@ const data: SetupState = {
 
 const noop = () => {}
 
-function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212 }, more: { onFixProvider?: () => void } = {}) {
+function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212, modelNames: [] }, more: { onFixProvider?: () => void } = {}) {
   render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} onSend={async () => null} onOpen={noop}
     onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} />, { wrapper: withPorts })
   return within(screen.getByRole('list', { name: 'Setup check' }))
@@ -66,7 +66,7 @@ it('a throttled test is not a failed check and never says the key works', () => 
 })
 
 it('a provider Seal never asked is saved, not checked, and never shown as tested', () => {
-  const check = show(ollama('fake:latest'), { phase: 'connected', saved: true, models: 1, verified: false, latencyMs: null })
+  const check = show(ollama('fake:latest'), { phase: 'connected', saved: true, models: 1, verified: false, latencyMs: null, modelNames: [] })
   const row = check.getByText('Provider').closest('li')!
   expect(row).toHaveTextContent('saved, not checked')
   expect(row).not.toHaveTextContent(/passed|tested|answered/)

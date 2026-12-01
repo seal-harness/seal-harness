@@ -1,5 +1,5 @@
 import type { ApiError, Result } from '../api/client'
-import { saveProvider, setDefaultProvider, testProvider, type NewProvider } from '../api/providers'
+import { saveProvider, setDefaultProvider, testProvider, updateProvider, type NewProvider } from '../api/providers'
 import { createVault, getSetup, reopenVault, type ProviderCard, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
@@ -26,8 +26,11 @@ export type ConnectState =
   | { phase: 'idle' }
   | { phase: 'saving' }
   | { phase: 'testing'; saved: boolean }
-  /** The test passed; `verified` when Seal really asked the provider, which `latencyMs` then times. */
-  | { phase: 'connected'; saved: boolean; models: number | null; verified: boolean; latencyMs: number | null }
+  /**
+   * The test passed; `verified` when Seal really asked the provider, which `latencyMs` then times
+   * and `modelNames` lists (empty otherwise).
+   */
+  | { phase: 'connected'; saved: boolean; models: number | null; verified: boolean; latencyMs: number | null; modelNames: string[] }
   /** The test ran and did not pass; `cause` is its code. */
   | { phase: 'test-failed'; saved: boolean; cause: string; at: number }
   /** A request failed; `stage` says which, so nothing is claimed beyond it. */
@@ -96,6 +99,8 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Save (when needed), make it the default, then test. The key is only passed through. */
   connect(input: ConnectInput): Promise<void>
   test(): Promise<void>
+  /** Make a model the provider listed its default model. */
+  chooseModel(model: string): Promise<Result<unknown>>
   /** Reopen the vault after a key save it refused; the key is typed again. */
   reopenForKey(): Promise<void>
   toVault(): void
@@ -163,7 +168,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     const at = ports.clock.now()
     patch({
       connect: !r.ok ? { phase: 'failed', saved, stage: 'test', error: r.error, at }
-        : r.value.ok ? { phase: 'connected', saved, models: r.value.models, verified: r.value.verified, latencyMs: r.value.verified ? r.value.latencyMs : null }
+        : r.value.ok ? { phase: 'connected', saved, models: r.value.models, verified: r.value.verified, latencyMs: r.value.verified ? r.value.latencyMs : null, modelNames: r.value.verified ? r.value.modelNames : [] }
         : { phase: 'test-failed', saved, cause: r.value.cause ?? 'unknown', at },
     })
     void reload()
@@ -216,6 +221,14 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       await test()
     },
     test,
+    /** Make one of the listed models the provider's default model, then read the step again. */
+    async chooseModel(model: string): Promise<Result<unknown>> {
+      const name = savedName ?? store.get().provider
+      if (!name) return { ok: false, error: { kind: 'refused', message: 'No provider is chosen.' } }
+      const r = await updateProvider(ports, name, { default_model: model })
+      if (r.ok) await reload()
+      return r
+    },
     async finish() {
       patch({ page: 'done' })
       await reload()
