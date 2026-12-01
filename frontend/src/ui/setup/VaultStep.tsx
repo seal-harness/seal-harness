@@ -102,10 +102,12 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   const [choice, setChoice] = useState<Choice>('local')
   const [recipient, setRecipient] = useState('')
   const [identity, setIdentity] = useState('')
+  const [touch, setTouch] = useState(true)
+  const [pin, setPin] = useState(true)
   const [last, setLast] = useState<'create' | 'reopen' | null>(null)
   const actions = step?.actions ?? []
   const spec = (): VaultSpec => choice === 'local' ? { backend: 'local' }
-    : choice === 'yubikey' ? { backend: 'yubikey', touch: true, pin: true }
+    : choice === 'yubikey' ? { backend: 'yubikey', touch, pin }
     : { backend: 'user', recipient: recipient.trim(), identity_path: identity.trim() }
   const create = (s: VaultSpec) => { setLast('create'); onCreate(s) }
   const reopen = () => { setLast('reopen'); onReopen() }
@@ -130,6 +132,13 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
                 </label>
               ))}
             </div>
+            {choice === 'yubikey' ? (
+              <div className="field" role="group" aria-label="What the YubiKey asks for">
+                <label className="check"><input type="checkbox" checked={touch} disabled={busy} onChange={(e) => setTouch(e.target.checked)} />Require a touch</label>
+                <label className="check"><input type="checkbox" checked={pin} disabled={busy} onChange={(e) => setPin(e.target.checked)} />Require the PIN</label>
+                <span className="hint">Asked each time Seal opens the vault. Without either, anyone with the YubiKey plugged in can open it.</span>
+              </div>
+            ) : null}
             {choice === 'user' ? (
               <>
                 <div className="field"><label htmlFor="vault-recipient">Recipient (public key)</label>

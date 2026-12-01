@@ -77,6 +77,15 @@ export function vaultClosed(state: ConnectState): 'locked' | 'missing' | null {
   return state.error.state === 'missing' ? 'missing' : 'locked'
 }
 
+const KNOWN_STEPS = ['vault', 'provider']
+
+/**
+ * Required steps a newer server reports that this app has no page for and
+ * that are not ready. They are finished in the terminal (`seal tui`).
+ */
+export const unknownSteps = (data: SetupState): SetupStep[] =>
+  data.steps.filter((s) => s.required && s.status !== 'ready' && !KNOWN_STEPS.includes(s.id))
+
 export const stepOf = (data: SetupState | null, id: string): SetupStep | undefined => data?.steps.find((s) => s.id === id)
 
 /** Ollama states that mean it can't be used right now. Unknown or not-yet-checked never block. */
@@ -94,7 +103,8 @@ export type SetupFlow = Store<SetupFlowState> & {
   createVault(spec: VaultSpec): Promise<void>
   reopenVault(): Promise<void>
   selectProvider(id: string): void
-  toConnect(): void
+  /** Go on to connect. A provider that isn't ready blocks this unless `anyway` (to give Ollama another address). */
+  toConnect(anyway?: boolean): void
   back(): void
   /** Save (when needed), make it the default, then test. The key is only passed through. */
   connect(input: ConnectInput): Promise<void>
@@ -187,8 +197,8 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     toVault: () => patch({ page: 'vault', vaultFailure: null }),
     toKey: () => patch({ page: 'connect' }),
     selectProvider: (id) => patch({ provider: id }),
-    toConnect() {
-      if (providerBlocked(card())) return
+    toConnect(anyway = false) {
+      if (!anyway && providerBlocked(card())) return
       savedName = null
       patch({ page: 'connect', connect: { phase: 'idle' } })
     },
@@ -199,7 +209,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       if (!c || phase === 'saving' || phase === 'testing') return
       const name = c.requires_name ? (input.name ?? '').trim() : c.id
       let saved = c.configured
-      if (!c.configured || input.apiKey) {
+      if (!c.configured || input.apiKey || input.baseUrl?.trim()) {
         patch({ connect: { phase: 'saving' } })
         const p: NewProvider = { name }
         if (c.requires_name) p.type = 'openai-compatible'

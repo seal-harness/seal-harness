@@ -48,7 +48,7 @@ export function AccessGate({ gate, support, children }: {
       mode={screen.mode} status={status} support={support} address={window.location.origin}
       needsLink={needsLink(state)} busy={state.busy} failure={state.failure}
       onRegister={() => void gate.register()} onWaive={() => void gate.waive()}
-      onCheckAgain={() => void gate.refresh()} onLeave={() => gate.dropLink()}
+      onCheckAgain={() => void gate.refresh()} onLeave={() => gate.dropLink()} onUseToken={(t) => gate.useLink(t)}
     />
   )
 }

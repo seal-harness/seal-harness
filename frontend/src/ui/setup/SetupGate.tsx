@@ -54,20 +54,27 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
     connect: connectedHint(s.connect),
   }
 
+  // Finished steps after the vault can be opened again from the rail.
+  const back = (rail: RailStep[]): RailStep[] => rail.map((r, i) => (r.state !== 'done' ? r
+    : i === 2 ? { ...r, onOpen: flow.back }
+    : i === 3 && card ? { ...r, onOpen: flow.toKey }
+    : r))
+
   switch (s.page) {
     case 'vault':
       return <VaultStep rail={setupRail('vault', done, s.vaultFailure ? VAULT_FAILED[s.vaultFailure.kind] : false)} step={stepOf(s.data, 'vault')} busy={s.vaultBusy} failure={s.vaultFailure}
         onCreate={(spec) => void flow.createVault(spec)} onReopen={() => void flow.reopenVault()} onReload={() => void flow.reload()} />
     case 'provider':
       return <ProviderStep rail={setupRail('provider', done)} providers={s.data.providers} selected={s.provider} loading={s.load === 'loading'}
-        onSelect={flow.selectProvider} onContinue={flow.toConnect} onCheckAgain={() => void flow.reload()} />
+        onSelect={flow.selectProvider} onContinue={() => flow.toConnect()} onCheckAgain={() => void flow.reload()}
+        onOtherAddress={() => flow.toConnect(true)} onSkip={flow.enter} />
     case 'connect':
       if (!card) return null
-      return <ConnectStep rail={connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect)} card={card} state={s.connect}
+      return <ConnectStep rail={back(connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect))} card={card} state={s.connect}
         onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()} onBack={flow.back} onFinish={() => void flow.finish()}
         onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} onChooseModel={async (m) => (await flow.chooseModel(m)).ok} />
     case 'done':
-      return <DoneStep rail={setupRail('done', done)} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
+      return <DoneStep rail={back(setupRail('done', done))} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
         onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toKey}
         onSend={async (text) => {
           const created = await newSession(ports)

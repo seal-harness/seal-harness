@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { AuthStatus } from '../../core/api/auth'
 import type { GateFailure, PasskeySupport } from '../../core/auth/gate'
+import { normaliseToken } from '../../core/auth/passkey'
 import { BusyLabel, CopyCommand, Details, FailCard, Frame, Heading, Notice, Tries } from './parts'
 import { progress, setupRail } from './rail'
 
@@ -19,6 +20,25 @@ export type PasskeyStepProps = {
   onWaive: () => void
   onCheckAgain: () => void
   onLeave: () => void
+  /** Use a link or token pasted by hand. */
+  onUseToken: (token: string) => void
+}
+
+/** For a link that can't be opened in this window: paste it, or only its token. */
+function PasteLink({ onUse }: { onUse: (token: string) => void }) {
+  const [text, setText] = useState('')
+  const token = normaliseToken(text)
+  return (
+    <div className="field">
+      <label htmlFor="enrol-paste">Or paste the link or its token</label>
+      <div className="row-12">
+        <input id="enrol-paste" className="input mono grow" type="text" autoComplete="off" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && token) onUse(token) }} />
+        <button type="button" className="btn btn-sm" disabled={!token} onClick={() => onUse(token)}>Use it</button>
+      </div>
+      <span className="hint">The link works once and only for a short time.</span>
+    </div>
+  )
 }
 
 function Failure({ failure, onCheckAgain }: { failure: GateFailure; onCheckAgain: () => void }) {
@@ -108,6 +128,7 @@ export function PasskeyStep(p: PasskeyStepProps) {
             <CopyCommand command={ENROL} />
             <p>Open the link it prints in this window, then select Check again.</p>
             <div><button type="button" className="btn btn-sm" onClick={p.onCheckAgain}>Check again</button></div>
+            <PasteLink onUse={p.onUseToken} />
           </Notice>
         ) : null}
         <div className="row-16">

@@ -17,7 +17,7 @@ export const WarnIcon = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 )
 
-export type RailStep = { title: string; hint: string; state: 'todo' | 'current' | 'done' | 'failed'; tone?: 'ok' | 'acc' | 'faint' | 'warn' }
+export type RailStep = { title: string; hint: string; state: 'todo' | 'current' | 'done' | 'failed'; tone?: 'ok' | 'acc' | 'faint' | 'warn'; /** Go back to this step. */ onOpen?: () => void }
 
 /** The page frame of sign-in and setup: brand and steps on the side, the step on the right. */
 export function Frame({ subtitle, steps, foot, children }: { subtitle: string; steps?: RailStep[]; foot?: ReactNode; children: ReactNode }) {
@@ -47,7 +47,9 @@ function StepList({ steps }: { steps: RailStep[] }) {
         <li key={s.title} className={`onb-step${s.state === 'todo' ? '' : ` is-${s.state}`}`} aria-current={s.state === 'current' ? 'step' : undefined}>
           <span className="onb-num">{s.state === 'done' ? <CheckIcon /> : s.state === 'failed' ? <CrossIcon /> : i + 1}</span>
           <div>
-            <div className="t-label">{s.title}</div>
+            {s.onOpen
+              ? <button type="button" className="t-label onb-step-link" onClick={s.onOpen} aria-label={`Go back to ${s.title}`}>{s.title}</button>
+              : <div className="t-label">{s.title}</div>}
             <div className={`hint ${s.tone ?? (s.state === 'done' ? 'ok' : s.state === 'current' ? 'acc' : 'faint')}`}>{s.hint}</div>
           </div>
         </li>

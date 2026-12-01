@@ -119,3 +119,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
    paint containment never clips it, and find and select still reach every line. */
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* Setup: a finished step in the rail opens that step again. */
+.seal .onb-step-link { display: block; padding: 0; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.seal .onb-step-link:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
