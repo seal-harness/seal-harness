@@ -133,7 +133,7 @@ spec = describe "Seal.Command.New" $ do
         , smRepoUrl = Nothing
         ,smMachine    = Nothing
         , smRepoBranch = Nothing
-        , smBranchedFrom = Nothing
+        , smBranchedFrom = Nothing, smAgentChosen = False
         , smCreatedAt = error "unused"
         , smLastActive = error "unused"
         }

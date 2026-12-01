@@ -510,7 +510,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , smParent = Nothing, smAgent = Nothing, smSystemOverride = Nothing
         , smAgentName = Nothing, smDescription = Nothing, smSealFrontMatter = True
         , smRepoUrl = Nothing, smMachine = Nothing, smRepoBranch = Nothing
-        , smBranchedFrom = Nothing
+        , smBranchedFrom = Nothing, smAgentChosen = False
         , smCreatedAt = testTime, smLastActive = testTime
         }
   activeRef <- newIORef meta0

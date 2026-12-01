@@ -20,3 +20,9 @@ it('sends a chosen machine only while it can still be chosen', () => {
   expect(chosenMachine(p, 'gone')).toBeNull()
   expect(chosenMachine(machinePicker(list([m('builder')])), 'builder')).toBeNull()
 })
+
+it('names local as the default when none is stored and local can be used', () => {
+  expect(machinePicker(list([m('local'), m('builder')])).defaultName).toBe('local')
+  expect(machinePicker(list([m('local', false), m('builder'), m('b2')])).defaultName).toBeNull()
+  expect(machinePicker(list([m('local'), m('builder')], 'builder')).defaultName).toBe('builder')
+})

@@ -100,6 +100,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
                   <div className="grow col-4">
                     <div className="t-label">The earlier messages are copied read-only, up to the point you chose.</div>
                     <div>{pointText(rows, at, agent)}</div>
+                    {original?.machine && <div>Runs on <span className="mono">{original.machine}</span>, like the original.</div>}
                   </div>
                 </div>
                 {view.phase === 'failed' && view.data === undefined ? (

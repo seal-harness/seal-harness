@@ -64,6 +64,8 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
     return () => { current = false }
   }, [page, m, reads])
   const changed = stored !== null && machineChanged(stored, form)
+  // Without a default, Seal starts new sessions on local, when it may.
+  const localUsable = (useStore(page.list).data ?? []).some((x) => x.isLocal && x.selectable)
   const edit = (f: MachineForm) => {
     edited.current = true
     setForm(f)
@@ -137,7 +139,7 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
           <p className="muted">Seal forgets this machine. Nothing on the machine itself is touched.</p>
           <ul className="muted" style={{ paddingLeft: 20 }}>
             <li>Sessions that run on it can no longer reach it.</li>
-            {m.isDefault ? <li>It is the default now. After deleting, no machine is the default.</li> : null}
+            {m.isDefault ? <li>It is the default now. {localUsable ? <>After deleting, new sessions run on <span className="mono">local</span>.</> : 'After deleting, no machine is the default.'}</li> : null}
             <li>This can’t be undone. To use the machine again, add it again.</li>
           </ul>
         </ConfirmDialog>

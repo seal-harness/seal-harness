@@ -28,6 +28,8 @@ export type SessionInfo = {
   machine?: string | null
   /** Whether Seal adds its guidance and skills to the agent's prompt; absent from a server that doesn't say. */
   sealFrontMatter?: boolean
+  /** The name of the one-off agent file the session uses instead of an agent; null when none. */
+  agentFile?: string | null
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -50,6 +52,7 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   branchedFrom: nullable(str),
   machine: nullable(str),
   sealFrontMatter: (v) => v !== false,
+  agentFile: nullable(str),
 })
 
 /**

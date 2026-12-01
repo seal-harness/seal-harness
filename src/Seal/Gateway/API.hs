@@ -1613,11 +1613,19 @@ parseMachineField v =
 -- before any session is minted, rather than a session that resolves to the
 -- default machine on its first turn.
 --
--- 'Right Nothing' means the field was absent or blank — the session records no
--- machine and the configured default keeps deciding.
+-- An absent or blank field means the default machine, resolved NOW and
+-- recorded (the implicit @local@ included), so the session keeps running where
+-- it started when the default changes later. 'Right Nothing' only when there
+-- is no default to resolve (unreadable @machines.toml@, or no selectable
+-- machine): the session then resolves at call time, as before.
 resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineName))
 resolveMachineFromBody deps v = case lookupMachineText v of
-  Nothing -> pure (Right Nothing)
+  Nothing -> do
+    let paths = srPaths (adSessionRuntime deps)
+    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    pure $ Right $ case eReg of
+      Right reg | Right (nm, _) <- resolveRegistryTarget reg Nothing -> Just nm
+      _ -> Nothing
   Just raw -> do
     let paths = srPaths (adSessionRuntime deps)
     eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
@@ -1739,6 +1747,7 @@ handleSessionFork deps parentSid n = do
             { smAgentName = smAgentName parent
             , smSystemOverride = smSystemOverride parent
             , smSealFrontMatter = smSealFrontMatter parent
+            , smAgentChosen = smAgentChosen parent
             }
       r <- forkSession paths parentSid n child
       case r of
@@ -1765,7 +1774,11 @@ handleBareSessionNew deps v = do
             Just t  -> eitherToMaybe (mkAgentDefId t)
             Nothing -> mDefAgent
           channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
-      meta <- newSession paths provider model channel mAgent mMachine
+      fresh <- newSessionMeta paths provider model channel mAgent mMachine
+      -- An agent named in the request is the person's choice: a repository
+      -- cloned into the session later does not replace it.
+      let meta = fresh { smAgentChosen = isJust (lookupBodyStr "agent") }
+      saveSessionMeta paths meta
       triggerBroadcast deps
       pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))
   where

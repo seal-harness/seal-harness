@@ -125,7 +125,7 @@ seedMeta sid t mDesc = SessionMeta
   , smRepoUrl = Nothing
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = t, smLastActive = t }
 
 -- | The snippet content of every rendered @  snippet: @ line in a search

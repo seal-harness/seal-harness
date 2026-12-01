@@ -17,6 +17,7 @@ module Seal.Gateway.SessionJson
 
 import Data.Aeson (Value, object, (.=))
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -123,9 +124,14 @@ sessionInfoJson mFallback mSnippet facts m = object
   -- no response reported usage.
   , "tokensTotal" .= sefTokensTotal facts
   , "sealFrontMatter" .= smSealFrontMatter m
+  -- The name of the one-off agent file the session uses instead of an
+  -- agent; null when it uses none. (The file's text stays on the server.)
+  , "agentFile" .= (agentFileName <$ smSystemOverride m)
   -- The session this one was forked from; null when it wasn't forked.
   , "branchedFrom" .= (sessionIdText <$> smBranchedFrom m)
   ]
+  where
+    agentFileName = fromMaybe "agent file" (smAgentName m)
 
 -- | Build the 'SessionInfo' JSON for a session, reading the first user
 -- message snippet, the last user-message timestamp, and the session's token

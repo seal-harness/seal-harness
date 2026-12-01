@@ -34,6 +34,7 @@ import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
+import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionDir, sessionEntriesPath, sessionMetaPath )
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSystemSessionId)
@@ -329,7 +330,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
-              , smBranchedFrom = Nothing
+              , smBranchedFrom = Nothing, smAgentChosen = False
               , smCreatedAt = now, smLastActive = now }
         saveSessionMeta paths parentMeta
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
@@ -366,6 +367,21 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- The seam must receive the CHILD's full lineage: the child's own
         -- id prepended to the parent's baked chain (self first).
         captured `shouldBe` Just [childSid, sampleSession, grandparentSid]
+
+  describe "handoffMachine (where a handoff session runs)" $ do
+    let named t = either (error "bad machine name") id (mkMachineName t)
+        parentOn m = Just ((callerMeta Nothing Nothing) { smMachine = m })
+
+    it "runs where the calling session runs" $
+      handoffMachine (parentOn (Just (named "builder"))) (Just localMachineName)
+        `shouldBe` Just (named "builder")
+
+    it "takes the default as it is now when the caller recorded no machine" $ do
+      handoffMachine (parentOn Nothing) (Just (named "builder")) `shouldBe` Just (named "builder")
+      handoffMachine Nothing (Just localMachineName) `shouldBe` Just localMachineName
+
+    it "records none only when there is no default either" $
+      handoffMachine (parentOn Nothing) Nothing `shouldBe` Nothing
 
   describe "handoffRepo (the one handoff repo rule)" $ do
     let parent r b = Just (callerMeta r b)
@@ -678,7 +694,7 @@ sampleMetaWithRepo mRepo = SessionMeta
   , smRepoUrl = mRepo
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = t
   , smLastActive = t
   }

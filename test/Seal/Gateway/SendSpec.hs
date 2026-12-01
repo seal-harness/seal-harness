@@ -42,7 +42,7 @@ import Options.Applicative qualified as Opt
 import Options.Applicative (ParserResult (..))
 import Test.Hspec
 
-import Seal.Agent.Def.Types (AgentDefId, mkAgentDefId)
+import Seal.Agent.Def.Types (AgentDefId, agentDefIdText, mkAgentDefId)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
@@ -97,7 +97,7 @@ import Seal.Handles.Transcript
   , itwReadConversation, itwReadEntries, pendingCompletionCount
   , withIndexedTranscript )
 import Data.ByteString qualified as BS
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
 import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)
@@ -127,7 +127,7 @@ stubMint = pure SessionMeta
   , smRepoUrl = Nothing
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = UTCTime (fromGregorian 2026 1 1) 0
   , smLastActive = UTCTime (fromGregorian 2026 1 1) 0
   }
@@ -308,7 +308,7 @@ mkSendDepsWith paths resolveStub = do
   testLocks <- newSessionLocks
   testAbortReg <- newSessionAbortRegistry
   testRepeatReg <- newSessionRepeatRegistry
-  let activeMeta = SessionMeta (mkSid "active") "ollama" "llama3.2" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime
+  let activeMeta = SessionMeta (mkSid "active") "ollama" "llama3.2" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False
   activeRef <- newIORef activeMeta
   let sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
   -- A real ProviderRuntime whose config path is nonexistent (loadRuntimeConfig
@@ -369,7 +369,7 @@ seedSessionChannel :: SealPaths -> Text -> SessionId -> IO ()
 seedSessionChannel paths channel sid = do
   let sdir = sessionDir paths sid
   createDirectoryIfMissing True sdir
-  let meta = SessionMeta sid "ollama" "llama3.2" channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime
+  let meta = SessionMeta sid "ollama" "llama3.2" channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False
   saveSessionMeta paths meta
 
 -- | Seed a session.json on disk for the given sid (channel @web@).
@@ -428,7 +428,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             meta = SessionMeta sid "ollama" "llama3.2" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                      Nothing
-                     sampleTime sampleTime
+                     sampleTime sampleTime False
             sendDeps = baseDeps { sdTabsHandle = tabsH }
         seedSession paths sid
         er <- plainTurn sendDeps meta Nothing "hello"
@@ -491,7 +491,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             meta = SessionMeta sid "ollama" "llama3.2" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                      Nothing
-                     sampleTime sampleTime
+                     sampleTime sampleTime False
         seedSession paths sid
         er <- plainTurn sendDeps meta (Just (sendSampleSource (Just "12345"))) "hello"
         er `shouldBe` Right ()
@@ -1504,7 +1504,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           let sdir = sessionDir paths sid
           createDirectoryIfMissing True sdir
           let zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
-              meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime
+              meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False
           saveSessionMeta paths meta
 #if !defined(REMOTE_ONLY_UNTRUSTED)
         -- Compiled out under the hardened flag: its only caller is gated.
@@ -1545,6 +1545,11 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let sid = mkSid "20260817-151158-281"
         seedSessionWithZoe paths sid
         seedRepoAgentsMd paths sid "REPO_PROJECT_MARKER"
+        -- The clone step binds the repository's agent (autoBindRepoAgent);
+        -- the turn then runs it from the workdir's definitions.
+        let repoAgent = case mkAgentDefId' "seal-test-repo--agents-md" of Right a -> a; Left _ -> error "bad repo agent id"
+        Just seeded <- readSessionMeta paths sid
+        saveSessionMeta paths seeded { smAgent = Just repoAgent, smAgentName = Just "seal-test-repo--agents-md" }
         let sendDeps = baseDeps
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
         outcome `shouldBe` SendAssistant
@@ -1557,6 +1562,34 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           Just sys -> do
             sys `shouldSatisfy` T.isInfixOf "REPO_PROJECT_MARKER"
             sys `shouldNotSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
+#endif
+
+    it "a turn never replaces the session's agent with the repository's" $ do
+#if defined(REMOTE_ONLY_UNTRUSTED)
+      pendingWith "needs a local workdir"
+#else
+      -- The repository's agent is bound once, when it is cloned, and only
+      -- when nobody chose an agent. A turn leaves the agent alone.
+      withSystemTempDirectory "auto-bind-turn" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        seedZoe paths
+        (baseDeps, capRef) <- capturingDeps paths
+        let sid = mkSid "20260817-151158-283"
+        seedSessionWithZoe paths sid
+        seedRepoAgentsMd paths sid "REPO_PROJECT_MARKER"
+        outcome <- handleSend baseDeps sid Nothing "tell me about yourself"
+        outcome `shouldBe` SendAssistant
+        sysSeen <- waitFor 5000000 (readIORef capRef) isJust
+        sysSeen `shouldBe` True
+        mSys <- readIORef capRef
+        case mSys of
+          Nothing -> expectationFailure "provider was never called"
+          Just sys -> do
+            sys `shouldSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
+            sys `shouldNotSatisfy` T.isInfixOf "REPO_PROJECT_MARKER"
+        fmap (fmap agentDefIdText . smAgent) <$> readSessionMeta paths sid `shouldReturn` Just (Just "zoe")
 #endif
 
     it "a session with no repo in its workdir stays on the user default (zoe)" $ do
@@ -1611,7 +1644,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sdir = sessionDir paths sid
             zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
             -- The front matter is OFF for this session.
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing Nothing sampleTime sampleTime
+            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing Nothing sampleTime sampleTime False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
@@ -1650,7 +1683,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sdir = sessionDir paths sid
             zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
             -- The front matter is ON (the default).
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime
+            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
@@ -2443,7 +2476,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let td = (mkWebTurnDeps deps)
               { tdOnTurnEnd = Just (\_ ->
                   sessionTurnInFlight (sdLocks deps) sid >>= writeIORef hookRef . Just) }
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime
+            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False
         done <- newEmptyMVar
         _ <- forkIO (void (runSessionTurn td (testTurnAdapter td) meta Nothing "hello") >> putMVar done ())
         seen <- waitFor 5000000 (readIORef recorded) (not . null)
@@ -2692,7 +2725,7 @@ tfMeta sid = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
   , smMachine = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smRepoBranch = Nothing
   , smCreatedAt = sampleTime
   , smLastActive = sampleTime
@@ -2966,7 +2999,7 @@ runWithRecordedHook deps sid = do
   let td = (mkWebTurnDeps deps)
         { tdOnTurnEnd = Just (\_ ->
             sessionTurnInFlight (sdLocks deps) sid >>= writeIORef hookRef . Just) }
-      meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime
+      meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False
   outcome <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
   pure (outcome, hookRef)
 

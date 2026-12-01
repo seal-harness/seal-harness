@@ -47,7 +47,7 @@ stubMeta = SessionMeta
   , smRepoUrl = Nothing
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = UTCTime (fromGregorian 2026 1 1) 0
   , smLastActive = UTCTime (fromGregorian 2026 1 1) 0
   }
@@ -394,7 +394,7 @@ metaWithDescription sid mDesc = SessionMeta
   , smRepoUrl = Nothing
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = testTime, smLastActive = testTime
   }
   where

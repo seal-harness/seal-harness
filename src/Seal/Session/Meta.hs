@@ -23,7 +23,7 @@ import Data.Time (UTCTime)
 import System.Directory (doesFileExist)
 
 import Seal.Agent.Def.Types (AgentDefId (..))
-import Seal.Config.Machines (MachineName, machineNameText, mkMachineName)
+import Seal.Config.Machines (MachineName, localMachineName, machineNameText, mkMachineName)
 import Seal.Config.Paths (SealPaths, sessionMetaPath)
 import Seal.Core.Types (SessionId)
 import Seal.Util.StrictIO (decodeFileStrict)
@@ -103,6 +103,12 @@ data SessionMeta = SessionMeta
     -- forked. Only a link back; the original is never changed.
   , smCreatedAt  :: UTCTime
   , smLastActive :: UTCTime
+  , smAgentChosen :: Bool
+    -- ^ Whether the person chose this session's agent themselves: an agent,
+    -- none at all, or a one-off agent file. A chosen agent is never replaced
+    -- by a cloned repository's own @.agents\/agents.md@. 'False' for a session
+    -- that still runs the agent it was given at creation (and for sessions
+    -- written before this field existed).
   } deriving stock (Eq, Show)
 
 instance ToJSON SessionMeta where
@@ -123,6 +129,7 @@ instance ToJSON SessionMeta where
     , "branched_from" .= smBranchedFrom m
     , "created_at"  .= smCreatedAt m
     , "last_active" .= smLastActive m
+    , "agent_chosen" .= smAgentChosen m
     ]
 
 instance FromJSON SessionMeta where
@@ -140,9 +147,16 @@ instance FromJSON SessionMeta where
     <*> o .:? "repo_url"
     -- Tolerant: pre-existing sessions have no machine, and unknown keys are
     -- ignored in both directions, so this is a pure addition to the format.
-    <*> fmap (>>= either (const Nothing) Just . mkMachineName)
-              (o .:? "machine" :: Parser (Maybe Text))
+    -- `local` is reserved, so 'mkMachineName' refuses it; it is the
+    -- registry's own constant instead, or a session recorded on local would
+    -- read back as having no machine and follow the default.
+    <*> fmap (>>= machineOf) (o .:? "machine" :: Parser (Maybe Text))
     <*> o .:? "repo_branch"
     <*> o .:? "branched_from"
     <*> o .:  "created_at"
     <*> o .:  "last_active"
+    <*> o .:? "agent_chosen" .!= False
+    where
+      machineOf t
+        | t == machineNameText localMachineName = Just localMachineName
+        | otherwise = either (const Nothing) Just (mkMachineName t)

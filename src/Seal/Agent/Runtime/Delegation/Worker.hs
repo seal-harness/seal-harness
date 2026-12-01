@@ -20,6 +20,7 @@ module Seal.Agent.Runtime.Delegation.Worker
   , narrowAllowList
   , narrowAllowListWith
   , handoffRepo
+  , handoffMachine
   , handoffRepoRegistry
   , dispatchHandoffRepo
   , DelegationWorkerDeps (..)
@@ -28,6 +29,7 @@ module Seal.Agent.Runtime.Delegation.Worker
   , defNamedProvider
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Exception (SomeException, catch)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, toJSON, (.=))
@@ -81,7 +83,8 @@ import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 import Seal.SourceControl.Clone (CloneDeps)
 import Seal.Tools.Args (branchNameText, mkBranchName)
 import Seal.Tools.Exec.Abort (AbortFlag)
-import Seal.Config.Machines (Selectable)
+import Seal.Config.Machines (MachineName, Selectable)
+import Seal.Session.Machine (defaultMachineNow)
 import Seal.Tools.Exec.Machine (rtSelectable)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..), runUIOWithEnv)
 import Seal.Tools.Exec.UIOGit (uioCdCloneDeps)
@@ -502,7 +505,7 @@ writeChildMeta deps childSid = do
     , smRepoUrl = Nothing
     ,smMachine    = Nothing
     , smRepoBranch = Nothing
-    , smBranchedFrom = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False
     , smCreatedAt = now
     , smLastActive = now
     }
@@ -551,6 +554,12 @@ handoffRepo explicitUrl explicitBranch mParent = case nonBlank explicitUrl of
       Left _   -> Nothing
     pick (Just x) _ = Just x
     pick Nothing y  = y
+
+-- | Where a handoff session runs, recorded when it is made so it never
+-- follows a later change of the default: the calling session's machine (that
+-- is where its work is), else the default as it is now (@mDefault@).
+handoffMachine :: Maybe SessionMeta -> Maybe MachineName -> Maybe MachineName
+handoffMachine mParent mDefault = (mParent >>= smMachine) <|> mDefault
 
 -- | The registry the handoff session's pre-turn repo checkout dispatches
 -- through: exactly one opcode, the real 'SETUP_REPO', with the child's own
@@ -618,6 +627,10 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
       repo = handoffRepo (rsUrl <$> taskRepo) (taskRepo >>= rsBranch) mParent
       agentName = let n = T.strip (adName agentDef)
                   in if T.null n then Nothing else Just n
+  -- The default is read only when the caller recorded no machine.
+  mDefault <- case mParent >>= smMachine of
+    Just _  -> pure Nothing
+    Nothing -> defaultMachineNow (dwdPaths deps)
   saveSessionMeta (dwdPaths deps) SessionMeta
     { smId = childSid
     , smProvider = provider
@@ -630,9 +643,12 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
     , smDescription = Nothing
     , smSealFrontMatter = True
     , smRepoUrl = rsUrl <$> repo
-    ,smMachine    = Nothing
+    , smMachine = handoffMachine mParent mDefault
     , smRepoBranch = repo >>= rsBranch
     , smBranchedFrom = Nothing
+    -- The handoff names the agent this session runs; a repository it
+    -- clones must not replace it.
+    , smAgentChosen = True
     , smCreatedAt = now
     , smLastActive = now
     }

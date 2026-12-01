@@ -8,8 +8,11 @@ import type { MachineList } from '../api/machines'
 export type MachinePicker = { names: string[]; defaultName: string | null; shown: boolean }
 
 export function machinePicker(l: MachineList | undefined): MachinePicker {
-  const names = (l?.machines ?? []).filter((m) => m.selectable).map((m) => m.name)
-  return { names, defaultName: l?.defaultName ?? null, shown: names.length > 1 }
+  const usable = (l?.machines ?? []).filter((m) => m.selectable)
+  const names = usable.map((m) => m.name)
+  // With no default stored, Seal starts new sessions on local, when it may.
+  const defaultName = l?.defaultName ?? usable.find((m) => m.isLocal)?.name ?? null
+  return { names, defaultName, shown: names.length > 1 }
 }
 
 /** The machine to send: the one chosen while it can still be chosen, else none, so Seal's default decides. */

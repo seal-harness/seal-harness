@@ -109,7 +109,7 @@ newSessionMeta _paths provider model channel mAgent mMachine = do
     , smRepoUrl = Nothing
     , smMachine = mMachine
     , smRepoBranch = Nothing
-    , smBranchedFrom = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False
     , smCreatedAt = now, smLastActive = now }
 
 -- | Create a fresh session directory + session.json for the given selection.
@@ -330,8 +330,17 @@ initSessionMeta paths cfg backend mMachine = do
 -- driving the prompt. The frontend only needs to fire this single PUT.
 -- 'smAgentName' is set to the agent's id so the sidebar has a stable
 -- display label.
+--
+-- This is the person's choice, so it marks 'smAgentChosen': a repository
+-- cloned later keeps out of it.
 updateSessionAgent :: SealPaths -> SessionId -> Maybe AgentDefId -> IO Bool
-updateSessionAgent paths sid mAgent = do
+updateSessionAgent = bindSessionAgent True
+
+-- | Bind (or clear) the session's agent. The flag says whether this is the
+-- person's own choice ('smAgentChosen'); a binding Seal makes by itself
+-- (the cloned repository's agent) leaves the session's mark as it was.
+bindSessionAgent :: Bool -> SealPaths -> SessionId -> Maybe AgentDefId -> IO Bool
+bindSessionAgent chosen paths sid mAgent = do
   let mp = sessionMetaPath paths sid
   exists <- doesFileExist mp
   if not exists
@@ -343,11 +352,12 @@ updateSessionAgent paths sid mAgent = do
         Just meta -> do
           -- Clear the override + set the display name when binding an
           -- agent; clear both when clearing the agent.
-          let next = case mAgent of
+          let bound = case mAgent of
                 Just aid -> meta { smAgent = mAgent
                                  , smSystemOverride = Nothing
                                  , smAgentName = Just (agentDefIdText aid) }
                 Nothing  -> meta { smAgent = Nothing, smAgentName = Nothing }
+              next = bound { smAgentChosen = chosen || smAgentChosen meta }
           saveSessionMeta paths next
           pure True
 
@@ -388,7 +398,8 @@ updateSessionSystemOverride paths sid mOverride mFallbackName = do
                   let label = parseAgentFileId content <|> mFallbackName
                   in meta { smSystemOverride = Just content
                           , smAgent = Nothing
-                          , smAgentName = label }
+                          , smAgentName = label
+                          , smAgentChosen = True }
                 Nothing ->
                   -- Clearing: leave smAgentName untouched (the follow-up
                   -- updateSessionAgent from the Remove button will reset
@@ -507,6 +518,10 @@ parseAgentFileId content =
 -- for @mode=local@ and @mode=remote@ — the workdir is scanned through the
 -- same handle in both arms, never via direct filesystem access.
 --
+-- /The person's choice wins/: a session whose agent the person chose
+-- ('smAgentChosen' — an agent, none at all, or a one-off agent file) is
+-- never rebound. The bind itself does not count as a choice.
+--
 -- /Idempotence / non-clobber/: the bind is skipped when the session's
 -- current 'smAgent' is already a repo-prefixed def (its id text contains
 -- the @"--"@ repo-prefix separator). So a user who has explicitly picked a
@@ -533,8 +548,9 @@ autoBindRepoAgentWith defs paths sid =
       case mMeta of
         Nothing -> pure ()
         Just meta
+          | smAgentChosen meta -> pure ()
           | alreadyRepoBound (smAgent meta) -> pure ()
-          | otherwise -> void (updateSessionAgent paths sid (Just agentsMdAid))
+          | otherwise -> void (bindSessionAgent False paths sid (Just agentsMdAid))
   where
     -- The repo default is the prefixed agents-md def (e.g.
     -- @my-repo--agents-md@). The prefix varies per repo, so match by the

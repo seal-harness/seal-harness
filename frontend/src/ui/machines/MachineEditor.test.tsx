@@ -44,3 +44,22 @@ it('local has nothing to set or delete, and can be made the default', () => {
   expect(screen.queryByRole('button', { name: 'Delete machine' })).toBeNull()
   expect(screen.getByRole('checkbox', { name: 'Use this machine for new sessions' })).toBeEnabled()
 })
+
+it('deleting the default says where new sessions run afterwards', async () => {
+  const builder: Machine = { ...broken, isDefault: true, selectable: true, reason: null, host: 'b.example.test', user: 'seal', workspace: '/srv' }
+  const local = { name: 'local', host: null, user: null, port: null, workspace: null, is_default: false, is_local: true, selectable: true, reason: null, summary: 'this machine' }
+  const asked = (machines: unknown[]) => portsAnswering((req: HttpRequest) => {
+    if (req.path === '/api/machines') return { status: 200, body: { machines, default: 'builder' } }
+    if (req.method === 'GET' && req.path === '/api/machines/builder') return { status: 200, body: { ...stored, is_default: true } }
+    return null
+  })
+  for (const [machines, text] of [[[local], /new sessions run on local/], [[], /no machine is the default/]] as const) {
+    const s = asked([...machines])
+    const page = createMachinesPage(s.ports)
+    await page.list.reload()
+    const { unmount } = render(<PortsProvider ports={s.ports}><MachineEditor machine={builder} page={page} onTyped={() => {}} /></PortsProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete machine' }))
+    expect(await screen.findByText((_, el) => el?.tagName === 'LI' && text.test(el.textContent ?? ''))).toBeInTheDocument()
+    unmount()
+  }
+})

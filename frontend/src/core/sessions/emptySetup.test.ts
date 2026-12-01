@@ -60,7 +60,7 @@ it('a one-off agent file replaces the agent; removing it binds the default agent
   expect(s.get()).toMatchObject({ agent: 'writer', file: null })
   await s.useFile({ name: 'two.md', content: 'x' })
   await s.removeFile(null)
-  expect(f.calls).toEqual(['prompt one.md You review.', 'agent writer', 'prompt two.md x', 'no-agent'])
+  expect(f.calls).toEqual(['prompt one.md You review.', 'prompt  ', 'agent writer', 'prompt two.md x', 'prompt  ', 'no-agent'])
   expect(s.get()).toMatchObject({ agent: null, file: null })
 })
 
@@ -68,4 +68,21 @@ it('follows the session while nothing was changed here', () => {
   const s = createEmptySetup(fake().api, { agent: 'writer', frontMatter: true })
   s.seen({ agent: 'reviewer', frontMatter: false })
   expect(s.get()).toMatchObject({ agent: 'reviewer', frontMatter: false })
+})
+
+it('starts from the agent file the session uses, not from an agent of that name', async () => {
+  const f = fake()
+  const s = createEmptySetup(f.api, { agent: 'drop.md', agentFile: 'drop.md', frontMatter: true })
+  expect(s.get()).toMatchObject({ agent: null, file: { name: 'drop.md' } })
+  await s.removeFile('writer')
+  expect(s.get()).toMatchObject({ agent: 'writer', file: null })
+  expect(f.calls).toEqual(['prompt  ', 'agent writer'])
+})
+
+it('follows a session that starts or stops using an agent file elsewhere', () => {
+  const s = createEmptySetup(fake().api, { agent: 'writer', frontMatter: true })
+  s.seen({ agent: 'drop.md', agentFile: 'drop.md', frontMatter: true })
+  expect(s.get()).toMatchObject({ agent: null, file: { name: 'drop.md' } })
+  s.seen({ agent: 'writer', agentFile: null, frontMatter: true })
+  expect(s.get()).toMatchObject({ agent: 'writer', file: null })
 })

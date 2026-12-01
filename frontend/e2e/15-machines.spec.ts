@@ -77,7 +77,7 @@ test('a machine is added, changed, made the default and deleted, and a second ta
     // Delete, after the confirm.
     await page.getByRole('button', { name: 'Delete machine' }).click()
     const dialog = page.getByRole('dialog')
-    await expect(dialog).toContainText('It is the default now.')
+    await expect(dialog).toContainText('It is the default now. After deleting, new sessions run on local.')
     await dialog.getByRole('button', { name: 'Delete machine' }).click()
     await expect(row(page, name)).toHaveCount(0)
     await expect(row(other, name)).toHaveCount(0)
@@ -103,7 +103,7 @@ test('a new session offers the machines once there is a choice, and sends the on
     const picker = page.getByRole('combobox', { name: 'Machine' })
     await expect(picker).toBeVisible()
     await expect(picker.locator('option')).toHaveCount(3)
-    await expect(picker.locator('option').first()).toHaveText('Default')
+    await expect(picker.locator('option').first()).toHaveText('Default (local)')
     await expect(picker).toHaveValue('')
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`On the default machine ${Date.now()}`)
     await page.getByRole('button', { name: 'Start session' }).click()
