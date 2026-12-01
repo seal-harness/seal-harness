@@ -13,6 +13,7 @@ import { lastSeenFor } from '../core/sessions/lastSeen'
 import { createHealthSummary } from '../core/health/summary'
 import { createLiveLists } from '../core/sessions/liveLists'
 import { createUnread } from '../core/sessions/unread'
+import { createUnreadCounts } from '../core/sessions/unreadCount'
 import { createLiveConnection } from '../core/stream/live'
 import { openTranscript } from '../core/transcript/session'
 import { AutomationPage } from '../ui/automation/AutomationPage'
@@ -53,10 +54,12 @@ function App() {
   shown.current = activeId
   const [unread] = useState(() => createUnread(ports.sharedStore, () => ports.clock.now(), lastSeenFor(ports.sharedStore),
     (id) => id === shown.current && document.visibilityState !== 'hidden'))
+  const [counts] = useState(() => createUnreadCounts(live, lastSeenFor(ports.sharedStore), (id) => id === shown.current && document.visibilityState !== 'hidden'))
+  useEffect(() => counts.follow(), [counts])
   return (
     <HealthProvider store={health}>
       <AppShell route={route} theme={theme}>
-        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} /> : null}
+        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} counts={counts} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} /> : null}
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}

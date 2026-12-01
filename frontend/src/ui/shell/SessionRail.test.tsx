@@ -1,0 +1,69 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { createFakePorts } from '../../core/connection/fakePorts'
+import { createStore } from '../../core/store'
+import type { Unread } from '../../core/sessions/unread'
+import type { Lists, SessionInfo } from '../../core/wire/session'
+import { PortsProvider } from '../bind/core'
+import { SessionRail } from './SessionRail'
+
+const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
+  id, agent: 'reviewer', model: 'llama3', runtime: 'session:ollama', channel: null, channelUserId: null, repoUrl: 'https://github.com/acme/widgets.git',
+  description: `A rather long title for session ${id} that will not fit`, autoSummary: null, firstMessageSnippet: null,
+  createdAt: '2026-11-30T10:00:00Z', lastActive: '2026-11-30T10:00:00Z', tokensUsed: null, tokensTotal: null,
+  lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', ...p,
+})
+
+const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [] }
+
+function show(unreadIds: string[] = [], counts: Record<string, number> = {}) {
+  const fake = createFakePorts()
+  const unread: Unread = { get: () => 0, subscribe: () => () => {}, isUnread: (x) => unreadIds.includes(x.id) }
+  const view = render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={lists} unread={unread} counts={createStore<Readonly<Record<string, number>>>(counts)} now={Date.parse('2026-11-30T10:05:00Z')} />
+    </PortsProvider>,
+  )
+  return { fake, view }
+}
+
+const row = (id: string) => screen.getByRole('link', { name: new RegExp(`session ${id} `) })
+
+it('a row shows its whole title as a tooltip', () => {
+  show()
+  expect(within(row('a')).getByText(/A rather long title for session a/)).toHaveAttribute('title', 'A rather long title for session a that will not fit')
+})
+
+it('what each row shows can be chosen and ordered, and the choice is kept', () => {
+  const { fake, view } = show()
+  expect(row('a')).toHaveTextContent('Web app · widgets')
+  fireEvent.click(screen.getByRole('button', { name: /^Row details/ }))
+  const panel = screen.getByRole('group', { name: 'Details on each row' })
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Model' }))
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Agent' }))
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Where it came from' }))
+  expect(row('a')).toHaveTextContent('widgets · llama3 · reviewer')
+  fireEvent.click(within(panel).getByRole('button', { name: 'Move Agent up' }))
+  expect(row('a')).toHaveTextContent('widgets · reviewer · llama3')
+  // The last field shown can't be turned off.
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Repository' }))
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Model' }))
+  fireEvent.click(within(panel).getByRole('checkbox', { name: 'Machine' }))
+  expect(within(panel).getByRole('checkbox', { name: 'Agent' })).toBeDisabled()
+  fireEvent.keyDown(panel, { key: 'Escape' })
+  expect(screen.queryByRole('group', { name: 'Details on each row' })).toBeNull()
+  view.unmount()
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={lists} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  expect(row('a')).toHaveTextContent('reviewer')
+  expect(row('a')).not.toHaveTextContent('widgets')
+})
+
+it('an unread session shows how many replies came while it was out of sight', () => {
+  show(['a'], { a: 3, b: 2 })
+  expect(within(row('a')).getByLabelText('3 new replies')).toHaveTextContent('3')
+  // Read sessions show no number.
+  expect(within(row('b')).queryByLabelText(/new repl/)).toBeNull()
+})
