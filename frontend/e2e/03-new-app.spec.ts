@@ -772,6 +772,21 @@ test('the first message of a session started here appears without reloading', as
   await expect(messages.first()).not.toContainText('Received:')
 })
 
+test('a session started here has its title in the page head and the list while its first turn still runs', async ({ page }) => {
+  const title = `slow: Title while working ${Date.now()}`
+  await page.goto('/?ui=new')
+  await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
+  await page.getByRole('button', { name: 'Start session' }).click()
+  await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
+  const head = page.locator('.page-head')
+  await expect(head.locator('.pill')).toHaveText('Working')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
+  await expect(page.getByRole('navigation', { name: 'Sessions' }).locator('[aria-current=page]')).toContainText(title)
+  await expect(head.locator('.pill')).toHaveText('Working')
+  await head.getByRole('button', { name: 'Stop this turn' }).click()
+  await expect(head.locator('.pill')).toHaveCount(0, { timeout: 15_000 })
+})
+
 test('Archive makes the session read-only and moves it to Archived; Restore brings it back', async ({ page }) => {
   const title = `Archive me ${Date.now()}`
   const id = await sessionWithTurn(page, title)
