@@ -23,6 +23,7 @@ import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { HealthProvider } from '../ui/health/context'
 import { HealthPage } from '../ui/health/HealthPage'
+import { MachinesPage } from '../ui/machines/MachinesPage'
 import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
@@ -63,6 +64,7 @@ function App() {
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
         {route.page === 'health' ? <HealthPage /> : null}
         {route.page === 'files' ? <FilesPage path={route.path} /> : null}
+        {route.page === 'machines' ? <MachinesPage /> : null}
       </AppShell>
     </HealthProvider>
   )

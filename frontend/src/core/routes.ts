@@ -10,6 +10,8 @@ export type Route =
   | { page: 'health' }
   /** The host's files; `path` is absolute and already tidy. Without one the page opens the home folder. */
   | { page: 'files'; path?: string }
+  /** The machines sessions run on. */
+  | { page: 'machines' }
 
 export type AutomationSection = 'schedules' | 'channels'
 
@@ -92,6 +94,8 @@ export function parse(address: string, query = ''): Route {
     if (section) return { page: 'settings', section }
   }
   if (first === 'health' && !second) return { page: 'health' }
+  // Today's app also opens the machines page at `/machines/<anything>`.
+  if (first === 'machines') return { page: 'machines' }
   if (first === 'files' && !second) return { page: 'files' }
   return OLD_SECTIONS[first] ?? { page: 'start' }
 }
@@ -105,6 +109,7 @@ export function format(route: Route): string {
     case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'
+    case 'machines': return '/machines'
     case 'files':
       return route.path === undefined ? '/files' : `/files?${new URLSearchParams({ path: route.path }).toString()}`
   }
