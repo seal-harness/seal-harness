@@ -256,7 +256,7 @@ lastRequestToolResults reqs = case reverse reqs of
 
 -- | Matches the failure the loop throws for a provider error with this cause.
 providerFailed :: FailureCause -> Selector ProviderFailed
-providerFailed cause (ProviderFailed c) = c == cause
+providerFailed cause (ProviderFailed c _) = c == cause
 
 spec :: Spec
 spec = describe "Seal.Agent.Loop" $ do
@@ -2783,7 +2783,7 @@ spec = describe "Seal.Agent.Loop" $ do
   describe "a reply that broke off while it streamed" $ do
     it "keeps the text received so far, then fails the turn" $ do
       (ended, conv, entries, sent, fanned, _) <- runStreamTurn (const (SomeProvider (BrokenStreamProvider ["Hello ", "wor"])))
-      either (\(ProviderFailed c) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
+      either (\(ProviderFailed c _) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
       [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["Hello wor"]
       [ Map.lookup "outcome" (erMeta e) | e <- entries, erKind e == EKResponse ]
         `shouldBe` [Just (String "broke-off")]
@@ -2793,7 +2793,7 @@ spec = describe "Seal.Agent.Loop" $ do
 
     it "saves no reply when nothing had arrived" $ do
       (ended, conv, entries, _, _, _) <- runStreamTurn (const (SomeProvider (BrokenStreamProvider [])))
-      either (\(ProviderFailed c) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
+      either (\(ProviderFailed c _) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
       map msgRole conv `shouldBe` [User]
       [ () | e <- entries, erKind e == EKResponse ] `shouldBe` []
 

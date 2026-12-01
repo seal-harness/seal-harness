@@ -27,12 +27,18 @@
 --
 -- The full raw @show e@ still goes to @seal.log@, joined to the user-facing
 -- report by 'tfRef'.
+--
+-- The raw text is also what a person needs to find out what went wrong, so
+-- 'failureDetail' extracts it for the gateway's Problems list only, which
+-- keeps it after 'Seal.Security.Scrub.scrubDetail' removed secrets from it.
+-- It is never part of a 'TurnFailure'.
 module Seal.Transcript.TurnFailure
   ( TurnFailure (..)
   , FailureCause (..)
   , ProviderFailed (..)
   , classifyProviderError
   , classify
+  , failureDetail
   , headlineFor
   , renderCause
   , renderForUser
@@ -88,10 +94,15 @@ data TurnFailure = TurnFailure
   }
   deriving stock (Eq, Show)
 
--- | Thrown by the agent loop when the provider call failed. It carries only
--- the cause: the provider's own text never leaves the session log.
-newtype ProviderFailed = ProviderFailed FailureCause
-  deriving stock (Show)
+-- | Thrown by the agent loop when the provider call failed: the cause, and
+-- the provider's own text when there is one. The text is never part of the
+-- 'TurnFailure' (so it never reaches the transcript, the model or a chat
+-- channel) and is not shown by 'show'; 'failureDetail' hands it to the
+-- gateway's Problems list, which cleans it of secrets before keeping it.
+data ProviderFailed = ProviderFailed !FailureCause !(Maybe Text)
+
+instance Show ProviderFailed where
+  show (ProviderFailed c _) = "ProviderFailed (" <> show c <> ")"
 
 instance Exception ProviderFailed
 
@@ -119,12 +130,25 @@ classifyProviderError err
 classify :: Maybe SomeException -> SomeException -> Text -> TurnFailure
 classify mInner outer ref =
   let cause = case fromException outer of
-        Just (ProviderFailed c) -> c
+        Just (ProviderFailed c _) -> c
         Nothing -> case fromException outer of
           Just (TranscriptError _ inner) ->
             maybe CauseTranscriptDead classifyCause (inner `firstJust` mInner)
           Nothing -> classifyCause outer
   in TurnFailure (headlineFor cause) cause ref
+
+-- | The underlying error text of a failed turn, raw: the provider's own
+-- answer for a provider failure, otherwise the exception's message (for a
+-- dead transcript writer, its real cause's). It may hold a secret, so it is
+-- only ever handed to 'Seal.Security.Scrub.scrubDetail' and never stored or
+-- shown as it is.
+failureDetail :: Maybe SomeException -> SomeException -> Maybe Text
+failureDetail mInner outer = case fromException outer of
+  Just (ProviderFailed _ d) -> d
+  Nothing -> case fromException outer of
+    Just (TranscriptError msg inner) ->
+      Just (maybe msg (T.pack . displayException) (inner `firstJust` mInner))
+    Nothing -> Just (T.pack (displayException outer))
 
 firstJust :: Maybe a -> Maybe a -> Maybe a
 firstJust (Just x) _ = Just x

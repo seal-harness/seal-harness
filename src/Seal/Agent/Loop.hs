@@ -414,7 +414,7 @@ runTurnWithAttachments env userText attachments = do
       -- model that takes no images fails the turn with a fixed cause.
       eLoaded <- liftIO (loadImages imageLoader imageCache req0)
       req <- case eLoaded of
-        Left cause -> liftIO (throwIO (ProviderFailed cause))
+        Left cause -> liftIO (throwIO (ProviderFailed cause Nothing))
         Right r -> pure r
       liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
       respMeta <- liftIO (ccResponseStart (aeCaps env))
@@ -500,11 +500,12 @@ runTurnWithAttachments env userText attachments = do
                 aeOnEntry env
           -- A provider failure fails the turn: the engine records a
           -- turn-failure entry with a fixed sentence for the cause. The
-          -- provider's text stays in the session log only. A reply that
+          -- provider's text rides on the exception to the Problems list
+          -- (cleaned of secrets there), never into the transcript. A reply that
           -- broke off first keeps the text the person already saw.
           unless isStop $ do
             when (cause == CauseReplyBrokeOff && not noText) $ savePartial "broke-off" partial
-            throwIO (ProviderFailed cause)
+            throwIO (ProviderFailed cause (Just err))
           -- Keep the text that had arrived; "(stopped)" only when none had.
           savePartial "stopped" (if noText then stoppedMarker else partial)
           deliverStopped (streamSends || isJust (aeOnTextDelta env)) (stoppedNotice partial)
@@ -533,7 +534,7 @@ runTurnWithAttachments env userText attachments = do
                   -- Out of retries: a failed turn, recorded by the engine
                   -- with a fixed sentence.
                   logRetryExhausted (aeLogPath env) (aeMaxModelRetries env) "degenerate response"
-                  throwIO (ProviderFailed CauseUnusableResponse)
+                  throwIO (ProviderFailed CauseUnusableResponse Nothing)
             else handleResponse imageCache env tStart n lenContinue msgs resp respMeta streamSends
 
     -- | Handle a completed provider response: record it to the transcript,

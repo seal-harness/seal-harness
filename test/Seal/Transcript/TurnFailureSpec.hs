@@ -139,10 +139,41 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
       parseCause "reply-broke-off" `shouldBe` CauseReplyBrokeOff
 
     it "carries none of the provider's text into the failure" $ do
-      let f = classify Nothing (toException (ProviderFailed (classifyProviderError "HTTP 401: sk-SECRET"))) "r"
+      let ex = toException (ProviderFailed (classifyProviderError "HTTP 401: sk-SECRET") (Just "HTTP 401: sk-SECRET"))
+          f = classify Nothing ex "r"
       tfCause f `shouldBe` CauseProviderKeyRejected
       renderForUser f `shouldSatisfy` not . T.isInfixOf "sk-SECRET"
       parseCause (causeWire (tfCause f)) `shouldBe` CauseProviderKeyRejected
+      show ex `shouldSatisfy` not . T.isInfixOf "sk-SECRET" . T.pack
+
+  describe "failureDetail" $ do
+    it "is the provider's own text for a provider failure" $
+      failureDetail Nothing (toException (ProviderFailed CauseProviderError (Just "the provider returned HTTP 400: unknown field stream_options")))
+        `shouldBe` Just "the provider returned HTTP 400: unknown field stream_options"
+
+    it "is nothing when the provider failure has no text" $
+      failureDetail Nothing (toException (ProviderFailed CauseUnusableResponse Nothing)) `shouldBe` Nothing
+
+    it "is the exception's message otherwise" $
+      failureDetail Nothing (ioEx "disk on fire") `shouldSatisfy` maybe False (T.isInfixOf "disk on fire")
+
+    it "is the transcript writer's real cause, not the wrapper's" $ do
+      let outer = toException (TranscriptError "the writer died" Nothing)
+      failureDetail (Just (ioEx "the real cause")) outer `shouldSatisfy` maybe False (T.isInfixOf "the real cause")
+      failureDetail Nothing (toException (TranscriptError "the writer died" (Just (ioEx "inner one"))))
+        `shouldSatisfy` maybe False (T.isInfixOf "inner one")
+
+    it "never reaches the model, the chat channels or the transcript entry" $ do
+      let detail = "the provider returned HTTP 400: unknown field stream_options"
+          ex = toException (ProviderFailed CauseProviderError (Just detail))
+          f = classify Nothing ex "1a2b3c4d"
+          modelText = case renderForModel f of
+            Message _ blocks -> T.concat [ t | CbText t <- blocks ]
+      failureDetail Nothing ex `shouldBe` Just detail
+      modelText `shouldSatisfy` not . T.isInfixOf "stream_options"
+      renderForChat f `shouldSatisfy` not . T.isInfixOf "stream_options"
+      renderForUser f `shouldSatisfy` not . T.isInfixOf "stream_options"
+      TE.decodeUtf8 (BS.toStrict (encode f)) `shouldSatisfy` not . T.isInfixOf "stream_options"
 
   describe "wire format" $ do
     it "serialises the cause as a lowercase kebab-case tag" $ do
