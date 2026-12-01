@@ -700,6 +700,29 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         st `shouldBe` status403'
         jsonField body "code" `shouldBe` Just (String "grant_required")
 
+    it "removing a passkey signs out every browser that signed in with it" $
+      withHome (Just passkeySection) $ \paths -> do
+        (pubA, privA) <- generate (getCurveByName SEC_p256r1)
+        (pubB, privB) <- generate (getCurveByName SEC_p256r1)
+        let idA = BS.replicate 16 0x11
+            idB = BS.replicate 16 0x22
+            store = Map.fromList
+              [ (b64 idA, credFor idA (pointBytes (public_q pubA)))
+              , (b64 idB, credFor idB (pointBytes (public_q pubB)))
+              ]
+        na <- bootHandle paths (Just passkeySection) store
+        cookieA <- loginSession na idA privA
+        cookieB <- loginSession na idB privB
+        let asA = [("Cookie", "seal_session=" <> cookieA)]
+            asB = [("Cookie", "seal_session=" <> cookieB)]
+        (stDel, _, _) <- runApp (gated na)
+          (deleteReq ["api", "auth", "credentials", b64 idB] asA)
+        stDel `shouldBe` status200'
+        (stB, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asB)
+        stB `shouldBe` status401'
+        (stA, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asA)
+        stA `shouldBe` status200'
+
   -- The label is the only part of a credential the operator names, and renaming
   -- it is the only credential mutation that cannot lock anyone out — hence no
   -- last-usable guard, but the same write lock, round-trip check and audit.
