@@ -55,3 +55,58 @@ it('a change to the Problems list reloads once, so failed sessions are marked', 
   expect(loads).toBe(2)
   expect(lists.get().data?.failedSessionIds).toEqual(['s1'])
 })
+
+const following = (load: () => Promise<Result<Lists>>) => {
+  let push!: (f: Frame) => void
+  const live = { onFrame: (fn: (f: Frame) => void) => ((push = fn), () => {}), state: createStore<ConnState>({ s: 'live' }) } as unknown as LiveConnection
+  const lists = createLiveLists(load, live)
+  lists.follow()
+  return { lists, push: (f: Frame) => push(f) }
+}
+const turn = (state: string, outcome: string | null = null) =>
+  ({ type: 'activity', sessionId: 's1', activity: { kind: 'turn', turnId: 't', state, outcome } }) as Frame
+const groupsOf = (l: Lists | undefined) => ({ working: l?.thinkingSessionIds, failed: l?.failedSessionIds ?? [], needsYou: l?.needsYouSessionIds })
+
+it('turn frames move their session at once: starting or running joins Working, ending leaves it', async () => {
+  const { lists, push } = following(async () => ({ ok: true, value: empty }))
+  await tick()
+  push(turn('starting'))
+  expect(groupsOf(lists.get().data)).toEqual({ working: ['s1'], failed: [], needsYou: [] })
+  push(turn('running'))
+  expect(lists.get().data?.thinkingSessionIds).toEqual(['s1'])
+  push({ type: 'activity', sessionId: 's1', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
+  push(turn('ended', 'completed'))
+  expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: [], needsYou: [] })
+})
+
+it('a failed turn or a turn error moves its session to Failed; a later good turn takes it out', async () => {
+  const { lists, push } = following(async () => ({ ok: true, value: empty }))
+  await tick()
+  push(turn('running'))
+  push(turn('ended', 'failed'))
+  expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: ['s1'], needsYou: [] })
+  push(turn('running'))
+  push(turn('ended', 'stopped'))
+  expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: [], needsYou: [] })
+  push(turn('running'))
+  push({ type: 'activity', sessionId: 's1', activity: { kind: 'turn-error', headline: 'Turn failed', ref: 'r', timestamp: null } } as Frame)
+  expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: ['s1'], needsYou: [] })
+})
+
+it('a reload answer that started before a turn frame does not undo it', async () => {
+  const answers: ((r: Result<Lists>) => void)[] = []
+  const { lists, push } = following(() => new Promise((res) => answers.push(res)))
+  answers.shift()!({ ok: true, value: empty })
+  await tick()
+  push(turn('running'))
+  // The frame asked for a reload; its answer is still on the way when the turn ends.
+  push(turn('ended', 'failed'))
+  answers.shift()!({ ok: true, value: { ...empty, thinkingSessionIds: ['s1'] } })
+  await tick()
+  expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: ['s1'], needsYou: [] })
+  // The reload asked for after the frame is what counts.
+  answers.shift()!({ ok: true, value: { ...empty, failedSessionIds: ['s1'] } })
+  await tick()
+  expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: ['s1'], needsYou: [] })
+  expect(answers).toEqual([])
+})
