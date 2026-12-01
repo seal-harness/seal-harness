@@ -196,4 +196,4 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* Shell: a tab's character in the session list, and how a chat channel writes to it. */
 .seal .srow-tab { min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
   font-size: 11px; line-height: 16px; text-align: center; }
-.seal .chat-address { display: inline-flex; align-items: center; gap: 6px; }
+.seal .chat-address { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }

@@ -24,7 +24,7 @@ export function ChatAddress({ tab }: { tab: OpenTab | undefined }) {
   const address = tab ? chatAddress(tab) : null
   if (address === null) return null
   return (
-    <span className="chat-address t-meta nowrap" title={`Messages starting with ${address} go to this tab`}>
+    <span className="chat-address t-meta" title={`Messages starting with ${address} go to this tab`}>
       From Telegram or Signal: <span className="mono">{address} &lt;message&gt;</span>
       <button type="button" className="btn btn-xs" aria-label={`Copy ${address}`} onClick={() => void copyText(`${address} `).then(setCopied)}>
         {copied === true ? 'Copied' : copied === false ? "Couldn't copy" : 'Copy'}
