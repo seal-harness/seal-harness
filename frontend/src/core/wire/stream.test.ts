@@ -59,6 +59,7 @@ it('decodes the frames the gateway sends today', () => {
   expect(decodeFrame('{"type":"channels-changed"}')).toEqual({ type: 'changed', what: 'channels' })
   expect(decodeFrame('{"type":"secrets-changed"}')).toEqual({ type: 'changed', what: 'secrets' })
   expect(decodeFrame('{"type":"providers-changed"}')).toEqual({ type: 'changed', what: 'providers' })
+  expect(decodeFrame('{"type":"machines-changed"}')).toEqual({ type: 'changed', what: 'machines' })
   expect(decodeFrame('{"type":"error","message":"unknown op"}')).toEqual({ type: 'error', code: null, message: 'unknown op' })
 })
 

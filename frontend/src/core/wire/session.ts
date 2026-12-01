@@ -24,6 +24,8 @@ export type SessionInfo = {
   lastEntryAt: string | null
   /** The session this one was forked from; null when it wasn't. */
   branchedFrom?: string | null
+  /** The machine the session runs on (`local` is this one); null from a server that doesn't say. */
+  machine?: string | null
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -44,6 +46,7 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   lastEntryId: nullable(str),
   lastEntryAt: nullable(str),
   branchedFrom: nullable(str),
+  machine: nullable(str),
 })
 
 /** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */

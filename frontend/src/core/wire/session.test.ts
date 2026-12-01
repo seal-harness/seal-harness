@@ -22,3 +22,10 @@ it('a forked session names the session it was forked from; others, and older ser
   expect(sessionInfo({ ...base, branchedFrom: null }, 'session').branchedFrom).toBeNull()
   expect(sessionInfo(base, 'session').branchedFrom).toBeNull()
 })
+
+it('reads the machine a session runs on; an older server names none', () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  expect(sessionInfo({ ...base, machine: 'builder' }, 'session').machine).toBe('builder')
+  expect(sessionInfo(base, 'session').machine).toBeNull()
+  expect(() => sessionInfo({ ...base, machine: 3 }, 'session')).toThrow()
+})
