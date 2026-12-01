@@ -24,7 +24,8 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   const [name, setName] = useState('')
   const [address, setAddress] = useState('')
   const label = providerName(card)
-  const keyed = needsKey(card)
+  // Read once: saving the key makes the provider configured, and the field must stay for a new key.
+  const [keyed] = useState(() => needsKey(card))
   const working = state.phase === 'saving' || state.phase === 'testing'
   const saved = 'saved' in state && state.saved
   const nameOk = !card.requires_name || (NAME_OK.test(name.trim()) && !name.includes('--') && !RESERVED.includes(name.trim()))
