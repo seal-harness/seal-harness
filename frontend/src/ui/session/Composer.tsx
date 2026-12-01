@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sendMessage } from '../../core/api/sessions'
+import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
 import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import type { SendBlock } from '../../core/sessions/sending'
@@ -57,7 +58,7 @@ export function Composer({ sessionId, drafts, label, provider = null, readOnly =
     : state.phase === 'unknown' ? unsure("Couldn't confirm the message arrived.")
     : draft.unsure && !pending ? unsure('The last Send may not have arrived.')
     : blocked ? <span className="t-meta warn push" role="status">{BLOCKED[blocked]}</span>
-    : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{sendRefusalText(state.error)} Your message is still here.</span>
+    : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{sendRefusalText(state.error, attachmentLimits(ports).limits() ?? undefined)} Your message is still here.</span>
     : filesBlock ? <span className="t-meta warn push" role="status">{TRAY_BLOCK_TEXT[filesBlock]}</span>
     : !draft.saved ? <span className="t-meta warn push" role="status">This draft can't be kept if the page reloads.</span>
     : isCommand(draft.text) && files.chips.length === 0 ? <span className="t-meta push">Runs as a command</span>

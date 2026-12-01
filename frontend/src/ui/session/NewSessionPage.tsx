@@ -3,6 +3,7 @@ import { listAgents } from '../../core/api/agents'
 import type { Result } from '../../core/api/client'
 import { listProviders } from '../../core/api/providers'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
+import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
 import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import { createResource } from '../../core/resources/resource'
@@ -100,7 +101,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
       const ids = tray.ids()
       const r = await sendMessage(ports, id, text, ids)
       if (r.ok) tray.sent(ids)
-      return r.ok ? r : { ok: false, error: { ...r.error, message: sendRefusalText(r.error) } }
+      return r.ok ? r : { ok: false, error: { ...r.error, message: sendRefusalText(r.error, attachmentLimits(ports).limits() ?? undefined) } }
     },
   }))
   const state = useStore(start)
