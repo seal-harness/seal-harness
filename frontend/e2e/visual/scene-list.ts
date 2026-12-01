@@ -53,6 +53,8 @@ export const scenes: Scene[] = [
     api: {
       ...appApi(NO_SESSIONS), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS,
       'GET /api/repos': [], 'GET /api/ui/state': { last_options: null, custom_models: [], repo_history: [] },
+      // One machine, so there is nothing to choose and no machine picker.
+      'GET /api/machines': { machines: [{ name: 'local', host: null, user: null, port: null, workspace: null, is_default: false, is_local: true, selectable: true, reason: null, summary: 'this machine' }], default: null },
     },
     stream: quietStream,
     ready: async (page) => {
