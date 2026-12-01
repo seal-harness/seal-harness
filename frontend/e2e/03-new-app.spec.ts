@@ -339,13 +339,20 @@ test('while a question is open, the message box points to the question and sends
   await expect(send).toBeDisabled()
   await box.press('Control+Enter')
   await expect(box).toHaveValue('Yes, and add a note')
+  // The question is still open: on the card with its choices, in the page head, and at the gateway.
+  const card = page.getByRole('region', { name: 'Question' })
+  await expect(card).toContainText('Merge now?')
+  await expect(card.getByRole('button', { name: 'Yes' })).toBeEnabled()
+  await expect(page.locator('.page-head .pill')).toHaveText('Waiting for you')
+  expect(((await (await page.request.get(`/api/sessions/${id}/questions`)).json()) as { question: string }[]).map((q) => q.question)).toEqual(['Merge now?'])
   await page.reload()
   await expect(page.getByRole('region', { name: 'Question' })).toContainText('Merge now?')
   await expect(box).toHaveValue('Yes, and add a note')
   await expect(composer).toContainText('Answer the question above first.')
   await expect(send).toBeDisabled()
   expect(posts.filter((p) => p.endsWith('/send') || p.endsWith('/answer'))).toEqual([])
-  expect((await (await page.request.get(`/api/sessions/${id}/questions`)).json()).length).toBe(1)
+  expect(((await (await page.request.get(`/api/sessions/${id}/questions`)).json()) as { question: string }[]).map((q) => q.question)).toEqual(['Merge now?'])
+  await expect(page.locator('.page-head .pill')).toHaveText('Waiting for you')
 })
 
 test('while a turn runs, the message box says so and sends nothing; the text stays, and Send works once the turn ended', async ({ page }) => {
