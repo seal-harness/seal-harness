@@ -22,6 +22,7 @@ module Seal.Config.Paths
   , sessionDir
   , sessionMetaPath
   , sessionArchivedMarkerPath
+  , sessionStatusPath
   , machinesFilePath
   , execKnownHostsPath
   , sessionTranscriptPath
@@ -268,8 +269,24 @@ sessionMetaPath paths sid = sessionDir paths sid </> "session.json"
 -- | The session's archived marker: @\<sessionDir\>\/archived@. An empty file
 -- whose presence marks the session as archived (a UI hint — the transcript
 -- and session.json stay on disk). Absent = not archived.
+--
+-- LEGACY: read-only since session statuses landed. The authoritative
+-- representation is 'sessionStatusPath'; this marker is still *read* so that
+-- sessions written before the change keep their archived-ness, but nothing
+-- writes it any more and every status write deletes it.
 sessionArchivedMarkerPath :: SealPaths -> SessionId -> FilePath
 sessionArchivedMarkerPath paths sid = sessionDir paths sid </> "archived"
+
+-- | The session's parking-status marker: @\<sessionDir\>\/status@. One line
+-- holding the wire word (see 'Seal.Session.Status.sessionStatusWire'). Absent means
+-- 'StRecent'.
+--
+-- A separate file rather than a @session.json@ field on purpose: that file is
+-- rewritten whole on every turn, so a status written into it by
+-- read-modify-write would race the turn engine. This file has exactly one
+-- writer.
+sessionStatusPath :: SealPaths -> SessionId -> FilePath
+sessionStatusPath paths sid = sessionDir paths sid </> "status"
 
 -- | The session's transcript: @\<sessionDir\>\/transcript.jsonl@.
 sessionTranscriptPath :: SealPaths -> SessionId -> FilePath

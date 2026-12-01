@@ -12,8 +12,11 @@ module Seal.Session.Store
   , saveChildSessionMeta
   , listSessions
   , listArchivedSessions
+  , listSessionsWithStatus
   , listChildSessions
   , updateSessionArchived
+  , updateSessionStatus
+  , readSessionStatus
   , defaultSessionSelection
   , resolveDefaultAgent
   , initSession
@@ -29,8 +32,11 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
+import Control.Exception (IOException, catch)
 import Control.Monad (filterM, forM, unless, void, when)
 import Data.Aeson (encode)
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -54,9 +60,11 @@ import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkA
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
   ( SealPaths, agentSessionDir, sessionArchivedMarkerPath
-  , sessionMetaPath, sessionsRoot )
+  , sessionMetaPath, sessionStatusPath, sessionsRoot )
 import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
 import Seal.Providers.Registry (resolveDefaultModelForName)
+import Seal.Session.Status
+  ( SessionStatus (..), parseSessionStatus, sessionStatusWire )
 import Seal.Config.Machines (MachineName)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Store.Markdown (decodeDoc, fmLookup)
@@ -138,65 +146,139 @@ saveChildSessionMeta :: SealPaths -> SessionId -> SessionId -> SessionMeta -> IO
 saveChildSessionMeta paths parentSid childSid =
   writeMetaFileAtomic (agentSessionDir paths parentSid childSid </> "session.json")
 
--- | The shared temp-write-chmod-rename body of 'saveSessionMeta' and
--- 'saveChildSessionMeta': create the containing dir (0700), write a
--- unique temp file, chmod 0600, rename over the destination. The temp
--- file is unique per call (via 'openBinaryTempFile') so concurrent
--- saves don't collide; the rename is atomic on POSIX.
+-- | The shared temp-write-chmod-rename body of 'saveSessionMeta',
+-- 'saveChildSessionMeta' and 'updateSessionStatus': create the containing
+-- dir (0700), write a unique temp file, chmod 0600, rename over the
+-- destination. The temp file is unique per call (via 'openBinaryTempFile') so
+-- concurrent saves don't collide; the rename is atomic on POSIX.
+--
+-- The chmod happens on the TEMP file, before the rename: a plain 'writeFile'
+-- over an existing 0644 destination would preserve that mode, and 'renameFile'
+-- is what makes the 0600 the final answer.
 writeMetaFileAtomic :: FilePath -> SessionMeta -> IO ()
-writeMetaFileAtomic path meta = do
+writeMetaFileAtomic path = writeFileAtomic0600 path . encode
+
+-- | The 'ByteString' generalisation of 'writeMetaFileAtomic's body — shared so
+-- the status marker gets the same directory mode, unique temp name, 0600
+-- chmod-before-rename and atomicity, rather than a second hand-rolled copy.
+writeFileAtomic0600 :: FilePath -> BL.ByteString -> IO ()
+writeFileAtomic0600 path payload = do
   let dir = takeDirectory path
   createDirectoryIfMissing True dir
   setFileMode dir 0o700
   (tmp, h) <- openBinaryTempFile dir (takeBaseName path <> ".tmp")
-  BL.hPut h (encode meta)
+  BL.hPut h payload
   hClose h
   setFileMode tmp 0o600
   renameFile tmp path
 
--- | All non-archived sessions, newest 'smLastActive' first. Corrupt/undecodable
--- session.json files are silently skipped (a partial write never breaks the
--- list). A session is archived when an @archived@ marker file exists in its
--- session directory (see 'sessionArchivedMarkerPath'); archived sessions are
--- returned by 'listArchivedSessions' instead.
+-- | Every top-level session paired with its parking status, newest
+-- 'smLastActive' first. One directory walk for all sections: the callers that
+-- need a status dimension ('Seal.Gateway.ListsSnapshot') would otherwise walk
+-- the tree once per status.
+--
+-- Corrupt/undecodable session.json files are silently skipped (a partial write
+-- never breaks the list), matching 'listSessions'\' long-standing behaviour.
+-- The status is read only after the decode succeeds.
+listSessionsWithStatus :: SealPaths -> IO [(SessionStatus, SessionMeta)]
+listSessionsWithStatus paths = do
+  let root = sessionsRoot paths
+  exists <- doesDirectoryExist root
+  if not exists
+    then pure []
+    else do
+      entries <- listDirectory root
+      dirs    <- filterM (doesDirectoryExist . (root </>)) entries
+      pairs   <- forM dirs $ \e -> do
+        let mp = root </> e </> "session.json"
+        ok <- doesFileExist mp
+        if not ok
+          then pure Nothing
+          else do
+            eMeta <- decodeFileStrict mp
+            case eMeta of
+              Nothing -> pure Nothing
+              Just m  -> do
+                st <- readSessionStatus paths (smId m)
+                pure (Just (st, m))
+      pure (sortOn (Down . smLastActive . snd) (catMaybes pairs))
+
+-- | All non-archived sessions, newest 'smLastActive' first. Only status
+-- @archived@ is filtered out — backlog / icebox / finished / canceled sessions
+-- remain listable (requirement: only @archived@ hides a session).
 listSessions :: SealPaths -> IO [SessionMeta]
 listSessions paths = do
-  let root = sessionsRoot paths
-  exists <- doesDirectoryExist root
-  if not exists
-    then pure []
-    else do
-      entries <- listDirectory root
-      dirs    <- filterM (doesDirectoryExist . (root </>)) entries
-      metas   <- forM dirs $ \e -> do
-        let mp = root </> e </> "session.json"
-            marker = root </> e </> "archived"
-        ok <- doesFileExist mp
-        archived <- doesFileExist marker
-        if not ok || archived then pure Nothing else decodeFileStrict mp
-      pure (sortOn (Down . smLastActive) (catMaybes metas))
+  grouped <- listSessionsWithStatus paths
+  pure [ m | (s, m) <- grouped, s /= StArchived ]
 
--- | All archived sessions (those with an @archived@ marker file), newest
--- 'smLastActive' first. Corrupt/undecodable session.json files are silently
--- skipped. The marker file's presence is the source of truth; a missing
--- session.json with a marker is also skipped (defensive against a stale
--- marker left by an out-of-band delete).
+-- | All archived sessions, newest 'smLastActive' first.
 listArchivedSessions :: SealPaths -> IO [SessionMeta]
 listArchivedSessions paths = do
-  let root = sessionsRoot paths
-  exists <- doesDirectoryExist root
+  grouped <- listSessionsWithStatus paths
+  pure [ m | (s, m) <- grouped, s == StArchived ]
+
+-- | A session's parking status. Never fails: an absent, unreadable or
+-- unparseable status file all mean 'StRecent'. A legacy @archived@ marker with
+-- no status file reads as 'StArchived', so every session written before this
+-- feature keeps its archived-ness with no migration pass.
+readSessionStatus :: SealPaths -> SessionId -> IO SessionStatus
+readSessionStatus paths sid = do
+  let statusPath = sessionStatusPath paths sid
+      markerPath = sessionArchivedMarkerPath paths sid
+  eStatus <- tryIO (BS.readFile statusPath)
+  case eStatus of
+    Right bytes -> case parseSessionStatus (T.strip (decodeUtf8Lenient bytes)) of
+      Just st -> pure st
+      Nothing -> pure StRecent
+    Left _ -> do
+      hasMarker <- doesFileExist markerPath
+      pure (if hasMarker then StArchived else StRecent)
+
+-- | Set a session's parking status. Returns 'False' when the session has no
+-- @session.json@ (the caller surfaces a 404), 'True' on success.
+--
+-- Ordering matters: the existence check comes FIRST, before anything creates
+-- the session directory, so a request naming an unknown id cannot mint an
+-- empty session directory.
+--
+-- Every write deletes the legacy @archived@ marker, whatever the new status:
+-- (a) 'StRecent' must not be resurrected as 'StArchived' by 'readSessionStatus'\'
+-- marker fallback, and (b) a non-recent write must not leave two
+-- representations disagreeing. After any successful write at most one
+-- representation exists.
+updateSessionStatus :: SealPaths -> SessionId -> SessionStatus -> IO Bool
+updateSessionStatus paths sid status = do
+  exists <- doesFileExist (sessionMetaPath paths sid)
   if not exists
-    then pure []
+    then pure False
     else do
-      entries <- listDirectory root
-      dirs    <- filterM (doesDirectoryExist . (root </>)) entries
-      metas   <- forM dirs $ \e -> do
-        let mp = root </> e </> "session.json"
-            marker = root </> e </> "archived"
-        ok <- doesFileExist mp
-        archived <- doesFileExist marker
-        if not ok || not archived then pure Nothing else decodeFileStrict mp
-      pure (sortOn (Down . smLastActive) (catMaybes metas))
+      let statusPath = sessionStatusPath paths sid
+          markerPath = sessionArchivedMarkerPath paths sid
+      case status of
+        StRecent -> do
+          removeIfPresent statusPath
+          removeIfPresent markerPath
+        _ -> do
+          writeFileAtomic0600 statusPath
+            (BL.fromStrict (BSC.pack (T.unpack (sessionStatusWire status) <> "\n")))
+          removeIfPresent markerPath
+      pure True
+
+removeIfPresent :: FilePath -> IO ()
+removeIfPresent p = do
+  ok <- doesFileExist p
+  when ok (removeFile p)
+
+-- | 'BS.readFile' wrapped so an unreadable/missing path is a 'Left' rather
+-- than a throw (see 'readSessionStatus').
+tryIO :: IO a -> IO (Either IOException a)
+tryIO act = catch (Right <$> act) (pure . Left)
+
+-- | Lenient UTF-8 decode of a status file. A non-UTF-8 byte sequence makes the
+-- word unparseable, which 'readSessionStatus' maps to 'StRecent' — the same
+-- outcome as any other garbage.
+decodeUtf8Lenient :: BS.ByteString -> T.Text
+decodeUtf8Lenient = T.pack . BSC.unpack
 
 -- | Enumerate all child (sub-agent) sessions across every parent session:
 -- @sessions\/\<parent\>\/agents\/\<child\>@. Returns @[(parentSid, childSid)]@
