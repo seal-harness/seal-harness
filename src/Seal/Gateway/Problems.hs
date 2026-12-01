@@ -15,13 +15,9 @@ module Seal.Gateway.Problems
   , problemsSources
   , handleProblemsList
   , announceProblems
-  , restoreFailedSessions
   ) where
 
 import Data.Aeson (Value, object, (.=))
-import Data.Either (rights)
-import Data.Set (Set)
-import Data.Set qualified as Set
 import Data.ByteString (ByteString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -34,11 +30,10 @@ import Text.Read (readMaybe)
 
 import Seal.Config.Paths (SealPaths, sessionsRoot)
 import Seal.Cron.Store (CronStore (..))
-import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Gateway.Broadcast (broadcastProblemsChanged)
 import Seal.Gateway.Health (HealthSources)
-import Seal.Gateway.StreamBroker (StreamBroker, setFailedSessions)
+import Seal.Gateway.StreamBroker (StreamBroker)
 import Seal.Problems (ProblemsHandle, readProblemsState)
 import Seal.Problems.Model
 
@@ -225,13 +220,4 @@ handleProblemsList h paths store qs = case parseListQuery qs of
 announceProblems :: StreamBroker -> ProblemsState -> IO ()
 announceProblems broker st =
   broadcastProblemsChanged broker (_problemsState_version st)
-    (length (problemsNewestFirst st)) (failedSessionIds st)
-
--- | At start-up, mark the sessions with an unresolved problem, without
--- telling anyone (nobody is connected yet).
-restoreFailedSessions :: StreamBroker -> ProblemsState -> IO ()
-restoreFailedSessions broker st = setFailedSessions broker (failedSessionIds st)
-
-failedSessionIds :: ProblemsState -> Set SessionId
-failedSessionIds st =
-  Set.fromList (rights (map mkSessionId (Set.toList (_problemsState_failedSessions st))))
+    (length (problemsNewestFirst st))

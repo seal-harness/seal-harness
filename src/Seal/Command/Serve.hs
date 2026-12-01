@@ -103,7 +103,7 @@ import Seal.Providers.OllamaReadinessProbe
   ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
-import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited)
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, restoreFailedLastTurns)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
 import Seal.Audit.Log (AuditSink (..), fileAuditSinkWithGit, setAuditLogger)
@@ -146,9 +146,9 @@ import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickI
 import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Transcript.InFlight (repairInterruptedTurns)
-import Seal.Problems (openProblems, problemsLogPath, readProblemsState, reconcileProblems, recordOccurrence, recordingCronStore)
+import Seal.Problems (openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
-import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems, restoreFailedSessions)
+import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems)
 import Seal.Gateway.Health
   ( HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
   , providerOutcomeOf, vaultHeld )
@@ -545,7 +545,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                                 <> " saved failure(s) at startup")))
     `catch` (\e -> logIO logger WarningS
                  (ls ("problems: startup scan failed: " <> T.pack (show (e :: SomeException)))))
-  restoreFailedSessions broker =<< readProblemsState problems
+  -- Mark the sessions whose last turn failed, the cut-off turns recorded
+  -- above included.
+  restoreFailedLastTurns broker (sessionsRoot paths)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("failed sessions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   _ <- (do
           now <- getCurrentTime
           n <- reconcileStaleRuns schedulerStore now

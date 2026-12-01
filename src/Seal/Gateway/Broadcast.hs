@@ -37,6 +37,8 @@ module Seal.Gateway.Broadcast
   , broadcastTurnEnded
   , broadcastNeedsYou
   , broadcastProblemsChanged
+  , noteLastTurnOutcome
+  , restoreFailedLastTurns
   ) where
 
 import Data.Aeson (object, (.=))
@@ -51,12 +53,14 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 
 import Seal.Transcript.TurnFailure (TurnFailure (..))
-import Control.Exception (onException)
+import Control.Exception (SomeException, catch, onException)
+import Data.Either (rights)
 import Katip (Severity (..), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Seal.Config.Paths (SealPaths)
-import Seal.Core.Types (OpName (..), SessionId, sessionIdText)
+import Seal.Core.Types (OpName (..), SessionId, mkSessionId, sessionIdText)
+import Seal.Transcript.LastTurn (sessionLastTurnFailed, sessionsWithFailedLastTurn)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
@@ -67,7 +71,7 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , failedSessions, needsYouSessions, setFailedSessions, setNeedsYou, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
+  , failedSessions, needsYouSessions, setFailedSessions, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
 
@@ -342,14 +346,33 @@ broadcastNeedsYou mBroker sid questions approvals =
       ]))
 
 -- | Tell every subscriber the Problems list changed, after the change was
--- saved, and record which sessions now have an unresolved problem. The frame
+-- saved. Which sessions show as failed follows their last turn instead
+-- ('Seal.Transcript.LastTurn'), so it is not changed here. The frame
 -- carries the list's version and counts only, never a problem's details; a
 -- client that sees a version it doesn't have loads @GET /api/problems@ once.
-broadcastProblemsChanged :: StreamBroker -> Int -> Int -> Set SessionId -> IO ()
-broadcastProblemsChanged broker version unresolved failedSids = do
-  setFailedSessions broker failedSids
+broadcastProblemsChanged :: StreamBroker -> Int -> Int -> IO ()
+broadcastProblemsChanged broker version unresolved =
   broadcast broker (BeProblems (object
     [ "type" .= ("problems" :: Text)
     , "version" .= version
     , "counts" .= object [ "unresolved" .= unresolved, "resolved" .= (0 :: Int) ]
     ]))
+
+-- | After a turn of the session whose directory is given ended, record
+-- whether it failed, as the session's transcript now says. Best-effort: a
+-- transcript that cannot be read leaves the mark as it was.
+noteLastTurnOutcome :: Maybe StreamBroker -> SessionId -> FilePath -> IO ()
+noteLastTurnOutcome mBroker sid dir =
+  for_ mBroker $ \broker ->
+    (setSessionFailed broker sid =<< sessionLastTurnFailed dir)
+      `catch` \(e :: SomeException) ->
+        globalLogIO WarningS (ls ("failed-last-turn: could not read the transcript of "
+          <> sessionIdText sid <> ": " <> T.pack (show e)))
+
+-- | At start-up, mark the sessions under the sessions folder whose last
+-- turn failed, without telling anyone (nobody is connected yet). Run after
+-- the turns cut off by the last stop were recorded, so they count.
+restoreFailedLastTurns :: StreamBroker -> FilePath -> IO ()
+restoreFailedLastTurns broker root = do
+  names <- sessionsWithFailedLastTurn root
+  setFailedSessions broker (Set.fromList (rights (map mkSessionId (Set.toList names))))

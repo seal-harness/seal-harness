@@ -47,6 +47,7 @@ module Seal.Gateway.StreamBroker
   , setNeedsYou
   , needsYouSessions
   , setFailedSessions
+  , setSessionFailed
   , failedSessions
   ) where
 
@@ -115,8 +116,8 @@ data StreamBroker = StreamBroker
     -- ^ The sessions waiting for a person: their open questions and open
     -- approvals, counted. A session with neither is absent.
   , sbFailed :: TVar (Set SessionId)
-    -- ^ The sessions with an unresolved problem, as the Problems list last
-    -- said.
+    -- ^ The sessions whose most recent turn failed, as their transcripts
+    -- say ('Seal.Transcript.LastTurn').
   , sbSeqs :: TVar (Map.Map SessionId (MVar Int))
     -- ^ Each session's event number: the number of the last event sent
     -- for it. The 'MVar' is also the session's send lock, held while an
@@ -140,11 +141,16 @@ setNeedsYou broker sid questions approvals = atomically $ modifyTVar' (sbNeedsYo
 needsYouSessions :: StreamBroker -> IO (Set SessionId)
 needsYouSessions broker = Map.keysSet <$> readTVarIO (sbNeedsYou broker)
 
--- | Record the sessions with an unresolved problem.
+-- | Record the sessions whose most recent turn failed.
 setFailedSessions :: StreamBroker -> Set SessionId -> IO ()
 setFailedSessions broker = atomically . writeTVar (sbFailed broker)
 
--- | The sessions with an unresolved problem.
+-- | Record whether one session's most recent turn failed.
+setSessionFailed :: StreamBroker -> SessionId -> Bool -> IO ()
+setSessionFailed broker sid failed =
+  atomically $ modifyTVar' (sbFailed broker) (if failed then Set.insert sid else Set.delete sid)
+
+-- | The sessions whose most recent turn failed.
 failedSessions :: StreamBroker -> IO (Set SessionId)
 failedSessions broker = readTVarIO (sbFailed broker)
 

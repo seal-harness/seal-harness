@@ -137,7 +137,6 @@ spec = describe "Seal.Gateway.Problems" $ do
       broker <- newStreamBroker 8
       events <- newIORef []
       let other = either (error . T.unpack) id (mkSessionId "elsewhere")
-          s1 = either (error . T.unpack) id (mkSessionId "s1")
       _ <- subscribe broker other (\e -> modifyIORef' events (e :)) (pure ())
       h <- openProblems (problemsLogPath (pathsIn dir)) (announceProblems broker)
       _ <- recordOccurrence h (failureIn "s1" 0)
@@ -146,4 +145,5 @@ spec = describe "Seal.Gateway.Problems" $ do
       [ v | BeProblems v <- got ] `shouldBe`
         [ A.object [ "type" A..= ("problems" :: Text), "version" A..= (1 :: Int)
                    , "counts" A..= A.object [ "unresolved" A..= (1 :: Int), "resolved" A..= (0 :: Int) ] ] ]
-      failedSessions broker `shouldReturn` Set.singleton s1
+      -- Which sessions show as failed follows their last turn, not this list.
+      failedSessions broker `shouldReturn` Set.empty

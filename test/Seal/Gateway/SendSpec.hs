@@ -55,7 +55,7 @@ import Seal.Gateway.Send
   , SendMode (..), parseSendMode, webTurnCaps )
 import Seal.Tools.Args (branchNameText)
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
+  ( BrokerEvent (..), failedSessions, needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
@@ -2752,6 +2752,26 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       msgs <- withIndexedTranscript (sessionDir (tfPaths tmp) sid) itwReadConversation
       let texts = [ t | Message _ bs <- msgs, CbText t <- bs ]
       any (T.isInfixOf "A previous turn failed") texts `shouldBe` True
+
+  it "marks the session failed while its last turn failed, and clears it when one succeeds" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-last"
+      seedSession paths sid
+      broker <- newStreamBroker 10
+      tabsH <- newTabsHandle
+      failing <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2")))
+      unresolved <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
+      providerRef <- newIORef (replicate 2 (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
+      ok <- mkSendDeps paths providerRef
+      let runWith d = do
+            let td = mkWebTurnDeps d { sdTabsHandle = tabsH, sdBroker = Just broker }
+            _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+            failedSessions broker
+      runWith failing `shouldReturn` Set.singleton sid
+      runWith ok `shouldReturn` Set.empty
+      runWith unresolved `shouldReturn` Set.singleton sid
+      runWith ok `shouldReturn` Set.empty
 
   it "does NOT record a failure entry for a successful turn" $
     -- The control: reporting must not fire on the happy path. This is what

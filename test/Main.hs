@@ -146,6 +146,7 @@ import qualified Seal.Transcript.ConvIndexSpec
 import qualified Seal.Transcript.EntriesSpec
 import qualified Seal.Transcript.OriginSpec
 import qualified Seal.Transcript.InFlightSpec
+import qualified Seal.Transcript.LastTurnSpec
 import qualified Seal.Transcript.TurnFailureSpec
 import qualified Seal.Transcript.ReconstructSpec
 import qualified Seal.Handles.AskReplySpec
@@ -397,6 +398,7 @@ specs = do
   Seal.Transcript.EntriesSpec.spec
   Seal.Transcript.OriginSpec.spec
   Seal.Transcript.InFlightSpec.spec
+  Seal.Transcript.LastTurnSpec.spec
   Seal.Transcript.TurnFailureSpec.spec
   Seal.Transcript.ReconstructSpec.spec
   Seal.Handles.AskReplySpec.spec

@@ -82,7 +82,7 @@ import Seal.Core.MessageSource (MessageSource)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastReplyDelivered,
-   broadcastTurnFailure, wrapCapsForAskStatus)
+   broadcastTurnFailure, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
 import Seal.Handles.AskReply (ApprovalCache)
@@ -635,6 +635,11 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
           -- Skipped when the loop's stop branch already delivered
           -- the final reply ('notifyStop') — the cleanup would re-send the
           -- identical text (duplicate delivery).
+          -- [engine] Whether the session shows as failed follows how this
+          -- turn ended, as its transcript says: a turn that ended well
+          -- clears an earlier failure. Before the idle signal, so lists
+          -- loaded on it are already right.
+          noteLastTurnOutcome (tdBroker td) sid sessionDirPath
           globalLogIO K2.DebugS (K2.ls ("[idle-diag] bracket cleanup: checking hasRunningChildren for sid=" <> sessionIdText sid))
           hasChildren <- hasRunningChildren (bRuntime (tdBaseBackends td)) sid
           if hasChildren
@@ -969,6 +974,11 @@ reportTurnFailure td tHandle meta mSrc paths failure = do
   -- Pages following the session get the entry live, like any other entry.
   when saved $
     runDuty "entry" (broadcastNewEntries (tdBroker td) paths sid (smModel meta) (smCreatedAt meta)) ()
+  -- The session now shows as failed: its last turn ended in this entry.
+  -- Before the Problems listener, so a page that reloads its lists on the
+  -- Problems frame already sees it.
+  when saved $
+    runDuty "failed-mark" (noteLastTurnOutcome (tdBroker td) sid (sessionDir paths sid)) ()
   runDuty "fanout"    (fanoutFailure (tdReplies td) sid (renderForChat failure)) ()
   -- After the entry, so the Problems list only points at what was written.
   for_ (tdOnTurnFailure td) $ \onFailure ->
