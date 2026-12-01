@@ -219,11 +219,18 @@ jobs:
           SEAL_BIN="$PWD/result/bin/seal" \
             nix develop --command bash -c 'cd frontend && npm run test:e2e'
 
-      # Report only for now: a pixel difference is listed, not failed.
-      - name: Visual report
+      # Blocking for approved scenes only: a scene in
+      # frontend/e2e/visual/approved.json fails when its screenshot changes;
+      # the others list their differences. The run also rewrites
+      # differences.md, which must then match the committed one.
+      - name: Visual check
         if: runner.os == 'Linux'
-        continue-on-error: true
-        run: nix develop --command bash -c 'cd frontend && npm run test:visual'
+        run: |
+          nix develop --command bash -c 'cd frontend && npm run test:visual'
+          if ! git diff --exit-code -- frontend/e2e/visual/differences.md; then
+            echo "::error::frontend/e2e/visual/differences.md is out of date: run npm run test:visual and commit it"
+            exit 1
+          fi
 
       # Traces and reports only when something failed. They hold the test
       # app's pages and the fake model's answers, never real keys.
