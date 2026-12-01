@@ -60,7 +60,7 @@ import Seal.Gateway.Setup (SetupDeps (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
-import Seal.Providers.Class (Provider (..), SomeProvider (..))
+import Seal.Providers.Class (CompletionResponse, Provider (..), SomeProvider (..))
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Vault
@@ -356,6 +356,19 @@ spec = describe "Seal.Gateway.Setup API" $ do
           b2 `shouldSatisfy` hasBoolField "ok" False
           b2 `shouldSatisfy` contains "error"
 
+    it "says the key was checked, with the time it took, only when the provider was asked" $ do
+      withHarness defaultHarness $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldSatisfy` hasBoolField "verified" False
+        body `shouldNotSatisfy` contains "latencyMs"
+      withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldSatisfy` hasBoolField "verified" True
+        body `shouldSatisfy` contains "\"latencyMs\":"
+        body `shouldSatisfy` contains "\"models\":1"
+
     it "names a failed resolve by its cause code and never echoes the resolver's text" $
       withHarness defaultHarness { hcResolverFails = True } $ \h -> do
         publishHandle h
@@ -412,6 +425,7 @@ data HarnessConfig = HarnessConfig
   , hcRealProvisioning :: Bool
   , hcResolverFails    :: Bool
   , hcListFails        :: Maybe Text
+  , hcAsksProvider     :: Bool
   }
 
 defaultHarness :: HarnessConfig
@@ -424,6 +438,7 @@ defaultHarness = HarnessConfig
   , hcRealProvisioning = False
   , hcResolverFails = False
   , hcListFails = Nothing
+  , hcAsksProvider = False
   }
 
 data Harness = Harness
@@ -481,7 +496,10 @@ harnessAppWith config paths ref calls = do
         modifyIORef' calls ((known, model) :)
         pure $ if hcResolverFails config
           then Left "provider refused"
-          else Right (maybe (SomeProvider (ScriptProvider script)) (SomeProvider . ListFails) (hcListFails config))
+          else Right (maybe scripted (SomeProvider . ListFails) (hcListFails config))
+      scripted
+        | hcAsksProvider config = SomeProvider (AsksProvider script)
+        | otherwise = SomeProvider (ScriptProvider script)
       deps = ApiDeps
         { adSessionRuntime = sr
         , adTabsHandle = tabsH
@@ -710,6 +728,14 @@ newtype ListFails = ListFails Text
 instance Provider ListFails where
   listModels (ListFails err) = pure (Left err)
   complete (ListFails err) _ = pure (Left err)
+
+-- | A provider whose model list is a request to the provider.
+newtype AsksProvider = AsksProvider (IORef [CompletionResponse])
+
+instance Provider AsksProvider where
+  listModels (AsksProvider s) = listModels (ScriptProvider s)
+  complete (AsksProvider s) = complete (ScriptProvider s)
+  modelListAsksProvider _ = True
 
 hasBoolField :: Text -> Bool -> BL.ByteString -> Bool
 hasBoolField name value =

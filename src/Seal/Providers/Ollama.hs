@@ -463,6 +463,7 @@ parseTags = mapLeft T.pack . parseEither p
 
 instance Provider Ollama where
   listModels o = withHeaders o (listTags (olManager o) (olBaseUrl o))
+  modelListAsksProvider _ = True
   supportsImages o model = withHeaders o (showSupportsImages (olManager o) (olBaseUrl o) model)
   complete o cr =
     withHeaders o (\hdrs -> sendChat o hdrs cr)

@@ -60,7 +60,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Base64 qualified as B64
 import Data.ByteString.Lazy qualified as BL
 import Data.Either (fromRight)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -90,7 +90,7 @@ import Seal.Providers.Class
   , attachmentPart
   , Message
   , pattern Message
-  , Provider (complete, listModels, streamComplete, supportsImages)
+  , Provider (complete, listModels, modelListAsksProvider, streamComplete, supportsImages)
   , Role (Assistant, User)
   , StopReason (StopEnd)
   , StreamEvent (..)
@@ -500,6 +500,9 @@ instance Provider OpenRouter where
     Just key ->
       withApiKey key $ \bytes ->
         listModelsHttp (orManager prov) (orBaseUrl prov) (bearerHeaders bytes)
+
+  -- Without a key the list is the built-in default, so nothing was asked.
+  modelListAsksProvider prov = isJust (orApiKey prov)
 
   -- Read from the endpoint's model list when it says (OpenRouter lists each
   -- model's input modalities). An endpoint that does not say is tried: the

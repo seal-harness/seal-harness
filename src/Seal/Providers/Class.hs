@@ -307,6 +307,12 @@ class Provider p where
   -- default: a provider that does not say otherwise takes no images.
   supportsImages :: p -> ModelId -> IO Bool
   supportsImages _ _ = pure False
+  -- | Whether 'listModels' asks the provider (a network request with the
+  -- stored credentials) rather than answering from a built-in list. Only
+  -- then does a passing model list say the key works. Fail-closed default:
+  -- a provider that does not say otherwise is not counted as asked.
+  modelListAsksProvider :: p -> Bool
+  modelListAsksProvider _ = False
   -- | Stream a completion request, invoking the callback for each 'StreamEvent'
   -- as it arrives. The callback returns 'True' to continue streaming or 'False'
   -- to abort early (e.g. the consumer is no longer interested). The final

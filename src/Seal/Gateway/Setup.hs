@@ -58,6 +58,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import GHC.Clock (getMonotonicTimeNSec)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, hContentType, status200, status201, status400
   , status409, status413, status415, status422, status500 )
@@ -72,7 +73,7 @@ import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
-import Seal.Providers.Class (SomeProvider)
+import Seal.Providers.Class (Provider (modelListAsksProvider), SomeProvider (..))
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..), readinessWire)
 import Seal.Providers.Registry
   ( KnownProvider, customProviderNames, listSome, parseProvider
@@ -423,14 +424,24 @@ handleProviderTest env rawName req = do
               -- It is not a completion round-trip: that would spend tokens and
               -- take seconds on every click. The copy says "credentials
               -- resolved" rather than "reachable" for that reason.
+              started <- getMonotonicTimeNSec
               listed <- listSome provider
+              ended <- getMonotonicTimeNSec
+              let asked = asksProvider provider
+                  latencyMs = (ended - started) `div` 1000000
               pure $ case listed of
                 Left err -> pingFailed (testFailureCause err)
-                Right models -> setupJson status200 (object
+                -- "verified" only when the list was a request to the
+                -- provider; a built-in list proves nothing about the key.
+                Right models -> setupJson status200 (object (
                   [ "ok" .= True
                   , "detail" .= ("credentials resolved" :: Text)
                   , "models" .= length models
-                  ])
+                  , "verified" .= asked
+                  ] <> [ "latencyMs" .= latencyMs | asked ]))
+
+asksProvider :: SomeProvider -> Bool
+asksProvider (SomeProvider p) = modelListAsksProvider p
 
 -- | A failed ping is not an HTTP error: the wizard renders it inline next to
 -- the field (design §9.4). It carries a cause code and that cause's fixed
