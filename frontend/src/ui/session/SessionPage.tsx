@@ -12,6 +12,7 @@ import { modelCommand } from '../../core/sessions/model'
 import { followOrphan } from '../../core/sessions/orphan'
 import { createResource } from '../../core/resources/resource'
 import { isArchived, markFailed } from '../../core/sessions/list'
+import { sessionTab } from '../../core/harness/tabs'
 import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
@@ -144,6 +145,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
         archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
+        tab={lists ? sessionTab(lists, id) : undefined}
       />
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">

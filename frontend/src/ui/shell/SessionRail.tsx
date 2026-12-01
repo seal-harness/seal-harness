@@ -4,13 +4,14 @@ import { groupSessions } from '../../core/sessions/list'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
-import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
+import { sessionTitle, type Lists, type OpenTab, type SessionInfo } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
 import type { Unread } from '../../core/sessions/unread'
 import { usePorts, useStore } from '../bind/core'
 import { RowFieldsChooser } from './RowFieldsChooser'
 import { HarnessGroup } from '../harness/HarnessGroup'
-import { harnessTabs } from '../../core/harness/tabs'
+import { harnessTabs, sessionTab } from '../../core/harness/tabs'
+import { TabBadge } from '../harness/ChatAddress'
 import { useLayout } from './layout'
 import { navigate } from './router'
 import { useSessionKeys } from './useSessionKeys'
@@ -38,8 +39,8 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
   )
 }
 
-function SessionRow({ s, kind, active, unread, count, fields, now }: {
-  s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number
+function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
+  s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number; tab: OpenTab | undefined
 }) {
   const title = sessionTitle(s)
   return (
@@ -65,12 +66,17 @@ function SessionRow({ s, kind, active, unread, count, fields, now }: {
       <span className="srow-end">
         <span className="srow-age">{formatAge(now, s.lastActive)}</span>
         {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
+        <TabBadge tab={tab} />
       </span>
     </a>
   )
 }
 
-type RowLook = { activeId?: string; unread: (s: SessionInfo) => boolean; counts: Readonly<Record<string, number>>; fields: readonly RowField[]; now: number }
+type RowLook = {
+  activeId?: string; unread: (s: SessionInfo) => boolean; counts: Readonly<Record<string, number>>; fields: readonly RowField[]; now: number
+  /** The tab a session is in, for its character. */
+  tabOf: (s: SessionInfo) => OpenTab | undefined
+}
 
 function Group({ label, rows, kind, look }: { label: string; rows: SessionInfo[]; kind: Kind; look: RowLook }) {
   if (rows.length === 0) return null
@@ -79,7 +85,7 @@ function Group({ label, rows, kind, look }: { label: string; rows: SessionInfo[]
       <div className="rail-group"><span>{label}</span><span>{rows.length}</span></div>
       {rows.map((s) => (
         <SessionRow key={s.id} s={s} kind={kind} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
-          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} />
+          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)} />
       ))}
     </>
   )
@@ -179,7 +185,7 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   useStore(record)
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
-  const look: RowLook = { activeId, unread: (s) => record.isUnread(s), counts, fields, now }
+  const look: RowLook = { activeId, unread: (s) => record.isUnread(s), counts, fields, now, tabOf: (s) => (lists ? sessionTab(lists, s.id) : undefined) }
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
   const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
@@ -193,7 +199,7 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
           <Group label="Needs you" rows={g.needsYou} kind="needs-you" look={look} />
           <Group label="Working" rows={g.working} kind="working" look={look} />
           <Group label="Failed" rows={g.failed} kind="failed" look={look} />
-          <HarnessGroup lists={lists} activeIndex={harnessIndex} />
+          <HarnessGroup lists={lists} activeIndex={harnessIndex} look={look} />
           <Group label="Idle" rows={g.idle} kind="idle" look={look} />
           {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" look={look} />}
         </div>

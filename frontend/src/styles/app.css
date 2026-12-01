@@ -192,3 +192,8 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal button.list-group:hover { color: var(--text); }
 .seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
   overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+
+/* Shell: a tab's character in the session list, and how a chat channel writes to it. */
+.seal .srow-tab { min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
+  font-size: 11px; line-height: 16px; text-align: center; }
+.seal .chat-address { display: inline-flex; align-items: center; gap: 6px; }

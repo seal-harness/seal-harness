@@ -18,6 +18,8 @@ const session: SessionInfo = {
 const lists = (tabs: OpenTab[]): Lists =>
   ({ tabSessions: [session], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], tabs })
 
+const LOOK = { fields: ['channel', 'model', 'machine'] as const, now: Date.parse('2026-01-01T12:00:00Z') }
+
 function seal() {
   return portsAnswering((req: HttpRequest) => (req.method === 'POST' && req.path.startsWith('/api/tabs/') ? { status: 204, body: null } : null))
 }
@@ -85,7 +87,7 @@ it('says when the harness is no longer open', () => {
 
 it('the Harnesses group lists harnesses with their status and marks, and can be closed', () => {
   const s = seal()
-  render(<PortsProvider ports={s.ports}><HarnessGroup lists={lists([tab(0, { origin: 'adopted', edited: true }), tab(1, { kind: 'shell', label: null, status: 'orphaned' }), tab(2, { kind: 'session:provider', label: null, sessionId: 's1' })])} activeIndex={1} /></PortsProvider>)
+  render(<PortsProvider ports={s.ports}><HarnessGroup lists={lists([tab(0, { origin: 'adopted', edited: true }), tab(1, { kind: 'shell', label: null, status: 'orphaned' }), tab(2, { kind: 'session:provider', label: null, sessionId: 's1' })])} activeIndex={1} look={LOOK} /></PortsProvider>)
   const links = screen.getAllByRole('link')
   expect(links.map((a) => a.getAttribute('href'))).toEqual(['/sessions/harness/0', '/sessions/harness/1'])
   expect(links[0]).toHaveTextContent(/build-0.*Running · adopted.*edited/)
@@ -93,4 +95,32 @@ it('the Harnesses group lists harnesses with their status and marks, and can be 
   expect(links[1]).toHaveAttribute('aria-current', 'page')
   fireEvent.click(screen.getByRole('button', { name: /Harnesses/ }))
   expect(screen.queryAllByRole('link')).toEqual([])
+})
+
+it("a harness row shows its session's details and age, its tab character, and tooltips", () => {
+  const s = seal()
+  const l: Lists = {
+    ...lists([tab(11, { sessionId: 's2', origin: 'spawned' })]),
+    tabSessions: [{ ...session, id: 's2', machine: 'builder', lastActive: '2026-01-01T11:00:00Z' }],
+    needsYouSessionIds: ['s2'],
+  }
+  render(<PortsProvider ports={s.ports}><HarnessGroup lists={l} look={LOOK} /></PortsProvider>)
+  const row = screen.getByRole('link')
+  expect(row).toHaveTextContent(/Fix the build.*Running · spawned · Web app · qwen3 · on builder/)
+  expect(row).toHaveTextContent('1h')
+  expect(screen.getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
+  expect(screen.getByRole('img', { name: 'Tab b' })).toHaveAttribute('title', 'Tab b. From Telegram or Signal: /b <message>')
+  expect(screen.getByText('Fix the build')).toHaveAttribute('title', 'Fix the build')
+  expect(screen.getByText('qwen3')).toHaveAttribute('title', 'Model: qwen3')
+  expect(screen.getByText('spawned')).toHaveAttribute('title', 'Seal started this harness')
+})
+
+it('the harness page says how a chat channel writes to it, and copies the start of such a message', async () => {
+  const writeText = vi.fn(() => Promise.resolve())
+  Object.assign(navigator, { clipboard: { writeText } })
+  page([tab(0), tab(3, { sessionId: 's1' })], 3)
+  expect(screen.getByText('/3 <message>')).toBeInTheDocument()
+  expect(screen.getByText('This machine')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Copy /3' }))
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('/3 '))
 })
