@@ -6,6 +6,7 @@ import { usePorts, useStore } from '../bind/core'
 import { AgentDetails } from './AgentDetails'
 import { ItemRow } from './ItemRow'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
+import { useFollowChanges } from './useFollowChanges'
 
 function summary(a: Agent): string {
   return [a.provider, a.model].filter(Boolean).join(' · ')
@@ -14,6 +15,7 @@ function summary(a: Agent): string {
 export function AgentsPage() {
   const ports = usePorts()
   const [list] = useState(() => createItemList(() => listAgents(ports), (a: Agent) => a.id))
+  useFollowChanges('agent-defs', list)
   const state = useStore(list)
   const [selection] = useState(() => createSelection(ports.tabStore, 'agents'))
   const chosen = useStore(selection)

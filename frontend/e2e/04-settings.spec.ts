@@ -516,3 +516,28 @@ test('access: Add a passkey offers a one-time link and adding on this computer, 
   await expect(settings(page).getByRole('button', { name: /Cancel link/ })).toHaveCount(0)
   expect(changes).toEqual([])
 })
+
+test('live: a change made elsewhere shows on the open lists without a reload', async ({ page }) => {
+  await page.goto('/settings/skills?ui=new')
+  const skills = settings(page).getByRole('region', { name: 'Skills' })
+  await expect(skills).toHaveAttribute('data-loaded', 'true')
+  // Made through the API, as another tab or the CLI would.
+  await skill(page, 'e2e-live-made', null, 'Made in another tab')
+  await expect(skills.getByRole('button', { name: /e2e-live-made/ })).toContainText('Made in another tab')
+  await page.request.delete('/api/skills/' + encodeURIComponent('user/e2e-live-made'))
+  await expect(skills.getByRole('button', { name: /e2e-live-made/ })).toHaveCount(0)
+
+  await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Agents' }).click()
+  const agents = settings(page).getByRole('region', { name: 'Agents' })
+  await expect(agents).toHaveAttribute('data-loaded', 'true')
+  await page.request.post('/api/agents', { data: { id: 'e2e-live-agent', provider: 'ollama', model: 'gemma4:12b', system: 'Live.', tools: [] } })
+  await expect(agents.getByRole('button', { name: /e2e-live-agent/ })).toContainText('gemma4:12b')
+
+  await page.request.post('/api/repos', { data: { id: 'e2e-live-repo', url: 'https://github.com/acme/e2e-live-repo.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-live-repo' }, token: 'ghp_live-example' } })
+  await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Repositories' }).click()
+  const repos = settings(page).getByRole('region', { name: 'Repositories' })
+  const row = repos.getByRole('button', { name: /e2e-live-repo/ })
+  await expect(row).toContainText('github.com/acme/e2e-live-repo')
+  await page.request.put('/api/repos/e2e-live-repo', { data: { url: 'https://github.com/elsewhere/e2e-live-repo.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-live-repo' } } })
+  await expect(row).toContainText('github.com/elsewhere/e2e-live-repo')
+})

@@ -7,6 +7,7 @@ import { ItemRow } from './ItemRow'
 import { NewSkillEditor } from './NewSkillEditor'
 import { SkillEditor } from './SkillEditor'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
+import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
 
 const GROUP = { padding: '12px 16px 4px' }
@@ -14,6 +15,7 @@ const GROUP = { padding: '12px 16px 4px' }
 export function SkillsPage() {
   const ports = usePorts()
   const [page] = useState(() => createSkillsPage(ports))
+  useFollowChanges('skills', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const drafts = useStore(page.drafts)

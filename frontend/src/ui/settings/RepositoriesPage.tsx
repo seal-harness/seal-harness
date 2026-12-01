@@ -8,6 +8,7 @@ import { ItemRow } from './ItemRow'
 import { NewRepositoryEditor } from './NewRepositoryEditor'
 import { RepositoryEditor } from './RepositoryEditor'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
+import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
 
 function where(r: Repo): string {
@@ -18,6 +19,7 @@ function where(r: Repo): string {
 export function RepositoriesPage() {
   const ports = usePorts()
   const [page] = useState(() => createReposPage(ports))
+  useFollowChanges('repos', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const [typed, setTyped] = useState(false)
