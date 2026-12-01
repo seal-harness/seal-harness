@@ -5,7 +5,7 @@
  */
 import { expect } from '@playwright/test'
 import {
-  AGENTS, appApi, cacheSession, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
+  AGENTS, appApi, cacheSession, failedSession, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
 } from './fixtures.ts'
 import type { Scene } from './scene.ts'
 
@@ -21,6 +21,15 @@ export const scenes: Scene[] = [
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cache provider model list')
       await expect(page.getByText('Do you want me to update the pull request description')).toBeVisible()
       await expect(page.getByText('Tests first, as promised')).toBeVisible()
+    },
+  },
+  {
+    name: 'WorkSessionFailed.light',
+    path: '/sessions/s-nightly?ui=new',
+    ...failedSession,
+    ready: async (page) => {
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nightly dependency check')
+      await expect(page.getByRole('article', { name: 'Turn failed' }).getByRole('button', { name: 'Send again' })).toBeVisible()
     },
   },
   {

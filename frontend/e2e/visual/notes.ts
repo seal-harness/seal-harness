@@ -15,9 +15,9 @@ export type NoteSection = {
 }
 
 const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.dark`])
-const WIDE = both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules')
+const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light']
 
 export const NOTES: NoteSection[] = [
   {
@@ -50,6 +50,15 @@ export const NOTES: NoteSection[] = [
       '**"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.',
       '**Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren\'t built; a message sent while a turn runs is refused.',
       '**Status bar (context use, last turn length, "Waiting for you since 14:15") left out.** Seal doesn\'t send context use or turn timing to the page yet. The message box moves down.',
+    ],
+  },
+  {
+    title: 'WorkSessionFailed (the last turn failed)',
+    scenes: ['WorkSessionFailed.light'],
+    items: [
+      '**The failure card says "Turn failed — the provider refused the request: too many requests", with one sentence under it.** Seal sends a fixed headline for each cause, not the provider\'s own words; "What to try" and "Technical details" aren\'t built, so the card is shorter.',
+      '**"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. The report is copied from Problems.',
+      '**The person\'s message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps.',
     ],
   },
   {

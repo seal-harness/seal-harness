@@ -111,6 +111,39 @@ export const cacheSession: { api: Api; stream: Stream } = {
   },
 }
 
+// ---------- one session, its last turn failed ----------
+
+const NIGHTLY_REQUEST = {
+  id: 'n-1', timestamp: at('03:00'), direction: 'request', harness: 'seal-coder', model: 'gemma4:31b',
+  convLen: 1, channel: null, userId: null, internal: null, raw: '',
+  payload: { messages: [{ role: 'user', content: [{ type: 'text', text: 'Check the dependency list for newer releases and report. Do not update anything.' }] }] },
+}
+
+const NIGHTLY_REPLY = {
+  id: 'n-2', timestamp: at('03:02'), direction: 'response', harness: 'seal-coder', model: 'gemma4:31b',
+  convLen: 2, channel: null, userId: null, internal: null, raw: '',
+  payload: { content: [{ type: 'text', text: 'I have compared 31 of 46 packages so far. Four have a newer release.' }], usage: { input_tokens: 6_000, output_tokens: 200 } },
+}
+
+const NIGHTLY_FAILURE = {
+  id: 'h-n3', timestamp: at('03:02'), direction: 'request', harness: null, model: null,
+  convLen: null, channel: null, userId: null, internal: null, raw: '',
+  payload: { failure: { headline: 'the provider refused the request: too many requests', cause: 'rate-limited', ref: 'r-n3' } },
+}
+
+export const failedSession: { api: Api; stream: Stream } = {
+  api: {
+    ...appApi(),
+    'GET /api/sessions/s-nightly/transcript?limit=50': [NIGHTLY_REQUEST, NIGHTLY_REPLY, NIGHTLY_FAILURE],
+    'GET /api/sessions/s-nightly/state': { turn: null, questions: [] },
+    'GET /api/sessions/s-nightly/questions': [],
+  },
+  stream: {
+    open: [HELLO],
+    focus: (id) => [{ type: 'replay-end', sessionId: id, lastReplayedEntryId: id === 's-nightly' ? 'h-n3' : null }],
+  },
+}
+
 // ---------- settings: skills ----------
 
 const skill = (id: string, description: string, group: string | null, body = '') =>
