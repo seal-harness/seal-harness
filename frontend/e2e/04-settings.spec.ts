@@ -209,7 +209,7 @@ test('a secret shows only its name; a new value is sent once and the field is cl
   await expect(settings(page).getByRole('status')).toHaveText(/^Saved/)
   await expect(field).toHaveValue('')
   expect(bodies).toEqual(['PUT /api/secrets/E2E_TOKEN {"value":"second-example-value"}'])
-  expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage }))).not.toContain('example-value')
+  expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).not.toContain('example-value')
 })
 
 test('deleting a secret says Seal cannot tell what uses it, and Cancel sends nothing', async ({ page }) => {
