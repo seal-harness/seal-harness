@@ -86,3 +86,14 @@ it('a turn that failed on an image says so in a fixed sentence', () => {
   const [row] = messageRows('s1', [failed])
   expect(row).toMatchObject({ from: 'seal', text: '⚠ Turn failed. This model does not accept images.', failed: true })
 })
+
+it('a finished reply that ends its turn is a point to fork from; a reply that uses tools is not', () => {
+  const rows = messageRows('s1', [
+    { ...asked('0', 'go'), convLen: 1 },
+    { ...replied('1', [{ type: 'text', text: 'Looking' }, { type: 'tool_use', id: 't1', name: 'READ_FILE', input: {} }]), convLen: 2 },
+    { ...replied('2', [{ type: 'text', text: 'Done' }]), convLen: 4 },
+    replied('3', [{ type: 'text', text: 'From an old file' }]),
+  ])
+  const messages = rows.filter((r) => r.kind === 'message')
+  expect(messages.map((r) => r.forkAt)).toEqual([undefined, undefined, 4, undefined])
+})

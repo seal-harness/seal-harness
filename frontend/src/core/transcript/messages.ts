@@ -51,6 +51,12 @@ export type MessageRow = {
   stopped?: true
   /** The row says a turn failed; left out otherwise. */
   failed?: true
+  /**
+   * How many conversation lines a fork made at this message copies. Set on a
+   * reply that ends its turn (no tool uses waiting for results); left out
+   * where a fork can't start.
+   */
+  forkAt?: number
   streaming: boolean
 }
 
@@ -107,7 +113,11 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
   if (!text) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {
     const stopped = e.direction === 'response' && e.outcome === 'stopped'
-    return { kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false, ...(stopped ? { stopped: true as const } : {}) }
+    const forkAt = e.direction === 'response' && e.convLen !== null && callsOf(e).length === 0 ? e.convLen : null
+    return {
+      kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false,
+      ...(stopped ? { stopped: true as const } : {}), ...(forkAt !== null ? { forkAt } : {}),
+    }
   }
   const failed = m.kind === 'turn-failure'
   return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false, ...(failed ? { failed: true as const } : {}) }
