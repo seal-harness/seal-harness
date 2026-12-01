@@ -61,6 +61,7 @@ import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Providers.Class (CompletionResponse, Provider (..), SomeProvider (..))
+import Seal.Providers.ListedModels (newListedModels)
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Vault
@@ -381,6 +382,22 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
         body `shouldNotSatisfy` hasField "modelNames"
 
+    it "remembers what the provider listed, and offers it with the providers" $ do
+      let listed = ["qwen3-coder:480b", "gpt-oss:120b"]
+      withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, unlisted) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
+        listedOf "ollama" unlisted `shouldBe` Nothing
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        (_, _, listedNow) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
+        listedOf "ollama" listedNow `shouldBe` Just (listed, True)
+        listedOf "anthropic" listedNow `shouldBe` Nothing
+      withHarness defaultHarness { hcListed = Just listed } $ \h -> do
+        publishHandle h
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        (_, _, body) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
+        listedOf "ollama" body `shouldBe` Nothing
+
     it "caps the named models but still counts them all" $ do
       let listed = [ "m" <> T.pack (show i) | i <- [1 .. 600 :: Int] ]
       withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
@@ -500,6 +517,7 @@ harnessAppWith config paths ref calls = do
   uiState <- newUiStateHandle paths
   agentRegH <- mkAgentRegistryHandle (sshAgentsDir paths)
   script <- newIORef []
+  listedStore <- newListedModels
   let sr = SessionRuntime
         { srPaths = paths
         , srConfigPath = configFilePath paths
@@ -547,6 +565,7 @@ harnessAppWith config paths ref calls = do
         , adSetup = SetupDeps
             { sdProvision = provisionDepsFor config paths
             , sdResolveProvider = resolver
+            , sdListedModels = listedStore
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adSecurityConfig = defaultSecurityConfig
@@ -771,6 +790,19 @@ instance Provider Lists where
   listModels (Lists _ names) = pure (Right names)
   complete _ _ = pure (Left "not scripted")
   modelListAsksProvider (Lists asks _) = asks
+
+-- | A provider row's remembered model names, and whether it says when they
+-- were fetched, from a @GET /api/providers/all@ body.
+listedOf :: Text -> BL.ByteString -> Maybe ([Text], Bool)
+listedOf name body = case A.decode body of
+  Just (Array rows) -> case [ o | Object o <- foldr (:) [] rows, KeyMap.lookup "name" o == Just (String name) ] of
+    (o : _) -> case KeyMap.lookup "listedModels" o of
+      Just v -> case A.fromJSON v of
+        A.Success names -> Just (names, isJust (KeyMap.lookup "listedAt" o))
+        A.Error _ -> Nothing
+      Nothing -> Nothing
+    [] -> Nothing
+  _ -> Nothing
 
 -- | The @modelNames@ of a test response, when present.
 modelNamesOf :: BL.ByteString -> Maybe [Text]

@@ -78,7 +78,7 @@ import Seal.Providers.OllamaReadiness (OllamaReadiness (..), readinessWire)
 import Seal.Providers.Registry
   ( KnownProvider, customProviderNames, listSome, parseProvider
   , resolveDefaultModelForName )
-import Seal.Providers.ListedModels (capListed)
+import Seal.Providers.ListedModels (ListedModels (..), capListed, noListedModels)
 import Seal.Security.Vault
   ( UnlockMode (UnlockStartup), VaultConfig (..), VaultHandle (..), openVault )
 import Seal.Security.Vault.Age
@@ -107,6 +107,9 @@ data SetupDeps = SetupDeps
     -- ^ Re-reads @config.toml@ and the vault handle on every call, so a
     -- provider saved during setup (including a new ollama base URL or a named
     -- OpenAI-compatible instance) is what "Test connection" actually pings.
+  , sdListedModels    :: ListedModels
+    -- ^ The model names each provider last really listed, kept in memory so
+    -- every model picker can offer them.
   }
 
 -- | Everything the handlers need from the running gateway. Built at the
@@ -146,6 +149,7 @@ stubSetupDeps = SetupDeps
       , pdLockPath = "/nonexistent/seal-stub-setup.lock"
       }
   , sdResolveProvider = \_ _ -> pure (Left "stub setup deps")
+  , sdListedModels = noListedModels
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"
@@ -430,6 +434,10 @@ handleProviderTest env rawName req = do
               ended <- getMonotonicTimeNSec
               let asked = asksProvider provider
                   latencyMs = (ended - started) `div` 1000000
+              -- Remember only a real listing; never the key or the body.
+              case listed of
+                Right models | asked -> lmRemember (sdListedModels (seDeps env)) rawName models
+                _ -> pure ()
               pure $ case listed of
                 Left err -> pingFailed (testFailureCause err)
                 -- "verified" only when the list was a request to the

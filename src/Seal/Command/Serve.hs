@@ -115,6 +115,7 @@ import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
 import Seal.Handles.Tab (mkTabIndex, TabKind(..))
 import Seal.Ingest (emptyChain)
+import Seal.Providers.ListedModels (newListedModels)
 import Seal.Providers.Registry (configuredProviders, resolveProviderByName)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Policy (AutonomyLevel)
@@ -797,6 +798,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       Just sshCfg -> mkRemoteFileExplorer sshCfg mkRealRemoteRunner maxScanBytes downloadChunkBytes
   iconCache <- newIconCache
   partCache <- newPartCache
+  listedModels <- newListedModels
   let deps = ApiDeps
         { adSessionRuntime  = sr
         , adTabsHandle      = tabsH
@@ -837,6 +839,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                 case cfg' of
                   Left err -> pure (Left err)
                   Right rc' -> resolveProviderByName mh' mgr rc' name model callCounter
+            , sdListedModels = listedModels
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef

@@ -139,6 +139,7 @@ import Seal.Gateway.Attachments
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
+import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
@@ -874,8 +875,12 @@ dispatchApi deps req respond =
       body <- collectBody req
       respond =<< announceSaved deps ChangedProviders =<< handleProviderUpdate deps p body
     -- DELETE /api/providers/:name -> remove vault credentials + clear default.
-    (m', ["api", "providers", p]) | m' == methodDelete ->
-     respond =<< announceSaved deps ChangedProviders =<< handleProviderDelete deps p
+    (m', ["api", "providers", p]) | m' == methodDelete -> do
+     resp <- handleProviderDelete deps p
+     -- A removed provider's remembered model names go with it.
+     when (statusIsSuccessful (responseStatus resp)) $
+       lmForget (sdListedModels (adSetup deps)) p
+     respond =<< announceSaved deps ChangedProviders resp
     -- GET /api/providers/:name/icon — proxy the provider's favicon.
     -- Fetches the root page, extracts <link rel="icon">, and returns the
     -- image bytes with the correct Content-Type. 404 when no icon found.
@@ -3859,7 +3864,20 @@ handleProvidersAll deps = do
     readiness <- adOllamaReadiness deps
     details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
     custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
-    pure (jsonLBS status200 (A.encode (details <> custom)))
+    listed <- lmRecall (sdListedModels (adSetup deps))
+    pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
+
+-- | Add what a provider last really listed (@listedModels@, in its order,
+-- and @listedAt@) to its row. A provider never listed since the gateway
+-- started gets neither key.
+withListed :: Map.Map Text Listed -> Value -> Value
+withListed listed = \case
+  Object o
+    | Just (String name) <- KeyMap.lookup "name" o
+    , Just l <- Map.lookup name listed ->
+        Object (KeyMap.insert "listedModels" (A.toJSON (_listed_names l))
+          (KeyMap.insert "listedAt" (A.toJSON (_listed_at l)) o))
+  v -> v
 
 -- | Build the detailed JSON object for a single built-in provider, including
 -- its auth status (derived from the vault + config), default-model, base-URL,
