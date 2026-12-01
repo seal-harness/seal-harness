@@ -231,3 +231,33 @@ it("a failed turn's failure entry, which the stream never sends, is loaded once 
   await settle()
   expect(loads(t)).toHaveLength(1)
 })
+
+it('one reconnect loads the session once, however many signals say to and however late they come', async () => {
+  const t = setup()
+  transcriptOf(t, () => 3)
+  t.live.addEntries('s1', [entry('0', 'request', 'm0')])
+  const s = t.live.openSession('s1', '0')
+  t.lastSocket().open()
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
+  t.lastSocket().push({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null })
+  t.lastSocket().drop()
+  t.advance(250)
+  t.lastSocket().open()
+  // The reconnect has no position to send, so it loads at once; that load is done
+  // before the hello says the server restarted, and before the replay says to resync.
+  await settle()
+  t.flushFrames()
+  expect(loads(t)).toHaveLength(1)
+  expect(s.get().gap).toBe('none')
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b2' })
+  t.lastSocket().push({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null, resync: true })
+  await settle()
+  t.flushFrames()
+  expect(loads(t)).toHaveLength(1)
+  expect(s.get().entries.map((e) => e.id)).toEqual(ids(0, 3))
+  // Opening the session again asks afresh.
+  t.live.openSession('s1', '3')
+  t.lastSocket().push({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null, resync: true })
+  await settle()
+  expect(loads(t)).toHaveLength(2)
+})

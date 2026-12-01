@@ -71,6 +71,8 @@ type Focus = {
   settling: 'none' | 'replay' | 'sync'
   /** The newest entry held when the last focus was sent. */
   anchor: string | undefined
+  /** Missed updates were loaded for this focus: one (re)connect loads them once. */
+  caughtUp: boolean
 }
 
 type SessionStore = WritableStore<SessionStream> & { working(): SessionStream }
@@ -143,6 +145,17 @@ export function createLiveConnection(
   }
 
   /**
+   * Loads what the focus missed, once per focus sent: a reconnect can be
+   * told so several times (no position to send, a new restart id, a resync
+   * in the replay or the sync), and each one may come after the load ended.
+   */
+  const catchUp = (f: Focus) => {
+    if (f.caughtUp) return
+    f.caughtUp = true
+    reloadGap(f.id, f.anchor)
+  }
+
+  /**
    * A failed turn's failure entry is written after its `turn-error` and
    * never sent as an entry, so once the turn has ended the entries after
    * the newest held are loaded. Quietly: nothing was missed by the stream.
@@ -164,9 +177,10 @@ export function createLiveConnection(
       : undefined
     if (!socket.send(focusMessage(focused.id, since, position))) return
     focused.anchor = since
+    focused.caughtUp = false
     focused.settling = position ? 'sync' : since !== undefined ? 'replay' : 'none'
     // After a reconnect without a position, nothing can say what was missed.
-    if (reconnected && !position) reloadGap(focused.id, since)
+    if (reconnected && !position) catchUp(focused)
   }
 
   /** Follows the focused session's event numbers; a skipped number is a gap. */
@@ -176,10 +190,10 @@ export function createLiveConnection(
         bootId = frame.bootId
         f.seq = frame.seq
         f.settling = 'none'
-        if (frame.resync) reloadGap(f.id, f.anchor)
+        if (frame.resync) catchUp(f)
         return
       case 'replay-end':
-        if (frame.resync) reloadGap(f.id, f.anchor)
+        if (frame.resync) catchUp(f)
         if (f.settling === 'replay') {
           // Everything before this was replayed from disk; numbers count from the next event.
           f.settling = 'none'
@@ -207,7 +221,7 @@ export function createLiveConnection(
       if (restarted && focused) {
         focused.seq = null
         // A focus that carried a position gets a sync saying resync; otherwise reload now.
-        if (focused.settling !== 'sync') reloadGap(focused.id, focused.anchor)
+        if (focused.settling !== 'sync') catchUp(focused)
       }
       return
     }
@@ -225,7 +239,7 @@ export function createLiveConnection(
     openSession(id, since) {
       const store = storeFor(id)
       // Event numbers seen for another session say nothing about this one.
-      focused = { id, since, seq: null, settling: 'none', anchor: since }
+      focused = { id, since, seq: null, settling: 'none', anchor: since, caughtUp: false }
       catchingUp.set(store.working().gap === 'loading')
       sendFocus()
       return store
