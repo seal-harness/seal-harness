@@ -60,7 +60,7 @@ import Seal.Gateway.Setup (SetupDeps (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
-import Seal.Providers.Class (SomeProvider (..))
+import Seal.Providers.Class (Provider (..), SomeProvider (..))
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Vault
@@ -328,6 +328,33 @@ spec = describe "Seal.Gateway.Setup API" $ do
           b2 `shouldSatisfy` hasBoolField "ok" False
           b2 `shouldSatisfy` contains "error"
 
+    it "names a failed resolve by its cause code and never echoes the resolver's text" $
+      withHarness defaultHarness { hcResolverFails = True } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldSatisfy` contains "\"cause\":\"provider-unresolved\""
+        body `shouldNotSatisfy` contains "provider refused"
+
+    -- The texts below are what the OpenAI-compatible client says for each
+    -- reply; only a cause code (and its fixed headline) may reach the page.
+    forM_
+      [ ("the endpoint rejected the API key (HTTP 401) \8212 re-enter it with /provider remove and /provider add for this provider.", "provider-key-rejected")
+      , ("the provider is rate limiting this credential (HTTP 429) \8212 wait a moment and retry, or switch models with /model use.", "provider-rate-limited")
+      , ("the provider returned HTTP 500: Traceback (most recent call last) RAW-BODY", "provider-error")
+      , ("could not read the model list: Error in $: Unexpected \"<html><body>RAW-BODY\", expecting JSON value", "unusable-response")
+      , ("the endpoint returned no model list", "unusable-response")
+      , ("the provider's model-list request failed (connection or transport error)", "provider-unreachable")
+      ] $ \(err, cause) ->
+        it ("reports " <> T.unpack cause <> " by code, without the provider's words") $
+          withHarness defaultHarness { hcListFails = Just err } $ \h -> do
+            publishHandle h
+            (s, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+            statusCode s `shouldBe` 200
+            body `shouldSatisfy` hasBoolField "ok" False
+            body `shouldSatisfy` contains ("\"cause\":\"" <> cause <> "\"")
+            forM_ ["/provider", "/model", "RAW-BODY", "<html>", "HTTP"] $ \raw ->
+              body `shouldNotSatisfy` contains raw
+
     it "answers 500 when the vault is not open" $
       withHarness defaultHarness $ \h -> do
         resp <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
@@ -355,6 +382,7 @@ data HarnessConfig = HarnessConfig
   , hcYubiNeedsTty     :: Bool
   , hcRealProvisioning :: Bool
   , hcResolverFails    :: Bool
+  , hcListFails        :: Maybe Text
   }
 
 defaultHarness :: HarnessConfig
@@ -365,6 +393,7 @@ defaultHarness = HarnessConfig
   , hcYubiNeedsTty = False
   , hcRealProvisioning = False
   , hcResolverFails = False
+  , hcListFails = Nothing
   }
 
 data Harness = Harness
@@ -422,7 +451,7 @@ harnessAppWith config paths ref calls = do
         modifyIORef' calls ((known, model) :)
         pure $ if hcResolverFails config
           then Left "provider refused"
-          else Right (SomeProvider (ScriptProvider script))
+          else Right (maybe (SomeProvider (ScriptProvider script)) (SomeProvider . ListFails) (hcListFails config))
       deps = ApiDeps
         { adSessionRuntime = sr
         , adTabsHandle = tabsH
@@ -642,6 +671,13 @@ runAppBody app req = do
 
 hasField :: Text -> BL.ByteString -> Bool
 hasField name = contains ("\"" <> name <> "\"")
+
+-- | A provider whose model list fails with the given text.
+newtype ListFails = ListFails Text
+
+instance Provider ListFails where
+  listModels (ListFails err) = pure (Left err)
+  complete (ListFails err) _ = pure (Left err)
 
 hasBoolField :: Text -> Bool -> BL.ByteString -> Bool
 hasBoolField name value =

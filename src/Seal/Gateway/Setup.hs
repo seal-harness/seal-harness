@@ -89,6 +89,8 @@ import Seal.Vault.Provision
   ( ProvisionDeps (..), ProvisionError (..), ProvisionOutcome (..)
   , SetupEncryptor (..), SetupKeygen (..), parseVaultSpec, provisionVault
   , renderProvisionError, withSetupLock )
+import Seal.Transcript.TurnFailure
+  ( FailureCause (..), causeWire, classifyProviderError, headlineFor )
 
 -- | The setup endpoints' injected dependencies.
 --
@@ -385,7 +387,7 @@ handleProviderTest env rawName req = do
           model <- testModel env rawName req
           resolved <- sdResolveProvider (seDeps env) rawName model
           case resolved of
-            Left err -> pure (pingFailed err)
+            Left _ -> pure (pingFailed CauseProviderUnresolved)
             Right provider -> do
               -- What this can prove, precisely: the credential resolves into
               -- a working provider object, and (for providers whose
@@ -396,7 +398,7 @@ handleProviderTest env rawName req = do
               -- resolved" rather than "reachable" for that reason.
               listed <- listSome provider
               pure $ case listed of
-                Left err -> pingFailed err
+                Left err -> pingFailed (testFailureCause err)
                 Right models -> setupJson status200 (object
                   [ "ok" .= True
                   , "detail" .= ("credentials resolved" :: Text)
@@ -404,12 +406,29 @@ handleProviderTest env rawName req = do
                   ])
 
 -- | A failed ping is not an HTTP error: the wizard renders it inline next to
--- the field (design §9.4).
-pingFailed :: Text -> Response
-pingFailed err = setupJson status200 (object
+-- the field (design §9.4). It carries a cause code and that cause's fixed
+-- headline, never the provider's own text: that text can hold a response body
+-- (stack traces, HTML) and advice worded for the terminal.
+pingFailed :: FailureCause -> Response
+pingFailed cause = setupJson status200 (object
   [ "ok" .= False
-  , "error" .= err
+  , "cause" .= causeWire cause
+  , "error" .= headlineFor cause
   ])
+
+-- | The cause of a failed model-list read. A list that came back but could
+-- not be read is an unusable answer; the rest is sorted as a turn's provider
+-- error is.
+testFailureCause :: Text -> FailureCause
+testFailureCause err
+  | any (`T.isInfixOf` err) unusable = CauseUnusableResponse
+  | otherwise = classifyProviderError err
+  where
+    unusable =
+      [ "could not read the model list"
+      , "returned no model list"
+      , "model list has entries without an id"
+      ]
 
 -- | The model the ping uses: the request's @model@ when given, else what a new
 -- session would use (global default, then the provider's configured default,
