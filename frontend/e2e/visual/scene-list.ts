@@ -50,7 +50,10 @@ export const scenes: Scene[] = [
   {
     name: 'WorkFirstSession.light',
     path: '/?ui=new',
-    api: { ...appApi(NO_SESSIONS), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS },
+    api: {
+      ...appApi(NO_SESSIONS), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS,
+      'GET /api/repos': [], 'GET /api/ui/state': { last_options: null, custom_models: [], repo_history: [] },
+    },
     stream: quietStream,
     ready: async (page) => {
       await expect(page.getByText('No sessions yet.')).toBeVisible()

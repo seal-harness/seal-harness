@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { listAgents } from '../../core/api/agents'
 import type { Result } from '../../core/api/client'
 import { listProviders } from '../../core/api/providers'
+import { listRepos } from '../../core/api/repos'
+import { addRepoHistory, getRepoHistory, setSealFrontMatter, setSessionAgent, setSessionPrompt, setupRepo } from '../../core/api/sessionSetup'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
 import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
@@ -9,6 +11,8 @@ import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import { createResource } from '../../core/resources/resource'
 import { NO_AGENT } from '../../core/sessions/agentName'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
+import { branchProblem, repoProblem, repoSuggestions } from '../../core/sessions/repo'
+import { needsSetup, prepareSession, type AgentFile, type SessionSetup, type SetupApi } from '../../core/sessions/setup'
 import { createStart, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
 import { navigate } from '../shell/router'
@@ -22,13 +26,13 @@ const Down = () => (
 )
 const BARE = { border: 0, background: 'transparent', color: 'inherit', font: 'inherit', padding: 0, appearance: 'none' } as const
 
-function Picker({ label, value, onChange, options, mono }: {
-  label: string; value: string; onChange: (v: string) => void; options: { value: string; text: string }[]; mono?: boolean
+function Picker({ label, value, onChange, options, mono, disabled }: {
+  label: string; value: string; onChange: (v: string) => void; options: { value: string; text: string }[]; mono?: boolean; disabled?: boolean
 }) {
   return (
     <label className="chip">
       <span className="muted">{label}</span>
-      <select aria-label={label} className={mono ? 'mono' : undefined} style={BARE} value={value} onChange={(e) => onChange(e.target.value)}>
+      <select aria-label={label} className={mono ? 'mono' : undefined} style={BARE} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
         {options.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
       </select>
       <Down />
@@ -37,8 +41,8 @@ function Picker({ label, value, onChange, options, mono }: {
 }
 
 /** What became of a start that didn't simply succeed, and what can be done next. */
-export function Outcome({ state, onAnyway, onSendAgain, onOpen }: {
-  state: StartState; onAnyway: () => void; onSendAgain: () => void; onOpen: (id: string) => void
+export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: {
+  state: StartState; onAnyway: () => void; onSendAgain: () => void; onSendAnyway?: () => void; onOpen: (id: string) => void
 }) {
   if (state.phase === 'refused') return <p className="t-meta bad" role="status">{state.error.message} No session was started; your message is still here.</p>
   if (state.phase === 'unsure') {
@@ -49,6 +53,18 @@ export function Outcome({ state, onAnyway, onSendAgain, onOpen }: {
           <span>It may already be in the session list. Look there before starting it again.</span>
         </div>
         <button type="button" className="btn btn-sm" onClick={onAnyway}>Start anyway</button>
+      </div>
+    )
+  }
+  if (state.phase === 'not-prepared') {
+    return (
+      <div className="notice" role="status">
+        <div className="col-4 grow">
+          <span className="t-label">The session was started, but setting it up failed, so the first message wasn't sent.</span>
+          <span>{state.error.message} Your message is still here.</span>
+        </div>
+        {onSendAnyway && <button type="button" className="btn btn-sm" onClick={onSendAnyway}>Send anyway</button>}
+        <button type="button" className="btn btn-sm" onClick={() => onOpen(state.sessionId)}>Open the session</button>
       </div>
     )
   }
@@ -78,6 +94,43 @@ export function Outcome({ state, onAnyway, onSendAgain, onOpen }: {
   return null
 }
 
+/** The one-off agent file: dropped here or chosen, its text is the session's whole agent prompt. */
+function AgentFileDrop({ file, onFile, disabled }: { file: AgentFile | null; onFile: (f: AgentFile | null) => void; disabled: boolean }) {
+  const input = useRef<HTMLInputElement>(null)
+  const [over, setOver] = useState(false)
+  const read = async (f: File | undefined) => { if (f) onFile({ name: f.name, content: await f.text() }) }
+  const drop = (e: DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setOver(false)
+    if (!disabled) void read(e.dataTransfer.files[0])
+  }
+  return (
+    <div className="field">
+      <span className="field-label">Use a one-off agent file</span>
+      <div
+        className={over ? 'file-drop is-over' : 'file-drop'}
+        onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setOver(true) }}
+        onDragLeave={() => setOver(false)}
+        onDrop={drop}
+      >
+        <input ref={input} type="file" accept=".md,.txt,.toml" hidden aria-label="Agent file" onChange={(e) => { void read(e.target.files?.[0]); e.target.value = '' }} />
+        {file ? (
+          <>
+            <span className="mono">{file.name}</span>
+            <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => onFile(null)}>Remove</button>
+          </>
+        ) : (
+          <>
+            <span className="muted">Drop a .md or .txt file here to use as the system prompt, or</span>
+            <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => input.current?.click()}>Choose a file</button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** Every session starts here: describe the task, pick agent and model, start. */
 export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boolean }) {
   const ports = usePorts()
@@ -91,6 +144,22 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const providers = useStore(providersRes).data ?? []
   const models = modelOptions(useStore(modelsRes).data ?? [], providers)
   const defaultProvider = providers.find((p) => p.isDefault)?.name ?? null
+  const [reposRes] = useState(() => createResource(() => listRepos(ports)))
+  const [historyRes] = useState(() => createResource(() => getRepoHistory(ports)))
+  const suggestions = repoSuggestions((useStore(reposRes).data ?? []).map((r) => r.url), useStore(historyRes).data ?? [])
+  const [repo, setRepo] = useState('')
+  const [branch, setBranch] = useState('')
+  const [frontMatter, setFrontMatter] = useState(true)
+  const [agentFile, setAgentFile] = useState<AgentFile | null>(null)
+  const hasRepo = repo.trim() !== ''
+  const setupProblem = (hasRepo ? repoProblem(repo) : null) ?? (hasRepo ? branchProblem(branch) : null)
+  const setupApi: SetupApi = {
+    setupRepo: (id, url, b) => setupRepo(ports, id, url, b),
+    setAgent: (id, a) => setSessionAgent(ports, id, a),
+    setPrompt: (id, text, name) => setSessionPrompt(ports, id, text, name),
+    setFrontMatter: (id, on) => setSealFrontMatter(ports, id, on),
+    remember: (url) => addRepoHistory(ports, url),
+  }
   // Files wait in the tray until the session exists; then they upload, and the first message names them.
   const tray = useTray(null)
   const files = useStore(tray)
@@ -107,7 +176,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     },
   }))
   const state = useStore(start)
-  const busy = state.phase === 'creating' || state.phase === 'sending'
+  const busy = state.phase === 'creating' || state.phase === 'preparing' || state.phase === 'sending'
   const blank = draft.text.trim() === '' && files.chips.length === 0
   const filesBlock = tray.block(draft.text, isCommand)
   // Before Start the files only wait; a failed or unconfirmed one, or a command, stops the start.
@@ -123,12 +192,17 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   // Only a finished start leaves the page, and only while the page is still shown.
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
+  // An agent file replaces the agent; otherwise the agent the person chose wins over a repository's own.
+  const chosenAgent = agentFile ? null : agentId
   const submit = async (anyway = false) => {
-    if (blank || filesStop) return
-    leaveIfStarted(await start.start(draft.text, startChoice(agents, agentId, model), { anyway }))
+    if (blank || filesStop || setupProblem) return
+    const setup: SessionSetup = { repo: hasRepo ? { url: repo, branch } : null, agent: chosenAgent, agentFile, frontMatter }
+    const prepare = needsSetup(setup) ? (id: string) => prepareSession(setupApi, id, setup) : undefined
+    leaveIfStarted(await start.start(draft.text, startChoice(agents, chosenAgent, model), { anyway, prepare }))
   }
   const def = defaultAgentId(agents)
-  const provider = startChoice(agents, agentId, model).provider ?? defaultProvider
+  const provider = startChoice(agents, chosenAgent, model).provider ?? defaultProvider
+  const settled = state.phase === 'idle' || state.phase === 'refused'
   const modelKey = (m: ModelOption) => `${m.provider}/${m.model}`
 
   return (
@@ -149,34 +223,70 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
             onPaste={drop.onPaste}
           />
-          <AttachedFiles tray={tray} provider={provider} waitsForSession={state.phase === 'idle' || state.phase === 'refused' || state.phase === 'creating' || state.phase === 'unsure'} />
-          <div className="composer-bar">
+          <AttachedFiles tray={tray} provider={provider} waitsForSession={state.phase === 'idle' || state.phase === 'refused' || state.phase === 'creating' || state.phase === 'unsure' || state.phase === 'preparing'} />
+          <div className="composer-bar" style={{ flexWrap: 'wrap' }}>
             <Picker
               label="Agent"
-              value={agentId ?? ''}
+              value={agentFile ? '' : agentId ?? ''}
               onChange={(v) => setAgentId(v === '' ? null : v)}
-              options={[{ value: '', text: def ? `Default (${def})` : NO_AGENT }, ...agents.map((a) => ({ value: a.id, text: a.displayName ?? a.id }))]}
+              disabled={agentFile !== null}
+              options={[{ value: '', text: agentFile ? 'The agent file' : def ? `Default (${def})` : NO_AGENT }, ...agents.map((a) => ({ value: a.id, text: a.displayName ?? a.id }))]}
             />
             <Picker
               label="Model"
               mono
               value={model ? modelKey(model) : ''}
               onChange={(v) => setModel(models.find((m) => modelKey(m) === v) ?? null)}
-              options={[{ value: '', text: agentId ? "The agent's" : 'Default' }, ...models.map((m) => ({ value: modelKey(m), text: m.model }))]}
+              options={[{ value: '', text: chosenAgent ? "The agent's" : 'Default' }, ...models.map((m) => ({ value: modelKey(m), text: m.model }))]}
             />
+            <label className="chip">
+              <span className="muted">Repository</span>
+              <input
+                className="mono" style={{ ...BARE, width: hasRepo ? 240 : 100 }} type="text" list="nsRepoList" autoComplete="off" spellCheck={false}
+                aria-label="Repository" placeholder="No repository" value={repo} readOnly={busy}
+                onChange={(e) => { setRepo(e.target.value); start.reset() }}
+              />
+              <datalist id="nsRepoList">{suggestions.map((u) => <option key={u} value={u} />)}</datalist>
+            </label>
+            {hasRepo && (
+              <label className="chip">
+                <span className="muted">Branch</span>
+                <input
+                  className="mono" style={{ ...BARE, width: 120 }} type="text" autoComplete="off" spellCheck={false}
+                  aria-label="Branch" placeholder="Default" value={branch} readOnly={busy}
+                  onChange={(e) => { setBranch(e.target.value); start.reset() }}
+                />
+              </label>
+            )}
             <span className="push" />
             <AttachButton tray={tray} disabled={busy} />
           </div>
         </div>
         <p className="hint">Agent and model come from setup unless you choose others here.</p>
+        {hasRepo && <p className="hint">Seal clones the repository first. One with .agents/agents.md brings its own agent, unless you choose one.</p>}
+        {setupProblem && <p className="field-error" role="status">{setupProblem}</p>}
+        <label className="check">
+          <input type="checkbox" checked={frontMatter} disabled={busy} onChange={(e) => setFrontMatter(e.target.checked)} />
+          Add Seal Harness front matter
+        </label>
+        <p className="hint" style={{ marginTop: -8 }}>
+          {frontMatter ? "Seal's guidance and skills are added to the agent's prompt." : "The agent's prompt is used on its own, with nothing added."}
+        </p>
+        <AgentFileDrop file={agentFile} onFile={setAgentFile} disabled={busy || !settled} />
         {filesStop && <p className="t-meta warn" role="status">{TRAY_BLOCK_TEXT[filesStop]}</p>}
-        <Outcome state={state} onAnyway={() => void submit(true)} onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)} onOpen={(id) => open(id, state.phase === 'not-sent')} />
+        <Outcome
+          state={state}
+          onAnyway={() => void submit(true)}
+          onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)}
+          onSendAnyway={() => void start.sendAnyway(draft.text).then(leaveIfStarted)}
+          onOpen={(id) => open(id, state.phase === 'not-sent' || state.phase === 'not-prepared')}
+        />
         <div className="row-16">
-          <button type="button" className="btn btn-primary" disabled={blank || busy || filesStop !== null || (state.phase !== 'idle' && state.phase !== 'refused')} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary" disabled={blank || busy || filesStop !== null || setupProblem !== null || !settled} onClick={() => void submit()}>
             {busy && <span className="spin" aria-hidden="true" />}
-            {busy ? 'Starting…' : 'Start session'}
+            {state.phase === 'preparing' ? (hasRepo ? 'Setting up the repository…' : 'Setting up the session…') : busy ? 'Starting…' : 'Start session'}
           </button>
-          <span className="hint">Ctrl Enter also starts it.</span>
+          <span className="hint">Ctrl Enter also starts it. Nothing is cloned until you start.</span>
         </div>
       </div>
     </main>

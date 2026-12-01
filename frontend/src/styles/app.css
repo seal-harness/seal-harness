@@ -62,3 +62,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .lightbox-stage > * { pointer-events: auto; }
 .seal .lightbox-image { min-width: 0; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; background: var(--sunken); }
 .seal .lightbox-step { background: var(--overlay); padding: 0 12px; }
+/* The new-session page's one-off agent file: a box that takes a dropped file, or a chosen one. */
+.seal .file-drop { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; padding: 16px;
+  border: 2px dashed var(--line); border-radius: 10px; background: var(--sunken); text-align: center; }
+.seal .file-drop.is-over { border-color: var(--acc); background: var(--acc-soft); }

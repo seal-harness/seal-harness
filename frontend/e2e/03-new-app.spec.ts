@@ -1362,7 +1362,7 @@ test.describe('attaching files to a message', () => {
     await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/mock-gpt`)
     const title = `Describe this picture ${Date.now()}`
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
-    await page.locator('input[type=file]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') })
+    await page.locator('input[type=file][multiple]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') })
     await expect(chips(page).first()).toContainText(/dot\.png.*Uploads on start/)
     await expect(box(page)).toContainText(`Images go to ${name}.`)
     await page.getByRole('button', { name: 'Start session' }).click()

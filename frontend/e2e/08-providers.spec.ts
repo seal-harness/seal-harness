@@ -385,7 +385,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await page.goto('/?ui=new')
     await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/${MODEL}`)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(text)
-    await page.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('three notes') })
+    await page.locator('input[type=file][multiple]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('three notes') })
     await page.getByRole('button', { name: 'Start session' }).click()
     await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
     await turnReachedProvider(page, before)
