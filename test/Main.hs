@@ -181,6 +181,7 @@ import qualified Seal.Cron.SchedulerSpec
 import qualified Seal.ProblemsSpec
 import qualified Seal.Problems.ModelSpec
 import qualified Seal.Gateway.ProblemsSpec
+import qualified Seal.Gateway.SchedulesSpec
 import qualified Seal.Gateway.HealthSpec
 import qualified Seal.Gateway.ToolResultPreviewSpec
 import qualified Seal.VersionSpec
@@ -435,6 +436,7 @@ specs = do
   Seal.ProblemsSpec.spec
   Seal.Problems.ModelSpec.spec
   Seal.Gateway.ProblemsSpec.spec
+  Seal.Gateway.SchedulesSpec.spec
   Seal.Gateway.HealthSpec.spec
   Seal.Gateway.ToolResultPreviewSpec.spec
   Seal.VersionSpec.spec

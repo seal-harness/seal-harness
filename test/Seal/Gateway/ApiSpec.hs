@@ -627,6 +627,24 @@ withChangeCapture deps = do
   pure (deps { adBroker = Just broker }, reverse <$> readIORef ref)
 
 -- | Saves announce their settings area to open pages; refused ones announce nothing.
+-- | One case per schedule feature name: it is listed, and its route answers.
+scheduleFeaturesSpec :: Spec
+scheduleFeaturesSpec = describe "schedule features" $ do
+  let withScheduleApp k = withSystemTempDirectory "seal-cron-features" $ \tmp -> do
+        let paths = fakePaths { spState = tmp </> "state", spConfig = tmp </> "config" }
+        base <- mkDepsFor paths
+        store <- memoryCronStore
+        let app = apiApp base { adCronStore = store }
+        create <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
+        (_, body) <- runAppBody app create
+        jid <- case A.decode body :: Maybe A.Value of
+          Just (A.Object o) | Just (A.String i) <- lookupK "id" o -> pure i
+          _ -> expectationFailure "expected a cron job with an id" >> pure ""
+        k app jid
+  it "schedule-runs: listed, and the runs route answers" $ withScheduleApp $ \app jid -> do
+    gatewayFeatures `shouldContain` ["schedule-runs"]
+    runAppStatus app (testRequest methodGet ["api", "cron", jid, "runs"]) `shouldReturn` 200
+
 changedSpec :: Spec
 changedSpec = describe "changed broadcasts" $ do
   it "providers: a create, an update, the default and a delete each announce providers; a refused create does not" $
@@ -867,6 +885,7 @@ spec = describe "Seal.Gateway.API" $ do
   changedSpec
   staleSaveSpec
   toolsSpec
+  scheduleFeaturesSpec
   -- Shared temp dir for all mkApp-based tests. POST /api/tabs/new with
   -- kind=provider calls newSession, which writes session.json under
   -- spState/sessions/. With spState="" that resolves to ./sessions/ in the

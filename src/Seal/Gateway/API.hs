@@ -143,6 +143,7 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
+import Seal.Gateway.Schedules (ScheduleReply, scheduleRuns)
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
@@ -1025,6 +1026,9 @@ dispatchApi deps req respond =
     (m', ["api", "cron"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSchedules =<< handleCronCreate deps body
+    -- GET /api/cron/:id/runs -> the schedule's runs ('Seal.Gateway.Schedules').
+    (m', ["api", "cron", jid, "runs"]) | m' == methodGet ->
+      respond . scheduleResponse =<< scheduleRuns (adCronStore deps) jid
     -- GET /api/cron/:id -> read a single cron job (full fields + next_fire).
     (m', ["api", "cron", jid]) | m' == methodGet ->
       respond =<< handleCronGet deps jid
@@ -1040,6 +1044,10 @@ dispatchApi deps req respond =
     (_m', _) | requestMethod req == methodOptions ->
       respond (responseLBS status204 [] "")
     _ -> respond (responseLBS status404 [("Content-Type", "application/json")] "{\"error\":\"not found\"}")
+
+-- | A schedule route's answer as a response.
+scheduleResponse :: ScheduleReply -> Response
+scheduleResponse = either (\(st, code, msg) -> errJsonCode st code msg) jsonOk
 
 -- | Pass a save's response on, first telling every open page that @area@
 -- changed when the save succeeded (a 2xx). A refused or failed save
