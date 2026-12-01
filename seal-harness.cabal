@@ -286,6 +286,7 @@ library
          Seal.Gateway.Problems
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
+         Seal.Gateway.ToolResultPreview
          Seal.Gateway.Transcript
         Seal.Tui
         Seal.Types.App
@@ -576,6 +577,7 @@ test-suite tests
         Seal.Problems.ModelSpec
         Seal.Gateway.ProblemsSpec
         Seal.Gateway.HealthSpec
+        Seal.Gateway.ToolResultPreviewSpec
         Seal.VersionSpec
         Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec

@@ -182,6 +182,7 @@ import qualified Seal.ProblemsSpec
 import qualified Seal.Problems.ModelSpec
 import qualified Seal.Gateway.ProblemsSpec
 import qualified Seal.Gateway.HealthSpec
+import qualified Seal.Gateway.ToolResultPreviewSpec
 import qualified Seal.VersionSpec
 import qualified Seal.Skills.BackendSpec
 import qualified Seal.Skills.BackendNoDirectFsFailSpec
@@ -435,6 +436,7 @@ specs = do
   Seal.Problems.ModelSpec.spec
   Seal.Gateway.ProblemsSpec.spec
   Seal.Gateway.HealthSpec.spec
+  Seal.Gateway.ToolResultPreviewSpec.spec
   Seal.VersionSpec.spec
   Seal.Skills.BackendSpec.spec
   Seal.Skills.PromptSpec.spec

@@ -145,6 +145,7 @@ import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Gateway.ToolResultPreview (clampPreviewBytes, previewEntry)
 import Seal.Gateway.Transcript
   (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -3512,7 +3513,11 @@ handleTranscript deps sidTxt req =
           hasMore = case mLimit of
             Just n  -> n < totalCount
             Nothing -> False
-          body = A.encode entries
+          -- A client that asks for previews gets long tool results shortened.
+          shown = case parseNatQuery "preview_bytes" req >>= clampPreviewBytes of
+            Just n  -> map (previewEntry n) entries
+            Nothing -> entries
+          body = A.encode shown
       tEncEnd <- getCurrentTime
       -- Fold the encode duration + the gap between read-complete and
       -- encode-start (negligible) into the timings so the @en@ token
@@ -3527,6 +3532,14 @@ handleTranscript deps sidTxt req =
       pure (responseLBS status200 [jsonHeader, timingHeader, hasMoreHdr, totalCountHdr] body)
   where
     msDiff a b = round (realToFrac (b `diffUTCTime` a) * 1000 :: Double)
+
+-- | A non-negative whole number from the query string: digits only, at
+-- most twelve of them, so it can't overflow. 'Nothing' when absent or not
+-- such a number.
+parseNatQuery :: ByteString -> Request -> Maybe Int
+parseNatQuery key req = case lookup key (queryString req) of
+  Just (Just bs) | not (BS.null bs), BS.length bs <= 12, BC.all (`elem` ['0' .. '9']) bs -> readMaybe (BC.unpack bs)
+  _ -> Nothing
 
 -- | Parse the @limit@ query parameter from a WAI request. Returns
 -- 'Nothing' when absent or unparseable; clamps to @[0, 1000]@.

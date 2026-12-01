@@ -1918,6 +1918,22 @@ spec = describe "Seal.Gateway.API" $ do
             _ -> error ("content part is not an object: " ++ show p0)
         other -> error ("content is not an array: " ++ show other)
 
+  it "GET /api/sessions/<sid>/transcript?preview_bytes shortens a long tool result and says where it is" $
+    withBigToolResult $ \app sidTxt big -> do
+      let partOf body = case A.decode body :: Maybe [A.Value] of
+            Just xs -> listToMaybe (drop 2 xs) >>= toolResultPart
+            Nothing -> Nothing
+      (_, full) <- runAppBody app (testRequest methodGet ["api", "sessions", sidTxt, "transcript"])
+      (partOf full >>= lookupK "text") `shouldBe` Just (A.String big)
+      (status, body) <- runAppBody app
+        (testRequestWithQuery ["api", "sessions", sidTxt, "transcript"] [("preview_bytes", Just "16")])
+      status `shouldBe` 200
+      let short = partOf body
+      (short >>= lookupK "text") `shouldBe` Just (A.String (T.take 16 big))
+      (short >>= lookupK "truncated") `shouldBe` Just (A.Bool True)
+      (short >>= lookupK "totalBytes") `shouldBe` Just (A.toJSON (T.length big))
+      (short >>= lookupK "ref") `shouldBe` Just (A.object ["entryId" .= ("2" :: T.Text), "block" .= (0 :: Int), "part" .= (0 :: Int)])
+
   it "GET /api/sessions/<sid>/transcript pulls per-entry timestamps from entries.jsonl" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -7591,3 +7607,36 @@ spec = describe "Seal.Gateway.API" $ do
                 _ -> False
             _ -> False
         _ -> False
+
+-- | A session whose conversation holds one 1000-byte tool result, at
+-- entry "2", and the gateway app serving it.
+withBigToolResult :: (Application -> T.Text -> T.Text -> IO a) -> IO a
+withBigToolResult act =
+  withSystemTempDirectory "seal-api" $ \stateDir -> do
+    let paths = fakePaths { spState = stateDir }
+        sidTxt = "20260701-120000-042"
+        sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+        sdir = sessionDir paths sid
+        big = T.pack (take 1000 (cycle ['a' .. 'z']))
+        conv = [ Message User [CbText "read it"]
+               , Message Assistant [CbToolUse (ToolCallId "call_0") (OpName "FILE_READ") (A.object [])]
+               , Message User [CbToolResult (ToolCallId "call_0") [TrpText big] False]
+               , Message Assistant [CbText "done"]
+               ]
+    createDirectoryIfMissing True sdir
+    BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat [A.encode m <> "\n" | m <- conv]))
+    deps <- mkDepsFor paths
+    act (apiApp deps) sidTxt big
+
+-- | The first part of an entry's first tool result.
+toolResultPart :: A.Value -> Maybe (KeyMap.KeyMap A.Value)
+toolResultPart e = do
+  A.Object eo <- Just e
+  A.Object po <- lookupK "payload" eo
+  A.Array ms <- lookupK "messages" po
+  A.Object mo <- listToMaybe (V.toList ms)
+  A.Array bs <- lookupK "content" mo
+  A.Object bo <- listToMaybe (V.toList bs)
+  A.Array ps <- lookupK "content" bo
+  A.Object part <- listToMaybe (V.toList ps)
+  pure part
