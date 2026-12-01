@@ -7,12 +7,17 @@ import Data.Text.IO qualified as TIO
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
-import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import Control.Exception (try, IOException)
+import Data.Either (isLeft)
+import System.FilePath (isRelative, makeRelative, normalise, splitDirectories, (</>))
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, vectorOf, (===))
 
 import Seal.Agent.Def.Backend
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText, sanitizeAgentDefFields)
+import Seal.Core.GroupName (isPlainGroupName)
 import Seal.Core.Types (ModelId (..), OpName (..), mkSystemSessionId)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo, gitHasCommits)
 import Seal.Security.Path (WorkspaceRoot (..))
@@ -48,6 +53,38 @@ mkDef name = AgentDef
 
 spec :: Spec
 spec = describe "Seal.Agent.Def.Backend" $ do
+  describe "defPath (agent groups are plain names)" $ do
+    prop "a plain group resolves to a file one level under the root" $
+      forAll genPlainGroup $ \g ->
+        let root = "/store/agents"
+        in case defPath root ((mkDef "g") { adGroup = Just g }) of
+             Right p -> underRoot root p === Just [T.unpack g, "a1.md"]
+             Left e -> counterexample (T.unpack e) False
+
+    prop "any group either resolves under the root or is refused" $
+      forAll genAnyGroup $ \g ->
+        let root = "/store/agents"
+        in case defPath root ((mkDef "g") { adGroup = Just g }) of
+             Right p -> (T.null (T.strip g) || isPlainGroupName (T.strip g)) && maybe False (not . null) (underRoot root p)
+             Left _ -> not (T.null (T.strip g)) && not (isPlainGroupName (T.strip g))
+
+    it "refuses groups that are not plain names" $
+      mapM_ (\g -> (g, isLeft (defPath "/store/agents" ((mkDef "g") { adGroup = Just g }))) `shouldBe` (g, True))
+        ["..", "../x", "../../x", "/abs", "a/b", "a\\b", ".hidden"]
+
+    it "an ungrouped def resolves flat under the root" $
+      defPath "/store/agents" (mkDef "g") `shouldBe` Right ("/store/agents" </> "a1.md")
+
+    it "writing a def whose group is not a plain name fails and writes nothing" $
+      withSystemTempDirectory "seal-agent-group" $ \root -> do
+        let cfgRoot = root </> "config"
+            agentsDir = cfgRoot </> "agents"
+        ensureConfigRepo cfgRoot
+        backend <- markdownAgentDefBackend agentsDir (openConfigRepo cfgRoot)
+        r <- try (adbUpdate backend ((mkDef "g") { adGroup = Just "../outside" })) :: IO (Either IOException ())
+        r `shouldSatisfy` isLeft
+        doesFileExist (cfgRoot </> "outside" </> "a1.md") `shouldReturn` False
+
   describe "encodeAgentDef / decodeAgentDef" $ do
     it "round-trips a def with AllowAll tools" $ do
       let d = mkDef "greeter"
@@ -432,3 +469,23 @@ spec = describe "Seal.Agent.Def.Backend" $ do
                   Nothing   -> expectationFailure "expected composed prompt preserved in flat body"
               Nothing -> expectationFailure "expected flat def after update"
           Left _ -> expectationFailure "invalid id"
+-- | Plain group names (bounded): 1..12 characters.
+genPlainGroup :: Gen Text
+genPlainGroup = do
+  n <- choose (0, 11)
+  c <- elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "_")
+  cs <- vectorOf n (elements (['a' .. 'z'] <> ['0' .. '9'] <> "_-"))
+  pure (T.pack (c : cs))
+
+-- | Arbitrary short groups, heavy on separators and dots.
+genAnyGroup :: Gen Text
+genAnyGroup = do
+  n <- choose (0, 8)
+  T.pack <$> vectorOf n (elements "ab-_./\\ ~")
+
+-- | The path's components below @root@, when the normalised path is under it.
+underRoot :: FilePath -> FilePath -> Maybe [FilePath]
+underRoot root p =
+  let rel = makeRelative root (normalise p)
+      parts = splitDirectories rel
+  in if isRelative rel && ".." `notElem` parts && rel /= normalise p then Just parts else Nothing

@@ -54,6 +54,7 @@ module Seal.Agent.Def.Backend
   , staticAgentDefBackend
     -- * Codecs + DirScheme helpers (re-exported from Seal.Agent.Def.Workdir)
   , encodeAgentDef
+  , defPath
   , decodeAgentDef
   , composeDirSystemPrompt
   , defaultSectionCharLimit
@@ -85,6 +86,7 @@ import Seal.Agent.Def.Types
   ( AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText
   , sanitizeAgentTextField, agentFieldCapSmall
   )
+import Seal.Core.GroupName (checkGroupName)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Text.LineFile (maxScanBytes)
@@ -136,31 +138,39 @@ defDir dir aid = dir </> T.unpack (agentDefIdText aid)
 -- is empty) lives at @\<root\>\/\<id\>.md@ (back-compat with the flat
 -- layout). The group directory is created on write. Mirrors
 -- 'Seal.Skills.Backend.skillPath'.
-defPath :: FilePath -> AgentDef -> FilePath
-defPath root d =
-  case adGroup d of
-    Just g | not (T.null (T.strip g)) ->
-      root </> T.unpack (T.strip g) </> T.unpack (agentDefIdText (adId d)) <.> "md"
-    _ -> defFile root (adId d)
+--
+-- A group must be a plain name ('checkGroupName'); any other group is
+-- refused with 'Left', never rewritten.
+defPath :: FilePath -> AgentDef -> Either Text FilePath
+defPath root d = fmap (root </>) (defRelPath d)
+
+-- | The def's file relative to the agents folder (see 'defPath').
+defRelPath :: AgentDef -> Either Text FilePath
+defRelPath d =
+  case T.strip <$> adGroup d of
+    Just g | not (T.null g) ->
+      (T.unpack g </> base) <$ checkGroupName g
+    _ -> Right base
+  where
+    base = T.unpack (agentDefIdText (adId d)) <.> "md"
 
 -- | Write one def to disk (atomic) and auto-commit. Honors 'adGroup': a
 -- grouped def is written under @\<root\>\/\<group\>\/\<id\>.md@ (the group
 -- directory is created if absent); an ungrouped def is written flat at
 -- @\<root\>\/\<id\>.md@. The git commit path is relative to the config repo
--- root and encodes the group when present.
+-- root and encodes the group when present. Fails with an 'IOError', writing
+-- nothing, when the group is not a plain name.
 writeAgentDef :: FilePath -> ConfigRepo -> AgentDef -> IO ()
 writeAgentDef dir repo d = do
-  let path = defPath dir d
+  relPath <- either (ioError . userError . T.unpack) pure (defRelPath d)
+  let path = dir </> relPath
       tmp  = path <.> "tmp"
       parent = takeDirectory path
   createDirectoryIfMissing True parent
   TIO.writeFile tmp (encodeAgentDef d)
   setFileMode tmp 0o600
   renameFile tmp path
-  let rel = "agents" </> case adGroup d of
-        Just g | not (T.null (T.strip g)) ->
-          T.unpack (T.strip g) </> (T.unpack (agentDefIdText (adId d)) <.> "md")
-        _ -> T.unpack (agentDefIdText (adId d)) <.> "md"
+  let rel = "agents" </> relPath
   _ <- gitCommitAll repo rel ("seal: AGENT_DEF write " <> agentDefIdText (adId d))
   -- A def moved to another group (or out of one) leaves its old file
   -- behind; remove it so the def lives in exactly one place.

@@ -165,6 +165,37 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Just d  -> adGroup d `shouldBe` Just "core"
         Nothing -> expectationFailure "def not found after update"
 
+  describe "AGENT_DEF_WRITE group names" $ do
+    let defFields g = ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text), "group" .= (g :: Text)]
+        defWith = object . defFields
+        withAction g = object (("action" .= ("write" :: Text)) : defFields g)
+        notPlain = ["..", "../x", "../../x", "/abs", "a/b", "a\\b", ".hidden", T.replicate 65 "a"]
+    it "the write and manage authorize steps refuse a group that is not a plain name" $ do
+      backend <- noneBackend
+      let writeOp = agentDefWriteOp backend sampleSession
+          manageOp = agentDefManageOp backend sampleSession
+      mapM_ (\g -> do
+               case opAuthorize writeOp (defWith g) of
+                 Left msg -> msg `shouldSatisfy` T.isInfixOf "plain name"
+                 Right () -> expectationFailure ("accepted group " <> show g)
+               case opAuthorize manageOp (withAction g) of
+                 Left msg -> msg `shouldSatisfy` T.isInfixOf "plain name"
+                 Right () -> expectationFailure ("manage accepted group " <> show g))
+        notPlain
+
+    it "the authorize steps accept a plain group, an empty group and no group" $ do
+      backend <- noneBackend
+      let writeOp = agentDefWriteOp backend sampleSession
+      opAuthorize writeOp (defWith "core-1") `shouldBe` Right ()
+      opAuthorize writeOp (defWith "") `shouldBe` Right ()
+      opAuthorize writeOp (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]) `shouldBe` Right ()
+
+    it "the write handler refuses such a group and stores nothing" $ do
+      backend <- noneBackend
+      r <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend (defWith "../x"))
+      orIsError r `shouldBe` True
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
   -- Issue #372: the array form of `tools` must honour the schema's promise
   -- that "all" means every opcode. Before this, ["all"] became the allow-list
   -- {"all"}, which matches no opcode — every child call was OpNotFound.

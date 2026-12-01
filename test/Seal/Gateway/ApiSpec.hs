@@ -3625,7 +3625,7 @@ spec = describe "Seal.Gateway.API" $ do
   it "an agent or skill group that isn't a plain name is refused" $
     withSystemTempDirectory "seal-default" $ \tmp -> do
       (app, _) <- defaultAgentApp tmp ["zoe"]
-      forM_ ["../up", "a/b", ".hidden"] $ \g -> do
+      forM_ ["../up", "a/b", ".hidden", "..", "/abs", "a\\b", "a.b"] $ \g -> do
         post <- testPost ["api", "agents"] (A.encode (A.object [ "id" .= ("new1" :: T.Text), "group" .= (g :: T.Text) ]))
         runAppStatus app post >>= (`shouldBe` 400)
         put <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "group" .= (g :: T.Text) ]))

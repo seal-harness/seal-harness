@@ -105,6 +105,7 @@ import Seal.Agent.Runtime.Registry
 import Seal.Agent.Runtime.RunRecord qualified as RunRecord
   ( RunRecordRegistry, shouldDeferDelivery )
 import Seal.Config.Paths (SealPaths)
+import Seal.Core.GroupName (checkOptionalGroup, groupFieldProblem)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, TrustLevel (..), sessionIdText)
 import Seal.Handles.Transcript (appendCompletionToSidecar)
 import Katip (Severity (..), ls)
@@ -280,6 +281,8 @@ authorizeDefWrite v =
     -- the gate, so a bad def never reaches the handler and the model gets the
     -- remedy before any IO happens.
     Just why -> Left why
+    Nothing
+      | Just why <- groupFieldProblem v -> Left ("AGENT_DEF_WRITE: " <> why)
     Nothing -> case idField v of
       Nothing -> Left "AGENT_DEF_WRITE requires {id:string}"
       Just idTxt -> case checkAgentDefId idTxt of
@@ -302,6 +305,8 @@ handleDefWrite :: AgentDefBackend -> SessionId -> Value -> App OpResult
 handleDefWrite _backend _session v
   | Just why <- toolsFieldProblem v =
       pure (OpResult [TrpText why] True (object ["unknown_tools" .= toolsArrayNames v]))
+  | Just why <- groupFieldProblem v =
+      pure (OpResult [TrpText why] True (object []))
 handleDefWrite backend session v = do
   let mId = idField v >>= either (const Nothing) Just . mkAgentDefId
       roleField vv = case T.strip <$> textFieldMaybe "role" vv of
@@ -345,11 +350,16 @@ handleDefWrite backend session v = do
               , True
               )
           def = sanitizeAgentDefFields def0
-      liftIO (adbUpdate backend def)
-      -- No unknown_tools list is recorded: the guard above already refused
-      -- every write carrying one (#372), so it would always be empty here.
-      let recorded = encodeDefRecorded def wasNew []
-      pure (OpResult [TrpText (if wasNew then "defined" else "updated")] False recorded)
+      -- A group kept from the existing def is checked too: it may come from
+      -- a file's frontmatter rather than from a write.
+      case checkOptionalGroup (adGroup def) of
+        Left why -> pure (OpResult [TrpText why] True (object []))
+        Right () -> do
+          liftIO (adbUpdate backend def)
+          -- No unknown_tools list is recorded: the guard above already refused
+          -- every write carrying one (#372), so it would always be empty here.
+          let recorded = encodeDefRecorded def wasNew []
+          pure (OpResult [TrpText (if wasNew then "defined" else "updated")] False recorded)
 
 -- | Handle the read action (shared with the legacy AGENT_DEF_READ shim).
 handleDefRead :: AgentDefBackend -> Value -> App OpResult

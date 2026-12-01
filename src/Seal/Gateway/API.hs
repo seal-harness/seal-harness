@@ -74,6 +74,7 @@ import Seal.Core.AllowList (AllowList (..))
 import Seal.Command.Spec (CommandName (..), CommandSpec (..), Registry (..))
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), mkChannelId, channelIdText, telegramVaultKeyFor, restrictChannelKind)
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindToText)
+import Seal.Core.GroupName (groupFieldProblem)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, mkSystemSessionId, sessionIdText)
 import Seal.Core.TurnEngine (sessionToolNames)
 import Seal.Core.MessageSource (MessageSource (..), mkUserId)
@@ -2732,7 +2733,7 @@ handleAgentCreate deps body =
     Nothing -> pure (errJson status400 "invalid JSON body")
     Just v  -> case parseAgentIdField v of
       Left e -> pure (errJson status400 ("invalid or missing 'id': " <> e))
-      Right _ | badGroupField v -> pure (errJson status400 badGroupMsg)
+      Right _ | Just why <- groupFieldProblem v -> pure (errJson status400 why)
       Right aid -> do
         d <- stampAgentDef deps aid v Nothing
         adbUpdate (adAgentDefs deps) d
@@ -2757,7 +2758,7 @@ handleAgentUpdate deps aidTxt body =
         Nothing -> pure (errJson status404 "agent not found")
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
-          Just v | badGroupField v -> pure (errJson status400 badGroupMsg)
+          Just v | Just why <- groupFieldProblem v -> pure (errJson status400 why)
           Just v  -> case parseRenameId v of
             Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
             Just (Right newId) | newId /= aid -> do
@@ -2821,20 +2822,6 @@ moveDefaultAgent deps old new = do
       let cfgPath = srConfigPath (adSessionRuntime deps)
       r <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = agentDefIdText <$> new })
       pure (void r)
-
--- | A @group@ field that isn't a plain name: it holds a path separator or
--- starts with a dot. A group becomes a directory name on disk, so such a
--- value could place the file outside the store.
-badGroupField :: A.Value -> Bool
-badGroupField (A.Object o) = case KeyMap.lookup (Key.fromText "group") o of
-  Just (A.String t) ->
-    let g = T.strip t
-    in not (T.null g) && (T.any (`elem` ("/\\" :: String)) g || "." `T.isPrefixOf` g)
-  _ -> False
-badGroupField _ = False
-
-badGroupMsg :: Text
-badGroupMsg = "invalid group: it can't contain / or \\ or start with a dot"
 
 -- | Handle GET /api/agents/default. Returns 200 + {"agent": "<id>"} or
 -- {"agent": null} when no default is configured.
@@ -2986,7 +2973,7 @@ handleSkillCreate deps body =
     Nothing -> pure (errJson status400 "invalid JSON body")
     Just v  -> case parseSkillIdField v of
       Left e -> pure (errJson status400 ("invalid or missing 'id': " <> e))
-      Right _ | badGroupField v -> pure (errJson status400 badGroupMsg)
+      Right _ | Just why <- groupFieldProblem v -> pure (errJson status400 why)
       Right sid -> do
         s <- stampSkill sid v Nothing
         sbCreate (adSkills deps) s
@@ -3009,7 +2996,7 @@ handleSkillUpdate deps sidTxt body =
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
           Just v
-            | badGroupField v -> pure (errJson status400 badGroupMsg)
+            | Just why <- groupFieldProblem v -> pure (errJson status400 why)
             | staleFor (skillFieldsJson existing) v -> pure (staleVersionJson (skillInfoJson existing))
             | otherwise -> case parseSkillRenameId v of
                 Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
