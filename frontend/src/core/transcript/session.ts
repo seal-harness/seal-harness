@@ -48,8 +48,11 @@ export type OlderState = 'more' | 'loading' | 'failed' | 'start'
 export type TranscriptView =
   | { phase: 'loading' }
   | { phase: 'failed'; message: string }
-  /** `gap`: updates the stream missed are loading, or failed to load. */
-  | { phase: 'ready'; rows: readonly TranscriptRow[]; older: OlderState; gap: GapState }
+  /**
+   * `gap`: updates the stream missed are loading, or failed to load.
+   * `replaced`: finished replies seen being written, for `drawKey`.
+   */
+  | { phase: 'ready'; rows: readonly TranscriptRow[]; older: OlderState; gap: GapState; replaced: ReadonlyMap<string, string> }
 
 export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void; retryGap(): void }
 
@@ -61,6 +64,15 @@ const LOADING: TranscriptView = { phase: 'loading' }
 function liveRow(live: LiveReply): MessageRow {
   const e = live.entry
   return { kind: 'message', key: live.key, entry: null, from: 'agent', sender: e.harness, at: e.timestamp, model: e.model, tokens: null, text: live.text, streaming: true }
+}
+
+/**
+ * The key a row is drawn under: a finished reply keeps the key it had while
+ * it was written, so the page keeps its element (focus, selection) when it
+ * finishes. `row.key` stays the entry's own, the same as after a reload.
+ */
+export function drawKey(row: TranscriptRow, replaced: ReadonlyMap<string, string>): string {
+  return (row.kind === 'message' && row.from === 'agent' && row.entry !== null && replaced.get(row.entry)) || row.key
 }
 
 function sameRows(a: readonly TranscriptRow[], b: readonly TranscriptRow[]): boolean {
@@ -129,8 +141,8 @@ export function openTranscript(
     }
     // A first load that wasn't full holds the start of the session.
     const state = o.state === 'more' && r.data !== undefined && r.data.length < FIRST_LOAD ? 'start' : o.state
-    const same = view.phase === 'ready' && view.older === state && view.gap === s.gap && sameRows(view.rows, rows)
-    return same ? view : { phase: 'ready', rows, older: state, gap: s.gap }
+    const same = view.phase === 'ready' && view.older === state && view.gap === s.gap && view.replaced === s.replaced && sameRows(view.rows, rows)
+    return same ? view : { phase: 'ready', rows, older: state, gap: s.gap, replaced: s.replaced }
   }
 
   return {

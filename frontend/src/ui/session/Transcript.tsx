@@ -6,7 +6,7 @@ import type { TranscriptRow as Row } from '../../core/transcript/messages'
 import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/keys'
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { GapState } from '../../core/stream/reduce'
-import type { TranscriptStore } from '../../core/transcript/session'
+import { drawKey, type TranscriptStore } from '../../core/transcript/session'
 import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
 import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowTop, scrollerOf, scrollEvents, type ScrollKeeper } from '../platform/scrollDom'
@@ -22,6 +22,7 @@ const EMPTY = { justifyContent: 'flex-start', padding: 0 }
 // The rows keep the transcript's own spacing inside the measured content box.
 const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
 const NO_ROWS: readonly Row[] = []
+const NO_REPLACED: ReadonlyMap<string, string> = new Map()
 // Read by assistive technology only.
 const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
 
@@ -174,6 +175,7 @@ export function Transcript({
   shownRows.current = rows
   const older = view.phase === 'ready' ? view.older : 'start'
   const gap = view.phase === 'ready' ? view.gap : 'none'
+  const replaced = view.phase === 'ready' ? view.replaced : NO_REPLACED
   const [nearTop, setNearTop] = useState(false)
   const keys = useMemo(() => rows.map((r) => r.key), [rows])
   const { start, end } = place(keys, range.current)
@@ -384,7 +386,7 @@ export function Transcript({
               <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
             ) : (
               rows.slice(start, end).map((row) => (
-              <Fragment key={row.key}>
+              <Fragment key={drawKey(row, replaced)}>
                 {row.key === newSince ? <NewSince /> : null}
                 {row.kind === 'message' ? (
                   <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />

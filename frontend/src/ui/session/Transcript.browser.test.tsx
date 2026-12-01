@@ -160,7 +160,7 @@ describe('earlier messages', () => {
     const at = m.scroller.scrollTop
     let retried = 0
     m.source.retryGap = () => void retried++
-    const showGap = (gap: 'none' | 'loading' | 'failed') => m.source.set({ phase: 'ready', rows: m.rows(), older: 'start', gap })
+    const showGap = (gap: 'none' | 'loading' | 'failed') => m.source.set({ phase: 'ready', rows: m.rows(), older: 'start', gap, replaced: new Map() })
     showGap('loading')
     await frames(1)
     expect(topline()).toBe('Some updates were missed. Loading them…')

@@ -85,7 +85,7 @@ export async function mountTranscript(
   slim = false,
 ): Promise<Mounted> {
   let asked = 0
-  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older, gap: 'none' }), {
+  const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older, gap: 'none', replaced: new Map() }), {
     retry: () => {},
     retryGap: () => {},
     loadOlder: () => void asked++,
@@ -122,7 +122,7 @@ export async function mountTranscript(
     const v = source.get()
     return v.phase === 'ready' ? v.older : 'start'
   }
-  const setRows = (next: readonly TranscriptRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow(), gap: 'none' })
+  const setRows = (next: readonly TranscriptRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow(), gap: 'none', replaced: new Map() })
   return {
     source,
     get scroller() {
@@ -136,8 +136,8 @@ export async function mountTranscript(
       scroller = find()
     },
     olderAsked: () => asked,
-    setOlder: (o) => source.set({ phase: 'ready', rows: current(), older: o, gap: 'none' }),
-    prepend: (more) => source.set({ phase: 'ready', rows: [...more, ...current()], older: 'start', gap: 'none' }),
+    setOlder: (o) => source.set({ phase: 'ready', rows: current(), older: o, gap: 'none', replaced: new Map() }),
+    prepend: (more) => source.set({ phase: 'ready', rows: [...more, ...current()], older: 'start', gap: 'none', replaced: new Map() }),
     rows: current,
     setRows,
     grow(n) {

@@ -35,11 +35,13 @@ export type SessionStream = {
   asks: readonly Ask[]
   /** Counts live replies so far, for their keys. */
   liveCount: number
+  /** Finished response entry id to the key of the live reply it took the place of. */
+  replaced: ReadonlyMap<string, string>
   gap: GapState
 }
 
 export function emptySession(sessionId: string): SessionStream {
-  return { sessionId, entries: [], live: null, asks: [], liveCount: 0, gap: 'none' }
+  return { sessionId, entries: [], live: null, asks: [], liveCount: 0, replaced: new Map(), gap: 'none' }
 }
 
 /** The text of a response payload's text blocks. */
@@ -118,7 +120,8 @@ export function addEntries(s: SessionStream, incoming: readonly WireEntry[]): Se
   }
   const newest = entries[entries.length - 1]!
   const finishesReply = s.live !== null && newest.direction === 'response' && fresh.includes(newest)
-  return { ...s, entries, live: finishesReply ? null : s.live }
+  if (!finishesReply || s.live === null) return { ...s, entries }
+  return { ...s, entries, live: null, replaced: new Map(s.replaced).set(newest.id, s.live.key) }
 }
 
 export function reduce(s: SessionStream, f: Frame): SessionStream {

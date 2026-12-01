@@ -165,9 +165,9 @@ test('a new message and its reply appear without reloading, and the reply grows 
   expect(seen.replaced).toBe(false)
   expect(loads).toBe(1)
 })
-
+// The finished reply is drawn under the key it was written under, so its element stays.
 // Found: when the reply finishes, its row is replaced by a new element (focus and selection in it are lost).
-test.fixme('a reply keeps its row when it finishes', async ({ page }) => {
+test('a reply keeps its row when it finishes', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
   await page.goto(`/sessions/${id}?ui=new`)

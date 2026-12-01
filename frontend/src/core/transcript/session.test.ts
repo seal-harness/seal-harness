@@ -2,7 +2,7 @@ import { createFakePorts } from '../connection/fakePorts'
 import { createLiveConnection } from '../stream/live'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { resetRenderersForTests } from './rows'
-import { openTranscript } from './session'
+import { drawKey, openTranscript } from './session'
 
 const said = (id: string, text: string) => ({
   id,
@@ -60,7 +60,7 @@ it('is loading until the first answer, then empty when the session has no messag
   expect(t.get()).toEqual({ phase: 'loading' })
   answer('/api/sessions/a/transcript', [])
   await settle()
-  expect(t.get()).toEqual({ phase: 'ready', rows: [], older: 'start', gap: 'none' })
+  expect(t.get()).toEqual({ phase: 'ready', rows: [], older: 'start', gap: 'none', replaced: new Map() })
 })
 
 it('a damaged body ends as failed, Try again loads again, and a later damaged body changes no rows', async () => {
@@ -118,6 +118,15 @@ describe('live', () => {
     push({ type: 'entry', sessionId: 'a', entry: reply('1', 'Received it') })
     expect(rows(t)).toEqual([['0-user', 'hello', false], ['1', 'Received it', false]])
     expect(requests.length).toBe(sent)
+  })
+
+  it('the finished reply is drawn under the key the reply had while it was written', async () => {
+    const { t, push } = await opened()
+    push({ type: 'entry-update', sessionId: 'a', entry: reply('streaming', 'Received') })
+    push({ type: 'entry', sessionId: 'a', entry: reply('1', 'Received it') })
+    const v = t.get()
+    if (v.phase !== 'ready') throw new Error(v.phase)
+    expect(v.rows.map((r) => drawKey(r, v.replaced))).toEqual(['0-user', 'live-1'])
   })
 })
 
