@@ -12,6 +12,7 @@ function fakeApi(answers: Partial<Record<keyof SetupApi, Result<unknown>>> = {})
     setPrompt: async (id, text, name) => { calls.push(`prompt ${id} ${name} ${text}`); return answers.setPrompt ?? good },
     setFrontMatter: async (id, on) => { calls.push(`front-matter ${id} ${on}`); return answers.setFrontMatter ?? good },
     remember: async (url) => { calls.push(`remember ${url}`); return answers.remember ?? good },
+    clearAgent: async (id) => { calls.push(`no-agent ${id}`); return answers.clearAgent ?? good },
   }
   return { api, calls }
 }
@@ -62,4 +63,17 @@ it('a failed later step is reported; a failure to remember the address is not', 
   const fm = fakeApi({ setFrontMatter: no('bad body') })
   expect(await prepareSession(fm.api, 's1', { ...plain, frontMatter: false }))
     .toMatchObject({ ok: false, error: { message: "Seal couldn't leave out its guidance and skills: bad body" } })
+})
+
+it('no agent is asked for after the clone, since Seal or the repository would otherwise bind one', async () => {
+  expect(needsSetup({ ...plain, noAgent: true })).toBe(true)
+  const bare = fakeApi()
+  await prepareSession(bare.api, 's1', { ...plain, noAgent: true })
+  expect(bare.calls).toEqual(['no-agent s1'])
+  const repo = fakeApi()
+  await prepareSession(repo.api, 's1', { ...plain, noAgent: true, repo: { url: 'git://h/r', branch: '' } })
+  expect(repo.calls).toEqual(['repo s1 git://h/r -', 'remember git://h/r', 'no-agent s1'])
+  const failed = fakeApi({ clearAgent: no('session not found') })
+  expect(await prepareSession(failed.api, 's1', { ...plain, noAgent: true }))
+    .toMatchObject({ ok: false, error: { message: "Seal couldn't run the session without an agent: session not found" } })
 })

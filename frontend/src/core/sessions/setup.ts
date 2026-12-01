@@ -9,6 +9,8 @@ export type SessionSetup = {
   repo: { url: string; branch: string } | null
   /** The agent the person chose themselves, or null for Seal's (or the repository's) default. */
   agent: string | null
+  /** The person asked for no agent at all, not even the default or a repository's own. */
+  noAgent?: boolean
   agentFile: AgentFile | null
   /** Whether Seal adds its own guidance and skills to the agent's prompt; Seal does unless told not to. */
   frontMatter: boolean
@@ -21,17 +23,20 @@ export type SetupApi = {
   setFrontMatter(sessionId: string, enabled: boolean): Promise<Result<unknown>>
   /** Keep the address for next time's suggestions. */
   remember(url: string): Promise<Result<unknown>>
+  /** Run the session without an agent. */
+  clearAgent(sessionId: string): Promise<Result<unknown>>
 }
 
 /** Whether anything has to happen between creating the session and sending its first message. */
 export function needsSetup(s: SessionSetup): boolean {
-  return s.repo !== null || s.agentFile !== null || !s.frontMatter
+  return s.repo !== null || s.agentFile !== null || !s.frontMatter || s.noAgent === true
 }
 
 /**
  * Set up a created session, in order: clone the repository; then either use
  * the agent file, or put back the agent the person chose (a repository with
- * its own agents.md would otherwise replace it); then leave out Seal's
+ * its own agents.md would otherwise replace it), or take away the agent Seal
+ * bound when the person chose none; then leave out Seal's
  * guidance if asked. The first step that fails stops the rest and says why.
  */
 export async function prepareSession(api: SetupApi, sessionId: string, s: SessionSetup): Promise<Result<unknown>> {
@@ -52,6 +57,9 @@ export async function prepareSession(api: SetupApi, sessionId: string, s: Sessio
   } else if (s.agent !== null && s.repo) {
     const r = await api.setAgent(sessionId, s.agent)
     if (!r.ok) return fail(r, `switch to the agent ${s.agent}`)
+  } else if (s.noAgent) {
+    const r = await api.clearAgent(sessionId)
+    if (!r.ok) return fail(r, 'run the session without an agent')
   }
   if (!s.frontMatter) {
     const r = await api.setFrontMatter(sessionId, false)
