@@ -24,7 +24,7 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * | health text, e.g. "All systems ready" (top bar) | a turn fails at the provider; then one succeeds   | here                                     |
  * | "Vault is locked" (top bar)                     | the vault opens (no way to lock it from a test)   | ui: HealthButton.test.tsx                |
  * | "Saved HH:MM" (settings editor)                 | the item is edited again                          | here                                     |
- * | "Connected" provider test result (settings)     | the provider is saved with an address that fails  | here                                     |
+ * | "answered" provider test result (settings)      | the provider is saved with an address that fails  | here                                     |
  * | "Running" provider pill (settings)              | the address is changed and saved on the page      | here                                     |
  * | "Running" provider pill (settings)              | the address is changed from another tab           | here                                     |
  * | "Vault locked" provider pill (settings)         | the vault is reopened                             | here                                     |
@@ -226,16 +226,16 @@ test.describe('settings', () => {
 
   const ollamaRow = (page: Page) => settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ })
 
-  test('a test result "Connected" goes once the provider is saved with an address nothing answers on', async ({ page }) => {
+  test('a test result "answered" goes once the provider is saved with an address nothing answers on', async ({ page }) => {
     const address = await openOllama(page)
     const status = settings(page).locator('.editor-status')
     try {
       await settings(page).getByRole('button', { name: 'Test connection' }).click()
-      await expect(status).toContainText('Connected', { timeout: 20_000 })
+      await expect(status).toContainText('Ollama (local) answered', { timeout: 20_000 })
       await page.getByLabel('Address').fill('http://127.0.0.1:9')
       await settings(page).getByRole('button', { name: 'Save changes' }).click()
       await expect(status).toContainText('Saved')
-      await expect(settings(page)).not.toContainText('Connected')
+      await expect(settings(page)).not.toContainText('answered')
     } finally {
       await page.request.put('/api/providers/ollama', { data: { base_url: address } })
     }

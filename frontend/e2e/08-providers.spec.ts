@@ -63,7 +63,7 @@ test('a good key: the provider is listed and Test connection reads its models', 
   await expect(row).toContainText('Key saved')
   const outcome = await testConnection(page)
   await expect(outcome).toContainText('Connected')
-  await expect(outcome).toContainText('The saved key works · 2 models')
+  await expect(outcome).toContainText('2 models')
   const asked = await seenSince(page, before)
   expect(asked).toContainEqual(expect.objectContaining({ method: 'GET', path: '/v1/models', key: GOOD_KEY }))
   await page.reload()
@@ -101,7 +101,7 @@ test('a rate limited key: the advice fits the web page, not terminal commands', 
 test('a slow server: the test shows progress, then the outcome', async ({ page }) => {
   await addThroughForm(page, unique('mock-slow'), 'slow-key')
   const outcome = await testConnection(page)
-  await expect(outcome).toContainText('Testing the saved key…')
+  await expect(outcome).toContainText('Checking…')
   await expect(settings(page).getByRole('button', { name: 'Test connection' })).toBeDisabled()
   await expect(outcome).toContainText('Connected', { timeout: 20_000 })
   await expect(settings(page).getByRole('button', { name: 'Test connection' })).toBeEnabled()

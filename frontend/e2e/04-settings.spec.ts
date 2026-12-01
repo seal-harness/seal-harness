@@ -286,7 +286,8 @@ test('providers: Test connection checks the saved setup and says what it found',
   await page.goto('/settings/providers?ui=new')
   await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
   await settings(page).getByRole('button', { name: 'Test connection' }).click()
-  await expect(settings(page).getByRole('status').filter({ hasText: 'Connected' })).toContainText('models', { timeout: 20_000 })
+  // Ollama on this machine needs no key, so the test says only that it answered.
+  await expect(settings(page).getByRole('status').filter({ hasText: 'Ollama (local) answered' })).toContainText('models', { timeout: 20_000 })
 })
 
 test('providers: after Save, Test connection shows its own result, and a failed test is not shown as Running', async ({ page }) => {
@@ -314,7 +315,7 @@ test('providers: after Save, Test connection shows its own result, and a failed 
   await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
   await expect(address).toHaveValue(before)
   await settings(page).getByRole('button', { name: 'Test connection' }).click()
-  await expect(status).toContainText('Connected', { timeout: 20_000 })
+  await expect(status).toContainText('answered', { timeout: 20_000 })
 })
 
 test('providers: a key is sent once on create, never shown, and removing takes only that provider', async ({ page }) => {

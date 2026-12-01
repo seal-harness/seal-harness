@@ -113,7 +113,7 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {shows === 'save' ? <SaveStatus state={saving} at={at} what="the change" />
-            : shows === 'test' ? <ProviderTestResult state={testing} result={tested} />
+            : shows === 'test' ? <ProviderTestResult name={name} keyless={p.auth === 'keyless'} state={testing} result={tested} />
             : <span className="hint" id="prWhy">{problem ?? (form.key ? 'Test connection uses the saved key. Save the new key first to test it.' : changed ? 'Nothing is stored until you press Save changes.' : '')}</span>}
         </div>
         <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => { setLast('save'); if (!testStillHolds(changeOf(p, form))) { test.reset(); setTested(null) } void save.start(form) }}>Save changes</button>
