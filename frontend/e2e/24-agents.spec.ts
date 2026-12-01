@@ -49,7 +49,10 @@ test('an agent is created, edited, renamed into another group, made the default 
     expect(made).toMatchObject({ id, displayName: 'E2E Reviewer', provider: 'ollama', model: 'gemma4:12b', system: 'You review changes.', tools: ['FILE_READ'], group })
 
     // Made the default, then renamed into another group: the default follows and no empty group is left listed.
-    await page.getByRole('checkbox', { name: 'Use this agent for new sessions' }).check()
+    const useIt = page.getByRole('checkbox', { name: 'Use this agent for new sessions' })
+    // The box follows what Seal stores, so it turns on once Seal has the change.
+    await useIt.click()
+    await expect(useIt).toBeChecked()
     await expect(row).toContainText('Default')
     expect((await stored(page)).def).toBe(id)
     await page.getByLabel('Name', { exact: true }).fill(`${id}-b`)
@@ -66,8 +69,8 @@ test('an agent is created, edited, renamed into another group, made the default 
     await expect(page.getByLabel('Name', { exact: true })).toHaveValue(`${id}-b`)
 
     // The default is cleared again, then the agent is deleted after a confirm.
-    await page.getByRole('checkbox', { name: 'Use this agent for new sessions' }).uncheck()
-    await expect(page.getByRole('checkbox', { name: 'Use this agent for new sessions' })).not.toBeChecked()
+    await useIt.click()
+    await expect(useIt).not.toBeChecked()
     expect((await stored(page)).def).toBeNull()
     await settings(page).getByRole('button', { name: 'Delete agent' }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Delete agent' }).click()
