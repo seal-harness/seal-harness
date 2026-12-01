@@ -56,7 +56,7 @@ export function AgentsPage() {
           <ItemRow title="New agent" meta="Fill in the form" active onOpen={startNew}><span className="unsaved push">Not created</span></ItemRow>
         ) : null}
         {agents.length === 0 ? (
-          <ListEmpty title="No agents yet" text="An agent is a set of instructions, a model and the tools it may use. Until you create one, new sessions use Seal without an agent.">
+          <ListEmpty title="No agents yet" text="An agent is a set of instructions, a model and the tools it may use. Agents you create appear here. Until then, new sessions use Seal without an agent.">
             {sel.kind === 'new' ? null : <button type="button" className="btn btn-primary" onClick={startNew}><Plus />Create an agent</button>}
           </ListEmpty>
         ) : groupAgents(agents).map((g) => {
