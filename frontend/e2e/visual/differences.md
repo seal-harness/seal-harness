@@ -166,7 +166,7 @@ Scenes: AutoScheduleHelper.light.
 Scenes: AutoScheduleRuns.light.
 
 29. **Times are in the browser's time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.
-30. **A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown (decision D-30).
+30. **A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown.
 31. **No "Copy report" button.** Reports aren't built.
 32. **"Session" heads the last column, not "Session and report".** For the same reason.
 33. **"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.

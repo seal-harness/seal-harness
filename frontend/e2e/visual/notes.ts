@@ -120,7 +120,7 @@ export const NOTES: NoteSection[] = [
     scenes: ['AutoScheduleRuns.light'],
     items: [
       '**Times are in the browser\'s time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.',
-      '**A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown (decision D-30).',
+      '**A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown.',
       '**No "Copy report" button.** Reports aren\'t built.',
       '**"Session" heads the last column, not "Session and report".** For the same reason.',
       '**"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.',
