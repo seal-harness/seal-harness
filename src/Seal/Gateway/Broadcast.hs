@@ -23,6 +23,10 @@ module Seal.Gateway.Broadcast
   , broadcastSkillsChanged
   , broadcastReposChanged
   , broadcastChanged
+  , announceAgentWrites
+  , announceSkillWrites
+  , announceAgentDefWrites
+  , announceCronWrites
   , broadcastToolCall
   , wrapCapsForAskStatus
   , turnActivityJson
@@ -54,7 +58,11 @@ import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (OpName (..), SessionId, sessionIdText)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged)
-import Seal.Gateway.Types.Stream (ChangedArea)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Core.Backends (Backends (..))
+import Seal.Skills.Backend (SkillBackend (..))
+import Seal.Agent.Def.Workdir (AgentDefBackend (..))
+import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
@@ -196,6 +204,45 @@ broadcastReposChanged mBroker =
 broadcastChanged :: Maybe StreamBroker -> ChangedArea -> IO ()
 broadcastChanged mBroker area =
   for_ mBroker (`SB.broadcastChanged` area)
+
+-- | The stores agent turns write to, each announcing its area to open pages
+-- after a write is saved. This is how a change an agent makes (SKILL_MANAGE,
+-- AGENT_DEF_MANAGE, CRON_MANAGE and their older single-action forms) reaches
+-- the settings pages: the gateway wraps the stores it hands to turns, so no
+-- opcode gains a capability. A write that throws announces nothing.
+announceAgentWrites :: Maybe StreamBroker -> Backends -> Backends
+announceAgentWrites mBroker b = b
+  { bSkills = announceSkillWrites mBroker (bSkills b)
+  , bAgentDefs = announceAgentDefWrites mBroker (bAgentDefs b)
+  , bCronStore = announceCronWrites mBroker (bCronStore b)
+  }
+
+-- | Announce @skills-changed@ after each saved skill write.
+announceSkillWrites :: Maybe StreamBroker -> SkillBackend -> SkillBackend
+announceSkillWrites mBroker sb = sb
+  { sbCreate = \x -> sbCreate sb x >> announce
+  , sbUpdate = \x -> sbUpdate sb x >> announce
+  , sbDelete = \x -> sbDelete sb x >> announce
+  }
+  where announce = broadcastSkillsChanged mBroker
+
+-- | Announce @agent-defs-changed@ after each saved agent-definition write.
+announceAgentDefWrites :: Maybe StreamBroker -> AgentDefBackend -> AgentDefBackend
+announceAgentDefWrites mBroker adb = adb
+  { adbUpdate = \x -> adbUpdate adb x >> announce
+  , adbDelete = \x -> adbDelete adb x >> announce
+  }
+  where announce = broadcastAgentDefsChanged mBroker
+
+-- | Announce @schedules-changed@ after each saved change to a schedule's
+-- definition. Run records are left alone: they are not the schedule.
+announceCronWrites :: Maybe StreamBroker -> CronStore -> CronStore
+announceCronWrites mBroker cs = cs
+  { csCreate = \x -> csCreate cs x >> announce
+  , csSave = \x -> csSave cs x >> announce
+  , csDelete = \x -> csDelete cs x >> announce
+  }
+  where announce = broadcastChanged mBroker ChangedSchedules
 
 -- | Wrap a 'ChannelCaps' so that 'ccPrompt' (the blocking ask primitive
 -- used by @ASK_HUMAN@ and the Untrusted confirmation gate) broadcasts a

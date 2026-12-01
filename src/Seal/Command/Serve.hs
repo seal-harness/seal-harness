@@ -103,6 +103,7 @@ import Seal.Providers.OllamaReadinessProbe
   ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
+import Seal.Gateway.Broadcast (announceAgentWrites)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
 import Seal.Audit.Log (fileAuditSinkWithGit, setAuditLogger)
@@ -510,6 +511,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- binding so all downstream consumers (chanDeps, sendDeps, ApiDeps) see
   -- the wired delegate.
   let backends = backends0 { bCronFire = Just cronFireDelegate }
+      -- What agent turns write through: the same stores, each telling open
+      -- settings pages when a write is saved. The API keeps 'backends', as
+      -- its routes announce their own saves.
+      agentBackends = announceAgentWrites (Just broker) backends
   -- Repair run rows left in flight by a previous process, BEFORE the scheduler
   -- forks. A row still Pending/Running at process start cannot belong to this
   -- process, so no turn is in flight for it: without this, a store wedged by the
@@ -632,7 +637,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         Just uec -> uecMode uec == UemRemote
         Nothing  -> False
   chanDeps <- newChannelDeps
-        paths rt repoRegH agentRegH pr backends autonomy (Just broker)
+        paths rt repoRegH agentRegH pr agentBackends autonomy (Just broker)
         reg tmuxR (Just mgr) approvals loadCfg isRemoteExec tabsH logger cursorsH
   attachmentStore <- newAttachmentStore
   let sr = SessionRuntime
@@ -698,7 +703,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdAgentReg   = agentRegH
         , sdProvider   = pr
         , sdSession    = sr
-        , sdBackends   = backends
+        , sdBackends   = agentBackends
         , sdConfigRepo = repo
         , sdPreprocess = emptyChain
         , sdRegistry   = registry

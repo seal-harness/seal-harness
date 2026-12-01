@@ -5,7 +5,8 @@ module Seal.Gateway.BroadcastSpec (spec) where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar)
-import Control.Exception (catch, SomeException)
+import Control.Exception (catch, SomeException, ErrorCall (..), throwIO, try)
+import Control.Monad (void)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -19,7 +20,15 @@ import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types (mkSessionId, OpName (..), SessionId)
-import Seal.Gateway.Broadcast (broadcastToolCall, wrapCapsForAskStatus)
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceCronWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Skills.Backend qualified as Skill
+import Seal.Skills.Types (mkSkillId)
+import Seal.Agent.Def.Backend qualified as Def
+import Seal.Agent.Def.Workdir (AgentDefBackend (..))
+import Seal.Agent.Def.Types (mkAgentDefId)
+import Seal.Cron.Store (CronStore (..), memoryCronStore)
+import Seal.Cron.Types (mkCronJobId)
 import Seal.Gateway.StreamBroker
   (BrokerEvent (..), StreamBroker, newStreamBroker, subscribe, thinkingSessions)
 
@@ -96,6 +105,53 @@ waitFor totalWaitUs readAction predicate = go totalWaitUs
 
 spec :: Spec
 spec = describe "Seal.Gateway.Broadcast" $ do
+  describe "stores agent turns write through" $ do
+    let changes = do
+          broker <- newStreamBroker 10
+          (_, ref) <- collectEvents broker (mkSid "changes")
+          let seen = reverse . filter isChange <$> readIORef ref
+              isChange = \case
+                BeSkillsChanged -> True
+                BeAgentDefsChanged -> True
+                BeChanged _ -> True
+                _ -> False
+          pure (Just broker, seen)
+        failing :: IO ()
+        failing = throwIO (ErrorCall "write failed")
+        swallow :: IO () -> IO ()
+        swallow act = void (try act :: IO (Either ErrorCall ()))
+
+    it "a saved skill write announces skills; a read or a failed write does not" $ do
+      (mBroker, seen) <- changes
+      sb <- announceSkillWrites mBroker <$> Skill.noneBackend
+      sid <- either (fail . T.unpack) pure (mkSkillId "greet")
+      _ <- Skill.sbList sb
+      _ <- Skill.sbRead sb sid
+      swallow (Skill.sbDelete (announceSkillWrites mBroker (sb { Skill.sbDelete = const failing })) sid)
+      seen `shouldReturn` []
+      Skill.sbDelete sb sid
+      seen `shouldReturn` [BeSkillsChanged]
+
+    it "a saved agent-definition write announces agent defs; a failed one does not" $ do
+      (mBroker, seen) <- changes
+      base <- Def.noneBackend
+      aid <- either (fail . T.unpack) pure (mkAgentDefId "helper")
+      swallow (adbDelete (announceAgentDefWrites mBroker (base { adbDelete = const failing })) aid)
+      _ <- adbList (announceAgentDefWrites mBroker base)
+      seen `shouldReturn` []
+      adbDelete (announceAgentDefWrites mBroker base) aid
+      seen `shouldReturn` [BeAgentDefsChanged]
+
+    it "a saved schedule change announces schedules; a failed one does not" $ do
+      (mBroker, seen) <- changes
+      base <- memoryCronStore
+      jid <- either (fail . T.unpack) pure (mkCronJobId "daily")
+      swallow (csDelete (announceCronWrites mBroker (base { csDelete = const failing })) jid)
+      _ <- csList (announceCronWrites mBroker base) False
+      seen `shouldReturn` []
+      csDelete (announceCronWrites mBroker base) jid
+      seen `shouldReturn` [BeChanged ChangedSchedules]
+
 
   describe "broadcastToolCall" $ do
 
