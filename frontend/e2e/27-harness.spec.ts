@@ -5,13 +5,20 @@ type Tab = { index: number; kind: string; label: string | null; session_id: stri
 
 const tabs = async (request: APIRequestContext): Promise<Tab[]> => (await (await request.get('/api/tabs')).json()) as Tab[]
 
-/** A harness tab, as Seal registers one (its name goes in `harness_id`); no tmux window is needed for the list. */
-async function newHarness(request: APIRequestContext, label: string): Promise<number> {
-  // Earlier tests in this worker's gateway open sessions as tabs, and the gateway has 36 slots: free one by
-  // closing a session's tab (the session itself stays).
+/**
+ * Earlier tests in this worker's gateway open sessions as tabs, and the
+ * gateway has 36 slots: when all are taken, free one by closing a session's
+ * tab (the session itself stays).
+ */
+async function freeTab(request: APIRequestContext): Promise<void> {
   const open = await tabs(request)
   const spare = open.find((t) => t.kind !== 'harness')
-  if (open.length >= 35 && spare) expect((await request.post(`/api/tabs/${spare.index}/close`)).ok()).toBe(true)
+  if (open.length >= 36 && spare) expect((await request.post(`/api/tabs/${spare.index}/close`)).ok()).toBe(true)
+}
+
+/** A harness tab, as Seal registers one (its name goes in `harness_id`); no tmux window is needed for the list. */
+async function newHarness(request: APIRequestContext, label: string): Promise<number> {
+  await freeTab(request)
   const res = await request.post('/api/tabs/new', { data: { kind: 'harness', harness_id: label } })
   expect(res.ok()).toBe(true)
   // The answer's tab_index is not the listed index once other tabs are open, so the list says where it is.
@@ -85,7 +92,8 @@ test("today's /tab/<n> address leads to the tab's session, or to the harness's p
     const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
     let sessionTab = (await tabs(page.request)).find((t) => t.session_id === id)
     if (!sessionTab) {
-      await page.request.post('/api/tabs/new', { data: { kind: 'resume', session_id: id } })
+      await freeTab(page.request)
+      expect((await page.request.post('/api/tabs/new', { data: { kind: 'resume', session_id: id } })).ok()).toBe(true)
       sessionTab = (await tabs(page.request)).find((t) => t.session_id === id)
     }
     await page.goto(`/tab/${sessionTab!.index}?ui=new`)
