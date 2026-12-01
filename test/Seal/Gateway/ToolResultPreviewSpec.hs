@@ -6,6 +6,7 @@ import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -123,6 +124,17 @@ spec = describe "Seal.Gateway.ToolResultPreview" $ do
       other -> expectationFailure ("unexpected parts: " <> show other)
     field "raw" e `shouldBe` Just (String "")
     toolResultText 0 1 (toolEntry "57" ["small", big]) `shouldBe` Just big
+
+  it "reads a part once while the transcript stays the same, and again once it grew" $ do
+    cache <- newPartCache
+    count <- newIORef (0 :: Int)
+    let readPart = modifyIORef' count (+ 1) >> pure (Just ("text" :: Text))
+        key = PartKey "s1" "57" 0 0
+    cachedPart cache (key 100) readPart `shouldReturn` Just "text"
+    cachedPart cache (key 100) readPart `shouldReturn` Just "text"
+    readIORef count `shouldReturn` 1
+    cachedPart cache (key 200) readPart `shouldReturn` Just "text"
+    readIORef count `shouldReturn` 2
 
   it "leaves an entry with only small results as it was" $ do
     let e = toolEntry "3" ["small"]

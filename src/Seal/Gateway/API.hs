@@ -53,7 +53,7 @@ import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
   , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -80,8 +80,8 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath, sessionWorkdir
-  , vaultFilePath, workdirsRoot )
+  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
+  , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath), untrustedExecConfigFromSecurity )
 import Seal.Session.AgentMetaCache
@@ -145,7 +145,7 @@ import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
-import Seal.Gateway.ToolResultPreview (Slice (..), clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
+import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -277,6 +277,9 @@ data ApiDeps = ApiDeps
   , adProblems :: Maybe ProblemsDeps
     -- ^ The Problems list. 'Nothing' in tests that don't use it: its
     -- routes then answer 503.
+  , adPartCache :: Maybe PartCache
+    -- ^ The tool-result part last sliced, so a large result loaded in parts
+    -- reads the transcript once. 'Nothing' reads it for every slice.
   }
 
 -- | The REST API as a WAI Application.
@@ -3550,10 +3553,16 @@ handleToolResultSlice deps sidTxt req =
     (Left _, _, _, _, _) -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
     (Right sid, Just entryId, Just blockN, Just partN, Just offset) -> do
       let paths = srPaths (adSessionRuntime deps)
-      active <- readIORef (srActive (adSessionRuntime deps))
-      (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
-      let found = listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ]
-      pure $ case found >>= toolResultText blockN partN of
+          readPart = do
+            active <- readIORef (srActive (adSessionRuntime deps))
+            (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
+            pure (listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ] >>= toolResultText blockN partN)
+      size <- sum <$> mapM fileSizeOr0
+        [sessionConversationPath paths sid, sessionEntriesPath paths sid, sessionTranscriptPath paths sid]
+      found <- case adPartCache deps of
+        Just cache -> cachedPart cache (PartKey sidTxt entryId blockN partN size) readPart
+        Nothing -> readPart
+      pure $ case found of
         Nothing -> errJson status404 "tool result not found"
         Just t -> case slicePart offset limit t of
           Left e -> errJson status400 e
@@ -3570,6 +3579,9 @@ handleToolResultSlice deps sidTxt req =
     mEntry = case lookup "entry" (queryString req) of
       Just (Just bs) | not (BS.null bs), BS.length bs <= 128 -> either (const Nothing) Just (TE.decodeUtf8' bs)
       _ -> Nothing
+    fileSizeOr0 path = do
+      exists <- doesFileExist path
+      if exists then getFileSize path else pure 0
     entryIdOf = \case
       Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
       _ -> Nothing

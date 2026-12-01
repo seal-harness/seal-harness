@@ -18,12 +18,17 @@ module Seal.Gateway.ToolResultPreview
   , slicePart
   , maxSliceBytes
   , clampPreviewBytes
+  , PartCache
+  , PartKey (..)
+  , newPartCache
+  , cachedPart
   ) where
 
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits ((.&.))
+import Data.IORef (IORef, atomicWriteIORef, newIORef, readIORef)
 import Control.Monad (join)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -181,3 +186,31 @@ toolResults = \case
         , lookupKey "type" b == Just (String "tool_result")
         ]
   _ -> []
+
+-- | Which part, and the transcript's size when it was read: the transcript
+-- only grows, so the same size means the same part.
+data PartKey = PartKey
+  { _partKey_session :: !Text
+  , _partKey_entry :: !Text
+  , _partKey_block :: !Int
+  , _partKey_part :: !Int
+  , _partKey_transcriptBytes :: !Integer
+  } deriving stock (Eq, Show)
+
+-- | The last part read for slicing. Loading a large result in parts then
+-- reads the transcript once, not once per slice. One part is held at a time.
+newtype PartCache = PartCache (IORef (Maybe (PartKey, Text)))
+
+newPartCache :: IO PartCache
+newPartCache = PartCache <$> newIORef Nothing
+
+-- | The part for @key@: the one held when it matches, else read and held.
+cachedPart :: PartCache -> PartKey -> IO (Maybe Text) -> IO (Maybe Text)
+cachedPart (PartCache ref) key readPart = do
+  held <- readIORef ref
+  case held of
+    Just (k, t) | k == key -> pure (Just t)
+    _ -> do
+      found <- readPart
+      mapM_ (\t -> atomicWriteIORef ref (Just (key, t))) found
+      pure found

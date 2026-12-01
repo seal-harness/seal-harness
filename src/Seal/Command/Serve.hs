@@ -92,6 +92,7 @@ import Seal.Gateway.AccessControl
   , printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.ProviderIcon (newIconCache)
+import Seal.Gateway.ToolResultPreview (newPartCache)
 import Seal.Gateway.Config
   ( GatewayConfig (..), gatewayHostError
   , gatewayHostResolutionError, hostResolves, tlsConfigError, tlsEnabled, tlsOriginError
@@ -789,6 +790,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       Nothing -> pure mkFailClosedFileExplorer
       Just sshCfg -> mkRemoteFileExplorer sshCfg mkRealRemoteRunner maxScanBytes downloadChunkBytes
   iconCache <- newIconCache
+  partCache <- newPartCache
   let deps = ApiDeps
         { adSessionRuntime  = sr
         , adTabsHandle      = tabsH
@@ -849,6 +851,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             , _problemsDeps_health = healthSources
             , _problemsDeps_healthChanged = healthChanged
             }
+        , adPartCache = Just partCache
         , adOllamaReadiness = oprReadiness probes
         }
   -- The WS stream server is MOUNTED in the HTTP application (same port),

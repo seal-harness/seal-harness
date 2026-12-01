@@ -364,6 +364,7 @@ mkDepsFor paths = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
     }
@@ -556,6 +557,7 @@ mkProviderTestDeps tmp cfgRoot vr = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig   = defaultSecurityConfig
     , adMkSessionExec    = Nothing
     }
@@ -3001,6 +3003,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                  }
@@ -3089,6 +3092,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -3167,6 +3171,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -3246,6 +3251,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3350,6 +3356,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3452,6 +3459,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3520,6 +3528,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3569,6 +3578,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3670,6 +3680,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3737,6 +3748,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3803,6 +3815,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3863,6 +3876,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3932,6 +3946,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -4206,6 +4221,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
                 , adSecurityConfig   = defaultSecurityConfig
                 , adMkSessionExec    = Nothing
                 }
@@ -4406,6 +4422,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
                 , adSecurityConfig   = defaultSecurityConfig
                 , adMkSessionExec    = Nothing
                 }
@@ -4488,6 +4505,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -4545,6 +4563,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
             , adSecurityConfig   = defaultSecurityConfig
             , adMkSessionExec    = Nothing
             }
@@ -4740,6 +4759,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
             , adSecurityConfig   = defaultSecurityConfig
             , adMkSessionExec    = Nothing
             }
@@ -5079,6 +5099,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                 }
@@ -6717,6 +6738,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                 }
@@ -6864,6 +6886,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
             }
           app = apiApp deps
       (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sidTxt, "agents"])
@@ -6966,6 +6989,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7088,6 +7112,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7272,6 +7297,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
             , adSecurityConfig = defaultSecurityConfig
             , adMkSessionExec = Nothing
             , adAgentRegistry    = fakeAgentRegH
@@ -7412,6 +7438,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7554,6 +7581,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
