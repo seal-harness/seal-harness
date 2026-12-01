@@ -23,6 +23,7 @@ import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { ProblemsProvider, type ProblemsStores } from '../ui/problems/context'
 import { HealthPage } from '../ui/problems/HealthPage'
 import { ProblemsPage } from '../ui/problems/ProblemsPage'
+import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
@@ -60,6 +61,7 @@ function App() {
         <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
+        {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
         {route.page === 'problems' ? (route.section === 'health' ? <HealthPage /> : <ProblemsPage lists={lists} />) : null}

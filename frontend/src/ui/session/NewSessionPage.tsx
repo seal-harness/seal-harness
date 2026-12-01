@@ -36,7 +36,8 @@ function Picker({ label, value, onChange, options, mono }: {
   )
 }
 
-function Outcome({ state, onAnyway, onSendAgain, onOpen }: {
+/** What became of a start that didn't simply succeed, and what can be done next. */
+export function Outcome({ state, onAnyway, onSendAgain, onOpen }: {
   state: StartState; onAnyway: () => void; onSendAgain: () => void; onOpen: (id: string) => void
 }) {
   if (state.phase === 'refused') return <p className="t-meta bad" role="status">{state.error.message} No session was started; your message is still here.</p>

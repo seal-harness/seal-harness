@@ -156,10 +156,14 @@ function cachedAnswer(call: Call | undefined, result: Result): DecisionRow {
 
 const ASK = 'ASK_HUMAN'
 
-/** The rows for a session's entries, oldest first. */
-export function messageRows(sessionId: string, entries: readonly WireEntry[]): TranscriptRow[] {
+/**
+ * The rows for a session's entries, oldest first. `view` names the renderer
+ * when the entries are another view of the session, e.g. a fork's copy, so
+ * the session's own view is left as it is.
+ */
+export function messageRows(sessionId: string, entries: readonly WireEntry[], view = sessionId): TranscriptRow[] {
   if (entries.some((e) => !piecesOf.has(e))) {
-    const renderer = rendererFor(sessionId)
+    const renderer = rendererFor(view)
     renderer.update([...entries], sessionId)
     for (const e of entries) {
       if (!piecesOf.has(e)) piecesOf.set(e, piecesFor(e, renderer.messagesFor(e.id), sessionId))
