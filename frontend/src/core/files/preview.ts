@@ -8,6 +8,9 @@ export type PreviewKind = 'image' | 'markdown' | 'json' | 'text'
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg'])
 const MARKDOWN = new Set(['md', 'markdown'])
 
+/** The gateway sends at most this much of a file's text. */
+export const TEXT_PREVIEW_LIMIT = 128 * 1024
+
 /** The gateway refuses to draw an image larger than this. */
 export const IMAGE_PREVIEW_LIMIT = 32 * 1024 * 1024
 

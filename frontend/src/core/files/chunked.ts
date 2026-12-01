@@ -4,7 +4,7 @@
  *
  *   const d = createChunkedDownload({ ports, sha256, save })
  *   await d.start(path)     asks for the file's manifest; over the limit it waits in `confirm`
- *   await d.confirm('all')  or 'start': only the first `limit` bytes, saved as `<name>.partial`
+ *   await d.confirm('all')  or 'start': only the first `limit` bytes, saved as `<name>.<saved>-of-<total>.partial`
  *   d.cancel()              stops before the next chunk; nothing is saved
  *   await d.resume()        after a failure that allows it: fetches only the chunks still missing
  *
@@ -17,7 +17,7 @@
 import { getManifest, getChunk, type FileManifest } from '../api/files'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
-import { formatSize } from './format'
+import { formatFileSize, partialName } from './format'
 import { problemOf } from './problem'
 
 /** Above this size a download asks first. */
@@ -119,7 +119,7 @@ export function createChunkedDownload(deps: {
     const parts = Array.from({ length: j.count }, (_, i) => j.held.get(i)!)
     const whole = new Blob(parts)
     if (whole.size !== j.total) return fail(j, `Seal sent ${whole.size} bytes of ${j.total}, so nothing was saved.`, false)
-    const savedAs = j.partial ? `${j.name}.partial` : j.name
+    const savedAs = j.partial ? partialName(j.name, j.total, j.manifest.size) : j.name
     save(savedAs, whole)
     job = null
     store.set({ phase: 'done', path: j.path, name: j.name, savedAs, partial: j.partial, total: j.total })
@@ -202,12 +202,26 @@ export function describeDownload(s: ChunkedState): string {
     case 'confirm': return ''
     case 'preparing': return `Getting ${s.name} ready to download…`
     case 'running': {
-      const parts = [`${percent(s.done, s.total)} %`, `${formatSize(s.done)} of ${formatSize(s.total)}`]
+      const parts = [`${percent(s.done, s.total)} %`, `${formatFileSize(s.done)} of ${formatFileSize(s.total)}`]
+      if (s.bytesPerSecond !== null && s.bytesPerSecond > 0) parts.push(`${formatFileSize(Math.round(s.bytesPerSecond))}/s`)
       if (s.secondsLeft !== null) parts.push(timeLeft(s.secondsLeft))
       return `Downloading ${s.name}: ${parts.join(' · ')}`
     }
-    case 'done': return s.partial ? `Saved the first ${formatSize(s.total)} as ${s.savedAs}.` : `Downloaded ${s.name}.`
+    case 'done': return s.partial ? `Saved the first ${formatFileSize(s.total)} as ${s.savedAs}.` : `Downloaded ${s.name}.`
     case 'failed': return s.total > 0 ? `Download of ${s.name} stopped at ${percent(s.done, s.total)} %: ${s.message}` : `Couldn't download ${s.name}: ${s.message}`
     case 'cancelled': return `Download of ${s.name} cancelled.`
   }
+}
+
+/**
+ * What a screen reader is told: that a download started, each quarter it
+ * passes, and how it ended. It changes only at those points, so the
+ * running count isn't read out at every chunk.
+ */
+export function announceDownload(s: ChunkedState): string {
+  if (s.phase === 'running') {
+    const quarter = Math.min(75, Math.floor(percent(s.done, s.total) / 25) * 25)
+    return quarter === 0 ? 'Download started' : `${quarter} % complete`
+  }
+  return s.phase === 'preparing' ? '' : describeDownload(s)
 }

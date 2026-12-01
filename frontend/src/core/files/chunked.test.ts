@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { HttpRequest } from '../ports'
 import { createFakePorts } from '../connection/fakePorts'
-import { createChunkedDownload, describeDownload, DOWNLOAD_CONFIRM_BYTES, needsConfirm } from './chunked'
+import { announceDownload, createChunkedDownload, describeDownload, DOWNLOAD_CONFIRM_BYTES, needsConfirm } from './chunked'
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 const hashBlob = async (b: Blob) => sha(await b.text())
@@ -147,7 +147,7 @@ it('a file over the limit asks first; all of it, or only its start saved as .par
   await e.start('/srv/data.bin')
   await e.confirm('start')
   expect(g.asked).toEqual([0, 1])
-  expect(saved).toEqual(['data.bin.partial'])
+  expect(saved).toEqual(['data.bin.8 B-of-16 B.partial'])
   expect(e.get()).toMatchObject({ phase: 'done', partial: true, total: 8 })
 })
 
@@ -169,12 +169,23 @@ it('says how a download is going in words', () => {
   const base = { path: '/srv/data.bin', name: 'data.bin' }
   expect(describeDownload({ phase: 'idle' })).toBe('')
   expect(describeDownload({ ...base, phase: 'preparing' })).toBe('Getting data.bin ready to download…')
-  expect(describeDownload({ ...base, phase: 'running', done: 12_000_000, total: 30_000_000, bytesPerSecond: 1_500_000, secondsLeft: 12 })).toBe('Downloading data.bin: 40 % · 12.0 MB of 30.0 MB · 12 s left')
-  expect(describeDownload({ ...base, phase: 'running', done: 0, total: 30_000_000, bytesPerSecond: null, secondsLeft: null })).toBe('Downloading data.bin: 0 % · 0 B of 30.0 MB')
+  expect(describeDownload({ ...base, phase: 'running', done: 12_000_000, total: 30_000_000, bytesPerSecond: 1_500_000, secondsLeft: 12 })).toBe('Downloading data.bin: 40 % · 11.4 MB of 28.6 MB · 1.4 MB/s · 12 s left')
+  expect(describeDownload({ ...base, phase: 'running', done: 0, total: 30_000_000, bytesPerSecond: null, secondsLeft: null })).toBe('Downloading data.bin: 0 % · 0 B of 28.6 MB')
   expect(describeDownload({ ...base, phase: 'running', done: 1, total: 2, bytesPerSecond: 1, secondsLeft: 150 })).toContain('3 min left')
   expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin', partial: false, total: 30 })).toBe('Downloaded data.bin.')
-  expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin.partial', partial: true, total: 268_435_456 })).toBe('Saved the first 268.4 MB as data.bin.partial.')
+  expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin.256.0 MiB-of-2.98 GiB.partial', partial: true, total: 268_435_456 })).toBe('Saved the first 256.0 MB as data.bin.256.0 MiB-of-2.98 GiB.partial.')
   expect(describeDownload({ ...base, phase: 'failed', done: 4, total: 10, message: 'Couldn\'t reach Seal.', canResume: true })).toBe("Download of data.bin stopped at 40 %: Couldn't reach Seal.")
   expect(describeDownload({ ...base, phase: 'failed', done: 0, total: 0, message: 'No.', canResume: false })).toBe("Couldn't download data.bin: No.")
   expect(describeDownload({ ...base, phase: 'cancelled' })).toBe('Download of data.bin cancelled.')
+})
+
+it('tells a screen reader only when a download starts, passes each quarter, and ends', () => {
+  const base = { path: '/srv/data.bin', name: 'data.bin' }
+  const at = (done: number) => announceDownload({ ...base, phase: 'running', done, total: 100, bytesPerSecond: null, secondsLeft: null })
+  expect(announceDownload({ phase: 'idle' })).toBe('')
+  expect([0, 10, 24, 25, 49, 50, 74, 75, 99].map(at)).toEqual([
+    'Download started', 'Download started', 'Download started', '25 % complete', '25 % complete', '50 % complete', '50 % complete', '75 % complete', '75 % complete',
+  ])
+  expect(announceDownload({ ...base, phase: 'done', savedAs: 'data.bin', partial: false, total: 30 })).toBe('Downloaded data.bin.')
+  expect(announceDownload({ ...base, phase: 'cancelled' })).toBe('Download of data.bin cancelled.')
 })
