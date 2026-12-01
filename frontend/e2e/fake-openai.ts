@@ -33,7 +33,8 @@ import type { AddressInfo } from 'node:net'
  * ask:          A tool call to ASK_HUMAN (`ask: question | choice | choice`);
  *               once the tool result comes back the reply quotes the answer.
  * fail:         Starts a 200 reply, then cuts the connection halfway through.
- *               A reply that fails midway.
+ *               A reply that fails midway. With `"stream": true` the first half
+ *               comes as SSE chunks (so the person sees it) before the cut.
  * error:        500 with the same raw body as `server-error`, for one turn
  *               on a provider whose key is otherwise fine.
  *
@@ -57,7 +58,7 @@ export function replyToAnswer(answer: string): string {
 }
 
 type ChatMessage = { role: string; content?: unknown; tool_calls?: unknown[] }
-type ChatRequest = { model?: string; stream?: boolean; messages?: ChatMessage[] }
+type ChatRequest = { model?: string; stream?: boolean; stream_options?: { include_usage?: boolean }; messages?: ChatMessage[] }
 
 /** What the mock saw, for tests that want to check the request itself. */
 export type SeenRequest = {
@@ -159,18 +160,31 @@ function askCall(text: string) {
   }
 }
 
-async function streamReply(res: ServerResponse, model: string, text: string, delayMs: number): Promise<void> {
+/**
+ * SSE chunks of `text`, a word every `delayMs`, and a last chunk with the usage when the
+ * request asks for it (`stream_options.include_usage`). With `cutAfter`, the connection
+ * drops after that many words.
+ */
+async function streamReply(res: ServerResponse, req: ChatRequest, model: string, text: string, delayMs: number, cutAfter?: number): Promise<void> {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
   const id = `chatcmpl-${Date.now().toString(36)}`
   const chunk = (delta: Record<string, unknown>, finish: string | null) =>
     `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   res.write(chunk({ role: 'assistant', content: '' }, null))
-  for (const piece of text.split(/(?<= )/)) {
+  const pieces = text.split(/(?<= )/)
+  for (const [i, piece] of pieces.entries()) {
     if (res.destroyed) return
+    if (cutAfter !== undefined && i >= cutAfter) {
+      res.destroy()
+      return
+    }
     res.write(chunk({ content: piece }, null))
     await sleep(delayMs)
   }
   res.write(chunk({}, 'stop'))
+  if (req.stream_options?.include_usage === true) {
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage: { prompt_tokens: 12, completion_tokens: pieces.length, total_tokens: 12 + pieces.length } })}\n\n`)
+  }
   res.end('data: [DONE]\n\n')
 }
 
@@ -192,6 +206,11 @@ async function chat(req: ChatRequest, res: ServerResponse): Promise<void> {
       res.end(RAW_500)
       return
     case 'fail': {
+      if (req.stream === true) {
+        const words = replyTo(text).split(/(?<= )/).length
+        await streamReply(res, req, model, replyTo(text), 30, Math.ceil(words / 2))
+        return
+      }
       const body = JSON.stringify(completion(model, { content: replyTo(text) }, 'stop'))
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(body.length) })
       res.write(body.slice(0, Math.floor(body.length / 2)))
@@ -201,12 +220,12 @@ async function chat(req: ChatRequest, res: ServerResponse): Promise<void> {
     }
     case 'stream': {
       const long = `${replyTo(text)}\n\n${'More of the streamed answer follows. '.repeat(40)}`
-      if (req.stream === true) await streamReply(res, model, long, 60)
+      if (req.stream === true) await streamReply(res, req, model, long, 60)
       else json(res, 200, completion(model, { content: long }, 'stop'))
       return
     }
     default:
-      if (req.stream === true) await streamReply(res, model, replyTo(text), 15)
+      if (req.stream === true) await streamReply(res, req, model, replyTo(text), 15)
       else json(res, 200, completion(model, { content: replyTo(text) }, 'stop'))
   }
 }

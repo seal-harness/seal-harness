@@ -255,10 +255,11 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     expect(asked).toContainEqual(expect.objectContaining({ method: 'POST', path: '/v1/chat/completions', key: GOOD_KEY, model: MODEL }))
   })
 
-  test.fixme('a streamed reply grows on the page while it is written', async ({ page }) => {
-    // Seal asks OpenAI-compatible providers for the whole reply at once (no "stream"), so it appears in one piece.
+  test('a streamed reply grows on the page while it is written', async ({ page }) => {
     const name = await provider(page)
+    const before = (await seenSince(page)).length
     await startSession(page, name, `stream: Explain the release process ${Date.now()}`)
+    expect(await seenSince(page, before)).toContainEqual(expect.objectContaining({ path: '/v1/chat/completions', stream: true }))
     const reply = messages(page).filter({ hasText: 'More of the streamed answer follows.' })
     const lengths = new Set<number>()
     await expect.poll(async () => {
@@ -317,20 +318,21 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expectFailedTurn(page, 'the provider refused the request: too many requests')
   })
 
-  test('a reply cut off midway fails the turn and shows none of the partial reply', async ({ page }) => {
+  test('a reply that breaks off midway says so and keeps the text that came, live and after reloading', async ({ page }) => {
     const name = await provider(page)
-    await failedSession(page, name, `fail: Rename the module ${Date.now()}`)
-    await expect(messages(page).filter({ hasText: 'Turn failed' })).toContainText('Turn failed — ')
-    await expect(page.getByRole('region', { name: 'Messages' })).not.toContainText('Received:')
-  })
-
-  test.fixme('a reply cut off midway does not say the provider could not be reached', async ({ page }) => {
-    // The provider answered and then broke off, but the page says "the provider could not be reached".
-    const name = await provider(page)
-    await failedSession(page, name, `fail: Rename the module ${Date.now()}`)
+    const text = `fail: Rename the module ${Date.now()}`
+    await failedSession(page, name, text)
+    await expectFailedTurn(page, 'the reply broke off')
     const failure = messages(page).filter({ hasText: 'Turn failed' })
-    await expect(failure).toContainText('Turn failed — ')
     await expect(failure).not.toContainText('could not be reached')
+    // The first half of the reply, as it was streamed, stays above the failure.
+    const partial = messages(page).filter({ hasText: 'Received:' })
+    await expect(partial).toHaveCount(1)
+    await expect(partial).toContainText(text)
+    await expect(page.getByRole('region', { name: 'Messages' })).not.toContainText('answered this turn')
+    await page.reload()
+    await expect(messages(page).filter({ hasText: 'Turn failed' })).toContainText('Turn failed — the reply broke off')
+    await expect(messages(page).filter({ hasText: 'Received:' })).toContainText(text)
   })
 
   test('a turn that fails while the session is open marks the session failed', async ({ page }) => {
