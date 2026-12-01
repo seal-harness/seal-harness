@@ -2,11 +2,27 @@
  * Draws parsed Markdown as React elements with the design's classes. Every
  * node is an element built from our own parser's tree, so text from a reply
  * can never become HTML: raw tags arrive here as text, images arrive as
- * links, and links have already passed the parser's target check.
+ * links, and links have already passed the parser's target check; they
+ * pass it again here against this page's own origin.
+ *
+ * Where links are inert (a file's text, not a reply), a link is drawn as its
+ * words followed by its target, and nothing is clickable.
  */
 
-import type { CSSProperties, ReactNode } from 'react'
-import type { MdAlign, MdBlock, MdInline } from '../../core/markdown/parse'
+import { createContext, useContext, type CSSProperties, type ReactNode } from 'react'
+import { sanitizeHref, type MdAlign, type MdBlock, type MdInline } from '../../core/markdown/parse'
+
+export type MdLinks = 'live' | 'inert'
+export const MarkdownLinks = createContext<MdLinks>('live')
+
+function Link({ href, children }: { href: string; children: ReactNode }) {
+  const links = useContext(MarkdownLinks)
+  const safe = links === 'live' ? sanitizeHref(href, window.location.origin) : null
+  if (safe !== null) {
+    return <a href={safe} target="_blank" rel="noopener noreferrer nofollow">{children}</a>
+  }
+  return <span title={href}>{children} <span className="t-meta">({href})</span></span>
+}
 
 const LIST: CSSProperties = { paddingLeft: 20 }
 const HEADING: CSSProperties = { margin: 0 }
@@ -39,11 +55,7 @@ function inline(node: MdInline, key: number): ReactNode {
     case 'strike':
       return <del key={key}>{inlines(node.inline)}</del>
     case 'link':
-      return (
-        <a key={key} href={node.href} target="_blank" rel="noopener noreferrer nofollow">
-          {inlines(node.inline)}
-        </a>
-      )
+      return <Link key={key} href={node.href}>{inlines(node.inline)}</Link>
   }
 }
 

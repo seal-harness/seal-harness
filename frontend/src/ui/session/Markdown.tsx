@@ -9,18 +9,21 @@
 
 import { memo, useMemo, useState } from 'react'
 import { createBlockSplitter, type MdChunk } from '../../core/markdown/blocks'
-import { drawBlock } from './MarkdownBlock'
+import { drawBlock, MarkdownLinks, type MdLinks } from './MarkdownBlock'
 
 const Chunk = memo(function Chunk({ chunk }: { chunk: MdChunk }) {
   return <>{chunk.blocks.map(drawBlock)}</>
 })
 
-export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+/** `links="inert"` shows links as text with their target: for text from a file rather than a reply. */
+export function Markdown({ text, streaming = false, links = 'live' }: { text: string; streaming?: boolean; links?: MdLinks }) {
   const [splitter] = useState(createBlockSplitter)
   const chunks = useMemo(() => splitter.split(text), [splitter, text])
   return (
-    <div className="col" aria-busy={streaming || undefined}>
-      {chunks.map((chunk) => <Chunk key={chunk.id} chunk={chunk} />)}
-    </div>
+    <MarkdownLinks.Provider value={links}>
+      <div className="col" aria-busy={streaming || undefined}>
+        {chunks.map((chunk) => <Chunk key={chunk.id} chunk={chunk} />)}
+      </div>
+    </MarkdownLinks.Provider>
   )
 }

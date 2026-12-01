@@ -41,3 +41,18 @@ it('keeps the page elements of finished blocks while a reply grows', () => {
   expect(container).toHaveTextContent('Second part.')
   expect(container.firstElementChild).toHaveAttribute('aria-busy', 'true')
 })
+
+it('keeps ordinary links clickable, and shows a link to this page’s own /api/ as text with its target', () => {
+  const own = `${window.location.origin}/api/files/download?path=/a`
+  const page = show(`[docs](https://example.com/api/docs) [session](/sessions/1) [x](${own})`)
+  const links = [...page.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+  expect(links).toEqual(['https://example.com/api/docs', '/sessions/1'])
+  expect(page).toHaveTextContent(`x (${own})`)
+})
+
+it('with inert links, shows every link as text with its target and makes none clickable', () => {
+  const page = render(<Markdown text={'See [the guide](https://example.com/guide) and <https://example.com/raw>.'} links="inert" />).container
+  expect(page.querySelector('a')).toBeNull()
+  expect(page).toHaveTextContent('See the guide (https://example.com/guide) and')
+  expect(page.querySelector('[title="https://example.com/guide"]')).toHaveTextContent('the guide')
+})
