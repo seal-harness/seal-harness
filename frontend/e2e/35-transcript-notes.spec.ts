@@ -41,6 +41,21 @@ test('a model change is a small note after the failed turn, not an empty reply, 
   await expect(t).not.toContainText('(empty response)')
 })
 
+test('a provider set up elsewhere is offered by the model picker of an open session without reloading', async ({ page }) => {
+  const openai = process.env.SEAL_E2E_OPENAI_URL
+  if (!openai) throw new Error('SEAL_E2E_OPENAI_URL is not set; run through playwright test')
+  const id = await sessionWithTurn(page, `Picker ${Date.now()}`)
+  await page.goto(`/sessions/${id}?ui=new`)
+  const picker = page.locator('.composer').getByRole('combobox', { name: 'Model' })
+  await expect(picker.locator('option', { hasText: FAKE_MODEL })).toHaveCount(1)
+  const name = `picker-${Date.now().toString(36)}`
+  const made = await page.request.post('/api/providers', {
+    data: { name, type: 'openai-compatible', base_url: openai, api_key: 'good-key', default_model: 'mock-picked', models: ['mock-picked'] },
+  })
+  expect(made.status()).toBe(201)
+  await expect(picker.locator('option', { hasText: 'mock-picked' })).toHaveCount(1)
+})
+
 test('a stop with nothing running is a small note, kept after a reload, and changes no reply', async ({ page }) => {
   const id = await sessionWithTurn(page, `Stop note ${Date.now()}`)
   await page.goto(`/sessions/${id}?ui=new`)

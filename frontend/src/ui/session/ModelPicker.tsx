@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { listProviders } from '../../core/api/providers'
 import { listProviderModels } from '../../core/api/sessions'
 import { createResource } from '../../core/resources/resource'
+import { followChanges } from '../../core/settings/live'
 import { modelOptions, type ModelOption } from '../../core/sessions/choices'
 import { modelCommand, sessionModelKey } from '../../core/sessions/model'
 import { usePorts, useStore } from '../bind/core'
+import { useLive } from '../bind/live'
 
 const Down = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M3 6 L8 11 L13 6" /></svg>
@@ -14,7 +16,8 @@ const BARE = { border: 0, background: 'transparent', color: 'inherit', font: 'in
 /**
  * The model a session uses, to change for its next turns. Offers every model
  * of a provider that is set up, and the current one even when no provider
- * lists it. Only models whose names can be passed on are offered.
+ * lists it. Only models whose names can be passed on are offered. The
+ * lists are read again when the providers change, and after a reconnect.
  */
 export function ModelPicker({ current, onPick, disabled = false, title }: {
   current: ModelOption | null
@@ -25,6 +28,12 @@ export function ModelPicker({ current, onPick, disabled = false, title }: {
   const ports = usePorts()
   const [modelsRes] = useState(() => createResource(() => listProviderModels(ports)))
   const [providersRes] = useState(() => createResource(() => listProviders(ports)))
+  const live = useLive()
+  useEffect(() => {
+    const offA = followChanges(live, 'providers', modelsRes.reload)
+    const offB = followChanges(live, 'providers', providersRes.reload)
+    return () => { offA(); offB() }
+  }, [live, modelsRes, providersRes])
   const listed = modelOptions(useStore(modelsRes).data ?? [], useStore(providersRes).data ?? [])
   const all = current && !listed.some((m) => m.provider === current.provider && m.model === current.model) ? [current, ...listed] : listed
   const options = all.filter((m) => modelCommand(m.provider, m.model) !== null)
