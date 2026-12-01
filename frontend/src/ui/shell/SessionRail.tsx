@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type 
 import { format } from '../../core/routes'
 import { groupSessions } from '../../core/sessions/list'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
-import type { UnreadCounts } from '../../core/sessions/unreadCount'
+import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
 import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
@@ -150,7 +150,7 @@ function RailPanel({ onClose, children }: { onClose: () => void; children: React
 const NO_COUNTS: Readonly<Record<string, number>> = {}
 
 type RailProps = {
-  lists: Lists | undefined; unread: Unread; counts?: UnreadCounts; activeId?: string; starting?: boolean; now: number
+  lists: Lists | undefined; unread: Unread; counts?: Store<Readonly<Record<string, number>>>; activeId?: string; starting?: boolean; now: number
 }
 
 /** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
