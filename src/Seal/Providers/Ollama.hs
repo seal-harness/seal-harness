@@ -338,10 +338,21 @@ ollamaErrorText code body =
 
 -- | Transport failure (connection refused is the common "not running" case).
 -- The base URL is not secret.
+--
+-- The advice branches on the endpoint (#370): a local/custom daemon wants
+-- @ollama serve@, but an Ollama Cloud endpoint has no local daemon to start —
+-- telling an autonomous agent to start one there sends it chasing an
+-- unrelated failure. Cloud gets service-status + API-key guidance instead.
 unreachableMsg :: Text -> Text
 unreachableMsg base =
-  "could not reach Ollama at " <> base
-    <> " — is it running and the URL correct? (try: ollama serve)"
+  "could not reach Ollama at " <> base <> advice
+  where
+    advice
+      | ollamaNeedsKey base =
+          " — check the Ollama Cloud service status and the API key \
+          \(/provider add ollama), then send \"continue\" to retry."
+      | otherwise =
+          " — is it running and the URL correct? (try: ollama serve)"
 
 -- | A reply that started and then stopped before its done line. Ollama was
 -- reached, so this says nothing a connection failure says (and is not
@@ -355,15 +366,28 @@ replyBrokeOffMsg base =
 -- gets a distinct message so the user knows the daemon is running but the
 -- model was too slow — not that the daemon is down. Other transport errors
 -- (connection refused, etc.) use the generic 'unreachableMsg'.
+--
+-- The remediation also branches on the endpoint (#370): "switch to a
+-- faster/local model" is only meaningful when there is a local model to
+-- switch to. On Ollama Cloud it reads as an instruction to downgrade, so
+-- cloud timeouts point at the service and the key instead.
 ollamaHttpExceptionMsg :: Text -> HttpException -> Text
 ollamaHttpExceptionMsg base = \case
   HttpExceptionRequest _ ResponseTimeout ->
-    "Ollama response timed out after "
-      <> T.pack (show (ollamaResponseTimeoutMicro `div` 1_000_000))
-      <> "s — the model (likely a remote/cloud model with a large context) \
-         \took too long to respond. Try reducing the conversation context, \
-         \switching to a faster/local model, or send \"continue\" to retry."
+    "Ollama response timed out after " <> seconds <> "s — " <> remediation
   _ -> unreachableMsg base
+  where
+    seconds = T.pack (show (ollamaResponseTimeoutMicro `div` 1_000_000))
+    remediation
+      | ollamaNeedsKey base =
+          "the Ollama Cloud model took too long to respond. Try reducing \
+          \the conversation context, or check the Ollama Cloud service \
+          \status, or send \"continue\" to retry."
+      | otherwise =
+          "the model (likely a remote/cloud model with a large context) \
+          \took too long to respond. Try reducing the conversation \
+          \context, switching to a faster/local model, or send \
+          \\"continue\" to retry."
 
 -- HTTP round-trip ----------------------------------------------------------
 

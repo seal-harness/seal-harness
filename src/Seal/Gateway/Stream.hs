@@ -261,6 +261,10 @@ streamApp guard broker pending = do
               [ "type" .= changedFrameType area
               ]
           frameOf (BeHealth v) = v
+          frameOf BeMachinesChanged =
+            object
+              [ "type" .= ("machines-changed" :: Text)
+              ]
           -- A session event carries its session's event number.
           sendEvent mSeq ev = do
             shorten <- previewWith previewRef

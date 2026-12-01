@@ -236,10 +236,16 @@ body {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
-  /* inputStyle uses 6px 10px; reserve 28px on the right for the chevron so the
-     text inset on the left (10px) matches every other control and the chevron
-     never sits on top of the value. */
-  padding-right: 28px;
+  /* inputStyle uses the `padding: 6px 10px` SHORTHAND inline, and an inline
+     declaration outranks a class rule — so a plain `padding-right` here was
+     silently discarded and the reserved gutter never existed. Long values
+     (a full git URL in "Set up repo" is the common case) then ran to 10px from
+     the edge and painted UNDER the chevron. `!important` is the only
+     declaration that outranks inline; it is scoped to this one property and
+     justified because the reservation is the whole reason these classes
+     exist. Keep the left inset at 10px so text starts where every other
+     control's does. */
+  padding-right: 28px !important;
   background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239598B8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;

@@ -25,6 +25,7 @@ module Seal.Gateway.StreamBroker
   , broadcastSkillsChanged
   , broadcastReposChanged
   , broadcastChanged
+  , broadcastMachinesChanged
   , subscriberCount
   , thinkingSessions
   , setThinking
@@ -482,6 +483,7 @@ fanOut broker mSeq event = do
       BeReposChanged      -> pure True
       BeChanged _         -> pure True
       BeHealth _          -> pure True
+      BeMachinesChanged   -> pure True
       BeEntryRecorded sid _ -> matchSession s sid
       BeEntryUpdate sid _   -> matchSession s sid
       BeAsk sid _          -> matchSession s sid
@@ -509,6 +511,7 @@ eventSession = \case
   BeReposChanged        -> Nothing
   BeChanged _           -> Nothing
   BeHealth _            -> Nothing
+  BeMachinesChanged     -> Nothing
 
 -- | Push a refreshed tab/session snapshot to every connection.
 broadcastLists :: StreamBroker -> Value -> IO ()
@@ -533,6 +536,11 @@ broadcastReposChanged broker = broadcast broker BeReposChanged
 -- the frame names the area only.
 broadcastChanged :: StreamBroker -> ChangedArea -> IO ()
 broadcastChanged broker = broadcast broker . BeChanged
+
+-- | Push a @machines-changed@ invalidation signal to every connection.
+-- All subscribers receive it (the machine registry is not session-scoped).
+broadcastMachinesChanged :: StreamBroker -> IO ()
+broadcastMachinesChanged broker = broadcast broker BeMachinesChanged
 
 -- | The current subscriber count (for diagnostics / the global cap check).
 subscriberCount :: StreamBroker -> IO Int

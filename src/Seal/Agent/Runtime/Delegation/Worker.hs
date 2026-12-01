@@ -24,6 +24,8 @@ module Seal.Agent.Runtime.Delegation.Worker
   , dispatchHandoffRepo
   , DelegationWorkerDeps (..)
   , resolveExitReason
+  , resolveChildProvider
+  , defNamedProvider
   ) where
 
 import Control.Exception (SomeException, catch)
@@ -48,6 +50,8 @@ import Seal.Agent.Runtime.Delegation
   , ChildExitReason (..)
   , ChildTask (..)
   , ChildWorkerOutcome (..)
+  , ChildProviderInfo (..)
+  , ChildRunHooks (..)
   , RepoSpec (..)
   , catchChildSync
   )
@@ -64,6 +68,9 @@ import Seal.ISA.Registry (Registry, mkRegistry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class (SomeProvider)
+import Seal.Providers.Registry
+  ( resolveDefaultModelForName )
+import Seal.Config.File (RuntimeConfig (..), providerDefaultModel)
 import Seal.Security.Policy (AllowList (..), AutonomyLevel)
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Session.Log (appendSessionLog)
@@ -74,7 +81,9 @@ import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 import Seal.SourceControl.Clone (CloneDeps)
 import Seal.Tools.Args (branchNameText, mkBranchName)
 import Seal.Tools.Exec.Abort (AbortFlag)
-import Seal.Tools.Exec.UIO.Internal (UIOEnv, runUIOWithEnv)
+import Seal.Config.Machines (Selectable)
+import Seal.Tools.Exec.Machine (rtSelectable)
+import Seal.Tools.Exec.UIO.Internal (UIOEnv (..), runUIOWithEnv)
 import Seal.Tools.Exec.UIOGit (uioCdCloneDeps)
 import Seal.Tools.Timeout (ToolTimeoutConfig)
 import Seal.Types.App (App, runApp)
@@ -202,12 +211,17 @@ data DelegationWorkerDeps = DelegationWorkerDeps
   , dwdOnDemand     :: Bool
   , dwdParentDepth  :: Int
     -- ^ The parent's delegation depth; the child's depth is this + 1.
-  , dwdResolveProvider :: AgentDef -> IO (Either Text (SomeProvider, ModelId))
+  , dwdResolveProvider
+      :: AgentDef
+      -> IO (Either Text (SomeProvider, ModelId, ChildProviderInfo))
     -- ^ Resolve the child's provider+model from the def, applying any
     -- delegation.provider/model/base_url override (the wiring layer reads
-    -- the override from the RuntimeConfig and threads it here).
+    -- the override from the RuntimeConfig and threads it here). Also returns
+    -- the resolved IDENTITY (label, model, non-secret endpoint host) so the
+    -- completion notification can name what actually ran (#371) — without a
+    -- second resolution that could disagree with this one.
   , dwdResolveProviderOverride
-      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId)))
+      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId, ChildProviderInfo)))
     -- ^ Test seam (issue #154): when 'Just', REPLACES 'dwdResolveProvider'
     -- for every child spawn. 'Nothing' in production. Gateway API
     -- integration tests inject a resolver returning the harness's
@@ -297,7 +311,7 @@ childCcPrompt ap = case apKind ap of
 -- the IORef after the run. The child's @ccPrompt@ is a no-op (children don't
 -- prompt the human — that would deadlock the parent).
 mkDelegateWorker :: DelegationWorkerDeps -> AgentWorkerBuilder
-mkDelegateWorker deps agentDef childSid task _hooks = do
+mkDelegateWorker deps agentDef childSid task hooks = do
   let topLevel = dwdTopLevel deps
       childDir = if topLevel
                    then sessionDir (dwdPaths deps) childSid
@@ -309,10 +323,22 @@ mkDelegateWorker deps agentDef childSid task _hooks = do
         Nothing          -> dwdResolveProvider deps agentDef
   eProv <- resolve
   case eProv of
-    Left err -> pure (ChildWorkerOutcome
-                       (Just ("agent start failed: " <> err))
-                       CerError 0 0 (Just childSid))
-    Right (prov, model) ->
+    Left err -> do
+      -- Resolution failed. Report whatever identity IS known: a def-named
+      -- provider is known even when its model never resolved, so a parent
+      -- reading "agent start failed: ..." still learns which provider to fix
+      -- (#371). Nothing at all when the failure predates any label.
+      let partial = defNamedProvider agentDef
+      writeIORef (crhProvider hooks) partial
+      pure (ChildWorkerOutcome
+             (Just ("agent start failed: " <> err))
+             CerError 0 0 (Just childSid))
+    Right (prov, model, identity) -> do
+      -- The provider identity the child actually runs (#371), captured here
+      -- because this is the only place it is known. Written to the hook IORef
+      -- BEFORE the turn starts, so a child that dies mid-turn (or is killed by
+      -- the timeout) still reports which provider killed it.
+      writeIORef (crhProvider hooks) (Just identity)
       withIndexedTranscript childDir $ \childTHandle -> do
         -- Top-level (handoff): write the session's own meta and resolve the
         -- repo it carries (explicit @ctRepoUrl@ else the caller's).
@@ -358,7 +384,8 @@ mkDelegateWorker deps agentDef childSid task _hooks = do
             cloneDeps <- runUIOWithEnv childUioEnv uioCdCloneDeps
             runApp (dwdAppEnv deps) $
               dispatchHandoffRepo childTHandle
-                (handoffRepoRegistry cloneDeps (dwdAutonomy deps))
+                (handoffRepoRegistry cloneDeps (dwdAutonomy deps)
+                   (rtSelectable (uieMachines childUioEnv)))
                 childUioEnv (dwdToolTimeout deps) childAbortFlag
                 repo (Just (dwdChannel deps))
         -- Capture the final answer via 'aeOnStop': the loop's
@@ -473,6 +500,7 @@ writeChildMeta deps childSid = do
     , smDescription = Nothing
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
+    ,smMachine    = Nothing
     , smRepoBranch = Nothing
     , smBranchedFrom = Nothing
     , smCreatedAt = now
@@ -533,8 +561,12 @@ handoffRepo explicitUrl explicitBranch mParent = case nonBlank explicitUrl of
 -- list 'SETUP_REPO' would silently skip the checkout. Only that allow-list
 -- is bypassed — no blocklist control is skipped ('SETUP_REPO' is not in
 -- 'delegationBlocklist').
-handoffRepoRegistry :: CloneDeps -> AutonomyLevel -> Registry
-handoffRepoRegistry cloneDeps autonomy = mkRegistry [setupRepoOp cloneDeps autonomy]
+--
+-- The selectable set comes from the child's own 'UIOEnv', not a default: the
+-- schema the model sees must name the machines that session can actually reach.
+handoffRepoRegistry :: CloneDeps -> AutonomyLevel -> [Selectable] -> Registry
+handoffRepoRegistry cloneDeps autonomy selectable =
+  mkRegistry [setupRepoOp cloneDeps autonomy selectable]
 
 -- | Dispatch 'SETUP_REPO' into the handoff session's transcript and record
 -- its result for the user (the clone / no-op / conflict / failure text),
@@ -598,6 +630,7 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
     , smDescription = Nothing
     , smSealFrontMatter = True
     , smRepoUrl = rsUrl <$> repo
+    ,smMachine    = Nothing
     , smRepoBranch = repo >>= rsBranch
     , smBranchedFrom = Nothing
     , smCreatedAt = now
@@ -638,3 +671,117 @@ reportChildFailure childHandle childSid e = do
     `catch` \(_ :: SomeException) -> pure ()
   appendSessionLog Nothing "ERROR" (renderForLog failure <> "; child=" <> sessionIdText childSid)
 
+
+-- ---------------------------------------------------------------------------
+-- Child provider resolution (issues #371 and #374)
+-- ---------------------------------------------------------------------------
+
+-- | The provider identity a def declares itself, if any. Used to report
+-- partial knowledge when resolution fails: a def that names its provider is
+-- still an honest thing to tell the parent, even if the model never resolved.
+defNamedProvider :: AgentDef -> Maybe ChildProviderInfo
+defNamedProvider agentDef
+  | T.null label = Nothing
+  | otherwise    = Just (ChildProviderInfo label Nothing Nothing)
+  where
+    label = T.strip (adProvider agentDef)
+
+-- | Resolve a child's provider label + model, or explain why it cannot.
+--
+-- Replaces the old @fallbackMeta@ (issue #374), which supplied the hardcoded
+-- pair @provider = \"ollama\"@ / @model = \"glm-5.2:cloud\"@ whenever the
+-- parent's @session.json@ could not be read. That guess was invisible: a child
+-- would run a provider the operator never configured, with no error, no log
+-- line, and nothing in the notification saying so. Precedence is now explicit:
+--
+--   1. the def's own @provider@ / @model@ (a def may set either independently);
+--   2. the parent session meta field;
+--   3. the operator's CONFIG default (@[providers.<label>] default_model@,
+--      then @default_model@, then the implementation's default for that
+--      provider) — a configured choice, not one baked into the source tree.
+--
+-- When the parent meta is UNREADABLE and the def does not fully specify
+-- provider AND model, resolution FAILS with an error naming the exact file.
+-- A spawn that cannot know its lineage's provider must not guess: the guess is
+-- how children ended up attempting @glm-5.2:cloud@ on someone else's box.
+--
+-- The @FilePath@ is the parent's @session.json@ path, passed in (rather than
+-- recomputed here) so the error can name the file the operator should inspect
+-- and so tests can inject an arbitrary path.
+resolveChildProvider
+  :: RuntimeConfig
+     -- ^ The operator's config — the last-resort default source.
+  -> FilePath
+     -- ^ The parent session meta path, for the failure message.
+  -> Maybe SessionMeta
+     -- ^ The parent's session meta, when it could be read.
+  -> AgentDef
+  -> Either Text (Text, ModelId)
+resolveChildProvider cfg metaPath mParentMeta agentDef = do
+  provider <- case providerCandidates of
+    (v : _) -> Right v
+    []      -> Left (missingMeta "provider"
+                     <> noProviderDefaultSuffix)
+  model <- case modelCandidates provider of
+    (v : _) -> Right (ModelId v)
+    []      -> Left (missingMeta "model"
+                     <> noModelDefaultSuffix)
+  pure (provider, model)
+  where
+    defProvider = T.strip (adProvider agentDef)
+    defModel = let ModelId m = adModel agentDef in T.strip m
+
+    metaProvider = maybe "" (T.strip . smProvider) mParentMeta
+    metaModel    = maybe "" (T.strip . smModel) mParentMeta
+
+    -- Ordered, blank-dropped candidates: "absent" and "explicitly blank" are
+    -- the same thing here (a def with no override).
+    -- Issue #374: when the parent meta is UNREADABLE (not merely blank), a
+    -- config default must not be used to paper over it. The def's own provider
+    -- is a deliberate choice and stands; otherwise the spawn fails and names
+    -- the file. Otherwise a corrupt session.json would silently route the
+    -- child to a provider its lineage never had — the exact masking that made
+    -- the old hardcoded fallback so hard to diagnose.
+    providerCandidates
+      | Nothing <- mParentMeta = nonEmpty [ defProvider ]
+      | otherwise              = nonEmpty
+          [ defProvider
+          , metaProvider
+          , maybe "" T.strip (rcDefaultProvider cfg)
+          ]
+
+    -- The model's config layer needs a provider label to look up
+    -- @[providers.<label>] default_model@; when there is none the remaining
+    -- layers still stand on their own.
+    modelCandidates provider
+      | Nothing <- mParentMeta = nonEmpty [ defModel ]
+      | otherwise              = nonEmpty
+          [ defModel
+          , metaModel
+          , maybe "" T.strip (providerDefaultModel cfg provider)
+          , maybe "" T.strip (rcDefaultModel cfg)
+          , let ModelId m = resolveDefaultModelForName cfg provider in m
+          ]
+
+    -- The failure names the file when the meta is the thing that is missing
+    -- (which is the diagnosable I/O problem the old fallback hid), and names
+    -- the config otherwise.
+    missingMeta what
+      | Nothing <- mParentMeta =
+          "cannot resolve child provider: parent session meta unreadable ("
+            <> T.pack metaPath <> ") and the agent def specifies no " <> what
+            <> ". Fix the file, or set " <> what <> " on the def."
+      | otherwise =
+          "cannot resolve child provider: no " <> what <> " on the agent def,"
+            <> " the parent session meta (" <> T.pack metaPath <> "),"
+
+    -- When the meta itself is unreadable, "and no default is configured" is
+    -- noise: the actionable cause is the file, and the message already says so.
+    noProviderDefaultSuffix
+      | Nothing <- mParentMeta = ""
+      | otherwise = " and no default_provider is configured."
+    noModelDefaultSuffix
+      | Nothing <- mParentMeta = ""
+      | otherwise = " and no default_model is configured."
+
+    nonEmpty = filter (not . T.null)

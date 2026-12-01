@@ -165,6 +165,7 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just sampleSession
+            , crProvider = Nothing
             }
       registerCompletedAgentResult rt sid result
       hasRunningChildren rt sampleParentSession `shouldReturn` False
@@ -184,6 +185,7 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
           , crFilesRead = []
           , crFilesWritten = []
           , crChildSession = Just sampleSession
+          , crProvider = Nothing
           }
     it "maps CsCompleted to Stopped (unchanged)" $ do
       rt <- newAgentRuntime

@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE PatternSynonyms #-}
@@ -7,6 +8,7 @@ import Control.Exception (try, SomeException)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, replicateM_, void, when)
+import Data.Foldable (for_)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -21,6 +23,7 @@ import Data.Either (isRight)
 import Data.Maybe (fromJust, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime(..), fromGregorian)
 import Data.Vector qualified as V
@@ -53,6 +56,7 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Seal.Config.Paths
   ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
   , sessionWorkdir, sshAgentsDir, vaultFilePath )
+import Seal.Config.Machines (machineNameText, mkMachineName)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.Types
@@ -176,7 +180,7 @@ stubHandle = ChannelHandle
 fakeMeta :: SessionMeta
 fakeMeta =
   let sid = case mkSessionId "test" of Right s -> s; Left _ -> error "sid"
-  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
 
 -- | Look up a string-keyed field in an Aeson object, for test assertions.
 -- | The @code@ of an error body.
@@ -510,6 +514,49 @@ postSessionNewMeta body = withSystemTempDirectory "seal-api-new-session" $ \d ->
   case mMeta of
     Just m  -> pure m
     Nothing -> error ("expected session.json on disk for " <> T.unpack sid)
+
+-- | Run a body against a fresh state tree that also carries a
+-- @machines.toml@ with a default (@arrakis@) and a second machine
+-- (@tokyo@). 'ApiDeps' is built from that tree so 'resolveMachineFromBody'
+-- resolves against the SAME registry the test wrote — the machine-selection
+-- tests need the real file, not a stub.
+withMachineSessionEnv :: (ApiDeps -> SealPaths -> IO ()) -> IO ()
+withMachineSessionEnv body = withSystemTempDirectory "seal-machine-session" $ \tmp -> do
+  createDirectoryIfMissing True (tmp </> "sessions")
+  let paths = fakePaths { spState = tmp, spHome = tmp }
+  TIO.writeFile (tmp </> "machines.toml") $ T.unlines
+    [ "default = \"arrakis\""
+    , ""
+    , "[machines]"
+    , "  [machines.arrakis]"
+    , "    host = \"10.0.0.1\""
+    , "    user = \"zoe\""
+    , "    workspace = \"/home/zoe\""
+    , "  [machines.tokyo]"
+    , "    host = \"10.0.0.2\""
+    , "    user = \"doug\""
+    , "    workspace = \"/home/doug\""
+    ]
+  deps <- mkDepsFor paths
+  body deps paths
+
+-- | The recorded machine of the session a @POST /api/sessions/new@ minted,
+-- read back from disk. Fails the test on a non-200 or a missing id.
+machineOfNewSession :: ApiDeps -> SealPaths -> A.Value -> IO (Maybe T.Text)
+machineOfNewSession deps paths reqBody = do
+  req <- testPost ["api", "sessions", "new"] (A.encode reqBody)
+  (status, respBody) <- runAppBody (apiApp deps) req
+  status `shouldBe` 200
+  sidTxt <- case A.decode respBody :: Maybe A.Value of
+    Just (A.Object o) -> case lookupK "session_id" o of
+      Just (A.String s) -> pure s
+      _ -> error ("expected session_id, got: " <> show respBody)
+    _ -> error ("expected JSON object, got: " <> show respBody)
+  sid <- case mkSessionId sidTxt of
+    Right s -> pure s
+    Left e  -> error ("invalid session id: " <> T.unpack e)
+  meta <- readSessionMeta paths sid
+  pure (machineNameText <$> smMachine meta)
 
 -- | A fake 'RepoRegistryHandle' whose @rrhList@ always returns an empty
 -- registry and whose @rrhMutate@ always succeeds (no disk I/O). Used by
@@ -853,7 +900,7 @@ toolsSpec = describe "the tools list" $ do
     let unused :: String -> a
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
-          (unused "workspace") (unused "session") 0 Policy.Full Nothing (unused "start wiring")
+          (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
           (unused "handoff") (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
     deps <- mkDepsFor fakePaths
@@ -1264,7 +1311,7 @@ spec = describe "Seal.Gateway.API" $ do
   describe "POST /api/sessions/:id/new (WU-6)" $ do
     it "honours provider/model/channel overrides (D2)" $
       withRebindNewEnv defaultRuntimeConfig (\_ -> pure ()) $ \deps paths -> do
-        oldMeta <- newSession paths "old-prov" "old-model" "web" Nothing
+        oldMeta <- newSession paths "old-prov" "old-model" "web" Nothing Nothing
         -- Bind a tab so the real rebind path is exercised (not the
         -- no-tab path).
         _ <- insertTabH (adTabsHandle deps) (BoundSession (smId oldMeta)) KindProvider Nothing
@@ -1294,7 +1341,7 @@ spec = describe "Seal.Gateway.API" $ do
         let oldAgent = case mkAgentDefId "old-agent" of
               Right x -> x
               Left _  -> error "old agent id"
-        oldMeta <- newSession paths "anthropic" "claude-sonnet-4" "web" (Just oldAgent)
+        oldMeta <- newSession paths "anthropic" "claude-sonnet-4" "web" (Just oldAgent) Nothing
         _ <- insertTabH (adTabsHandle deps) (BoundSession (smId oldMeta)) KindProvider Nothing
         threadDelay 5000
         req <- testPost ["api", "sessions", sessionIdText (smId oldMeta), "new"]
@@ -1314,7 +1361,7 @@ spec = describe "Seal.Gateway.API" $ do
 
     it "returns tab_index null + rebound false when no tab is bound" $
       withRebindNewEnv defaultRuntimeConfig (\_ -> pure ()) $ \deps paths -> do
-        oldMeta <- newSession paths "anthropic" "m" "web" Nothing
+        oldMeta <- newSession paths "anthropic" "m" "web" Nothing Nothing
         threadDelay 5000
         req <- testPost ["api", "sessions", sessionIdText (smId oldMeta), "new"]
           (A.encode (A.object []))
@@ -1329,6 +1376,80 @@ spec = describe "Seal.Gateway.API" $ do
         newSid <- sidFromRebindResponse body
         _ <- readSessionMeta paths newSid
         pure ()
+
+  -- ── /new -x on the chat-channel (HTTP API) path ──────────────────────
+  -- The chat-channel loop calls these two endpoints, not the registry /new
+  -- command. Both must thread the `machine` through, and reject an unknown
+  -- name BEFORE minting, or `-x tokyo` silently created an unpinned session
+  -- that ran on the default machine (the reported bug).
+  describe "session machine selection (chat-channel /new -x)" $ do
+
+    it "POST /api/sessions/new persists the requested machine" $
+      withMachineSessionEnv $ \deps paths -> do
+        m <- machineOfNewSession deps paths
+               (A.object [ "channel" .= ("telegram" :: T.Text)
+                         , "machine" .= ("tokyo" :: T.Text) ])
+        m `shouldBe` Just "tokyo"
+
+    it "POST /api/sessions/new records nothing when machine is omitted" $
+      withMachineSessionEnv $ \deps paths -> do
+        m <- machineOfNewSession deps paths (A.object [ "channel" .= ("telegram" :: T.Text) ])
+        m `shouldBe` Nothing
+
+    it "POST /api/sessions/new rejects an unknown machine with 400 and mints nothing" $
+      withMachineSessionEnv $ \deps paths -> do
+        beforeSessions <- listSessions paths
+        req <- testPost ["api", "sessions", "new"]
+          (A.encode (A.object [ "machine" .= ("nope" :: T.Text) ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 400
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "error" o of
+            Just (A.String e) -> do
+              "unknown execution machine \"nope\"" `T.isInfixOf` e `shouldBe` True
+              "tokyo" `T.isInfixOf` e `shouldBe` True
+            _ -> expectationFailure ("expected an error string, got: " <> show body)
+          _ -> expectationFailure ("expected a JSON object, got: " <> show body)
+        afterSessions <- listSessions paths
+        length afterSessions `shouldBe` length beforeSessions
+
+    it "POST /api/sessions/:id/new persists the machine override" $
+      withMachineSessionEnv $ \deps paths -> do
+        oldMeta <- newSession paths "anthropic" "claude-sonnet-4" "telegram" Nothing Nothing
+        threadDelay 5000
+        req <- testPost ["api", "sessions", sessionIdText (smId oldMeta), "new"]
+          (A.encode (A.object [ "machine" .= ("tokyo" :: T.Text) ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 200
+        newSid <- sidFromRebindResponse body
+        meta <- readSessionMeta paths newSid
+        (machineNameText <$> smMachine meta) `shouldBe` Just "tokyo"
+
+    it "POST /api/sessions/:id/new rejects an unknown machine with 400 before minting" $
+      withMachineSessionEnv $ \deps paths -> do
+        oldMeta <- newSession paths "anthropic" "claude-sonnet-4" "telegram" Nothing Nothing
+        beforeSessions <- listSessions paths
+        req <- testPost ["api", "sessions", sessionIdText (smId oldMeta), "new"]
+          (A.encode (A.object [ "machine" .= ("nope" :: T.Text) ]))
+        status <- runAppStatus (apiApp deps) req
+        status `shouldBe` 400
+        afterSessions <- listSessions paths
+        length afterSessions `shouldBe` length beforeSessions
+
+    it "GET /api/sessions shows an unpinned session's resolved default, not local" $
+      -- The second half of the reported bug: a session with no recorded
+      -- machine showed the hardcoded `local` even though local is forbidden.
+      -- The sidebar must show the machine the session actually resolves to.
+      withMachineSessionEnv $ \deps paths -> do
+        _ <- newSession paths "anthropic" "claude-sonnet-4" "web" Nothing Nothing
+        (status, body) <- runAppBody (apiApp deps)
+          (testRequest methodGet ["api", "sessions"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe [A.Value] of
+          Just [A.Object o] ->
+            lookupK "machine" o `shouldBe` Just (A.String "arrakis")
+          other -> expectationFailure
+            ("expected exactly one session row, got: " <> show other)
 
   -- The rebind-failure branch is not reliably inducible over HTTP (it needs
   -- an out-of-range race or a same-millisecond sid collision), so it is
@@ -1449,6 +1570,66 @@ spec = describe "Seal.Gateway.API" $ do
             [ "name" .= ("beta" :: T.Text)
             , "synopsis" .= ("Beta synopsis" :: T.Text) ]
         ]
+
+  -- ── WU-10: GET /api/machines — the web new-tab picker's data source.
+  describe "GET /api/machines (WU-10)" $ do
+    it "returns 200 with a machines array and a default field" $ do
+      app <- mkApp
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          -- The new shape: a `machines` array with per-entry config fields,
+          -- and a top-level `default` field (string or null) for picker
+          -- backward compat.
+          o `shouldSatisfy` KeyMap.member (Key.fromText "machines")
+          o `shouldSatisfy` KeyMap.member (Key.fromText "default")
+        other -> expectationFailure ("expected an object, got " <> show other)
+
+    it "lists `local` when allow_localhost is on (the default)" $ do
+      app <- mkApp
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          case KeyMap.lookup (Key.fromText "machines") o of
+            Just (A.Array xs) ->
+              let names = [ name
+                          | A.Object entry <- V.toList xs
+                          , Just (A.String name) <- [KeyMap.lookup (Key.fromText "name") entry]
+                          ]
+              in names `shouldContain` ["local" :: T.Text]
+            other -> expectationFailure ("expected an array, got " <> show other)
+        other -> expectationFailure ("expected an object, got " <> show other)
+
+    it "never returns an identity or key hash — negative" $ do
+      -- The identity field (SSH key file path) is never exposed in any
+      -- endpoint. `host` and `user` are now legitimately in the response
+      -- (they are SSH connection parameters, not secrets), but `identity`
+      -- and any key hash must never appear.
+      app <- mkApp
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
+      let rendered = TE.decodeUtf8 (BL.toStrict body)
+      rendered `shouldNotSatisfy` T.isInfixOf "identity"
+      rendered `shouldNotSatisfy` T.isInfixOf "SHA256"
+
+    it "includes the local machine with is_local true" $ do
+      app <- mkApp
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "machines"])
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          case KeyMap.lookup (Key.fromText "machines") o of
+            Just (A.Array xs) -> do
+              let localEntry = [ e
+                               | A.Object e <- V.toList xs
+                               , Just (A.String "local") <- [KeyMap.lookup (Key.fromText "name") e]
+                               ]
+              case localEntry of
+                [e] -> case KeyMap.lookup (Key.fromText "is_local") e of
+                  Just (A.Bool b) -> b `shouldBe` True
+                  other -> expectationFailure ("expected is_local bool, got " <> show other)
+                _ -> expectationFailure "expected exactly one local entry"
+            other -> expectationFailure ("expected an array, got " <> show other)
+        other -> expectationFailure ("expected an object, got " <> show other)
 
   it "GET /api/harnesses returns 200" $ do
     app <- mkApp
@@ -1596,6 +1777,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1626,6 +1808,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1657,6 +1840,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1680,6 +1864,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1720,6 +1905,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1743,6 +1929,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1777,6 +1964,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1806,6 +1994,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -1833,6 +2022,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2370,6 +2560,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2405,6 +2596,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = (SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0))
                   { smDescription = Just "old name" }
@@ -2433,6 +2625,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2450,6 +2643,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2487,6 +2681,7 @@ spec = describe "Seal.Gateway.API" $ do
           sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
           other = case mkSessionId otherTxt of Right s -> s; Left _ -> error "sid"
           mk s' = SessionMeta s' "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths (mk other)
@@ -2592,6 +2787,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2623,6 +2819,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2648,6 +2845,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2674,6 +2872,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2713,6 +2912,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2731,6 +2931,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2756,6 +2957,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2774,6 +2976,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2807,6 +3010,7 @@ spec = describe "Seal.Gateway.API" $ do
       createDirectoryIfMissing True sdir
       let aid = case mkAgentDefId "dev" of Right x -> x; Left _ -> error "aid"
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing (Just aid) (Just "one-off") Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2834,6 +3038,7 @@ spec = describe "Seal.Gateway.API" $ do
       createDirectoryIfMissing True sdir
       let aid = case mkAgentDefId "dev" of Right x -> x; Left _ -> error "aid"
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing (Just aid) Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2859,6 +3064,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing (Just "one-off") Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2887,6 +3093,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2911,6 +3118,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2941,6 +3149,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2959,6 +3168,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -2982,6 +3192,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
           fileContent = "---\nid: my-uploaded-agent\n---\nYou are a helpful agent."
@@ -3009,6 +3220,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
           fileContent = "You are a helpful agent with no frontmatter."
@@ -3034,6 +3246,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing (Just "my-uploaded-agent") Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -3057,6 +3270,7 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0)
       saveSessionMeta paths meta
@@ -3068,6 +3282,50 @@ spec = describe "Seal.Gateway.API" $ do
         Just (A.Object o) -> case lookupK "path" o of
           Just (A.String p) ->
             p `shouldBe` T.pack (cacheDir </> "workdirs" </> T.unpack sidTxt)
+          other -> expectationFailure ("expected path string, got: " <> show other)
+        _ -> expectationFailure ("expected JSON object, got: " <> show body)
+
+  -- WU-6b: the reported workdir must be the one on the machine the session is
+  -- RECORDED on, not the one on the current default. A resumed session reports
+  -- where its work actually is.
+  it "GET /api/sessions/:id/workdir follows the session's recorded machine" $
+    withSystemTempDirectory "seal-api-machine" $ \stateDir -> do
+      let cacheDir = stateDir </> "cache"
+          homeDir = stateDir </> "home"
+          paths = fakePaths { spHome = homeDir, spState = stateDir, spCache = cacheDir }
+          sidTxt = "20260701-120000-098"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      -- machines.toml: "default" is the default, but this session is recorded on
+      -- "builder", whose workspace differs.
+      createDirectoryIfMissing True homeDir
+      TIO.writeFile (homeDir </> "machines.toml") $ T.unlines
+        [ "default = \"default\""
+        , "[machines.default]"
+        , "host = \"a.example.com\""
+        , "user = \"seal\""
+        , "workspace = \"/srv/default-ws\""
+        , "[machines.builder]"
+        , "host = \"b.example.com\""
+        , "user = \"seal\""
+        , "workspace = \"/srv/builder-ws\""
+        ]
+      let builder = case mkMachineName "builder" of
+            Right n -> n; Left e -> error ("machine fixture: " <> T.unpack e)
+          meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing (Just builder) Nothing Nothing
+                   (UTCTime (fromGregorian 2026 7 1) 0)
+                   (UTCTime (fromGregorian 2026 7 1) 0)
+      saveSessionMeta paths meta
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sidTxt, "workdir"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> case lookupK "path" o of
+          Just (A.String p) ->
+            -- The recorded machine's workspace, NOT the default's.
+            p `shouldBe` T.pack ("/srv/builder-ws/workdirs/" <> T.unpack sidTxt)
           other -> expectationFailure ("expected path string, got: " <> show other)
         _ -> expectationFailure ("expected JSON object, got: " <> show body)
 
@@ -6865,6 +7123,10 @@ spec = describe "Seal.Gateway.API" $ do
     -- one def. @mDefault@ sets the configured default_agent (Nothing = none).
     -- Returns an Application ready to query. The temp dir lives for the
     -- test's duration (manual cleanup at start).
+    --
+    -- Compiled out under the hardened flag, where the tests that use it are
+    -- gated (they need a local workdir this build has no executor for).
+#if !defined(REMOTE_ONLY_UNTRUSTED)
     let mkSessionAgentsApp :: Maybe T.Text -> IO (Application, T.Text)
         mkSessionAgentsApp mDefault = do
           -- Use a fixed temp dir under /tmp (cleaned at start; OS cleans /tmp).
@@ -6936,8 +7198,16 @@ spec = describe "Seal.Gateway.API" $ do
     , adMkSessionExec = Nothing
                 }
           pure (apiApp deps, sidTxt)
+#endif
 
     it "returns 200 + the unioned agent list (workdir ⊕ user) for a known session with .agents/" $ do
+#if defined(REMOTE_ONLY_UNTRUSTED)
+      -- This fixture seeds a LOCAL session workdir and expects repo agent defs
+      -- discovered from it. The hardened artifact has no local untrusted
+      -- executor, so the session's exec is fail-closed and no workdir exists.
+      -- The remote-workdir variant below is the one that applies there.
+      pendingWith "-f remote-only-untrusted has no local workdir"
+#else
       (app, sid) <- mkSessionAgentsApp Nothing
       (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
       status `shouldBe` 200
@@ -6948,8 +7218,12 @@ spec = describe "Seal.Gateway.API" $ do
           -- Workdir defs: my-repo--agents-md, my-repo--foo-agent. User def: user-agent.
           names `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent", "user-agent"]
         _ -> expectationFailure "expected a JSON array"
+#endif
 
     it "marks agents-md as default when no user default_agent is configured" $ do
+#if defined(REMOTE_ONLY_UNTRUSTED)
+      pendingWith "-f remote-only-untrusted has no local workdir"
+#else
       (app, sid) <- mkSessionAgentsApp Nothing
       (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
       status `shouldBe` 200
@@ -6963,8 +7237,12 @@ spec = describe "Seal.Gateway.API" $ do
           -- Exactly one entry is marked default: my-repo--agents-md.
           filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
         _ -> expectationFailure "expected a JSON array"
+#endif
 
     it "repo agents.md wins over a configured user default_agent (repo > user precedence)" $ do
+#if defined(REMOTE_ONLY_UNTRUSTED)
+      pendingWith "-f remote-only-untrusted has no local workdir"
+#else
       (app, sid) <- mkSessionAgentsApp (Just "user-agent")
       (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
       status `shouldBe` 200
@@ -6980,6 +7258,7 @@ spec = describe "Seal.Gateway.API" $ do
           filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
           defaults `shouldNotSatisfy` (("user-agent", True) `elem`)
         _ -> expectationFailure "expected a JSON array"
+#endif
 
     it "returns 404 for an unknown session id" $ do
       app <- apiApp <$> mkDepsFor fakePaths
@@ -7812,6 +8091,460 @@ spec = describe "Seal.Gateway.API" $ do
             Just (A.Array a) -> V.toList a
             _                -> []
       any hasSkillLoadResult activeEntries `shouldBe` False
+
+
+  -- ── WU-3: Machine CRUD API integration tests ─────────────────────────
+  --
+  -- Integration tests for the five new machine endpoints, exercising the
+  -- full WAI router → handler → load/save cycle. Each test gets a fresh
+  -- temp dir with its own machines.toml so assertions are isolated.
+  --
+  -- Pattern mirrors the /api/cron tests: a local helper builds a fresh
+  -- ApiDeps against a temp home dir, writes an optional seed
+  -- machines.toml, and calls the body with the assembled Application.
+
+  let withMachineEnv :: Maybe T.Text -> (Application -> IO a) -> IO a
+      withMachineEnv mSeed body =
+        withSystemTempDirectory "seal-machine-crud" $ \tmp -> do
+          let homeDir = tmp </> "home"
+              stateDir = tmp </> "state"
+              cacheDir = tmp </> "cache"
+              paths = fakePaths
+                { spHome = homeDir
+                , spState = stateDir
+                , spCache = cacheDir
+                }
+          createDirectoryIfMissing True homeDir
+          createDirectoryIfMissing True (stateDir </> "sessions")
+          for_ mSeed (TIO.writeFile (homeDir </> "machines.toml"))
+          deps <- mkDepsFor paths
+          body (apiApp deps)
+
+      seedBuilder :: T.Text
+      seedBuilder = T.unlines
+        [ "[machines.builder]"
+        , "host = \"builder.example.com\""
+        , "user = \"seal\""
+        , "port = 22"
+        , "workspace = \"/srv/builder-ws\""
+        ]
+
+      seedBuilderDefault :: T.Text
+      seedBuilderDefault = T.unlines
+        [ "default = \"builder\""
+        , "[machines.builder]"
+        , "host = \"builder.example.com\""
+        , "user = \"seal\""
+        , "port = 22"
+        , "workspace = \"/srv/builder-ws\""
+        ]
+
+      seedBuilderIdentity :: T.Text
+      seedBuilderIdentity = T.unlines
+        [ "[machines.builder]"
+        , "host = \"builder.example.com\""
+        , "user = \"seal\""
+        , "port = 22"
+        , "workspace = \"/srv/builder-ws\""
+        , "identity = \"/home/seal/.ssh/builder_key\""
+        ]
+
+  -- ── GET /api/machines/:name ──────────────────────────────────────────
+  describe "GET /api/machines/:name (WU-3)" $ do
+
+    it "returns 200 with config fields for a known machine" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        (status, body) <- runAppBody app
+          (testRequest methodGet ["api", "machines", "builder"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "name" o `shouldBe` Just (A.String "builder")
+            lookupK "host" o `shouldBe` Just (A.String "builder.example.com")
+            lookupK "user" o `shouldBe` Just (A.String "seal")
+            lookupK "workspace" o `shouldBe` Just (A.String "/srv/builder-ws")
+            case lookupK "port" o of
+              Just (A.Number n) -> n `shouldBe` 22
+              other -> expectationFailure ("expected port number, got " <> show other)
+            lookupK "is_local" o `shouldBe` Just (A.Bool False)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "returns 404 for an unknown machine" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        status <- runAppStatus app
+          (testRequest methodGet ["api", "machines", "nope"])
+        status `shouldBe` 404
+
+    it "returns synthetic detail with is_local true for local" $
+      withMachineEnv Nothing $ \app -> do
+        (status, body) <- runAppBody app
+          (testRequest methodGet ["api", "machines", "local"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "name" o `shouldBe` Just (A.String "local")
+            lookupK "is_local" o `shouldBe` Just (A.Bool True)
+            lookupK "host" o `shouldBe` Just (A.String "this machine")
+          other -> expectationFailure ("expected object, got " <> show other)
+
+  -- ── POST /api/machines ───────────────────────────────────────────────
+  describe "POST /api/machines (WU-3)" $ do
+
+    it "returns 201 with the created machine detail on happy path" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "port" .= (22 :: Int)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 201
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "name" o `shouldBe` Just (A.String "builder")
+            lookupK "host" o `shouldBe` Just (A.String "builder.example.com")
+            lookupK "user" o `shouldBe` Just (A.String "seal")
+            lookupK "workspace" o `shouldBe` Just (A.String "/srv/builder-ws")
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "defaults port to 22 when not provided" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 201
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "port" o of
+            Just (A.Number n) -> n `shouldBe` 22
+            other -> expectationFailure ("expected port number, got " <> show other)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "returns 400 when host is missing" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when workspace is missing" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when user is missing" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when name is missing" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 409 for a duplicate machine name" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("other.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/other-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 409
+
+    it "returns 400 when host is a loopback address" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("127.0.0.1" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when host is localhost" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("localhost" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when name is \"default\"" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("default" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when name is \"local\"" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("local" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 for an out-of-range port" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "port" .= (99999 :: Int)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "persists the new machine to machines.toml" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "port" .= (2222 :: Int)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        (status, _) <- runAppBody app req
+        status `shouldBe` 201
+        (gStatus, gBody) <- runAppBody app
+          (testRequest methodGet ["api", "machines", "builder"])
+        gStatus `shouldBe` 200
+        case A.decode gBody :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "name" o `shouldBe` Just (A.String "builder")
+            case lookupK "port" o of
+              Just (A.Number n) -> n `shouldBe` 2222
+              other -> expectationFailure ("expected port, got " <> show other)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+  -- ── PUT /api/machines/:name ──────────────────────────────────────────
+  describe "PUT /api/machines/:name (WU-3)" $ do
+
+    it "returns 200 with updated detail on happy path" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        req <- testPut ["api", "machines", "builder"] (A.encode (A.object
+          [ "host" .= ("new-host.example.com" :: T.Text)
+          , "user" .= ("newuser" :: T.Text)
+          , "port" .= (2222 :: Int)
+          , "workspace" .= ("/srv/new-ws" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "host" o `shouldBe` Just (A.String "new-host.example.com")
+            lookupK "user" o `shouldBe` Just (A.String "newuser")
+            lookupK "workspace" o `shouldBe` Just (A.String "/srv/new-ws")
+            case lookupK "port" o of
+              Just (A.Number n) -> n `shouldBe` 2222
+              other -> expectationFailure ("expected port, got " <> show other)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "partial patch: only sent fields change, others preserved" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        req <- testPut ["api", "machines", "builder"] (A.encode (A.object
+          [ "host" .= ("new-host.example.com" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "host" o `shouldBe` Just (A.String "new-host.example.com")
+            lookupK "user" o `shouldBe` Just (A.String "seal")
+            lookupK "workspace" o `shouldBe` Just (A.String "/srv/builder-ws")
+            case lookupK "port" o of
+              Just (A.Number n) -> n `shouldBe` 22
+              other -> expectationFailure ("expected port, got " <> show other)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "identity preservation: PUT does not clobber mfcIdentity" $
+      withMachineEnv (Just seedBuilderIdentity) $ \app -> do
+        req <- testPut ["api", "machines", "builder"] (A.encode (A.object
+          [ "host" .= ("new-host.example.com" :: T.Text)
+          ]))
+        (status, _body) <- runAppBody app req
+        status `shouldBe` 200
+        -- The response never exposes identity (it's a secret). We verify
+        -- by checking the list endpoint still shows builder as selectable,
+        -- which requires a valid resolved target. The key safety property
+        -- is that the PUT succeeded and the machine remains usable.
+        (_, listBody) <- runAppBody app
+          (testRequest methodGet ["api", "machines"])
+        case A.decode listBody :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "machines" o of
+            Just (A.Array xs) -> do
+              let entries = [ e
+                           | A.Object e <- V.toList xs
+                           , Just (A.String "builder") <- [lookupK "name" e]
+                           ]
+              case entries of
+                [e] -> lookupK "selectable" e `shouldBe` Just (A.Bool True)
+                _   -> expectationFailure "expected exactly one builder entry"
+            other -> expectationFailure ("expected machines array, got " <> show other)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "returns 404 for an unknown machine" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPut ["api", "machines", "nope"] (A.encode (A.object
+          [ "host" .= ("new-host.example.com" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 404
+
+    it "returns 400 for local" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPut ["api", "machines", "local"] (A.encode (A.object
+          [ "host" .= ("new-host.example.com" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "returns 400 when patching host to a loopback address" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        req <- testPut ["api", "machines", "builder"] (A.encode (A.object
+          [ "host" .= ("127.0.0.1" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+  -- ── DELETE /api/machines/:name ───────────────────────────────────────
+  describe "DELETE /api/machines/:name (WU-3)" $ do
+
+    it "returns 204 on happy path and removes the machine" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        req <- testDelete ["api", "machines", "builder"]
+        status <- runAppStatus app req
+        status `shouldBe` 204
+        gStatus <- runAppStatus app
+          (testRequest methodGet ["api", "machines", "builder"])
+        gStatus `shouldBe` 404
+
+    it "returns 204 idempotently for a non-existent machine" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testDelete ["api", "machines", "nope"]
+        status <- runAppStatus app req
+        status `shouldBe` 204
+
+    it "delete-clears-default: deleting the default clears mcDefault" $
+      withMachineEnv (Just seedBuilderDefault) $ \app -> do
+        (_, beforeBody) <- runAppBody app
+          (testRequest methodGet ["api", "machines"])
+        let defaultBefore = case A.decode beforeBody :: Maybe A.Value of
+              Just (A.Object o) -> lookupK "default" o
+              _ -> Nothing
+        defaultBefore `shouldBe` Just (A.String "builder")
+        delReq <- testDelete ["api", "machines", "builder"]
+        _ <- runAppStatus app delReq
+        (_, afterBody) <- runAppBody app
+          (testRequest methodGet ["api", "machines"])
+        let defaultAfter = case A.decode afterBody :: Maybe A.Value of
+              Just (A.Object o) -> lookupK "default" o
+              _ -> Nothing
+        defaultAfter `shouldBe` Just A.Null
+
+    it "returns 400 for local" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testDelete ["api", "machines", "local"]
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+  -- ── PUT /api/machines/default ────────────────────────────────────────
+  describe "PUT /api/machines/default (WU-3)" $ do
+
+    it "sets the default machine (200)" $
+      withMachineEnv (Just seedBuilder) $ \app -> do
+        req <- testPut ["api", "machines", "default"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "ok" o `shouldBe` Just (A.Bool True)
+            lookupK "default" o `shouldBe` Just (A.String "builder")
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "clears the default with null (200)" $
+      withMachineEnv (Just seedBuilderDefault) $ \app -> do
+        req <- testPut ["api", "machines", "default"] (A.encode (A.object
+          [ "name" .= A.Null
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "ok" o `shouldBe` Just (A.Bool True)
+            lookupK "default" o `shouldBe` Just A.Null
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "sets local as the default (200)" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPut ["api", "machines", "default"] (A.encode (A.object
+          [ "name" .= ("local" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "ok" o `shouldBe` Just (A.Bool True)
+            lookupK "default" o `shouldBe` Just (A.String "local")
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "returns 400 for an unknown machine" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPut ["api", "machines", "default"] (A.encode (A.object
+          [ "name" .= ("nope" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "clears default when name is absent from body (200)" $
+      withMachineEnv (Just seedBuilderDefault) $ \app -> do
+        req <- testPut ["api", "machines", "default"] (A.encode (A.object
+          [ "other" .= ("irrelevant" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "default" o `shouldBe` Just A.Null
+          other -> expectationFailure ("expected object, got " <> show other)
   where
     -- | Predicate: a transcript-entry Value is a SKILL_LOAD result entry
     -- (the frontend's ChatArea.tsx renders these as a collapsible

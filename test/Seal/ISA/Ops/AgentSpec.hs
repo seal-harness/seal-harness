@@ -9,6 +9,7 @@ import Control.Exception (bracket)
 import Data.Aeson (encode, object, (.=))
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -30,7 +31,7 @@ import Seal.Agent.Runtime.Delegation
   )
 import Seal.Agent.Runtime.Registry
 import Seal.Config.Paths (SealPaths (..))
-import Seal.Core.Types (SessionId, mkSystemSessionId, ModelId (..))
+import Seal.Core.Types (SessionId, mkSystemSessionId, ModelId (..), OpName (..))
 import Seal.ISA.Opcode
   ( OpResult (..), localBackend, opAuthorize, opRun )
 import Seal.ISA.Ops.Agent
@@ -164,6 +165,69 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Just d  -> adGroup d `shouldBe` Just "core"
         Nothing -> expectationFailure "def not found after update"
 
+  -- Issue #372: the array form of `tools` must honour the schema's promise
+  -- that "all" means every opcode. Before this, ["all"] became the allow-list
+  -- {"all"}, which matches no opcode — every child call was OpNotFound.
+  describe "AGENT_DEF_WRITE tools shapes (#372)" $ do
+    let writeTools backend ts =
+          runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                            (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "tools" .= ts]))
+        storedTools backend = do
+          m <- adbRead backend sampleDefId
+          case m of
+            Nothing -> expectationFailure "def not stored" >> pure AllowAll
+            Just d  -> pure (adTools d)
+
+    it "treats tools: [\"all\"] as AllowAll (not a zero-tool allow-list)" $ do
+      backend <- noneBackend
+      r <- writeTools backend (["all"] :: [Text])
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    it "treats tools: [\"FILE_READ\",\"all\"] as AllowAll" $ do
+      backend <- noneBackend
+      r <- writeTools backend (["FILE_READ", "all"] :: [Text])
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    it "treats tools: [\"FILE_READ\",\"SHELL_EXEC\"] as AllowOnly those two" $ do
+      backend <- noneBackend
+      r <- writeTools backend (["FILE_READ", "SHELL_EXEC"] :: [Text])
+      orIsError r `shouldBe` False
+      storedTools backend
+        `shouldReturn` AllowOnly (Set.fromList [OpName "FILE_READ", OpName "SHELL_EXEC"])
+
+    it "leaves the scalar tools: \"all\" as AllowAll" $ do
+      backend <- noneBackend
+      r <- writeTools backend ("all" :: Text)
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    it "defaults an omitted tools field to AllowAll" $ do
+      backend <- noneBackend
+      r <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                            (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text)]))
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    -- The acceptance criterion is "no input shape can silently produce a
+    -- zero-tool def". An empty array (or one with no string elements) yields
+    -- AllowOnly {} — the same unusable allow-list as the #372 array bug.
+    it "rejects tools: [] instead of storing an empty allow-list" $ do
+      backend <- noneBackend
+      r <- writeTools backend ([] :: [Text])
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText msg] -> T.isInfixOf "NO opcode" msg `shouldBe` True
+        other -> expectationFailure ("expected one text part, got: " <> show other)
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
+    it "rejects tools: [1,2] (no string elements) instead of storing one" $ do
+      backend <- noneBackend
+      r <- writeTools backend ([1, 2] :: [Int])
+      orIsError r `shouldBe` True
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
   -- W1 (issue #154): role + description fields
   describe "AGENT_DEF_WRITE role/description" $ do
     it "accepts role=orchestrator and role=leaf, storing each" $ do
@@ -209,14 +273,28 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Just d -> adDescription d `shouldBe` Just "spawns sub_-agents"
         Nothing -> expectationFailure "def not stored"
 
-    it "records unknown tools names in orRecorded.unknown_tools" $ do
+    -- Issue #372: an unknown tool name now FAILS the write instead of being
+    -- warn-and-saved (a def carrying a name nothing answers is a zero-tool
+    -- agent, discovered only inside the child's wasted session).
+    it "rejects unknown tool names instead of warn-and-saving them" $ do
       backend <- noneBackend
       let op = agentDefWriteOp backend sampleSession
       r <- runTestApp (opRun op localBackend (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "tools" .= (["FILE_READ", "TOTALLY_NOT_AN_OP"] :: [Text])]))
-      orIsError r `shouldBe` False
-      let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
-      T.isInfixOf "unknown_tools" recorded `shouldBe` True
-      T.isInfixOf "TOTALLY_NOT_AN_OP" recorded `shouldBe` True
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText msg] -> T.isInfixOf "TOTALLY_NOT_AN_OP" msg `shouldBe` True
+        other -> expectationFailure ("expected one text part, got: " <> show other)
+      -- The broken def was not stored.
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
+    it "rejects unknown tool names at the authorize gate (before any IO)" $ do
+      backend <- noneBackend
+      let op = agentDefWriteOp backend sampleSession
+          input = object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "tools" .= (["NO_SUCH_OP"] :: [Text])]
+      case opAuthorize op input of
+        Left why -> T.isInfixOf "NO_SUCH_OP" why `shouldBe` True
+        Right () -> expectationFailure "expected the authorize gate to reject the unknown tool name"
+      adbRead backend sampleDefId `shouldReturn` Nothing
 
     it "updates an existing def and returns 'updated' with was_new=false (preserves provenance)" $ do
       backend <- noneBackend
@@ -669,6 +747,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
       registerCompletedAgentResult rt sid result
       r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
@@ -700,6 +779,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
       registerCompletedAgentResult rt sid result
       r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
@@ -876,6 +956,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just childSid
+            , crProvider = Nothing
             }
       -- First register a running instance (simulates startAgent)
       _ <- startAgent rt sampleDefId sid (mkSystemSessionId "parent") childSid 0 (pure ())
@@ -973,6 +1054,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
           text = encodeForegroundResults [result]
       T.isInfixOf "sa-a1-00000001" text `shouldBe` True
@@ -1051,6 +1133,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           , crFilesRead = []
           , crFilesWritten = []
           , crChildSession = Just (mkSystemSessionId "child")
+          , crProvider = Nothing
           }
     it "includes the NO_REPLY instruction for late completions" $ do
       let text = completionMessage mkResult

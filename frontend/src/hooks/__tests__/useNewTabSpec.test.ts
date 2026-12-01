@@ -2,6 +2,16 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { useNewTabSpec } from '../useNewTabSpec'
 
+// useNewTabSpec now imports streamClient for the machines-changed WS
+// subscription. Mock it with no-op handlers for all methods the hook uses.
+const unsub = () => {}
+vi.mock('../../lib/streamClient', () => ({
+  streamClient: () => ({
+    onMachinesChanged: () => unsub,
+    onReposChanged: () => unsub,
+  }),
+}))
+
 // The persisted UI state to return from GET /api/ui/state. Tests can override
 // via `setUiStateResponse`.
 let uiStateResponse: unknown = { last_options: null, custom_models: [], repo_history: [] }
@@ -258,5 +268,35 @@ describe('useNewTabSpec', () => {
     const { result } = renderHook(() => useNewTabSpec())
     await waitFor(() => expect(result.current.providersLoaded).toBe(true))
     await waitFor(() => expect(result.current.provider).toBe('anthropic'))
+  })
+
+  // The GET /api/machines response shape changed from {selectable: string[], default}
+  // to {machines: [{name, selectable, ...}], default}. The picker adapter must
+  // extract selectable names from the machines array, not the old top-level
+  // selectable field.
+  it('extracts selectable machine names from the new {machines: [...]} response shape', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/machines') {
+        return new Response(JSON.stringify({
+          machines: [
+            { name: 'linux-builder', host: 'h', user: 'u', port: 22, workspace: '/w', is_default: true, is_local: false, selectable: true, reason: null, summary: 'h · u' },
+            { name: 'bad-host', host: '10.0.0.1', user: 'u', port: 22, workspace: null, is_default: false, is_local: false, selectable: false, reason: 'missing workspace', summary: '10.0.0.1 · u' },
+            { name: 'local', host: null, user: null, port: null, workspace: null, is_default: false, is_local: true, selectable: true, reason: null, summary: 'this machine' },
+          ],
+          default: 'linux-builder',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === '/api/providers') return new Response(JSON.stringify([{ name: 'anthropic', isDefault: true, defaultModel: 'claude-sonnet-4' }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url === '/api/providers/anthropic/models') return new Response(JSON.stringify([{ name: 'claude-sonnet-4', contextWindow: 200000 }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url === '/api/ui/state') return new Response(JSON.stringify({ last_options: null, custom_models: [], repo_history: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    const { result } = renderHook(() => useNewTabSpec())
+    // Wait for the machines fetch to resolve. Only the two selectable machines
+    // (linux-builder and local) should appear — bad-host is not selectable.
+    await waitFor(() => expect(result.current.machines).toEqual(['linux-builder', 'local']))
+    expect(result.current.defaultMachine).toBe('linux-builder')
+    // With 2 selectable machines, the picker is shown.
+    expect(result.current.showMachinePicker).toBe(true)
   })
 })

@@ -9,6 +9,7 @@ import { ProvidersView } from './components/ProvidersView'
 import { SkillsView } from './components/SkillsView'
 import { ReposView } from './components/ReposView'
 import { CronView } from './components/CronView'
+import { MachinesView } from './components/MachinesView'
 import { SecretsView } from './components/SecretsView'
 import { AccessView } from './components/AccessView'
 import { ChannelsView } from './components/ChannelsView'
@@ -73,6 +74,7 @@ function sectionFromPath(): TopSection {
   if (path === '/skills' || path.startsWith('/skills/')) return 'skills'
   if (path === '/repos' || path.startsWith('/repos/')) return 'repos'
   if (path === '/cron' || path.startsWith('/cron/')) return 'cron'
+  if (path === '/machines' || path.startsWith('/machines/')) return 'machines'
   if (path === '/secrets' || path.startsWith('/secrets/')) return 'secrets'
   if (path === '/files' || path.startsWith('/files/')) return 'files'
   if (path === '/access' || path.startsWith('/access/')) return 'access'
@@ -1099,6 +1101,8 @@ export default function App() {
         <ReposView />
       ) : section === 'cron' ? (
         <CronView />
+      ) : section === 'machines' ? (
+        <MachinesView />
       ) : section === 'secrets' ? (
         <SecretsView />
       ) : section === 'files' ? (

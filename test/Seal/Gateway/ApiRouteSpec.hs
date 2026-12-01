@@ -14,7 +14,7 @@ import Seal.Gateway.Route (allRoutes, routeMeta, SealRoute (..))
 
 -- | The expected route count: one per 'SealRoute' constructor.
 expectedRouteCount :: Int
-expectedRouteCount = 85
+expectedRouteCount = 91
 
 spec :: Spec
 spec = do
@@ -43,3 +43,29 @@ spec = do
     it "RouteChannelDelete maps to DELETE" $
       case routeMeta RouteChannelDelete of
         Meta _ _ _ _ m -> m `shouldBe` M.delete
+
+    -- ── Machine CRUD route round-trip cases (WU-1) ────────────────────
+    -- Each case verifies the route constructor maps to the expected HTTP
+    -- method via 'routeMeta'. The path shape is typed (trasa 'Path'), so
+    -- we assert the method — the dispatch-relevant signal that a wrong
+    -- method or swapped constructor would violate.
+
+    it "RouteMachineGet maps to GET" $
+      case routeMeta RouteMachineGet of
+        Meta _ _ _ _ m -> m `shouldBe` M.get
+
+    it "RouteMachineCreate maps to POST" $
+      case routeMeta RouteMachineCreate of
+        Meta _ _ _ _ m -> m `shouldBe` M.post
+
+    it "RouteMachineUpdate maps to PUT" $
+      case routeMeta RouteMachineUpdate of
+        Meta _ _ _ _ m -> m `shouldBe` M.put
+
+    it "RouteMachineDelete maps to DELETE" $
+      case routeMeta RouteMachineDelete of
+        Meta _ _ _ _ m -> m `shouldBe` M.delete
+
+    it "RouteMachineDefault maps to PUT" $
+      case routeMeta RouteMachineDefault of
+        Meta _ _ _ _ m -> m `shouldBe` M.put

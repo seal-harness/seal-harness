@@ -79,6 +79,7 @@ openApiMeta :: SealRoute caps qrys req resp
 openApiMeta = \case
   RouteHealth -> api (match "health" ./ end) qend bodyless (resp (one openApiJsonBody)) M.get
   RouteCommands -> api (match "commands" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteMachines -> api (match "machines" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteTabsList -> api (match "tabs" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteTabsNew -> api (match "tabs" ./ match "new" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteTabsClose -> api (match "tabs" ./ capture oaTabIndex ./ match "close" ./ end) qend bodyless (resp (one ffBody)) M.post
@@ -162,6 +163,11 @@ openApiMeta = \case
   RouteCronDelete -> api (match "cron" ./ capture oaCronJobId ./ end) qend bodyless (resp (one ffBody)) M.delete
   RouteVersion -> api (match "version" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteHealthChecks -> api (match "health" ./ match "checks" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteMachineGet -> api (match "machines" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteMachineCreate -> api (match "machines" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteMachineDefault -> api (match "machines" ./ match "default" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
+  RouteMachineUpdate -> api (match "machines" ./ capture oaText ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
+  RouteMachineDelete -> api (match "machines" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.delete
 
 -- | Prefix a path with @match "api"@ so the rendered OpenAPI paths include the
 -- @\/api@ prefix the client sees (the gateway strips it before dispatching to

@@ -50,6 +50,7 @@ data BrokerEvent
   | BeReposChanged                     -- ^ the source-control repo registry was mutated; clients should re-fetch /api/repos
   | BeHealth Value                     -- ^ the health summary changed: overall state, attention count and reason codes only
   | BeChanged ChangedArea              -- ^ a settings area was saved; clients re-fetch it. Names the area only, never what changed in it
+  | BeMachinesChanged                  -- ^ the machine registry was mutated; clients should re-fetch /api/machines
   deriving stock (Eq, Show)
 
 -- | A settings area whose saved state changed. The frame says only which

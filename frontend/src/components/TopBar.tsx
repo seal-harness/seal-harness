@@ -8,6 +8,7 @@ export type TopSection =
   | 'sessions'
   | 'providers'
   | 'agents'
+  | 'machines'
   | 'skills'
   | 'repos'
   | 'cron'
@@ -23,6 +24,7 @@ const SECTION_LABELS: Record<TopSection, string> = {
   files: 'Files',
   repos: 'Repos',
   cron: 'Cron',
+  machines: 'Machines',
   providers: 'Providers',
   channels: 'Channels',
   secrets: 'Secrets',

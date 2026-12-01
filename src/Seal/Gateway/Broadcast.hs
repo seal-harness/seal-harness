@@ -28,6 +28,7 @@ module Seal.Gateway.Broadcast
   , announceAgentDefWrites
   , announceCronWrites
   , announceAudited
+  , broadcastMachinesChanged
   , broadcastToolCall
   , wrapCapsForAskStatus
   , turnActivityJson
@@ -61,7 +62,7 @@ import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Transcript.LastTurn (sessionLastTurnFailed, sessionsWithFailedLastTurn)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
-import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged)
+import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastMachinesChanged)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Core.Backends (Backends (..))
 import Seal.Skills.Backend (SkillBackend (..))
@@ -258,6 +259,11 @@ announceAudited :: Maybe StreamBroker -> OpName -> Maybe Text -> IO ()
 announceAudited mBroker (OpName op) _
   | op == "SECRET_MANAGE" = broadcastChanged mBroker ChangedSecrets
   | otherwise = pure ()
+
+-- | Push a @machines-changed@ invalidation signal to every connection.
+broadcastMachinesChanged :: Maybe StreamBroker -> IO ()
+broadcastMachinesChanged mBroker =
+  for_ mBroker SB.broadcastMachinesChanged
 
 -- | Wrap a 'ChannelCaps' so that 'ccPrompt' (the blocking ask primitive
 -- used by @ASK_HUMAN@ and the Untrusted confirmation gate) broadcasts a

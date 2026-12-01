@@ -1803,7 +1803,7 @@ handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker wat
       -- that); the channel is this channel's label, so the new session stays
       -- attributable to the medium it was created from.
       eRes <- cccRebindNew cfg mgr apiBase oldSid
-        (rebindBody (naProvider na) (naModel na) (Just (ccLabel chan)))
+        (rebindBody (naProvider na) (naModel na) (Just (ccLabel chan)) (naMachine na))
       pure $ fmap (\res -> NewOutcome
         { noSid         = nsrSessionId res
         , noRebindError = nsrRebindError res
@@ -1812,7 +1812,7 @@ handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker wat
         , noModel       = Just (nsrModel res)
         }) eRes
     Nothing -> do
-      eSid <- cccNewSession cfg mgr apiBase (mintBody (naProvider na) (naModel na) (Just (ccLabel chan)))
+      eSid <- cccNewSession cfg mgr apiBase (mintBody (naProvider na) (naModel na) (Just (ccLabel chan)) (naMachine na))
       pure $ fmap (\sidText -> NewOutcome
         { noSid         = sidText
         , noRebindError = Nothing
@@ -1974,7 +1974,7 @@ handleCallback cfg chan sessions pendingAsks bgSessions key _src cbData = do
         ((sid, ask) : _) ->
           case atIndex (paOptions ask) idx of
             Nothing -> pure ()
-            Just opt -> answerAsk cfg chan pendingAsks sid (paAskId ask) (qoLabel opt)
+            Just opt -> void (answerAsk cfg chan pendingAsks sid (paAskId ask) (qoLabel opt))
 
 -- | The sessions whose pending asks a conversation may answer: its focused
 -- session (when it has one) plus its own background sessions.
@@ -1992,18 +1992,31 @@ answerableSids sessions bgSessions key = do
 -- A @200 {"accepted": false}@ response means the question was already
 -- answered, cancelled, or unknown: it is resolved either way, so the ask is
 -- dequeued, but the answer is not claimed as accepted.
+--
+-- Returns 'True' when the text was delivered as the answer. 'False' when the
+-- ask had already been resolved on the gateway: the ask is dequeued, but the
+-- text was NOT delivered, and the caller must route it as a normal message.
+-- Swallowing it there is how the operator gets stuck in an answer state they
+-- cannot escape — every message they send is consumed by a question that no
+-- longer exists.
 answerAsk
   :: ChatChannel c
-  => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO ()
+  => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO Bool
 answerAsk cfg chan pendingAsks sid askId answer = do
   r <- answerAskRaw cfg pendingAsks sid askId answer
   case r of
-    Left e -> ccSend chan ("answer failed: " <> e)
+    Left e -> do
+      -- The ask stays pending, so the operator can retry. The text was not
+      -- delivered, but running it as a turn would start a turn queued behind
+      -- a question that is still open. Report and consume.
+      ccSend chan ("answer failed: " <> e)
+      pure True
     Right accepted ->
       ccSend chan
         (if accepted
            then "✓ " <> answer
            else "question was already resolved; answer not accepted")
+        >> pure accepted
 
 -- | Deliver an answer via the qid REST route without any channel
 -- messaging. 'Left' on a transport/HTTP failure or a server-side rejection
@@ -2110,7 +2123,13 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
                 (if accepted
                    then "✓ " <> body
                    else "question was already resolved; answer not accepted")
-              pure True
+              -- A stale gate (registered here, already resolved on the
+              -- gateway) was never delivered to. The text must route as a
+              -- normal message, exactly like the non-grammar case: consuming
+              -- it would trap the operator in an answer state they cannot
+              -- escape. An accepted gate is a real decision, so it is
+              -- consumed.
+              pure accepted
             Left e
               -- The server rejects non-grammar text for gates with a
               -- stable message: fall through so the message routes as a
@@ -2123,8 +2142,11 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
                   ccSend chan ("answer failed: " <> e)
                   pure False
       | otherwise -> do
+          -- A stale ask (registered here, already resolved on the gateway)
+          -- comes back accepted:False and is dequeued. The text was never
+          -- delivered, so it must route as a normal turn — consuming it
+          -- would trap the operator in an answer state they cannot escape.
           answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
-          pure True
 
 -- | The earliest-registered ask of all candidates (ties keep list order).
 oldestAcross :: [(SessionId, PendingAsk)] -> Maybe (SessionId, PendingAsk)

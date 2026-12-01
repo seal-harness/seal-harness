@@ -722,6 +722,7 @@ spec = do
                 , smDescription = Nothing
                 , smSealFrontMatter = True
                 , smRepoUrl = Nothing
+                ,smMachine    = Nothing
                 , smRepoBranch = Nothing
                 , smBranchedFrom = Nothing
                 , smCreatedAt = aTime, smLastActive = aTime }
@@ -769,6 +770,7 @@ spec = do
             , smDescription = Nothing
             , smSealFrontMatter = True
             , smRepoUrl = Nothing
+            ,smMachine    = Nothing
             , smRepoBranch = Nothing
             , smBranchedFrom = Nothing
             , smCreatedAt = aTime, smLastActive = aTime }

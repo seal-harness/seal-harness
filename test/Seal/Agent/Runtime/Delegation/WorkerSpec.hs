@@ -23,8 +23,8 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
-import Seal.Agent.Runtime.Delegation
-  ( ChildExitReason (..)
+import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
+  , ChildProviderInfo (..)
   , ChildRunHooks (..)
   , ChildTask (..)
   , ChildWorkerOutcome (..)
@@ -150,7 +150,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
     it "non-completion with no summary is CerMaxIterations (preserved residual)" $ do
       resolveExitReason Nothing False Nothing `shouldBe` CerMaxIterations
     it "fanoutDone with no summary is still CerCompleted (fanout is the completion signal)" $ do
-      resolveExitReason Nothing True Nothing `shouldBe` CerCompleted
+      resolveExitReason Nothing True Nothing`shouldBe` CerCompleted
     it "a fanoutDone text that happens to contain an abort marker is STILL CerCompleted (crash reason absent — real answers win)" $ do
       resolveExitReason (Just "I did the work, then typed (stopped) as part of my answer") True Nothing
         `shouldBe` CerCompleted
@@ -327,6 +327,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               , smDescription = Nothing
               , smSealFrontMatter = True
               , smRepoUrl = Nothing
+              ,smMachine    = Nothing
               , smRepoBranch = Nothing
               , smBranchedFrom = Nothing
               , smCreatedAt = now, smLastActive = now }
@@ -469,7 +470,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
 
   describe "handoffRepoRegistry" $ do
     it "always contains SETUP_REPO (a def allow-list cannot drop it)" $
-      case lookupOp (handoffRepoRegistry stubCloneDeps Full) (OpName "SETUP_REPO") of
+      case lookupOp (handoffRepoRegistry stubCloneDeps Full []) (OpName "SETUP_REPO") of
         Just _  -> pure ()
         Nothing -> expectationFailure "SETUP_REPO missing from the handoff repo registry"
 
@@ -614,7 +615,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdParentDepth = 0
     , dwdResolveProvider = \_def -> do
         ref <- newIORef []
-        pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3"))
+        pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
     , dwdResolveProviderOverride = Nothing
     , dwdUnionDefBackend = error "dwdUnionDefBackend: unused (no nested AGENT_START in this test)"
     , dwdChildRegistry = \lineage _def _depth _role _sid (_caps :: ChannelCaps) -> do
@@ -658,7 +659,8 @@ mkHooks = do
   readRef <- newIORef []
   writtenRef <- newIORef []
   interruptedRef <- newIORef False
-  pure (ChildRunHooks traceRef readRef writtenRef interruptedRef)
+  providerRef <- newIORef Nothing
+  pure (ChildRunHooks traceRef readRef writtenRef interruptedRef providerRef)
 
 -- | A minimal 'SessionMeta' for @parent@ carrying the given repo.
 sampleMetaWithRepo :: Maybe Text -> SessionMeta
@@ -674,6 +676,7 @@ sampleMetaWithRepo mRepo = SessionMeta
   , smDescription = Nothing
   , smSealFrontMatter = True
   , smRepoUrl = mRepo
+  ,smMachine    = Nothing
   , smRepoBranch = Nothing
   , smBranchedFrom = Nothing
   , smCreatedAt = t
