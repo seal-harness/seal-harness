@@ -113,6 +113,7 @@ export function Transcript({
   place: placeKeeper,
   seen: seenRecord,
   sendAgain = null,
+  onFork,
 }: {
   transcript: TranscriptStore
   agent: string
@@ -120,6 +121,8 @@ export function Transcript({
   seen?: SeenRecord
   /** Lets a failed turn's card put its message back in the box. */
   sendAgain?: SendAgain | null
+  /** Offered at each reply a fork can start at. */
+  onFork?: (at: number) => void
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   // What scrolls the transcript: the transcript itself, or the page in a slim window.
@@ -396,7 +399,7 @@ export function Transcript({
                 {row.kind === 'message' && row.failed ? (
                   <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} tabIndex={row.key === tabStop ? 0 : -1} />
                 ) : row.kind === 'message' ? (
-                  <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />
+                  <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} onFork={onFork} />
                 ) : row.kind === 'decision' ? (
                   <DecisionRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />
                 ) : (

@@ -45,9 +45,18 @@ function Stopped({ at }: { at: string }) {
 
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
+// Fits the meta line without making it taller.
+const META_BUTTON = { height: 16 }
 
-/** One message: who wrote it, when, and its formatted text. `tabIndex` 0 makes it the transcript's one tab stop. */
-export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1 }: { row: Row; agent: string; tabIndex?: number }) {
+/**
+ * One message: who wrote it, when, and its formatted text. `tabIndex` 0 makes
+ * it the transcript's one tab stop. With `onFork`, a reply a fork can start
+ * at offers Fork.
+ */
+export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, onFork }: {
+  row: Row; agent: string; tabIndex?: number; onFork?: (at: number) => void
+}) {
+  const forkAt = row.forkAt
   const time = clockTime(row.at)
   return (
     <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${row.sender ?? agent}`}>
@@ -58,6 +67,11 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1 }
         {time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
         {row.model ? <span className="mono">{row.model}</span> : null}
         {row.tokens !== null ? <span>{tokensText(row.tokens)}</span> : null}
+        {onFork && forkAt !== undefined ? (
+          <button type="button" className="btn btn-xs btn-quiet push" style={META_BUTTON} aria-label="Fork the session at this reply" title="Start a new session from this point" onClick={() => onFork(forkAt)}>
+            Fork
+          </button>
+        ) : null}
       </div>
       {row.text ? <Markdown text={row.text} streaming={row.streaming} /> : null}
       {row.attachments ? <Attached files={row.attachments} /> : null}

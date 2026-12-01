@@ -14,6 +14,7 @@ import type { openTranscript } from '../../core/transcript/session'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
+import { navigate } from '../shell/router'
 import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
 import { useTray } from './Attachments'
@@ -67,6 +68,8 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       },
     }
   })
+  const canFork = useStore(live.features).includes('fork')
+  const [fork] = useState(() => (at: number) => navigate({ page: 'fork', id, at }))
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -82,7 +85,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} />}
           {(open.length > 0 || offlineSince) && (
             <div className="dock">
