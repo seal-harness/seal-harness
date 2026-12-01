@@ -40,18 +40,10 @@ export function stepSession(lists: Lists, openId: string | undefined, step: 1 | 
 export type SessionKey = 'next' | 'previous' | 'next-needs-you'
 
 /**
- * The keys, as shown to people and as `aria-keyshortcuts` names them.
- * Alt with the arrow keys: no browser uses them, and outside a text field
- * they do nothing else (Alt Left and Right, the browser's back and forward,
- * are left alone).
+ * Which session key a key press is, if any. Alt with the arrow keys: no
+ * browser uses them, and outside a text field they do nothing else (Alt
+ * Left and Right, the browser's back and forward, are left alone).
  */
-export const SESSION_KEYS: Record<SessionKey, { label: string; aria: string }> = {
-  'next': { label: 'Alt ↓', aria: 'Alt+ArrowDown' },
-  'previous': { label: 'Alt ↑', aria: 'Alt+ArrowUp' },
-  'next-needs-you': { label: 'Alt Shift ↓', aria: 'Alt+Shift+ArrowDown' },
-}
-
-/** Which session key a key press is, if any. */
 export function sessionKey(e: { key: string; altKey: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): SessionKey | null {
   if (!e.altKey || e.ctrlKey || e.metaKey) return null
   if (e.key === 'ArrowDown') return e.shiftKey ? 'next-needs-you' : 'next'

@@ -52,7 +52,7 @@ function App() {
     (id) => id === shown.current && document.visibilityState !== 'hidden'))
   return (
     <HealthProvider store={health}>
-      <AppShell route={route} theme={theme} lists={lists}>
+      <AppShell route={route} theme={theme}>
         <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}

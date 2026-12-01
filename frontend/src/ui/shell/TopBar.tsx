@@ -1,9 +1,7 @@
 import type { Route } from '../../core/routes'
 import { format } from '../../core/routes'
-import type { Lists } from '../../core/wire/session'
 import { Logo } from '../kit/Logo'
 import { HealthButton } from '../health/HealthButton'
-import { JumpTo } from './JumpTo'
 import { useLayout } from './layout'
 import { navigate } from './router'
 
@@ -27,7 +25,7 @@ function SessionListButton() {
   )
 }
 
-export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' | 'dark'; lists?: Lists }) {
+export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark' }) {
   const { narrow } = useLayout()
   const brand = <div className="brand"><Logo theme={theme} />Seal Harness</div>
   return (
@@ -55,7 +53,6 @@ export function TopBar({ route, theme, lists }: { route: Route; theme: 'light' |
           )
         })}
       </nav>
-      <JumpTo lists={lists} openId={route.page === 'session' ? route.id : undefined} />
       {narrow ? null : <HealthButton />}
     </header>
   )

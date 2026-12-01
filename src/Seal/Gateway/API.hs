@@ -109,9 +109,7 @@ import qualified Seal.Cron.Operations as CronOps
 import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFire)
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
-import Seal.Core.Backends (Backends (bRunRecords, bRuntime, bSessionSearch))
-import Seal.Session.Search (inMemorySessionSearchBackend)
-import Seal.Gateway.SessionSearch (parseSearchRequest, runSessionSearch)
+import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
 import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
@@ -404,17 +402,6 @@ dispatchApi deps req respond =
       metas <- listSessions (srPaths (adSessionRuntime deps))
       infos <- mapM (sessionInfoJsonWithSnippet (srPaths (adSessionRuntime deps))) metas
       respond (jsonLBS status200 (A.encode infos))
-    -- GET /api/sessions/search?q=…&limit=… -> sessions whose messages
-    -- contain the text, each with a short excerpt (Seal.Gateway.SessionSearch).
-    -- Read-only. Uses the runtime's resolved search backend, as the session
-    -- search opcode does; the in-memory scan when the send plumbing is unwired.
-    (m', ["api", "sessions", "search"]) | m' == methodGet ->
-      case parseSearchRequest (queryString req) of
-        Left e -> respond (errJson status400 e)
-        Right search -> do
-          let backend = maybe inMemorySessionSearchBackend (bSessionSearch . sdBackends) (adSend deps)
-          found <- runSessionSearch backend (srPaths (adSessionRuntime deps)) search
-          respond (jsonLBS status200 (A.encode found))
     -- GET /api/sessions/archived -> the archived sessions (those carrying an
     -- @archived@ marker file). Same shape as /api/sessions.
     (m', ["api", "sessions", "archived"]) | m' == methodGet -> do

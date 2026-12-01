@@ -1,11 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { format, type Route } from '../../core/routes'
-import type { Lists } from '../../core/wire/session'
 import { LayoutContext, type Layout } from './layout'
 import { TopBar } from './TopBar'
 import { useNarrow, useSlim } from './useNarrow'
 
-export function AppShell({ route, theme, lists, children }: { route: Route; theme: 'light' | 'dark'; lists?: Lists; children: ReactNode }) {
+export function AppShell({ route, theme, children }: { route: Route; theme: 'light' | 'dark'; children: ReactNode }) {
   const narrow = useNarrow()
   const slim = useSlim()
   const where = format(route)
@@ -23,7 +22,7 @@ export function AppShell({ route, theme, lists, children }: { route: Route; them
   return (
     <LayoutContext.Provider value={layout}>
       <div className={`seal-app seal seal-${theme} app${size}`}>
-        <TopBar route={route} theme={theme} lists={lists} />
+        <TopBar route={route} theme={theme} />
         <div className="body">{children}</div>
       </div>
     </LayoutContext.Provider>

@@ -609,45 +609,6 @@ test('after the gateway restarts, the session is loaded again once and nothing i
   expect(loads).toBe(2)
 })
 
-test('Jump to: Ctrl K opens a search in a dialog, Esc closes it and focus goes back', async ({ page }) => {
-  const id = await sessionWithTurn(page, 'Jump back target')
-  await page.goto(`/sessions/${id}?ui=new`)
-  const button = page.getByRole('button', { name: 'Jump to' })
-  await button.focus()
-  await page.keyboard.press('Control+k')
-  const dialog = page.getByRole('dialog', { name: 'Jump to' })
-  await expect(dialog).toBeVisible()
-  const search = dialog.getByRole('combobox', { name: 'Search sessions and settings' })
-  await expect(search).toBeFocused()
-  // Focus stays inside the dialog: the page behind is inert.
-  for (let i = 0; i < 6; i++) await page.keyboard.press('Tab')
-  expect(await page.evaluate(() => document.activeElement?.closest('dialog') !== null)).toBe(true)
-  await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
-  await expect(button).toBeFocused()
-})
-
-test('Jump to filters sessions by title and opens the chosen one, without writing anything', async ({ page }) => {
-  await sessionWithTurn(page, 'Palette alpha notes')
-  await sessionWithTurn(page, 'Palette beta notes')
-  const other = await sessionWithTurn(page, 'Unrelated session')
-  await page.goto(`/sessions/${other}?ui=new`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Unrelated session')
-  const writes: string[] = []
-  page.on('request', (r) => { if (r.method() !== 'GET') writes.push(r.url()) })
-  await page.getByRole('button', { name: 'Jump to' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Jump to' })
-  await dialog.getByRole('combobox').fill('palette b')
-  const titles = dialog.getByRole('group', { name: 'Sessions' }).getByRole('option')
-  await expect(titles).toHaveCount(1)
-  await expect(titles).toContainText('Palette beta notes')
-  await page.keyboard.press('Enter')
-  await expect(dialog).toHaveCount(0)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Palette beta notes')
-  await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
-  expect(writes).toEqual([])
-})
-
 /** A session whose working copy holds a few files, written straight to disk. */
 async function sessionWithFiles(page: Page, title: string): Promise<{ id: string; root: string }> {
   const id = await sessionWithTurn(page, title)
@@ -1001,7 +962,7 @@ test('switching back to a session shows its messages and reading place at once, 
   await expect.poll(where).toBe(before)
 })
 
-test('Alt Down and Alt Up open the next and previous session in the list, never while typing; Jump to shows the needs-you key', async ({ page }) => {
+test('Alt Down and Alt Up open the next and previous session in the list, never while typing', async ({ page }) => {
   const stamp = Date.now()
   const one = await sessionWithTurn(page, `Keys one ${stamp}`)
   const two = await sessionWithTurn(page, `Keys two ${stamp}`)
@@ -1024,34 +985,6 @@ test('Alt Down and Alt Up open the next and previous session in the list, never 
   await page.keyboard.press('Alt+ArrowDown')
   await page.keyboard.press('Alt+Shift+ArrowDown')
   await expect(heading).toHaveText(`Keys two ${stamp}`)
-  await page.getByRole('button', { name: 'Jump to' }).click()
-  const action = page.getByRole('dialog', { name: 'Jump to' }).getByRole('option', { name: /Go to next session that needs you/ })
-  await expect(action).toContainText('Alt Shift ↓')
-  await expect(action).toHaveAttribute('aria-keyshortcuts', 'Alt+Shift+ArrowDown')
-})
-
-test('Jump to finds a session by its message text, asks once after typing, and opens it', async ({ page }) => {
-  const stamp = Date.now()
-  const word = `quokka${stamp}`
-  const id = await sessionWithTurn(page, `where did the ${word} go`)
-  await replied(page, id)
-  // A title of its own, so only the message text holds the word.
-  expect((await page.request.put(`/api/sessions/${id}/description`, { data: { description: `Plain title ${stamp}` } })).ok()).toBe(true)
-  const other = await sessionWithTurn(page, `Search start ${stamp}`)
-  await page.goto(`/sessions/${other}?ui=new`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Search start ${stamp}`)
-  const searches: string[] = []
-  page.on('request', (r) => { if (r.url().includes('/api/sessions/search')) searches.push(r.url()) })
-  await page.getByRole('button', { name: 'Jump to' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Jump to' })
-  await dialog.getByRole('combobox').pressSequentially(word, { delay: 20 })
-  const found = dialog.getByRole('group', { name: 'In messages' }).getByRole('option')
-  await expect(found).toHaveCount(1)
-  await expect(found).toContainText(`Plain title ${stamp}`)
-  await expect(found).toContainText(`where did the ${word} go`)
-  expect(searches).toHaveLength(1)
-  await page.keyboard.press('Enter')
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Plain title ${stamp}`)
 })
 
 test('a session whose turn ended while another was shown has an unread dot until opened', async ({ page }) => {

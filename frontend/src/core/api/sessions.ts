@@ -1,6 +1,6 @@
 import type { Ports } from '../ports'
-import { arr, bool, DecodeError, obj, str } from '../decode'
-import { lists, sessionInfo, type Lists, type SessionInfo } from '../wire/session'
+import { arr, DecodeError, obj, str } from '../decode'
+import { lists, type Lists } from '../wire/session'
 import { request, type Result } from './client'
 
 export const getLists = (ports: Ports): Promise<Result<Lists>> =>
@@ -46,20 +46,6 @@ export const listProviderModels = (ports: Ports): Promise<Result<ProviderModels[
 /** Archive a session, or bring it back. */
 export const setArchived = (ports: Ports, sessionId: string, archived: boolean): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/archived`, body: { archived } }, (v) => v)
-
-/** Most results asked for at once; the gateway allows up to 50. */
-export const SEARCH_LIMIT = 20
-
-/** Sessions whose messages contain `query`, each with a short excerpt of plain text. */
-export const searchSessions = (
-  ports: Ports,
-  query: string,
-): Promise<Result<{ session: SessionInfo; archived: boolean; excerpt: string }[]>> =>
-  request(
-    ports,
-    { method: 'GET', path: `/api/sessions/search?q=${encodeURIComponent(query)}&limit=${SEARCH_LIMIT}` },
-    arr(obj({ session: sessionInfo, archived: bool, excerpt: str })),
-  )
 
 /** Whether the session has a turn running, from its state route. */
 export const getTurnRunning = (ports: Ports, sessionId: string): Promise<Result<boolean>> =>

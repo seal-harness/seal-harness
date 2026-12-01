@@ -151,7 +151,7 @@ export const NOTES: NoteSection[] = [
     scenes: NARROW,
     items: [
       '**The narrow session scenes show the waiting session of WorkSession, not the design\'s working one with waiting messages.** The queue isn\'t built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.',
-      '**The top bar\'s second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.',
+      '**The top bar\'s second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.',
       '**Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.',
       '**The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.',
     ],
