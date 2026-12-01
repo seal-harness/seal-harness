@@ -885,41 +885,45 @@ test('the transcript follows a reply while it is written', async ({ page }) => {
   await page.locator('.page-head').getByRole('button', { name: 'Stop this turn' }).click()
 })
 
-test('reading earlier text stays put while a reply grows, and Jump to latest goes back to following', async ({ page }) => {
-  const id = await sessionWithTurn(page, `Reading check ${Date.now()}`)
-  await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
-  const region = page.getByRole('region', { name: 'Messages' })
-  await page.getByRole('textbox', { name: /Message to/ }).fill('slow: write a long report')
-  await page.getByRole('button', { name: 'Send' }).click()
-  await expect.poll(() => region.evaluate((el) => el.scrollHeight > el.clientHeight + 300), { timeout: 30_000 }).toBe(true)
-  await region.hover()
-  await page.mouse.wheel(0, -200)
-  const jump = page.getByRole('button', { name: 'Jump to latest' })
-  await expect(jump).toBeVisible()
-  const first = region.getByRole('article').first()
-  const drift = await region.evaluate(async (el) => {
-    const row = el.querySelector('article')!
-    const top = () => row.getBoundingClientRect().top
-    const from = top()
-    const height = el.scrollHeight
-    let worst = 0
-    for (let i = 0; i < 90; i++) {
-      await new Promise<void>((r) => requestAnimationFrame(() => r()))
-      worst = Math.max(worst, Math.abs(top() - from))
-    }
-    return { worst, grew: el.scrollHeight - height }
+for (const motion of ['no-preference', 'reduce'] as const) {
+  test(`reading earlier text stays put while a reply grows, and Jump to latest goes back to following (reduced motion: ${motion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: motion })
+    const id = await sessionWithTurn(page, `Reading check ${Date.now()}`)
+    await replied(page, id)
+    await page.goto(`/sessions/${id}?ui=new`)
+    const region = page.getByRole('region', { name: 'Messages' })
+    await page.getByRole('textbox', { name: /Message to/ }).fill('slow: write a long report')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect.poll(() => region.evaluate((el) => el.scrollHeight > el.clientHeight + 300), { timeout: 30_000 }).toBe(true)
+    await region.hover()
+    await page.mouse.wheel(0, -200)
+    const jump = page.getByRole('button', { name: 'Jump to latest' })
+    await expect(jump).toBeVisible()
+    const first = region.getByRole('article').first()
+    const drift = await region.evaluate(async (el) => {
+      const row = el.querySelector('article')!
+      const top = () => row.getBoundingClientRect().top
+      const from = top()
+      const height = el.scrollHeight
+      let worst = 0
+      for (let i = 0; i < 90; i++) {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+        worst = Math.max(worst, Math.abs(top() - from))
+      }
+      return { worst, grew: el.scrollHeight - height }
+    })
+    expect(drift.grew).toBeGreaterThan(20)
+    expect(drift.worst).toBeLessThanOrEqual(1)
+    await expect(first).toBeVisible()
+    await jump.click()
+    await expect(jump).toHaveCount(0)
+    // With motion the jump takes a few frames; it ends at the end either way.
+    await expect.poll(() => region.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+    const { worst } = await followCheck(page, 30)
+    expect(worst).toBeLessThanOrEqual(1)
+    await page.locator('.page-head').getByRole('button', { name: 'Stop this turn' }).click()
   })
-  expect(drift.grew).toBeGreaterThan(20)
-  expect(drift.worst).toBeLessThanOrEqual(1)
-  await expect(first).toBeVisible()
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await jump.click()
-  await expect(jump).toHaveCount(0)
-  const { worst } = await followCheck(page, 30)
-  expect(worst).toBeLessThanOrEqual(1)
-  await page.locator('.page-head').getByRole('button', { name: 'Stop this turn' }).click()
-})
+}
 
 test('a reload returns to the place you were reading', async ({ page }) => {
   const id = await sessionWithTurn(page, `Place check ${Date.now()}`)
