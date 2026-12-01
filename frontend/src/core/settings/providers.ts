@@ -42,6 +42,7 @@ export function providerPill(p: Provider): { text: string; tone: Tone } | null {
     case 'no-models': return { text: 'No models', tone: 'warn' }
     case 'no-fitting-model': return { text: 'No model fits', tone: 'warn' }
     case 'ready': return { text: 'Running', tone: 'ok' }
+    case 'unknown': return { text: 'Status unknown', tone: 'warn' }
     default: break
   }
   switch (p.auth) {

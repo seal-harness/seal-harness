@@ -41,6 +41,11 @@ it('a provider is never shown as working before a test: a saved key says only th
   expect(providerPill(prov('ollama', { auth: 'keyless', readiness: 'not-running' }))?.tone).toBe('warn')
 })
 
+it("a provider whose state Seal can't tell says so", () => {
+  expect(providerPill(prov('ollama', { auth: 'keyless', readiness: 'unknown' }))).toEqual({ text: 'Status unknown', tone: 'warn' })
+  expect(providerPill(prov('openai', { auth: 'api-key', readiness: 'cloud' }))).toEqual({ text: 'Key saved', tone: 'plain' })
+})
+
 it('lists set-up providers with the default first, and the rest as not set up', () => {
   const { setUp, notSetUp } = splitProviders([
     prov('anthropic', { auth: 'api-key' }), prov('openai'), prov('ollama', { auth: 'keyless', isDefault: true }),
