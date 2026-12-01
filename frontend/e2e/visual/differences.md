@@ -34,8 +34,8 @@ Last full run: Linux, chromium 156.0.8078.4. 31 scenes, 31 not approved yet. Eve
 | SetNarrowEditor.light | 281,669 of 540,000 | 52.2% | reported: not approved yet | `43078b18cbee` |
 | SetNarrowList.dark | 210,194 of 540,000 | 38.9% | reported: dark scene, not approved yet | `c924a8bd146e` |
 | SetNarrowList.light | 210,168 of 540,000 | 38.9% | reported: not approved yet | `77855f1eab39` |
-| SetSkills.dark | 69,242 of 1,296,000 | 5.3% | reported: dark scene, not approved yet | `10b75d9b3d05` |
-| SetSkills.light | 68,870 of 1,296,000 | 5.3% | reported: not approved yet | `23d5ae478b32` |
+| SetSkills.dark | 70,070 of 1,296,000 | 5.4% | reported: dark scene, not approved yet | `f76ed87afdeb` |
+| SetSkills.light | 69,694 of 1,296,000 | 5.4% | reported: not approved yet | `49c4fdc2be24` |
 | WorkFirstSession.dark | 18,507 of 1,296,000 | 1.4% | reported: dark scene, not approved yet | `251d2af1b55f` |
 | WorkFirstSession.light | 18,314 of 1,296,000 | 1.4% | reported: not approved yet | `4e6b6771f2fd` |
 | WorkFork.light | 96,761 of 1,296,000 | 7.5% | reported: not approved yet | `a335e3c24961` |
