@@ -451,9 +451,18 @@ renderProvisionError = \case
   ProvisionNeedsTty command ->
     ( "this vault backend needs an interactive terminal"
     , Just command )
-  ProvisionInvalidInput _ ->
-    ( "the request is not a valid vault setup request"
-    , Just "send {\"backend\":\"local\"}, \"yubikey\", \"user\" or \"resume\"" )
+  -- A refused own-key field is named, so the form can mark it; the
+  -- validator's own text (which may echo the input) is never rendered.
+  ProvisionInvalidInput detail
+    | "recipient:" `T.isPrefixOf` detail ->
+        ( "recipient: not a valid age public key"
+        , Just "paste the public key that age-keygen printed" )
+    | "identity_path:" `T.isPrefixOf` detail ->
+        ( "identity_path: not a usable path to a key file"
+        , Just "give the full path of the key file, starting with /" )
+    | otherwise ->
+        ( "the request is not a valid vault setup request"
+        , Just "send {\"backend\":\"local\"}, \"yubikey\", \"user\" or \"resume\"" )
   ProvisionRoundTripFailed _ ->
     ( "the new key failed its encrypt/decrypt round-trip; nothing was written"
     , Just "check that the identity file belongs to the recipient, then retry" )

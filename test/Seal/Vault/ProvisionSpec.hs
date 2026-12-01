@@ -411,6 +411,14 @@ spec = describe "Seal.Vault.Provision" $ do
         fmap scVaultRecipient <$> loadSecurityConfig secPath
           `shouldReturn` Right (Just testRecipient)
 
+    it "renderProvisionError names the own-key field that was refused, with a fixed reason" $ do
+      fst (renderProvisionError (ProvisionInvalidInput "recipient: recipient must start with \"age1\""))
+        `shouldBe` "recipient: not a valid age public key"
+      fst (renderProvisionError (ProvisionInvalidInput "identity_path: identity path must be absolute"))
+        `shouldBe` "identity_path: not a usable path to a key file"
+      fst (renderProvisionError (ProvisionInvalidInput "request body must name a backend"))
+        `shouldBe` "the request is not a valid vault setup request"
+
     it "renderProvisionError never leaks secrets" $ do
       let identPath = "/home/alice/.seal/keys/default.identity"
           vaultPath = "/home/alice/.seal/config/vault/vault.age"
