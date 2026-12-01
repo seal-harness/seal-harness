@@ -23,21 +23,3 @@ export function ConnectionStatus() {
   if (c.s === 'reconnecting' || c.s === 'closed') return <span className="health is-warn" role="status">Reconnecting</span>
   return <span className="health" role="status"><span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Connecting…</span>
 }
-
-/** Says what still works while live updates are down, with a way to try again now. */
-export function DisconnectedNotice() {
-  const live = useLive()
-  const c = useConnection()
-  if (c.s !== 'reconnecting' && c.s !== 'closed') return null
-  return (
-    <div className="notice" role="status">
-      <div className="col-4 grow">
-        <span className="t-label">Live updates are disconnected. Reconnecting…</span>
-        <span><span className="strong">Still works:</span> reading this session and typing. Your draft is kept in this browser tab. The agent may still be working on the server.</span>
-        <span><span className="strong">Does not work:</span> new messages and steps do not appear until reconnected.</span>
-        {c.s === 'reconnecting' && <span className="t-meta">Attempt {c.attempt}</span>}
-      </div>
-      <button type="button" className="btn btn-sm" onClick={() => live.reconnectNow()}>Reconnect now</button>
-    </div>
-  )
-}
