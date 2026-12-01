@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
+import { groupProblem } from '../../core/settings/groups'
 import { newSkillProblem, type SkillsPage } from '../../core/settings/skills'
+import { FieldError } from '../automation/FieldError'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'
 import { BackToList } from './steps'
@@ -11,6 +13,7 @@ export function NewSkillEditor({ page }: { page: SkillsPage }) {
   const list = useStore(page.list)
   const f = page.newForm()
   const problem = newSkillProblem(f, list.data ?? [])
+  const groupWrong = groupProblem(f.group)
   const [at, setAt] = useState(0)
   const [create] = useState(() => createAction(async () => {
     const r = await page.create()
@@ -35,8 +38,9 @@ export function NewSkillEditor({ page }: { page: SkillsPage }) {
             </div>
             <div className="field grow">
               <label htmlFor="nGroup">Group</label>
-              <input id="nGroup" className="input" type="text" autoComplete="off" value={f.group} onChange={(e) => page.editNew({ ...f, group: e.target.value })} aria-describedby="nGroupHint" />
-              <span className="hint" id="nGroupHint">Optional. Skills of one group are listed together. It can't be changed later.</span>
+              <input id="nGroup" className={groupWrong ? 'input is-bad' : 'input'} type="text" autoComplete="off" value={f.group} onChange={(e) => page.editNew({ ...f, group: e.target.value })}
+                aria-invalid={groupWrong ? true : undefined} aria-describedby={groupWrong ? 'nGroupError' : 'nGroupHint'} />
+              {groupWrong ? <FieldError id="nGroupError" text={groupWrong} /> : <span className="hint" id="nGroupHint">Optional. Skills of one group are listed together. It can't be changed later.</span>}
             </div>
           </div>
           <div className="field">

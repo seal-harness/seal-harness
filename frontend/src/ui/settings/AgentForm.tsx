@@ -1,7 +1,9 @@
 import type { Provider } from '../../core/api/providers'
 import { providerChoiceLabel, tickTool, toolChoices, type AgentFields } from '../../core/settings/agents'
 import type { ModelOption } from '../../core/sessions/choices'
+import { groupFieldProblem } from '../../core/settings/groups'
 import { isSetUp } from '../../core/settings/providers'
+import { FieldError } from '../automation/FieldError'
 import { Warn } from './icons'
 
 const TOP = { alignItems: 'flex-start' }
@@ -9,13 +11,14 @@ const TOP = { alignItems: 'flex-start' }
 /** What Seal knows that the form offers: providers, their models and the tools. Null while not loaded. */
 export type AgentFacts = { providers: Provider[]; models: ModelOption[]; tools: string[] | null }
 
-/** The fields of an agent, for a new one (`renames` false) or one being edited. */
-export function AgentForm({ id, f, onChange, facts, renames }: {
+/** The fields of an agent, for a new one (`renames` false) or one being edited, whose group is `savedGroup`. */
+export function AgentForm({ id, f, onChange, facts, renames, savedGroup = null }: {
   id: string
   f: AgentFields
   onChange: (f: AgentFields) => void
   facts: AgentFacts
   renames: boolean
+  savedGroup?: string | null
 }) {
   const set = (part: Partial<AgentFields>) => onChange({ ...f, ...part })
   const offered = facts.providers.filter(isSetUp)
@@ -25,6 +28,7 @@ export function AgentForm({ id, f, onChange, facts, renames }: {
   const choices = toolChoices(known, f.tools)
   const unknown = choices.filter((c) => !c.known).map((c) => c.name)
   const ticked = f.tools === 'all' ? [] : f.tools
+  const groupWrong = groupFieldProblem(f.group, savedGroup)
   return (
     <div className="editor-form">
       <div className="row-16" style={TOP}>
@@ -35,8 +39,9 @@ export function AgentForm({ id, f, onChange, facts, renames }: {
         </div>
         <div className="field grow">
           <label htmlFor={`${id}Group`}>Group</label>
-          <input id={`${id}Group`} className="input" type="text" autoComplete="off" value={f.group} onChange={(e) => set({ group: e.target.value })} aria-describedby={`${id}GroupHint`} />
-          <span className="hint" id={`${id}GroupHint`}>Optional. Agents of one group are listed together.</span>
+          <input id={`${id}Group`} className={groupWrong ? 'input is-bad' : 'input'} type="text" autoComplete="off" value={f.group} onChange={(e) => set({ group: e.target.value })}
+            aria-invalid={groupWrong ? true : undefined} aria-describedby={groupWrong ? `${id}GroupError` : `${id}GroupHint`} />
+          {groupWrong ? <FieldError id={`${id}GroupError`} text={groupWrong} /> : <span className="hint" id={`${id}GroupHint`}>Optional. Agents of one group are listed together.</span>}
         </div>
       </div>
       <div className="field">

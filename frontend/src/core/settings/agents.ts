@@ -4,6 +4,7 @@ import type { Provider } from '../api/providers'
 import { arr, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { createSettingsDrafts, driftOf, type Drift } from './drafts'
+import { groupFieldProblem } from './groups'
 import { createItemList } from './list'
 import { providerLabel } from './providers'
 import { createSelection } from './selection'
@@ -67,7 +68,8 @@ const NAME = /^[A-Za-z0-9_-]+$/
 
 /**
  * Why the form can't be sent yet, or null. `own` is the agent being
- * edited, so keeping its own name, or a group it already has, is fine.
+ * edited, so keeping its own name is fine; a group it has from before
+ * groups had to be plain names must be changed, since Seal refuses it.
  * The gateway would replace another agent with the same name, so that is
  * refused here.
  */
@@ -77,8 +79,8 @@ export function agentProblem(f: AgentFields, agents: readonly Agent[], own: Agen
   if (!NAME.test(name)) return 'A name uses only letters, digits, dashes and underscores.'
   if (name === 'default') return 'The name "default" is taken by Seal. Pick a different name.'
   if (name !== own?.id && agents.some((a) => a.id === name)) return `Another agent is already called ${name}. Pick a different name.`
-  const group = f.group.trim()
-  if (group && group !== own?.group && !NAME.test(group)) return 'A group uses only letters, digits, dashes and underscores.'
+  const group = groupFieldProblem(f.group, own?.group ?? null)
+  if (group) return group
   if (f.tools !== 'all' && f.tools.length === 0) return 'Tick at least one tool, or allow all tools.'
   return null
 }

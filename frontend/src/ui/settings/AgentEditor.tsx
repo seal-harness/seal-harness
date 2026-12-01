@@ -73,7 +73,7 @@ export function AgentEditor({ agent, page, facts }: { agent: Agent; page: Agents
         {draft ? <span className="unsaved">Unsaved</span> : null}
       </div>
       <div className="editor-body">
-        <AgentForm id="ag" f={fields} onChange={(f) => page.edit(agent, f)} facts={facts} renames />
+        <AgentForm id="ag" f={fields} onChange={(f) => page.edit(agent, f)} facts={facts} renames savedGroup={agent.group} />
         <div className="editor-form">
           <DefaultAgentToggle agent={agent} page={page} />
         </div>

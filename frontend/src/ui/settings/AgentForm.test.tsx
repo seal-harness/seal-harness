@@ -27,3 +27,13 @@ it("suggests the chosen provider's models", () => {
   const { container } = render(<AgentForm id="t" f={{ ...EMPTY_AGENT, provider: 'ollama' }} onChange={() => undefined} facts={facts} renames={false} />)
   expect([...container.querySelectorAll('#tModelList option')].map((o) => o.getAttribute('value'))).toEqual(['gemma4:12b'])
 })
+
+it('checks the group while it is typed, and asks to change a group kept from before the rule', () => {
+  const { rerender } = render(<AgentForm id="t" f={{ ...EMPTY_AGENT, group: 'a.b' }} onChange={() => undefined} facts={facts} renames={false} />)
+  expect(screen.getByLabelText('Group')).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByLabelText('Group')).toHaveAccessibleDescription(/plain name/)
+  rerender(<AgentForm id="t" f={{ ...EMPTY_AGENT, group: 'a.b' }} onChange={() => undefined} facts={facts} renames savedGroup="a.b" />)
+  expect(screen.getByLabelText('Group')).toHaveAccessibleDescription(/Change it to save/)
+  rerender(<AgentForm id="t" f={{ ...EMPTY_AGENT, group: 'team' }} onChange={() => undefined} facts={facts} renames savedGroup="a.b" />)
+  expect(screen.getByLabelText('Group')).not.toHaveAttribute('aria-invalid')
+})
