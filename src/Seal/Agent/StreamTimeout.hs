@@ -40,7 +40,9 @@ import Data.ByteString.Char8 qualified as BS
 import Data.IORef (IORef, readIORef)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
-import Data.Time (UTCTime, getCurrentTime)
+import Data.Text qualified as T
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+import Text.Printf (printf)
 
 import Seal.Providers.Class (StreamEvent (..))
 
@@ -122,14 +124,21 @@ data StreamKill = SkIdle | SkTotal
 -- when both deadlines have passed between polls the bounded kill is the
 -- one reported.
 watchdogVerdict :: StreamTimeoutConfig -> UTCTime -> StreamProgress -> Maybe StreamKill
-watchdogVerdict _cfg _now _p = Nothing  -- STUB (RED): see the spec
+watchdogVerdict cfg now p
+  | elapsed >= realToFrac (stcTotalSeconds cfg) = Just SkTotal
+  | silence >= realToFrac (stcIdleSeconds cfg) = Just SkIdle
+  | otherwise = Nothing
+  where
+    elapsed = now `diffUTCTime` spStartedAt p
+    silence = now `diffUTCTime` spLastChunkAt p
 
 -- | How often the watchdog thread re-checks the verdict: never more than
 -- a quarter of the smaller window, never more than 250ms (the default
 -- costs ~4 wakeups/s per stream), never less than 10ms. Sub-second
 -- configs keep tests responsive.
 watchdogPollMicros :: StreamTimeoutConfig -> Int
-watchdogPollMicros _cfg = 1_000_000  -- STUB (RED): see the spec
+watchdogPollMicros cfg =
+  max 10_000 (floor (min 0.25 (min (stcIdleSeconds cfg) (stcTotalSeconds cfg) / 4) * 1_000_000))
 
 -- | Render the kill as the user-facing error body. The loop prefixes it
 -- with @provider error: @ (as every provider failure is), so the message
@@ -139,7 +148,39 @@ watchdogPollMicros _cfg = 1_000_000  -- STUB (RED): see the spec
 renderStreamKill
   :: StreamTimeoutConfig -> StreamKill -> UTCTime -> StreamProgress
   -> Text -> Text -> Text
-renderStreamKill _cfg _kill _now _p _providerLabel _modelText = ""  -- STUB (RED)
+renderStreamKill cfg kill now p providerLabel modelText =
+  let evidence = " (" <> T.pack (show (spChunks p)) <> " chunks, "
+                   <> renderBytes (spBytes p) <> " over "
+                   <> formatSeconds elapsed <> ")"
+      who = providerLabel <> "/" <> modelText
+      elapsed = realToFrac (now `diffUTCTime` spStartedAt p) :: Double
+  in case kill of
+    SkIdle ->
+      "stream stalled: no data from " <> who
+        <> " for " <> formatSeconds (stcIdleSeconds cfg)
+        <> evidence
+        <> " — the provider connection is open but silent; send the message again to retry"
+    SkTotal ->
+      "stream reached the " <> formatSeconds (stcTotalSeconds cfg)
+        <> " total cap while still receiving from " <> who
+        <> evidence
+        <> " — raise [stream_timeout] total_seconds if the model legitimately needs longer"
+
+-- | Render a duration in seconds the way it was configured: whole
+-- numbers without a trailing @.0@, fractions verbatim.
+formatSeconds :: Double -> Text
+formatSeconds s
+  | s == fromIntegral whole = T.pack (show whole) <> "s"
+  | otherwise = T.pack (show s) <> "s"
+  where
+    whole = truncate s :: Int
+
+-- | Render a byte count in B / KiB / MiB, one decimal above 1024.
+renderBytes :: Int -> Text
+renderBytes n
+  | n < 1024 = T.pack (show n) <> " B"
+  | n < 1048576 = T.pack (printf "%.1f" (fromIntegral n / 1024 :: Double)) <> " KiB"
+  | otherwise = T.pack (printf "%.1f" (fromIntegral n / 1048576 :: Double)) <> " MiB"
 
 -- | The watchdog thread body: poll the verdict until it fires. Raced
 -- against the stream (and the abort poll) by the loop; the loser of the
