@@ -47,17 +47,16 @@ export function newMachineBody(f: MachineForm): NewMachineBody {
   return { name: f.name.trim(), host: f.host.trim(), user: f.user.trim(), ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim() }
 }
 
-/** The change to send. An empty port means 22, as for a new machine, never "keep what is stored". */
+/** The change to send. An empty port is left out, so Seal keeps the stored one, as today's app does. */
 export function machinePatch(f: MachineForm): MachinePatch {
   const port = f.port.trim()
-  return { host: f.host.trim(), user: f.user.trim(), port: port ? Number(port) : 22, workspace: f.workspace.trim() }
+  return { host: f.host.trim(), user: f.user.trim(), ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim() }
 }
 
-/** Whether the form says something other than the stored machine. */
+/** Whether the form says something other than the stored machine. An empty port keeps the stored one, so it is no change. */
 export function machineChanged(d: MachineDetail, f: MachineForm): boolean {
-  const a = machinePatch(formOfMachine(d))
   const b = machinePatch(f)
-  return a.host !== b.host || a.user !== b.user || a.port !== b.port || a.workspace !== b.workspace
+  return d.host !== b.host || d.user !== b.user || (b.port !== undefined && b.port !== d.port) || d.workspace !== b.workspace
 }
 
 /** Machines by name, as today's app lists them. */

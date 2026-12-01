@@ -115,7 +115,7 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             <input id="mName" className="input mono" type="text" value={m.name} readOnly aria-describedby="mNameHint" />
             <span className="hint" id="mNameHint">Names can’t be changed. To rename, add a new machine and delete this one.</span>
           </div>
-          <MachineFields form={form} onChange={edit} disabled={stored === null} />
+          <MachineFields form={form} onChange={edit} disabled={stored === null} portHint="The SSH port. Left empty, the stored port stays." />
           <MachineDefault machine={m} onMake={() => page.makeDefault(m.name)} />
         </div>
       </div>

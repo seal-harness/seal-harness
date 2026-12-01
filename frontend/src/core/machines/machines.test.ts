@@ -36,11 +36,13 @@ it('host, user and workspace are needed; the port is empty or 1 to 65535', () =>
   expect(newMachineProblem({ ...f, name: 'local' }, [])).toMatch(/kept for Seal/)
 })
 
-it('a new machine leaves out an empty port; a change sends 22 for it', () => {
+it('an empty port is left out: 22 for a new machine, the stored port for a change', () => {
   const f = { name: ' b ', host: ' h ', user: 'u', port: '', workspace: '/w' }
   expect(newMachineBody(f)).toEqual({ name: 'b', host: 'h', user: 'u', workspace: '/w' })
   expect(newMachineBody({ ...f, port: '2222' })).toEqual({ name: 'b', host: 'h', user: 'u', port: 2222, workspace: '/w' })
-  expect(machinePatch(f)).toEqual({ host: 'h', user: 'u', port: 22, workspace: '/w' })
+  expect(machinePatch(f)).toEqual({ host: 'h', user: 'u', workspace: '/w' })
+  expect(JSON.stringify(machinePatch(f))).not.toContain('port')
+  expect(machinePatch({ ...f, port: '2222' })).toEqual({ host: 'h', user: 'u', port: 2222, workspace: '/w' })
 })
 
 it('a form is changed only when it says something other than what is stored', () => {
@@ -48,6 +50,8 @@ it('a form is changed only when it says something other than what is stored', ()
   expect(formOfMachine(d)).toEqual({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w' })
   expect(machineChanged(d, formOfMachine(d))).toBe(false)
   expect(machineChanged(d, { ...formOfMachine(d), port: '' })).toBe(false)
+  expect(machineChanged({ ...d, port: 2222 }, { ...formOfMachine(d), port: '' })).toBe(false)
+  expect(machineChanged(d, { ...formOfMachine(d), port: '2222' })).toBe(true)
   expect(machineChanged(d, { ...formOfMachine(d), host: ' h ' })).toBe(false)
   expect(machineChanged(d, { ...formOfMachine(d), user: 'v' })).toBe(true)
 })
@@ -113,7 +117,7 @@ it('saves a change, deletes, and makes a machine the default, each by its own ro
   await tick()
   g.answerWith((req) => (req.method === 'PUT' && req.path === '/api/machines/zeta' ? { status: 200, body: detail('zeta', { user: 'v' }) } : null))
   expect(await page.save('zeta', { name: 'zeta', host: 'zeta.example.test', user: 'v', port: '', workspace: '/srv/seal' })).toMatchObject({ ok: true, value: { user: 'v' } })
-  expect(g.reqs.find((r) => r.method === 'PUT')).toMatchObject({ method: 'PUT', path: '/api/machines/zeta', body: { host: 'zeta.example.test', user: 'v', port: 22, workspace: '/srv/seal' } })
+  expect(g.reqs.find((r) => r.method === 'PUT')).toMatchObject({ method: 'PUT', path: '/api/machines/zeta', body: { host: 'zeta.example.test', user: 'v', workspace: '/srv/seal' } })
   page.selection.choose({ kind: 'item', id: 'zeta' })
   g.answerWith((req) => (req.method === 'DELETE' ? { status: 204, body: null } : null))
   expect((await page.remove('zeta')).ok).toBe(true)

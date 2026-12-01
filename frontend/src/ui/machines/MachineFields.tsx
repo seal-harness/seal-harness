@@ -6,7 +6,9 @@ import type { MachineForm } from '../../core/machines/machines'
 import { useStore } from '../bind/core'
 
 /** Host, user, port and workspace: the fields every machine reached over SSH has. */
-export function MachineFields({ form, onChange, disabled }: { form: MachineForm; onChange: (f: MachineForm) => void; disabled?: boolean }) {
+export function MachineFields({ form, onChange, disabled, portHint = 'The SSH port. Empty means 22.' }: {
+  form: MachineForm; onChange: (f: MachineForm) => void; disabled?: boolean; portHint?: string
+}) {
   const text = (id: string, label: string, key: keyof MachineForm, placeholder: string, hint: string, mono = true) => (
     <div className="field">
       <label htmlFor={id}>{label}</label>
@@ -22,7 +24,7 @@ export function MachineFields({ form, onChange, disabled }: { form: MachineForm;
     <>
       {text('mHost', 'Host', 'host', 'builder.example.com', 'The name or address Seal reaches it at over SSH. Never this machine itself.')}
       {text('mUser', 'User', 'user', 'seal', 'The user Seal signs in as.')}
-      {text('mPort', 'Port', 'port', '22', 'The SSH port. Empty means 22.')}
+      {text('mPort', 'Port', 'port', '22', portHint)}
       {text('mWorkspace', 'Workspace', 'workspace', '/srv/seal/workspace', 'The folder on that machine where sessions keep their files.')}
     </>
   )
