@@ -147,6 +147,23 @@ export function changeOf(p: Provider, f: ProviderForm): ProviderChange {
   return c
 }
 
+/** A test checks the saved key at the saved address; a save that changes neither leaves its result true. */
+export const testStillHolds = (c: ProviderChange): boolean => c.api_key === undefined && c.base_url === undefined
+
+type Phase = 'idle' | 'pending' | 'done' | 'refused' | 'failed' | 'unknown'
+
+/**
+ * What the editor's status line shows: the save, the test, or a hint. The
+ * most important current fact wins: a save under way, then a test under way
+ * or failed (a failed test outranks Saved), then whichever was pressed last.
+ */
+export function editorStatus(s: { saving: Phase; testing: Phase; testFailed: boolean; last: 'save' | 'test'; changed: boolean }): 'save' | 'test' | 'hint' {
+  if (s.saving === 'pending' || s.saving === 'unknown') return 'save'
+  if (s.testing === 'pending' || s.testFailed) return 'test'
+  if (s.last === 'save' && s.saving === 'done' && !s.changed) return 'save'
+  return s.testing === 'idle' ? 'hint' : 'test'
+}
+
 /** Why the editor can't save, or null. */
 export function changeProblem(p: Provider, f: ProviderForm): string | null {
   if (f.key && !f.key.trim()) return 'The key is only spaces.'

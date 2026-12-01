@@ -141,6 +141,38 @@ test('an address nothing answers on: the test says it could not connect', async 
   await expectRefused(page, outcome, /could not be reached/)
 })
 
+test('a failed test stays shown after a save that changes neither the key nor the address', async ({ page }) => {
+  await addThroughForm(page, unique('mock-gone'), GOOD_KEY, await closedAddress())
+  const outcome = await testConnection(page)
+  await expectRefused(page, outcome, /could not be reached/)
+  await page.getByLabel('Default model', { exact: true }).fill('mock-gpt-mini')
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  await expect(settings(page).locator('.editor .page-head')).not.toContainText('Unsaved')
+  await expect(outcome).toContainText('Test failed')
+  await expect(outcome).not.toContainText('Saved')
+  await expect(settings(page).locator('.editor .page-head')).toContainText('Test failed')
+})
+
+test('Ollama saved at an address nothing answers on is not shown as Running', async ({ page }) => {
+  await page.goto('/settings/providers?ui=new')
+  const list = settings(page).getByRole('region', { name: 'Providers' })
+  await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
+  const head = settings(page).locator('.editor .page-head')
+  await expect(head).toContainText('Running')
+  const address = page.getByLabel('Address', { exact: true })
+  const before = await address.inputValue()
+  try {
+    await address.fill((await closedAddress()).replace(/\/v1$/, ''))
+    await settings(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(settings(page).locator('.editor-status')).toContainText('Saved')
+    await expect(head).not.toContainText('Running')
+    await expect(head).toContainText('Not running')
+    await expect(list.getByRole('button', { name: /Ollama \(local\)/ })).not.toContainText('Running')
+  } finally {
+    await page.request.put('/api/providers/ollama', { data: { base_url: before } })
+  }
+})
+
 test('a provider added with a default model can be chosen on the start page', async ({ page }) => {
   const name = unique('mock-pick')
   await addThroughForm(page, name, GOOD_KEY)

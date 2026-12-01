@@ -3,6 +3,7 @@ import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
   addModel, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
+  editorStatus, testStillHolds,
 } from './providers'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -132,3 +133,23 @@ describe('a failed test is worded from its cause code only', () => {
   })
 })
 
+describe('the editor shows the most important current fact', () => {
+  const base = { saving: 'idle', testing: 'idle', testFailed: false, last: 'save', changed: false } as const
+  it('a failed test outranks Saved, even when Save was pressed after it', () => {
+    expect(editorStatus({ ...base, saving: 'done', testing: 'done', testFailed: true, last: 'save' })).toBe('test')
+  })
+  it('a save in progress, or one whose outcome is unknown, is shown first', () => {
+    expect(editorStatus({ ...base, saving: 'pending', testing: 'done', testFailed: true })).toBe('save')
+    expect(editorStatus({ ...base, saving: 'unknown', testing: 'done', testFailed: true })).toBe('save')
+  })
+  it('Saved shows after a save, and a passed test after a test', () => {
+    expect(editorStatus({ ...base, saving: 'done', testing: 'done', last: 'save' })).toBe('save')
+    expect(editorStatus({ ...base, saving: 'done', testing: 'done', last: 'test' })).toBe('test')
+    expect(editorStatus({ ...base, saving: 'done', changed: true })).toBe('hint')
+  })
+  it('a test result still holds after a save that changes neither the key nor the address', () => {
+    expect(testStillHolds({ default_model: 'm', models: ['m'] })).toBe(true)
+    expect(testStillHolds({ api_key: 'k' })).toBe(false)
+    expect(testStillHolds({ base_url: 'http://127.0.0.1:9' })).toBe(false)
+  })
+})
