@@ -48,3 +48,20 @@ it("offers a usable provider's default model too, first, even when its list of m
     { provider: 'ollama', model: 'qwen3' },
   ])
 })
+
+it('offers the models a provider listed after the ones used often, once each', () => {
+  expect(modelOptions(
+    [
+      { name: 'ollama-cloud', configured: true, models: ['qwen3-coder:480b'] },
+      { name: 'anthropic', configured: false, models: [] },
+    ],
+    [
+      { name: 'ollama-cloud', defaultModel: 'gpt-oss:120b', listedModels: ['deepseek-v3.1:671b', 'qwen3-coder:480b', 'gpt-oss:120b'] },
+      { name: 'anthropic', defaultModel: null, listedModels: ['claude'] },
+    ],
+  )).toEqual([
+    { provider: 'ollama-cloud', model: 'gpt-oss:120b' },
+    { provider: 'ollama-cloud', model: 'qwen3-coder:480b' },
+    { provider: 'ollama-cloud', model: 'deepseek-v3.1:671b' },
+  ])
+})

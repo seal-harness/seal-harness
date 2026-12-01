@@ -34,10 +34,13 @@ export type ProviderTest = {
   /** The provider was really asked; without it a pass proves nothing about the key. Absent reads as not asked. */
   verified: boolean
   latencyMs: number | null
+  /** The names the provider listed, in its order; empty unless it was really asked. */
+  modelNames: string[]
 }
 
 const providerTest: Decoder<ProviderTest> = obj({
   ok: bool, cause: nullable(str), models: nullable(num), verified: (v) => v === true, latencyMs: nullable(num),
+  modelNames: (v, at) => (v === null || v === undefined ? [] : arr(str)(v, at)),
 })
 
 const TEST_DEADLINE_MS = 30_000
@@ -68,6 +71,10 @@ export type Provider = {
   requiresName: boolean
   readiness: Readiness | null
   readinessModels: number | null
+  /** The model names the provider itself last listed to Seal; empty when it never has since Seal started. */
+  listedModels: string[]
+  /** When that list was fetched (ISO time), or null. */
+  listedAt: string | null
 }
 
 const AUTH: readonly ProviderAuth[] = ['api-key', 'oauth', 'keyless', 'none', 'vault-locked']
@@ -91,6 +98,8 @@ const wire = obj({
   requiresName: flag,
   readiness,
   readinessModels: nullable(num),
+  listedModels: strings,
+  listedAt: nullable(str),
 })
 
 export const provider: Decoder<Provider> = (v, at) => {
@@ -99,6 +108,7 @@ export const provider: Decoder<Provider> = (v, at) => {
     name: w.name, type: w.type ?? w.name, isDefault: w.isDefault, defaultModel: w.defaultModel,
     models: w.models, baseUrl: w.baseUrl, auth: w.authStatus, requiresBaseUrl: w.requiresBaseUrl,
     requiresName: w.requiresName, readiness: w.readiness, readinessModels: w.readinessModels,
+    listedModels: w.listedModels, listedAt: w.listedAt,
   }
 }
 

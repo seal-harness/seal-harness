@@ -177,6 +177,13 @@ export function addModel(models: readonly string[], model: string): string[] {
   return !m || models.includes(m) ? [...models] : [...models, m]
 }
 
+/** Names to suggest for a model: the ones used often first, then the ones the provider listed, once each. */
+export function modelSuggestions(often: readonly string[], listed: readonly string[]): string[] {
+  const out = [...often]
+  for (const m of listed) if (!out.includes(m)) out.push(m)
+  return out
+}
+
 const refused = (message: string): Result<never> => ({ ok: false, error: { kind: 'refused', message } })
 
 /** The Providers page. A key typed here passes through `create` or `save` once and is never kept. */

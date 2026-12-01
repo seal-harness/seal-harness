@@ -4,20 +4,22 @@ import type { StartChoice } from './start'
 
 export type ModelOption = { provider: string; model: string }
 
-/** A provider's default model, as the providers list names it. */
-export type ProviderDefault = { name: string; defaultModel: string | null }
+/** A provider's default model, and the models it last listed, as the providers list names them. */
+export type ProviderDefault = { name: string; defaultModel: string | null; listedModels?: readonly string[] }
 
 /**
- * Every model of a provider that can be used now, once each, in the gateway's
- * order, with the provider's default model first: a provider added with only
- * a default model has no list of models, and must still be offered.
+ * Every model of a provider that can be used now, once each: the provider's
+ * default model first (a provider added with only a default model has no list
+ * of models, and must still be offered), then the models used often, in the
+ * gateway's order, then the ones the provider itself listed.
  */
 export function modelOptions(providers: ProviderModels[], defaults: readonly ProviderDefault[] = []): ModelOption[] {
   const out: ModelOption[] = []
   for (const p of providers) {
     if (!p.configured) continue
-    const first = defaults.find((d) => d.name === p.name)?.defaultModel
-    for (const model of first ? [first, ...p.models] : p.models) {
+    const known = defaults.find((d) => d.name === p.name)
+    const first = known?.defaultModel
+    for (const model of [...(first ? [first] : []), ...p.models, ...(known?.listedModels ?? [])]) {
       if (!out.some((o) => o.provider === p.name && o.model === model)) out.push({ provider: p.name, model })
     }
   }

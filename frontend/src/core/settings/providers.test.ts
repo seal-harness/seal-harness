@@ -3,7 +3,7 @@ import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
   addModel, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
-  editorStatus, testStillHolds,
+  editorStatus, modelSuggestions, testStillHolds,
 } from './providers'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -15,7 +15,7 @@ const wire = (name: string, extra: Record<string, unknown> = {}) => ({
 
 const prov = (name: string, extra: Partial<Provider> = {}): Provider => ({
   name, type: name, isDefault: false, defaultModel: null, models: [], baseUrl: null, auth: 'none',
-  requiresBaseUrl: false, requiresName: false, readiness: null, readinessModels: null, ...extra,
+  requiresBaseUrl: false, requiresName: false, readiness: null, readinessModels: null, listedModels: [], listedAt: null, ...extra,
 })
 
 function gateway(rows: Record<string, unknown>[], answer: (req: HttpRequest) => HttpResponse | undefined = () => undefined) {
@@ -105,6 +105,36 @@ it('a refused removal changes nothing on the page; a removal Seal confirms reloa
   expect(page.list.get().data?.[0]?.auth).toBe('none')
 })
 
+
+describe('the models a provider listed', () => {
+  it('come with the list, and read as none when the gateway never listed them', async () => {
+    const page = createProvidersPage(gateway([
+      wire('ollama-cloud', { listedModels: ['gpt-oss:120b', 'qwen3-coder:480b'], listedAt: '2026-12-01T10:00:00Z' }),
+      wire('anthropic'),
+    ]).ports)
+    await tick()
+    const [cloud, anthropic] = page.list.get().data ?? []
+    expect(cloud?.listedModels).toEqual(['gpt-oss:120b', 'qwen3-coder:480b'])
+    expect(cloud?.listedAt).toBe('2026-12-01T10:00:00Z')
+    expect(anthropic?.listedModels).toEqual([])
+    expect(anthropic?.listedAt).toBeNull()
+  })
+
+  it('come back from a test by name, and read as none when absent', async () => {
+    const page = createProvidersPage(gateway([], (req) => req.path === '/api/providers/mock/test'
+      ? { status: 200, body: { ok: true, models: 2, verified: true, latencyMs: 5, modelNames: ['a', 'b'] } }
+      : req.path === '/api/providers/old/test' ? { status: 200, body: { ok: true, models: 1, verified: false } } : undefined).ports)
+    const r = await page.test('mock')
+    expect(r.ok && r.value.modelNames).toEqual(['a', 'b'])
+    const old = await page.test('old')
+    expect(old.ok && old.value.modelNames).toEqual([])
+  })
+
+  it('are suggested after the ones used often, once each', () => {
+    expect(modelSuggestions(['b', 'x'], ['a', 'b', 'c'])).toEqual(['b', 'x', 'a', 'c'])
+    expect(modelSuggestions([], [])).toEqual([])
+  })
+})
 
 describe('a failed test is worded from its cause code only', () => {
   const raw = 'the endpoint rejected the API key (HTTP 401) — re-enter it with /provider remove and /provider add. Traceback <html>'
