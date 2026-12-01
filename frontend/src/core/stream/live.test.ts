@@ -205,3 +205,29 @@ it('a session opened with no entries and no events since the restart loads nothi
   await settle()
   expect(loads(t)).toHaveLength(0)
 })
+
+it("a failed turn's failure entry, which the stream never sends, is loaded once the turn has ended", async () => {
+  const t = setup()
+  const failure = { ...entry('h-1f', 'request', ''), payload: { failure: { headline: 'the provider returned an error', ref: '42' } } }
+  let stored: unknown[] = [entry('0', 'request', 'm0')]
+  t.answerHttp(() => ({ status: 200, body: stored }))
+  t.live.addEntries('s1', [entry('0', 'request', 'm0')])
+  const s = t.live.openSession('s1', '0')
+  t.lastSocket().open()
+  t.lastSocket().push({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null })
+  t.lastSocket().push({ type: 'activity', sessionId: 's1', seq: 1, activity: { kind: 'turn-error', headline: 'the provider returned an error', ref: '42', timestamp: null } })
+  await settle()
+  // Said before the entry is written, so nothing is loaded yet.
+  expect(loads(t)).toHaveLength(0)
+  stored = [...stored, failure]
+  t.lastSocket().push({ type: 'activity', sessionId: 's1', seq: 2, activity: { kind: 'turn', turnId: 't1', state: 'ended', outcome: 'failed' } })
+  await settle()
+  t.flushFrames()
+  expect(loads(t)).toHaveLength(1)
+  expect(s.get().entries.map((e) => e.id)).toEqual(['0', 'h-1f'])
+  expect(s.get().gap).toBe('none')
+  // A turn that completed sent its entries itself.
+  t.lastSocket().push({ type: 'activity', sessionId: 's1', seq: 3, activity: { kind: 'turn', turnId: 't2', state: 'ended', outcome: 'completed' } })
+  await settle()
+  expect(loads(t)).toHaveLength(1)
+})

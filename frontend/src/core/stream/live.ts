@@ -30,6 +30,9 @@
  * status, its questions) to load theirs again. A reconnect that can't send a
  * position (no event numbered yet) can't be checked, so it reloads too.
  *
+ * A turn that failed writes its failure entry without sending it, so when
+ * the open session's turn ends as failed its newest entries are loaded.
+ *
  * Session stores publish at most once per drawn frame, however many frames
  * arrive.
  */
@@ -139,6 +142,18 @@ export function createLiveConnection(
     })
   }
 
+  /**
+   * A failed turn's failure entry is written after its `turn-error` and
+   * never sent as an entry, so once the turn has ended the entries after
+   * the newest held are loaded. Quietly: nothing was missed by the stream.
+   */
+  const loadFailure = (id: string) => {
+    void loadAfter(id, lastEntryId(storeFor(id).working())).then((r) => {
+      const s = storeFor(id)
+      if (r.ok) update(s, addEntries(s.working(), r.value))
+    })
+  }
+
   const sendFocus = (reconnected = false) => {
     if (!focused) return
     const since = lastEntryId(storeFor(focused.id).working()) ?? focused.since
@@ -200,6 +215,8 @@ export function createLiveConnection(
     if (focused !== null && f.sessionId === focused.id) track(focused, f)
     const s = sessions.get(f.sessionId)
     if (s) update(s, reduce(s.working(), f))
+    if (focused !== null && f.sessionId === focused.id && f.type === 'activity' && f.activity.kind === 'turn'
+      && f.activity.state === 'ended' && f.activity.outcome === 'failed') loadFailure(f.sessionId)
   })
 
   return {

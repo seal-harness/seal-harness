@@ -209,12 +209,12 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expect(page.getByRole('region', { name: 'Messages' })).not.toContainText('Traceback')
   }
 
-  /** Start a session whose turn fails, and open it once the failure is recorded. */
+  /** Start a session whose turn fails, and wait until the failure is recorded and shown. */
   async function failedSession(page: Page, providerName: string, text: string): Promise<string> {
     const id = await startSession(page, providerName, text)
     await failureRecorded(page, id)
-    await page.reload()
     await expect(messages(page).first()).toContainText(text)
+    await expect(messages(page).filter({ hasText: 'Turn failed' })).toHaveCount(1)
     return id
   }
 
@@ -316,8 +316,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expect(page.getByRole('main', { name: 'Session' }).getByText('Failed', { exact: true })).toBeVisible()
   })
 
-  test.fixme('a turn that fails while the session is open shows the message and the failure without reloading', async ({ page }) => {
-    // The page keeps saying "No messages yet." (not even the person's own message) until it is reloaded.
+  test('a turn that fails while the session is open shows the message and the failure without reloading', async ({ page }) => {
     const name = await provider(page)
     const text = `error: Sort the backlog ${Date.now()}`
     const id = await startSession(page, name, text)
@@ -326,15 +325,15 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expectFailedTurn(page, 'the provider returned an error')
   })
 
-  test.fixme('a session whose turn failed still says Failed after reloading', async ({ page }) => {
-    // The Failed mark is only shown live; after a reload the session head no longer says the last turn failed.
+  test('a session whose turn failed still says Failed after reloading', async ({ page }) => {
     const name = await provider(page)
     await failedSession(page, name, `error: Close stale issues ${Date.now()}`)
+    await page.reload()
+    await expect(messages(page).filter({ hasText: 'Turn failed' })).toHaveCount(1)
     await expect(page.getByRole('main', { name: 'Session' }).getByText('Failed', { exact: true })).toBeVisible()
   })
 
-  test.fixme('a failed turn shows as failed in the session list', async ({ page }) => {
-    // The session list knows only Needs you, Working and Idle, so a session whose turn failed is shown as Idle.
+  test('a failed turn shows as failed in the session list', async ({ page }) => {
     const name = await provider(page)
     const title = `error: List failing jobs ${Date.now()}`
     await failedSession(page, name, title)

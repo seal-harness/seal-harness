@@ -1209,7 +1209,6 @@ test.describe('attaching files to a message', () => {
 
     // The stand-in Ollama model has no vision, so the turn fails with a fixed sentence once it is recorded.
     await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/transcript`)).text()).includes('"failure"'), { timeout: 20_000 }).toBe(true)
-    await page.reload()
     await expect(page.getByRole('region', { name: 'Messages' })).toContainText('This model does not accept images.')
   })
 
