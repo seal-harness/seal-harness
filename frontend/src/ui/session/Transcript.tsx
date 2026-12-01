@@ -23,6 +23,7 @@ import { RawJsonDialog } from './RawJsonDialog'
 import { AuditContext, type Audit } from './RowTools'
 import { StepsRow } from './StepsRow'
 import { copyText } from '../platform/clipboard'
+import { useRenderTiming } from '../perf/useRenderTiming'
 
 const SPIN = { width: 12, height: 12 }
 const EMPTY = { justifyContent: 'flex-start', padding: 0 }
@@ -462,6 +463,7 @@ export function Transcript({
     goToPlace()
     keeper.current?.apply()
   })
+  useRenderTiming('transcript', rows.length)
 
   return (
     <>

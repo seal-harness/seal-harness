@@ -16,6 +16,7 @@ import { createUnread } from '../core/sessions/unread'
 import { createUnreadCounts } from '../core/sessions/unreadCount'
 import { createLiveConnection } from '../core/stream/live'
 import { openTranscript } from '../core/transcript/session'
+import { perf, restorePerf } from '../core/perf/perf'
 import { AutomationPage } from '../ui/automation/AutomationPage'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
@@ -27,6 +28,7 @@ import { TabAddress } from '../ui/harness/TabAddress'
 import { HealthProvider } from '../ui/health/context'
 import { HealthPage } from '../ui/health/HealthPage'
 import { MachinesPage } from '../ui/machines/MachinesPage'
+import { PerfPanel } from '../ui/perf/PerfPanel'
 import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
@@ -72,6 +74,7 @@ function App() {
         {route.page === 'machines' ? <MachinesPage /> : null}
         {route.page === 'harness' ? <HarnessPage key={route.index} index={route.index} lists={lists} /> : null}
         {route.page === 'tab' ? <TabAddress index={route.index} /> : null}
+        <PerfPanel />
       </AppShell>
     </HealthProvider>
   )
@@ -91,6 +94,8 @@ function Live() {
 }
 
 normaliseAddress()
+// The performance panel's setting, before anything is loaded, so the first loads are timed.
+restorePerf(perf, browserPorts)
 
 const gate = createGate(browserPorts, browserPasskeys)
 

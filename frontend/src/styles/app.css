@@ -192,3 +192,17 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal button.list-group:hover { color: var(--text); }
 .seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
   overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+
+/* Performance panel (Ctrl+Shift+P): fixed at the bottom right, above the page. */
+.seal .perf-panel { position: fixed; right: 12px; bottom: 12px; z-index: 1000; width: min(420px, calc(100vw - 32px)); max-height: 60vh; overflow: auto;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--overlay); color: var(--text);
+  box-shadow: 0 8px 24px rgba(15, 26, 46, 0.16); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 16px; }
+.seal .perf-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.seal .perf-title { font-weight: 600; color: var(--acc-text); }
+.seal .perf-empty { margin: 0; color: var(--muted); }
+.seal .perf-group { margin-bottom: 8px; }
+.seal .perf-group-label { margin: 0 0 2px; padding-bottom: 1px; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; color: var(--acc-text); }
+.seal .perf-group ul { margin: 0; padding: 0; list-style: none; }
+.seal .perf-op { display: flex; flex-direction: column; padding: 2px 0; }
+.seal .perf-name { color: var(--text); overflow-wrap: anywhere; }
+.seal .perf-nums { padding-left: 8px; color: var(--muted); }
