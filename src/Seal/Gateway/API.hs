@@ -2820,7 +2820,7 @@ moveDefaultAgent deps old new = do
     else do
       let cfgPath = srConfigPath (adSessionRuntime deps)
       r <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = agentDefIdText <$> new })
-      pure (() <$ r)
+      pure (void r)
 
 -- | A @group@ field that isn't a plain name: it holds a path separator or
 -- starts with a dot. A group becomes a directory name on disk, so such a
