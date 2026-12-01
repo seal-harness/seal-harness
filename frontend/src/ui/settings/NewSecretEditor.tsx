@@ -52,7 +52,7 @@ export function NewSecretEditor({ page, onTyped, onCancel }: { page: SecretsPage
           <p className="t-meta">Values are encrypted in the vault on this machine.</p>
         </div>
       </div>
-      <SaveFailed state={adding} at={at} title="The secret was not saved" />
+      <SaveFailed state={adding} at={at} title="The secret was not saved" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {adding.phase === 'pending' || adding.phase === 'unknown' ? <SaveStatus state={adding} at={at} what="the secret" />

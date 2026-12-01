@@ -49,8 +49,8 @@ export function SecretEditor({ name, page, onTyped }: { name: string; page: Secr
           <p className="t-meta">Values are encrypted in the vault on this machine.</p>
         </div>
       </div>
-      <SaveFailed state={replacing} at={at} title="The value was not replaced" />
-      <SaveFailed state={removing} at={at} title="The secret was not deleted" />
+      <SaveFailed state={replacing} at={at} title="The value was not replaced" revert={false} />
+      <SaveFailed state={removing} at={at} title="The secret was not deleted" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {replacing.phase === 'pending' || replacing.phase === 'unknown' || (replacing.phase === 'done' && !value)

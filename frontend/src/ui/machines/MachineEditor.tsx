@@ -120,7 +120,7 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
         </div>
       </div>
       <SaveFailed state={saving} at={at} />
-      <SaveFailed state={removing} at={at} title="The machine was not deleted" />
+      <SaveFailed state={removing} at={at} title="The machine was not deleted" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {saving.phase === 'pending' || saving.phase === 'unknown' || (saving.phase === 'done' && !changed)

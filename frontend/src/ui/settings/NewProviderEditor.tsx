@@ -75,7 +75,7 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
           </div>
         </div>
       </div>
-      {locked ? null : <SaveFailed state={state} at={at} title="The provider was not created" />}
+      {locked ? null : <SaveFailed state={state} at={at} title="The provider was not created" revert={false} />}
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {state.phase === 'pending' || state.phase === 'unknown' ? <SaveStatus state={state} at={at} what="the provider" />

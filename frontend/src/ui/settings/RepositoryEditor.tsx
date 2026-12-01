@@ -52,7 +52,7 @@ function ChangeSignIn({ repo: r, page, onClose }: { repo: Repo; page: ReposPage;
       </div>
       <span className="hint">{problem ?? ''}</span>
       {changing.phase === 'unknown' ? <p className="warn">No answer from Seal, so it is not known whether the sign-in changed. The list was loaded again and shows what Seal has.</p> : null}
-      <SaveFailed state={changing} at={at} title="The sign-in was not changed" />
+      <SaveFailed state={changing} at={at} title="The sign-in was not changed" revert={false} />
     </ConfirmDialog>
   )
 }
@@ -144,7 +144,7 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
       </div>
       {drift === 'changed' ? <ChangedElsewhere what="repository" onKeepMine={() => setBase(r)} onTakeTheirs={() => { setBase(r); edit(formOfRepo(r)) }} /> : null}
       <SaveFailed state={saving} at={at} />
-      <SaveFailed state={removing} at={at} title="The repository was not removed" />
+      <SaveFailed state={removing} at={at} title="The repository was not removed" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {drift === 'changed' ? <ChooseVersion />

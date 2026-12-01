@@ -64,7 +64,7 @@ export function NewRepositoryEditor({ page, onTyped, onCancel }: { page: ReposPa
           )}
         </div>
       </div>
-      <SaveFailed state={state} at={at} title="The repository was not created" />
+      <SaveFailed state={state} at={at} title="The repository was not created" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {state.phase === 'pending' || state.phase === 'unknown' ? <SaveStatus state={state} at={at} what="the repository" />

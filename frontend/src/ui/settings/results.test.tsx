@@ -26,3 +26,11 @@ it('an action other than Save says the same for an unreadable settings file', ()
   render(<ActionFailed state={{ phase: 'failed', error: { kind: 'failed', status: 503, message: 'x', code: 'settings_unreadable' } }} at={at} title="The channel was not removed" />)
   expect(screen.getByRole('alert')).toHaveTextContent('Fix the settings file on the machine Seal runs on, then try again.')
 })
+
+it('a form without Revert does not point at one', () => {
+  const { unmount } = render(<SaveFailed state={{ phase: 'refused', error: { kind: 'refused', message: 'machine already exists' } }} at={at} />)
+  expect(screen.getByRole('alert')).toHaveTextContent('Or press Revert')
+  unmount()
+  render(<SaveFailed state={{ phase: 'refused', error: { kind: 'refused', message: 'machine already exists' } }} at={at} revert={false} />)
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Revert')
+})
