@@ -1273,3 +1273,25 @@ body {
 .status-menu-item-current {
   font-weight: 600;
 }
+
+/* ── Recent Sessions: decided end-state glyph ─────────────────────────── */
+
+/* Finished vs canceled at a glance. Muted so it reads as metadata, not as an
+ * alert; the two hues are the only distinction, so each also has a distinct
+ * shape (check vs slashed circle) and an aria-label. */
+.session-status-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.session-status-glyph-finished {
+  color: var(--success, #3fb950);
+}
+
+.session-status-glyph-canceled {
+  color: var(--text-faint);
+}

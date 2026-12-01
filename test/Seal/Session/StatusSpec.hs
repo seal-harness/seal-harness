@@ -25,9 +25,12 @@ import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Status
   ( SessionStatus (..)
+  , isDecidedStatus
+  , isRecentListStatus
   , parseSessionStatus
   , sessionStatusWire
   , settableStatuses
+  , shouldTabForStatus
   )
 import Seal.Session.Store
   ( listArchivedSessions, listSessions, listSessionsWithStatus
@@ -79,15 +82,17 @@ wireSpec = do
   describe "settableStatuses" $ do
     it "is the exact ordered list the menu renders" $
       settableStatuses `shouldBe`
-        [ StRecent, StBacklog, StIcebox, StFinished, StCanceled, StArchived ]
+        [ StBacklog, StIcebox, StFinished, StCanceled, StArchived ]
 
-    it "covers every constructor exactly once" $
-      settableStatuses `shouldMatchList` [minBound .. maxBound]
+    it "covers every constructor EXCEPT Recent exactly once" $
+      -- Recent is the default "no decision yet" value, not a choice: Recent
+      -- Sessions is the union of finished + canceled (+ undecided), so offering
+      -- it as a menu item would be meaningless.
+      settableStatuses `shouldMatchList`
+        [ s | s <- [minBound .. maxBound], s /= StRecent ]
 
-    it "puts Recent first (the ordinary recent list is the first menu item)" $
-      case settableStatuses of
-        (StRecent : _) -> pure ()
-        other          -> expectationFailure ("Recent is not first: " <> show other)
+    it "never offers Recent as a choice" $
+      settableStatuses `shouldNotContain` [StRecent]
 
     it "puts Archived last (its section is last in the sidebar)" $
       case reverse settableStatuses of
@@ -97,6 +102,33 @@ wireSpec = do
     it "agrees with parseSessionStatus for every entry" $
       mapM_ (\s -> parseSessionStatus (sessionStatusWire s) `shouldBe` Just s)
             settableStatuses
+
+  describe "isRecentListStatus" $ do
+    it "holds the undecided and the two decided end states" $
+      filter isRecentListStatus [minBound .. maxBound]
+        `shouldMatchList` [StRecent, StFinished, StCanceled]
+
+    it "is the complement of the parked statuses" $
+      [ s | s <- [minBound .. maxBound], not (isRecentListStatus s) ]
+        `shouldMatchList` [StBacklog, StIcebox, StArchived]
+
+  describe "isDecidedStatus" $ do
+    it "is everything except the default" $
+      [ s | s <- [minBound .. maxBound], isDecidedStatus s ]
+        `shouldMatchList` [StBacklog, StIcebox, StFinished, StCanceled, StArchived]
+
+    it "is false only for Recent" $
+      filter (not . isDecidedStatus) [minBound .. maxBound]
+        `shouldBe` [StRecent]
+
+  describe "shouldTabForStatus" $ do
+    it "suppresses automatic tabbing for exactly backlog and icebox" $
+      [ s | s <- [minBound .. maxBound], not (shouldTabForStatus s) ]
+        `shouldBe` [StBacklog, StIcebox]
+
+    it "tabs the decided end states and the default" $
+      map shouldTabForStatus [StRecent, StFinished, StCanceled, StArchived]
+        `shouldBe` [True, True, True, True]
 
 -- ── on-disk storage ─────────────────────────────────────────────────────
 
@@ -248,12 +280,13 @@ storageSpec = describe "session status storage" $ do
       rows <- listSessionsWithStatus paths
       map (smId . snd) rows `shouldBe` [good]
 
-  it "listSessions hides only archived (backlog/icebox/finished/canceled stay)" $
+  it "listSessions hides only archived (every other status stays)" $
     withEmptyState $ \paths -> do
-      forM_ (zip [1 :: Int ..] settableStatuses) $ \(n, s) -> do
+      forM_ (zip [1 :: Int ..] [minBound .. maxBound :: SessionStatus]) $ \(n, s) -> do
         let sid = sidOf ("20261201-120000-0" <> T.pack (show n))
         saveSessionMeta paths (metaFor sid)
         void (updateSessionStatus paths sid s)
+      -- archived is the only status filtered out of listSessions.
       (length <$> listSessions paths) `shouldReturn` 5
       (length <$> listArchivedSessions paths) `shouldReturn` 1
 

@@ -18,6 +18,9 @@ module Seal.Session.Status
   , sessionStatusWire
   , parseSessionStatus
   , settableStatuses
+  , shouldTabForStatus
+  , isRecentListStatus
+  , isDecidedStatus
   ) where
 
 import Data.Text (Text)
@@ -69,12 +72,59 @@ parseSessionStatus t = case t of
   "archived" -> Just StArchived
   _          -> Nothing
 
--- | Every status the operator can choose, in the order the sidebar menu
--- renders them. 'StRecent' is first because it is how a session returns to the
--- ordinary recent list; 'StArchived' is last because its section is last.
+-- | Whether a session appears in the Recent Sessions list.
 --
--- Deliberately an explicit list rather than @[minBound .. maxBound]@: the
--- display order is a product decision, not an accident of constructor order.
+-- Recent is not a status the user chooses — it is the union of the two decided
+-- end states, 'StFinished' and 'StCanceled', plus sessions that have not been
+-- decided yet ('StRecent'). Every session therefore always appears somewhere:
+-- a decided-but-unresolved session is never lost between statuses.
+isRecentListStatus :: SessionStatus -> Bool
+isRecentListStatus s = case s of
+  StRecent   -> True
+  StFinished -> True
+  StCanceled -> True
+  _          -> False
+
+-- | Whether the operator has made an explicit decision about this session.
+-- Such a session shows its own icon in Recent Sessions (finished vs canceled);
+-- an undecided one shows none.
+isDecidedStatus :: SessionStatus -> Bool
+isDecidedStatus = (/= StRecent)
+
+-- | Whether a session in this status should get a tab automatically.
+--
+-- @backlog@ and @icebox@ are the two statuses whose entire purpose is to get
+-- work OUT of the active tab strip, so a background turn (a cron job, a
+-- delegation worker, a channel message) must not drag the session back in —
+-- that would make those statuses impossible to hold.
+--
+-- Everything else tabs normally. @finished@ / @canceled@ / @archived@ record
+-- an END state rather than suppressing the tab, and @archived@ already hides
+-- the session from the sidebar; @recent@ is the ordinary case.
+--
+-- This gates only AUTOMATIC tabbing. A turn the user starts still pulls the
+-- session into Active Tabs — that is the explicit "I want to work on this"
+-- signal, and it is what makes the backlog browsable and resumable.
+shouldTabForStatus :: SessionStatus -> Bool
+shouldTabForStatus s = case s of
+  StBacklog -> False
+  StIcebox  -> False
+  _         -> True
+
+-- | Every status the operator can CHOOSE, in the order the sidebar menu
+-- renders them.
+--
+-- 'StRecent' is deliberately absent: it is the default "no decision yet" value,
+-- not a choice. Recent Sessions is the union of the two decided end states
+-- ('StFinished', 'StCanceled') plus undecided sessions, and a decided session
+-- stays in Recent carrying its own icon — so there is nothing for a "Recent"
+-- menu item to mean.
+--
+-- Order keeps the original menu order minus Recent: the parked statuses first
+-- (the common intent), 'StArchived' last (its section is last).
+--
+-- Deliberately an explicit list rather than @[minBound .. maxBound]@: both the
+-- membership and the order are product decisions.
 settableStatuses :: [SessionStatus]
 settableStatuses =
-  [ StRecent, StBacklog, StIcebox, StFinished, StCanceled, StArchived ]
+  [ StBacklog, StIcebox, StFinished, StCanceled, StArchived ]

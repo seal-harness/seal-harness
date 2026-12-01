@@ -46,17 +46,25 @@ export type SessionStatus =
   | 'canceled'
   | 'archived'
 
-/** Every settable status, in the order the sidebar menu renders them.
- *  `recent` is first because it is how a session returns to the ordinary
- *  recent list; `archived` is last because its section is last. */
+/** Every status the user can CHOOSE, in the order the menu renders them.
+ *
+ *  `recent` is deliberately absent: it is the default "no decision yet" value,
+ *  not a choice. Recent Sessions is the union of finished + canceled (+
+ *  undecided), and a decided session stays there carrying its own icon — so a
+ *  "Recent" menu item would have nothing to mean. */
 export const SETTABLE_STATUSES: SessionStatus[] = [
-  'recent',
   'backlog',
   'icebox',
   'finished',
   'canceled',
   'archived',
 ]
+
+/** Whether a session in this status is listed in Recent Sessions: the
+ *  undecided default plus the two decided end states. */
+export function isRecentListStatus(s: SessionStatus | undefined): boolean {
+  return s === undefined || s === 'recent' || s === 'finished' || s === 'canceled'
+}
 
 /** The user-facing label for a parking status. Named `sessionStatusLabel`
  *  rather than `statusLabel`: there are already two module-scoped

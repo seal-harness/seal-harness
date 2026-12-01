@@ -22,7 +22,8 @@ import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Handles.Tab (TabKind (..))
 import Seal.Harness.Id (HarnessId, parseHarnessId)
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Status (SessionStatus (..), settableStatuses)
+import Seal.Session.Status
+  ( SessionStatus (..), isRecentListStatus, settableStatuses )
 import Seal.Tabs.Partition (PartitionedSessions (..), partitionSessions)
 import Seal.Tabs.Types (TabList (..), TabRef (..), emptyTabList, insertTab)
 
@@ -131,15 +132,19 @@ spec = do
       map snd (psRecentSessions ps) `shouldBe` [mkMeta "s1"]
 
     it "omits empty groups and follows settableStatuses order" $ do
+      -- Only PARKED statuses get a section. finished/canceled stay in Recent
+      -- (Recent is their union, and they carry their own icon there).
       let ps = partitionSessions emptyTabList
             [ (StFinished, mkMeta "f")
             , (StBacklog, mkMeta "b1")
             , (StBacklog, mkMeta "b2")
-            , (StCanceled, mkMeta "c")
+            , (StIcebox, mkMeta "c")
             ]
           order = map fst (psByStatus ps)
-      order `shouldBe` [StBacklog, StFinished, StCanceled]
-      map (length . snd) (psByStatus ps) `shouldBe` [2, 1, 1]
+      order `shouldBe` [StBacklog, StIcebox]
+      map (length . snd) (psByStatus ps) `shouldBe` [2, 1]
+      -- finished lands in Recent, not a section of its own.
+      map fst (psRecentSessions ps) `shouldBe` [StFinished]
 
     it "property: mutual exclusion — no session in two buckets" $
       property $ \(ArbInput pairs) ->
@@ -166,11 +171,14 @@ spec = do
             lookupStatus sid = lookup sid [ (smId m, st) | (st, m) <- pairs ]
         in all (\(st, m) -> lookupStatus (smId m) == Just st) (psTabSessions ps)
 
-    it "property: recents hold only Recent; groups hold no Recent" $
+    it "property: recents hold exactly the recent-list statuses; groups hold none of them" $
+      -- Recent Sessions is the UNION of undecided + finished + canceled (not a
+      -- status you pick), so recents legitimately holds three distinct statuses
+      -- and every accordion group holds none of them.
       property $ \(ArbInput pairs) ->
         let ps = partitionSessions emptyTabList pairs
-        in all (\(st, _) -> st == StRecent) (psRecentSessions ps)
-             && all (\(st, _) -> st /= StRecent) (psByStatus ps)
+        in all (\(st, _) -> isRecentListStatus st) (psRecentSessions ps)
+             && all (\(st, _) -> not (isRecentListStatus st)) (psByStatus ps)
 
     it "property: every group is non-empty" $
       property $ \(ArbInput pairs) ->

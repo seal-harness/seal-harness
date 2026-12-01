@@ -717,6 +717,11 @@ handleSend deps sid mSrc rawText = do
           -- '/tab' can never reach here (route returns Plain only for
           -- non-slash input).
           _ -> do
+            -- A user-initiated send is an EXPLICIT "I want to work on this",
+            -- so it tabs the session whatever its parking status — including
+            -- `backlog` and `icebox`, which a background turn must NOT drag
+            -- into Active Tabs. This is the whole resumption story: browse
+            -- the backlog, open a session, send, and it is active again.
             when (shouldAutoTab meta) $ do
               ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
               triggerBroadcast deps
@@ -750,6 +755,7 @@ handleSend deps sid mSrc rawText = do
         case r of
           SendError _ _ -> pure r
           _            -> do
+            -- Explicit user action: tabs regardless of parking status.
             when (shouldAutoTab meta) $
               ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps

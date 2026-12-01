@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { StatusSections } from '../StatusSections'
+import { SessionRow } from '../SessionRow'
 import type { SessionInfo, SessionStatus } from '../../types'
 import type { StatusSection } from '../../types/stream'
 
@@ -125,12 +126,14 @@ describe('StatusSections', () => {
     expect(screen.queryByTestId('status-sections')).toBeNull()
   })
 
-  it('every expanded row carries its status pill and a status menu', () => {
+  it('every expanded row carries a status menu; parked rows carry no end-state glyph', () => {
+    // The finished/canceled glyph belongs to Recent Sessions (where those
+    // statuses live). Inside a parked section the header already names the
+    // status, so a per-row glyph would be redundant.
     renderSections([two('backlog', ['a'])])
     fireEvent.click(screen.getByTestId('status-header-backlog'))
-    const pill = screen.getByTestId('session-status-pill-a')
-    expect(pill.textContent).toBe('Backlog')
     expect(screen.getByTestId('session-status-a')).toBeTruthy()
+    expect(screen.queryByTestId('session-status-glyph-a')).toBeNull()
   })
 
   it('a row menu fires onSetStatus with the row id and the chosen status', () => {
@@ -175,8 +178,67 @@ describe('StatusSections', () => {
   })
 
   it('the header status agrees with each row\'s own sessionStatus', () => {
-    renderSections([two('finished', ['a'])])
-    fireEvent.click(screen.getByTestId('status-header-finished'))
-    expect(screen.getByTestId('session-status-pill-a').textContent).toBe('Finished')
+    renderSections([two('archived', ['a'])])
+    fireEvent.click(screen.getByTestId('status-header-archived'))
+    expect(screen.getByTestId('session-status-a')).toBeTruthy()
+  })
+})
+
+describe('SessionStatusGlyph (Recent Sessions)', () => {
+  function renderRow(status?: SessionStatus) {
+    render(
+      <SessionRow
+        session={makeSession('s1', { sessionStatus: status })}
+        selected={false}
+        onSelect={() => {}}
+        status={status}
+        onSetStatus={() => {}}
+        fields={[]}
+      />,
+    )
+  }
+
+  it('shows a finished glyph for a finished session', () => {
+    renderRow('finished')
+    const glyph = screen.getByTestId('session-status-glyph-s1')
+    expect(glyph.getAttribute('data-status')).toBe('finished')
+    expect(glyph.getAttribute('aria-label')).toBe('Finished')
+  })
+
+  it('shows a canceled glyph for a canceled session', () => {
+    renderRow('canceled')
+    const glyph = screen.getByTestId('session-status-glyph-s1')
+    expect(glyph.getAttribute('data-status')).toBe('canceled')
+    expect(glyph.getAttribute('aria-label')).toBe('Canceled')
+  })
+
+  it('shows no glyph for an undecided session', () => {
+    // Recent (the default) means nobody has decided anything — claiming
+    // "finished" or "canceled" would be inventing a fact.
+    renderRow('recent')
+    expect(screen.queryByTestId('session-status-glyph-s1')).toBeNull()
+  })
+
+  it('shows no glyph when the status is unknown (older server)', () => {
+    renderRow(undefined)
+    expect(screen.queryByTestId('session-status-glyph-s1')).toBeNull()
+  })
+
+  it('uses a distinct shape per end state, not colour alone', () => {
+    // Accessibility: the two states must not be distinguishable only by hue.
+    const { unmount } = render(
+      <SessionRow session={makeSession('f', { sessionStatus: 'finished' })} selected={false}
+        onSelect={() => {}} status="finished" onSetStatus={() => {}} fields={[]} />,
+    )
+    const finishedSvg = screen.getByTestId('session-status-glyph-f').querySelector('svg')!
+    expect(finishedSvg.querySelectorAll('circle')).toHaveLength(0)
+    unmount()
+    render(
+      <SessionRow session={makeSession('c', { sessionStatus: 'canceled' })} selected={false}
+        onSelect={() => {}} status="canceled" onSetStatus={() => {}} fields={[]} />,
+    )
+    const canceledSvg = screen.getByTestId('session-status-glyph-c').querySelector('svg')!
+    // The canceled glyph is a slashed circle; the finished one is a bare check.
+    expect(canceledSvg.querySelectorAll('circle')).toHaveLength(1)
   })
 })

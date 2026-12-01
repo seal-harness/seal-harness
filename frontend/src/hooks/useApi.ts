@@ -1049,7 +1049,11 @@ export interface NewTabResponse {
  *  Note: TS fields use the WIRE's snake_case (`branch_from`, `harness_id`)
  *  directly — `createTab` passes them through unchanged. */
 export interface CreateTabBody {
-  kind: string                  // "provider" | "harness" | "branch" | "attach"
+  kind: string                  // "provider" | "harness" | "branch" | "attach" | "resume"
+  /** `kind: "resume"` only: the session to open a tab for. Used to continue a
+   *  session parked in Backlog / Icebox / Archived, or one sitting in Recent
+   *  Sessions with no tab. */
+  session_id?: string
   provider?: string
   model?: string
   agent?: string

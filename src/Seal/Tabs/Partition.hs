@@ -14,7 +14,8 @@ import Data.List (partition)
 import Data.Set qualified as Set
 
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Status (SessionStatus (..), settableStatuses)
+import Seal.Session.Status
+  ( SessionStatus (..), isRecentListStatus, settableStatuses )
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..))
 
 -- | The mutually-exclusive session lists backing the sidebar sections.
@@ -56,12 +57,16 @@ partitionSessions
 partitionSessions tl all_ =
   let tabSids = Set.fromList [ sid | t <- tlTabs tl, BoundSession sid <- [tRef t] ]
       (tabbed, rest) = partition (\(_, m) -> smId m `Set.member` tabSids) all_
-      (recent, parked) = partition (\(s, _) -> s == StRecent) rest
+      -- Recent Sessions is the union of the UNDECIDED and DECIDED-but-unresolved
+      -- statuses (recent / finished / canceled) — not a status you pick. So a
+      -- session marked finished or canceled stays in Recent, carrying its own
+      -- icon, rather than moving to a section of its own.
+      (recent, parked) = partition (\(s, _) -> isRecentListStatus s) rest
       -- 'settableStatuses' order (Recent excluded — it is its own bucket), so
       -- the wire order is a product decision rather than a Set accident.
       groups =
         [ (s, [ m | (s', m) <- parked, s' == s ])
-        | s <- settableStatuses, s /= StRecent
+        | s <- settableStatuses, not (isRecentListStatus s)
         , any (\(s', _) -> s' == s) parked
         ]
   in PartitionedSessions

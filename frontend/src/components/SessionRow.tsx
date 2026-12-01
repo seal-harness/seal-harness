@@ -8,6 +8,45 @@ import { ROW_SESSION_NAME_INDENT_PX, ROW_SECOND_LINE_INDENT_PX } from './RowLayo
 import { ActivityDot } from './StatusDot'
 import { StatusMenu } from './StatusMenu'
 
+
+/** The icon shown in Recent Sessions for a decided end state.
+ *
+ *  `finished` renders a check, `canceled` a slash. Every other status renders
+ *  nothing: `recent` (and an unknown status on an older server) means no
+ *  decision was made, and the parked/archived statuses appear only inside their
+ *  own labelled accordion section.
+ */
+export function SessionStatusGlyph({
+  status,
+  sessionId,
+}: {
+  status: SessionStatus | undefined
+  sessionId?: string
+}) {
+  if (status !== 'finished' && status !== 'canceled') return null
+  const isFinished = status === 'finished'
+  return (
+    <span
+      className={`session-status-glyph${isFinished ? ' session-status-glyph-finished' : ' session-status-glyph-canceled'}`}
+      data-testid={sessionId ? `session-status-glyph-${sessionId}` : undefined}
+      data-status={status}
+      title={sessionStatusLabel[status]}
+      aria-label={sessionStatusLabel[status]}
+      role="img"
+    >
+      <svg
+        width="11" height="11" viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+        strokeLinejoin="round" aria-hidden="true"
+      >
+        {isFinished
+          ? <path d="M3 8.5 L6.5 12 L13 4.5" />
+          : <><circle cx="8" cy="8" r="5.5" strokeWidth="1.6" /><path d="M4.5 11.5 L11.5 4.5" /></>}
+      </svg>
+    </span>
+  )
+}
+
 export function SessionRow({
   session,
   selected,
@@ -84,11 +123,14 @@ export function SessionRow({
             those were duplicates once `archived` and `recent` became menu
             items, and keeping them would re-create the "two ways to do it,
             one of them a surprise" problem the ✕ replacement exists to fix. */}
-        {status && status !== 'recent' && (
-          <span className="pill" data-testid={`session-status-pill-${session.id}`}>
-            {sessionStatusLabel[status]}
-          </span>
-        )}
+        {/* The decided end state, as a compact glyph. Recent Sessions is the
+            union of finished + canceled + undecided, so this is what tells the
+            three apart at a glance: a check for finished, a slash for canceled,
+            and nothing for a session nobody has decided about yet. Parked and
+            archived statuses get a text pill instead, because they only appear
+            inside their own labelled section where the glyph would be
+            redundant. */}
+        <SessionStatusGlyph status={status} sessionId={session.id} />
         {onSetStatus && (
           <StatusMenu
             current={status}

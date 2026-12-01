@@ -507,6 +507,27 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         _ <- handleSend deps sid Nothing "hello"
         readIORef seenRef `shouldReturn` True
 
+    it "a backlog session IS tabbed by an explicit send (resumption)" $
+      -- The complement of the turn-engine gate: a background turn must not
+      -- drag a parked session into Active Tabs, but a send the user initiated
+      -- must. Without this pair, Backlog would be either useless (always
+      -- tabbed) or a trap (never resumable by messaging).
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = testPathsFor tmp
+            sid = mkSid "20261201-140000-004"
+        seedSession paths sid
+        _ <- updateSessionStatus paths sid StBacklog
+        providerRef <- newIORef [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        base <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        seenRef <- newIORef False
+        let deps = base
+              { sdTabsHandle = tabsH
+              , sdAfterTabBeforeTurn = writeIORef seenRef True }
+        _ <- handleSend deps sid Nothing "hello"
+        -- The send-start insertion fires even though the status is backlog.
+        readIORef seenRef `shouldReturn` True
+
     it "a /bg session does NOT auto-tab, whatever its status" $
       withSystemTempDirectory "seal-send" $ \tmp -> do
         let paths = testPathsFor tmp

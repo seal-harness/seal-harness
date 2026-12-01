@@ -149,7 +149,7 @@ import Seal.Session.Lock
    SessionLocks, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
-  ( autoBindRepoAgentWith, formatSessionId, saveSessionMeta
+  ( autoBindRepoAgentWith, formatSessionId, readSessionStatus, saveSessionMeta
   , updateSessionRepo )
 import Seal.Session.Workdir (SessionExec (..), failClosedSessionExec)
 import Seal.Security.Path (WorkspaceRoot)
@@ -175,6 +175,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Session.Status (shouldTabForStatus)
 import Seal.Tabs (TabsHandle, ensureTabForSession)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
@@ -679,7 +680,20 @@ runSessionTurn td adapter meta mSrc t = do
                      throwIO e)
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
-      when (shouldAutoTab meta) $
+      --
+      -- Also gated on the session's PARKING status: `backlog` and `icebox`
+      -- mean "get this out of my active tabs", so a background turn (a cron
+      -- job, a delegation worker, a channel message) must not drag it back
+      -- in. `recent` and `finished`/`canceled`/`archived` are not gated —
+      -- those statuses exist to record an END state, not to suppress the tab,
+      -- and archived already hides the session elsewhere.
+      --
+      -- A turn the user STARTS pulls the session in explicitly instead (the
+      -- send-start path in 'Seal.Gateway.Send'), which is what makes "send to
+      -- a parked session and it comes back" true without a background turn
+      -- doing it silently.
+      parkingStatus <- readSessionStatus paths sid
+      when (shouldAutoTab meta && shouldTabForStatus parkingStatus) $
         ensureTabForSession (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
       taPostTurn adapter sid meta

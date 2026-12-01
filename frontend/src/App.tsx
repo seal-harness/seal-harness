@@ -33,6 +33,7 @@ import {
   setSessionSealFrontMatter,
   fetchDefaultAgent,
   closeTab,
+  createTab,
   dismissTab,
   acknowledgeTab,
   releaseHarness,
@@ -898,11 +899,25 @@ export default function App() {
     syncPath(id)
   }, [syncPath])
 
+  /** Select a session row.
+   *
+   *  If the session has no open tab, this also OPENS one — which is what makes
+   *  the parking statuses usable: Backlog and Icebox hold sessions out of
+   *  Active Tabs, so "click it to work on it again" has to actually bring it
+   *  back rather than merely rendering its transcript beside a sidebar that
+   *  still shows it parked. The stored status is untouched, so closing that tab
+   *  re-parks the session where it was.
+   *
+   *  Uses the existing `resume` tab kind, so no new endpoint and no new concept:
+   *  it is the same call a "reopen this session" action would make. */
   const handleSelectSession = useCallback((id: string) => {
     const newId = `session:${id}`
     setSelectedId(newId)
     syncPath(newId)
-  }, [syncPath])
+    if (!tabs.some((t) => t.session_id === id)) {
+      void createTab({ kind: 'resume', session_id: id })
+    }
+  }, [syncPath, tabs])
 
   // ── New tab / branch ──────────────────────────────────────────────────
   const handleNewTab = useCallback(() => {

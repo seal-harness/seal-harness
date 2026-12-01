@@ -2319,9 +2319,12 @@ spec = describe "Seal.Gateway.API" $ do
               let statusOf v = case v of
                     A.Object so -> lookupK "status" so
                     _ -> Nothing
+              -- finished/canceled are NOT sections: Recent Sessions is the
+              -- union of undecided + finished + canceled, so those sessions
+              -- stay there carrying their own icon. Only parked statuses get
+              -- an accordion section.
               map statusOf (V.toList secs)
                 `shouldBe` [ Just (A.String "backlog")
-                           , Just (A.String "finished")
                            , Just (A.String "archived") ]
             other -> expectationFailure ("unexpected statusSections: " ++ show other)
           -- Every row carries its own sessionStatus, whichever list it came

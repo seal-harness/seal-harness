@@ -37,18 +37,27 @@ describe('StatusMenu', () => {
     vi.useRealTimers()
   })
 
-  it('renders the six statuses in the order the requirements fix', () => {
+  it('offers the five settable statuses, in order, and never Recent', () => {
+    // `recent` is the default "no decision yet" value, not a choice: Recent
+    // Sessions is the union of finished + canceled (+ undecided), so a menu
+    // item for it would have nothing to mean.
     const { trigger } = renderMenu()
     fireEvent.click(trigger)
     const items = screen.getAllByRole('option')
     expect(items.map((i) => i.textContent)).toEqual([
-      'Recent',
       'Backlog',
       'Icebox',
       'Finished',
       'Canceled',
       'Archived',
     ])
+    expect(items.map((i) => i.textContent)).not.toContain('Recent')
+  })
+
+  it('renders five options', () => {
+    const { trigger } = renderMenu()
+    fireEvent.click(trigger)
+    expect(screen.getAllByRole('option')).toHaveLength(5)
   })
 
   it('marks the current status as selected', () => {
@@ -86,7 +95,7 @@ describe('StatusMenu', () => {
     fireEvent.mouseEnter(trigger)
     expect(screen.queryAllByRole('option')).toHaveLength(0)
     tick(HOVER_OPEN_DWELL_MS)
-    expect(screen.getAllByRole('option')).toHaveLength(6)
+    expect(screen.getAllByRole('option')).toHaveLength(5)
   })
 
   it('does not open if the pointer leaves before the dwell elapses', () => {
@@ -108,7 +117,7 @@ describe('StatusMenu', () => {
     tick(HOVER_OPEN_DWELL_MS)
     fireEvent.mouseLeave(trigger)
     tick(HOVER_CLOSE_DELAY_MS - 20)
-    expect(screen.getAllByRole('option')).toHaveLength(6)
+    expect(screen.getAllByRole('option')).toHaveLength(5)
   })
 
   it('closes after the pointer stays away past the close delay', () => {
@@ -128,7 +137,7 @@ describe('StatusMenu', () => {
     const list = screen.getByRole('listbox')
     fireEvent.mouseEnter(list)
     tick(HOVER_CLOSE_DELAY_MS + 50)
-    expect(screen.getAllByRole('option')).toHaveLength(6)
+    expect(screen.getAllByRole('option')).toHaveLength(5)
   })
 
   // ── keyboard reachability (constraint: no unclosable tab) ─────────────
@@ -155,13 +164,13 @@ describe('StatusMenu', () => {
   it('opens on Enter (keyboard)', () => {
     const { trigger } = renderMenu()
     fireEvent.keyDown(trigger, { key: 'Enter' })
-    expect(screen.getAllByRole('option')).toHaveLength(6)
+    expect(screen.getAllByRole('option')).toHaveLength(5)
   })
 
   it('opens on Space (keyboard)', () => {
     const { trigger } = renderMenu()
     fireEvent.keyDown(trigger, { key: ' ' })
-    expect(screen.getAllByRole('option')).toHaveLength(6)
+    expect(screen.getAllByRole('option')).toHaveLength(5)
   })
 
   it('closes on Escape and returns focus to the trigger', () => {

@@ -218,7 +218,7 @@ listArchivedSessions paths = do
   pure [ m | (s, m) <- grouped, s == StArchived ]
 
 -- | A session's parking status. Never fails: an absent, unreadable or
--- unparseable status file all mean 'StRecent'. A legacy @archived@ marker with
+-- unparseable status file all mean 'StRecent' (no decision recorded). A legacy @archived@ marker with
 -- no status file reads as 'StArchived', so every session written before this
 -- feature keeps its archived-ness with no migration pass.
 readSessionStatus :: SealPaths -> SessionId -> IO SessionStatus

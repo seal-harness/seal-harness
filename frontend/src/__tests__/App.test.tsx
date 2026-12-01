@@ -521,18 +521,78 @@ describe('App — tab name stability', () => {
 // new tab index — NOT keep the stale tab number (which would either jump to a
 // different session or show nothing). These tests pin that behavior.
 
-/** Close a session tab. Session rows no longer have a ✕ — the status
- *  control replaced it — so "close" means picking `Recent`, which is the
- *  first item in the status menu and the same destination the ✕ used. */
+/** Close a session tab by marking the session finished.
+ *
+ *  Session rows no longer have a ✕ — the status control replaced it — and
+ *  `Recent` is no longer a menu item (it is the default "no decision" value,
+ *  and Recent Sessions is the union of finished + canceled + undecided). So the
+ *  closest equivalent to the old "close to Recent" is `Finished`, which keeps
+ *  the session in Recent Sessions while removing its tab — exactly what these
+ *  tests need. */
 async function closeSessionTab(row: Element) {
   const trigger = row.querySelector('[aria-haspopup="listbox"]') as HTMLElement
   expect(trigger).toBeTruthy()
   await act(async () => { fireEvent.click(trigger) })
-  const recent = Array.from(document.querySelectorAll('[role="option"]'))
-    .find((o) => o.textContent === 'Recent') as HTMLElement
-  expect(recent).toBeTruthy()
-  await act(async () => { fireEvent.click(recent) })
+  const finished = Array.from(document.querySelectorAll('[role="option"]'))
+    .find((o) => o.textContent === 'Finished') as HTMLElement
+  expect(finished).toBeTruthy()
+  await act(async () => { fireEvent.click(finished) })
 }
+
+describe('App — selecting a parked session resumes it', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('opens a tab via the resume kind when the selected session has none', async () => {
+    // This is the resumption story for Backlog / Icebox: those statuses hold a
+    // session OUT of Active Tabs, so clicking one has to actually bring it
+    // back, not merely render its transcript next to a sidebar that still
+    // shows it parked.
+    const parked = makeSession({ id: 'sess-parked', description: 'Parked work', sessionStatus: 'backlog' })
+    const fetchCalls: { url: string; init?: RequestInit }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      fetchCalls.push({ url, init })
+      let body: unknown = {}
+      if (url === '/api/agents') body = []
+      else if (url === '/api/providers') body = [{ name: 'anthropic', isDefault: true, defaultModel: 'claude-sonnet-4-20250514' }]
+      else if (url === '/api/providers/anthropic/models') body = [{ name: 'claude-sonnet-4-20250514', contextWindow: 200000 }]
+      else if (url === '/api/lists') {
+        body = {
+          tabs: [],
+          recentSessions: [],
+          archivedSessions: [],
+          tabSessions: [],
+          statusSections: [{ status: 'backlog', sessions: [parked] }],
+        }
+      } else if (url === '/api/tabs') body = []
+      else if (url === '/api/sessions') body = []
+      else if (url === '/api/sessions/archived') body = []
+      else if (url === '/api/harnesses') body = []
+      else if (url === '/api/harnesses/discover') body = []
+      else if (url === '/api/tabs/new' && init?.method === 'POST') {
+        body = { tab_index: 0, session_id: 'sess-parked', kind: 'session:provider' }
+      } else if (url.includes('/transcript')) body = []
+      return new globalThis.Response(JSON.stringify(body), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+    render(<App />)
+    // Expand the Backlog accordion and click the parked session.
+    const header = await screen.findByTestId('status-header-backlog', {}, { timeout: 4000 })
+    fireEvent.click(header)
+    const row = await screen.findByText('Parked work')
+    await act(async () => { fireEvent.click(row) })
+    await waitFor(() => {
+      const resume = fetchCalls.find(
+        (c) => c.url === '/api/tabs/new' && c.init?.method === 'POST',
+      )
+      expect(resume).toBeTruthy()
+      expect(String(resume!.init!.body)).toContain('"kind":"resume"')
+      expect(String(resume!.init!.body)).toContain('"session_id":"sess-parked"')
+    })
+  })
+})
 
 describe('App — tab close preserves the focused session', () => {
   beforeEach(() => {
