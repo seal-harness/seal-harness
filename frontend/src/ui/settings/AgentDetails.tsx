@@ -1,11 +1,33 @@
-import type { Agent } from '../../core/api/agents'
+import { useEffect, useState } from 'react'
+import { listTools, type Agent } from '../../core/api/agents'
+import { usePorts } from '../bind/core'
+import { Warn } from './icons'
 import { BackToList } from './steps'
 
 const TAG = { paddingRight: 12 }
 const val = (v: string | null) => v ?? ''
 
-/** One agent, read only. */
+/**
+ * The allowed tools that aren't in Seal's own list, or null while the list
+ * isn't known (not asked for, not answered, or an agent allowed every tool).
+ */
+function useUnknownTools(tools: Agent['tools']): string[] | null {
+  const ports = usePorts()
+  const [known, setKnown] = useState<string[] | null>(null)
+  const named = tools !== 'all' && tools.length > 0
+  useEffect(() => {
+    if (!named) return
+    let live = true
+    void listTools(ports).then((r) => { if (live && r.ok) setKnown(r.value) })
+    return () => { live = false }
+  }, [ports, named])
+  if (!named || known === null) return null
+  return tools.filter((t) => !known.includes(t))
+}
+
+/** One agent, read only. Allowed tools that Seal doesn't have are marked. */
 export function AgentDetails({ agent }: { agent: Agent }) {
+  const unknown = useUnknownTools(agent.tools)
   return (
     <div className="editor">
       <div className="page-head">
@@ -32,8 +54,13 @@ export function AgentDetails({ agent }: { agent: Agent }) {
               {agent.tools === 'all'
                 ? <span className="tag" style={TAG} role="listitem">All tools</span>
                 : agent.tools.length === 0 ? <span className="muted">None</span>
-                : agent.tools.map((t) => <span key={t} className="tag mono" style={TAG} role="listitem">{t}</span>)}
+                : agent.tools.map((t) => (
+                  <span key={t} className={`tag mono${unknown?.includes(t) ? ' warn' : ''}`} style={TAG} role="listitem">{t}</span>
+                ))}
             </div>
+            {unknown && unknown.length > 0 ? (
+              <span className="hint row warn"><Warn /><span>Not in Seal's list of tools: {unknown.join(', ')}. An agent is never offered a tool by {unknown.length > 1 ? 'these names' : 'that name'}.</span></span>
+            ) : null}
           </div>
           <p className="t-meta">Agents can't be changed on this page yet.</p>
         </div>

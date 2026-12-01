@@ -43,3 +43,7 @@ export const agent: Decoder<Agent> = (v, at) => {
 
 export const listAgents = (ports: Ports): Promise<Result<Agent[]>> =>
   request(ports, { method: 'GET', path: '/api/agents' }, arr(agent))
+
+/** The names of the tools an agent can be given, in the order Seal offers them. */
+export const listTools = (ports: Ports): Promise<Result<string[]>> =>
+  request(ports, { method: 'GET', path: '/api/tools' }, (v, at) => arr(obj({ name: str }))(v, at).map((t) => t.name))
