@@ -65,7 +65,7 @@ test('text is shown as written, and the address names the file so a reload shows
 
 test('Markdown is shown as written, Rendered draws it with links as text; JSON is laid out', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
-  await writeFile(join(dir, 'README.md'), '# Project title\n\nSome *words* here, [a file](/api/x/../files/download?path=/etc/hosts).\n')
+  await writeFile(join(dir, 'README.md'), '# Project title\n\nSome *words* here, [docs](https://example.com/docs) and [a file](/api/x/../files/download?path=/etc/hosts).\n')
   const list = await openFolder(page, dir)
   await list.getByRole('button', { name: /README\.md/ }).click()
   const file = page.getByRole('region', { name: 'File README.md' })
@@ -74,7 +74,9 @@ test('Markdown is shown as written, Rendered draws it with links as text; JSON i
   await file.getByRole('button', { name: 'Rendered' }).click()
   await expect(file.getByRole('heading', { name: 'Project title' })).toBeVisible()
   await expect(file.getByRole('link')).toHaveCount(0)
-  await expect(file).toContainText('a file (/api/x/../files/download?path=/etc/hosts)')
+  await expect(file).toContainText('docs (https://example.com/docs)')
+  // A link to the gateway's own routes isn't a link at all: it stays as written.
+  await expect(file).toContainText('[a file](/api/x/../files/download?path=/etc/hosts)')
 
   await list.getByRole('button', { name: /data\.json/ }).click()
   await expect(page.getByLabel('Text of data.json')).toHaveText('{\n  "name": "seal",\n  "list": [\n    1,\n    2\n  ]\n}')
@@ -169,4 +171,54 @@ test('a folder like .ssh opens by address and again after a reload, with its war
   await expect(page).toHaveURL(addressOf(ssh))
   expect(paths.length).toBeGreaterThan(1)
   for (const p of paths) expect(p).toBe('/files')
+})
+
+test('the folder tree: folders above the address are open, a folder opens and closes in place, and both are kept after a reload', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  await openFolder(page, dir)
+  const tree = page.getByRole('navigation', { name: 'Folder tree' })
+  const homeName = gateway.home.split('/').pop()!
+  const home = tree.getByRole('button', { name: homeName, exact: true })
+  const mine = tree.getByRole('button', { name: dir.split('/').pop()!, exact: true })
+  // Each folder down from / is listed after the one above it, through big folders like /tmp.
+  await expect(home).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
+  await expect(mine).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 })
+
+  await mine.click()
+  await expect(mine).toHaveAttribute('aria-expanded', 'true')
+  const sub = tree.getByRole('button', { name: 'sub', exact: true })
+  await sub.click()
+  await expect(page).toHaveURL(addressOf(`${dir}/sub`))
+  await expect(sub).toHaveAttribute('aria-expanded', 'true')
+  await expect(tree.getByRole('button', { name: 'inner.txt', exact: true })).toBeVisible()
+  // Hidden names stay hidden in the tree too until Show hidden is on.
+  await expect(tree.getByText('.hidden')).toHaveCount(0)
+
+  // Closed by hand: stays closed, also after a reload.
+  await home.click()
+  await expect(home).toHaveAttribute('aria-expanded', 'false')
+  await expect(mine).toHaveCount(0)
+  await page.reload()
+  await expect(home).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 })
+  // Opened again, the folders below come back as they were.
+  await home.click()
+  await expect(mine).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
+  await expect(sub).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
+})
+
+test('on a narrow window the folder tree opens from Folders and leads back to the list', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  await page.setViewportSize({ width: 600, height: 800 })
+  const list = await openFolder(page, dir)
+  const tree = page.getByRole('navigation', { name: 'Folder tree' })
+  await expect(tree).toBeHidden()
+  await list.getByRole('button', { name: 'Folders' }).click()
+  await expect(tree).toBeVisible()
+  await expect(list).toBeHidden()
+  await tree.getByRole('button', { name: dir.split('/').pop()!, exact: true }).click()
+  await expect(list.getByRole('button', { name: /notes\.txt/ })).toBeVisible()
+  await expect(tree).toBeHidden()
+  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  await expect(page.getByRole('region', { name: 'File notes.txt' })).toBeVisible()
+  await expect(list).toBeHidden()
 })
