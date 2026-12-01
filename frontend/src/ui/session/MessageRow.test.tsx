@@ -49,7 +49,7 @@ it('a message from an earlier day shows its date, not only the time', () => {
 it('a note from Seal is one small line, with no fork', () => {
   const note: Row = { kind: 'message', key: 'm-model', entry: 'm', from: 'seal', sender: 'Seal', at, model: null, tokens: null, text: 'Model changed to fake:latest (ollama)', note: true, streaming: false }
   render(<MessageRow row={note} agent="seal-coder" onFork={() => {}} />)
-  const row = screen.getByRole('note', { name: 'Model changed to fake:latest (ollama)' })
+  const row = screen.getByRole('article', { name: 'Model changed to fake:latest (ollama)' })
   expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
   expect(screen.queryByRole('button', { name: /Fork/ })).toBeNull()
 })

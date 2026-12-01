@@ -27,7 +27,7 @@ test('a model change is a small note after the failed turn, not an empty reply, 
   await expect(t.getByRole('button', { name: 'Send again' })).toBeVisible()
   await page.locator('.composer').getByRole('combobox', { name: 'Model' }).selectOption(`ollama/${FAKE_MODEL}`)
 
-  const note = t.getByRole('note', { name: `Model changed to ${FAKE_MODEL} (ollama)` })
+  const note = t.getByRole('article', { name: `Model changed to ${FAKE_MODEL} (ollama)` })
   await expect(note).toBeVisible()
   await expect(t).not.toContainText('(empty response)')
   await expect(t.getByRole('button', { name: 'Fork the session at this reply' })).toHaveCount(0)
@@ -37,7 +37,7 @@ test('a model change is a small note after the failed turn, not an empty reply, 
   // It is kept: after a reload the note is still there, last.
   await page.reload()
   await expect(note).toBeVisible()
-  await expect(t.locator('[data-scroll-key]').last()).toHaveAttribute('role', 'note')
+  await expect(t.locator('[data-scroll-key]').last()).toHaveClass(/msg-note/)
   await expect(t).not.toContainText('(empty response)')
 })
 

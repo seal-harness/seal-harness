@@ -108,7 +108,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
   const sender = row.sender ?? agent
   if (row.note) {
     return (
-      <div role="note" className={targeted ? 'msg msg-note is-target' : 'msg msg-note'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.text}>
+      <article className={targeted ? 'msg msg-note is-target' : 'msg msg-note'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.text}>
         <div className="msg-meta">
           <span className="strong">{sender}</span>
           {time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
@@ -116,7 +116,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
           <span className="push" />
           {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={row.text} what="part" /> : null}
         </div>
-      </div>
+      </article>
     )
   }
   return (

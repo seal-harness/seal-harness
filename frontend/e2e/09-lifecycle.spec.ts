@@ -230,8 +230,8 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
       await expect(page.locator('section.transcript article')).toHaveCount(2)
       const status = page.locator('.topbar .health')
       // The gateway restarts while the page cannot hear it, then writes more
-      // than the stream replays (the newest 50 entries). A /stop with nothing
-      // running writes one notice without a model call.
+      // than the stream replays (the newest 50 entries). A /model use writes
+      // one model-change note without a model call.
       refuse = true
       await gw.stop()
       await expect(status).toHaveText('Reconnecting')
@@ -239,7 +239,7 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
       expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'Gap 1' } })).ok()).toBe(true)
       await turnEnded(page, id)
       for (let i = 0; i < 55; i++) {
-        expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: '/stop' } })).ok()).toBe(true)
+        expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: `/model use ollama ${FAKE_MODEL}` } })).ok()).toBe(true)
       }
       const total = ((await (await page.request.get(`/api/sessions/${id}/transcript`)).json()) as unknown[]).length
       expect(total).toBeGreaterThan(55)
