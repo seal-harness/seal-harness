@@ -166,6 +166,34 @@ test('a new message and its reply appear without reloading, and the reply grows 
   expect(loads).toBe(1)
 })
 
+// Found: when the reply finishes, its row is replaced by a new element (focus and selection in it are lost).
+test.fixme('a reply keeps its row when it finishes', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+  const id = created.session_id as string
+  await page.goto(`/sessions/${id}?ui=new`)
+  const region = page.getByRole('region', { name: 'Messages' })
+  await expect(region).toContainText('No messages yet.')
+  // The first row seen being written.
+  await page.evaluate(() => {
+    const seen = { first: null as Element | null }
+    ;(window as unknown as { seen: typeof seen }).seen = seen
+    new MutationObserver(() => {
+      const row = document.querySelector('.msg [aria-busy="true"]')?.closest('.msg') ?? null
+      if (seen.first === null && row !== null) seen.first = row
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'Rotate the signing key' } })).ok()).toBe(true)
+  const messages = region.getByRole('article')
+  await expect(messages.nth(1)).toContainText('when you are done.')
+  await expect(messages.nth(1).locator('[aria-busy="true"]')).toHaveCount(0)
+  const kept = await page.evaluate(() => {
+    const first = (window as unknown as { seen: { first: Element | null } }).seen.first
+    const rows = document.querySelectorAll('.msg')
+    return { written: first !== null, same: first === rows[rows.length - 1], connected: first?.isConnected ?? false }
+  })
+  expect(kept).toEqual({ written: true, same: true, connected: true })
+})
+
 /** A session whose turn is waiting on a question, made through the API. */
 async function sessionAsking(page: Page, ask: string): Promise<string> {
   const id = await sessionWithTurn(page, ask)
