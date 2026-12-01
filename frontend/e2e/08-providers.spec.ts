@@ -285,6 +285,54 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expect(reply).toContainText('main')
   })
 
+  // The gateway runs supervised: a tool that acts on the outside world waits for an approval.
+  test.describe('approvals', () => {
+    /** A session whose tool call waits for an approval; the card shows it. */
+    async function awaitingApproval(page: Page, command: string): Promise<{ id: string; card: Locator }> {
+      const name = await provider(page)
+      const id = await startSession(page, name, `tool: ${command}`)
+      await gatewayRecorded(page, `/api/sessions/${id}/questions`, 'SHELL_EXEC', 'the approval')
+      const card = page.getByRole('region', { name: 'Approval' })
+      await expect(card).toContainText('Run SHELL_EXEC?', { timeout: 20_000 })
+      await expect(card.getByLabel('Input')).toContainText(command)
+      return { id, card }
+    }
+
+    test('Allow once runs the tool, the turn goes on, and the decision stays in the transcript', async ({ page }) => {
+      const { id, card } = await awaitingApproval(page, `echo approved-${Date.now()}`)
+      const answers: string[] = []
+      page.on('request', (r) => { if (r.url().endsWith('/answer')) answers.push(r.postData() ?? '') })
+      await card.getByRole('button', { name: 'Allow once' }).click()
+      await expect(card).toHaveCount(0)
+      expect(answers.map((a) => JSON.parse(a))).toEqual([{ scope: 'once' }])
+      await expect(messages(page).filter({ hasText: 'Tool result:' })).toBeVisible({ timeout: 20_000 })
+      const decision = page.getByRole('article', { name: 'Approval: Allowed once' })
+      await expect(decision).toContainText('SHELL_EXEC')
+      await page.reload()
+      await expect(decision).toContainText('SHELL_EXEC')
+      expect(await (await page.request.get(`/api/sessions/${id}/questions`)).json()).toEqual([])
+    })
+
+    test('Reject tells the agent no, and nothing runs', async ({ page }) => {
+      const { card } = await awaitingApproval(page, `echo rejected-${Date.now()}`)
+      await card.getByRole('button', { name: 'Reject' }).click()
+      await expect(card).toHaveCount(0)
+      await expect(messages(page).filter({ hasText: 'Tool result:' })).toContainText('rejected by human', { timeout: 20_000 })
+      await expect(page.getByRole('article', { name: 'Approval: Rejected' })).toContainText('SHELL_EXEC')
+    })
+
+    test('Allow for this session: the next call of that tool in the session runs without asking', async ({ page }) => {
+      const { id, card } = await awaitingApproval(page, `echo session-${Date.now()}`)
+      await card.getByRole('button', { name: 'Allow for this session' }).click()
+      await expect(card).toHaveCount(0)
+      await expect(messages(page).filter({ hasText: 'Tool result:' })).toHaveCount(1, { timeout: 20_000 })
+      expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: `tool: echo again-${Date.now()}` } })).ok()).toBe(true)
+      await expect(messages(page).filter({ hasText: 'Tool result:' })).toHaveCount(2, { timeout: 20_000 })
+      await expect(page.getByRole('region', { name: 'Approval' })).toHaveCount(0)
+      await expect(page.getByRole('article', { name: 'Approval: Allowed for this session' })).toHaveCount(2)
+    })
+  })
+
   test('a question asked before the page follows the session still shows', async ({ page }) => {
     // The page follows a session's live updates once its transcript has loaded. Hold that load
     // back past the moment the (slow) provider asks, so the question is neither in the list the

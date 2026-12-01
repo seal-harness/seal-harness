@@ -66,3 +66,6 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .file-drop { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; padding: 16px;
   border: 2px dashed var(--line); border-radius: 10px; background: var(--sunken); text-align: center; }
 .seal .file-drop.is-over { border-color: var(--acc); background: var(--acc-soft); }
+
+/* An approval's tool input: as the gateway sent it, laid out, scrolling when long. */
+.seal .ask-input { margin: 0; max-height: 240px; overflow: auto; padding: 8px 12px; border-radius: 6px; background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; }

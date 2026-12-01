@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { currentAppSession } from '../../core/routes'
-import type { OpenAsk } from '../../core/sessions/asks'
+import type { ApprovalScope } from '../../core/api/questions'
+import type { Approval, OpenAsk } from '../../core/sessions/asks'
 
 const Warn = () => (
   <span className="warn" style={{ display: 'flex' }}>
@@ -10,8 +10,15 @@ const Warn = () => (
 
 function Note({ ask }: { ask: OpenAsk }) {
   const s = ask.state
-  if (s.phase === 'failed') return <span className="t-meta bad" role="status">{s.message} The question is still open.</span>
-  if (s.phase === 'unknown') return <span className="t-meta warn" role="status">Couldn't confirm the answer arrived. If the question stays, answer again.</span>
+  const what = ask.approval ? 'approval' : 'question'
+  if (s.phase === 'failed') return <span className="t-meta bad" role="status">{s.message} The {what} is still open.</span>
+  if (s.phase === 'unknown') {
+    return (
+      <span className="t-meta warn" role="status">
+        {ask.approval ? "Couldn't confirm the decision arrived. If the approval stays, decide again." : "Couldn't confirm the answer arrived. If the question stays, answer again."}
+      </span>
+    )
+  }
   return null
 }
 
@@ -44,15 +51,56 @@ function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string)
   )
 }
 
-/** One open question, pinned above the message box. An approval only says it is waiting. */
-export function AskCard({ ask, agent, sessionId, onAnswer }: { ask: OpenAsk; agent: string; sessionId: string; onAnswer: (text: string) => void }) {
-  if (!ask.answerable) {
-    return (
-      <div className="ask" role="region" aria-label="Approval">
-        <div className="ask-head"><Warn /><span className="t-head">An approval is waiting. <a href={currentAppSession(sessionId)}>Decide it in the current app</a>.</span></div>
+/** The decisions an approval offers, as the gateway names them. */
+const DECISIONS: readonly [ApprovalScope, string][] = [
+  ['once', 'Allow once'],
+  ['for_session', 'Allow for this session'],
+  ['always', 'Always allow'],
+  ['rejected', 'Reject'],
+]
+
+/** One open approval: the tool that waits to run, its input, and the decisions. */
+function ApprovalCard({ ask, approval, agent, onDecide }: { ask: OpenAsk; approval: Approval; agent: string; onDecide: (scope: ApprovalScope) => void }) {
+  const s = ask.state
+  const sending = s.phase === 'sending'
+  return (
+    <div className="ask" role="region" aria-label="Approval">
+      <div className="ask-head"><Warn /><span className="t-head">{agent} is waiting for your approval</span></div>
+      <div className="card-pad col-12">
+        <div className="t-body">Run <span className="code">{approval.tool}</span>?</div>
+        {approval.input === null
+          ? <span className="t-meta">Its input is not shown.</span>
+          : <pre className="ask-input mono" aria-label="Input">{approval.input}</pre>}
+        {s.phase === 'closed' ? (
+          <span className="t-meta" role="status">This approval is no longer open.</span>
+        ) : (
+          <>
+            <div className="row">
+              {DECISIONS.map(([scope, label]) => (
+                <button
+                  key={scope}
+                  type="button"
+                  className={scope === 'rejected' ? 'btn btn-sm btn-danger' : 'btn btn-sm'}
+                  disabled={sending}
+                  onClick={() => onDecide(scope)}
+                >
+                  {sending && s.answer === scope && <span className="spin" aria-hidden="true" />}
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="t-meta">For this session or always: {approval.tool} runs again without asking.</span>
+            <Note ask={ask} />
+          </>
+        )}
       </div>
-    )
-  }
+    </div>
+  )
+}
+
+/** One open question or approval, pinned above the message box. */
+export function AskCard({ ask, agent, onAnswer, onDecide }: { ask: OpenAsk; agent: string; onAnswer: (text: string) => void; onDecide: (scope: ApprovalScope) => void }) {
+  if (ask.approval) return <ApprovalCard ask={ask} approval={ask.approval} agent={agent} onDecide={onDecide} />
   const s = ask.state
   const sending = s.phase === 'sending'
   return (

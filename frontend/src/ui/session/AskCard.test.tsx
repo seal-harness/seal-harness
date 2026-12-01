@@ -6,13 +6,13 @@ const ask = (over: Partial<OpenAsk> = {}): OpenAsk => ({
   id: 'q1',
   question: 'Update the pull request description?',
   options: [{ label: 'Yes, update it' }, { label: 'No, leave it' }],
-  answerable: true,
+  approval: null,
   state: { phase: 'idle' },
   ...over,
 })
 
 it('shows the question and one button per choice', () => {
-  render(<AskCard ask={ask()} agent="seal-coder" sessionId="s1" onAnswer={() => {}} />)
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
   const card = screen.getByRole('region', { name: 'Question' })
   expect(card).toHaveTextContent('seal-coder is waiting for your answer')
   expect(card).toHaveTextContent('Update the pull request description?')
@@ -21,26 +21,59 @@ it('shows the question and one button per choice', () => {
   expect(screen.getByRole('button', { name: 'Yes, update it' }).className).toBe(screen.getByRole('button', { name: 'No, leave it' }).className)
 })
 
-it('an approval says it is waiting, links to the session in the current app, and offers nothing that could decide it', () => {
-  const { container } = render(<AskCard ask={ask({ answerable: false, options: [], question: 'Run rm -rf build?' })} agent="seal-coder" sessionId="s1" onAnswer={() => {}} />)
-  expect(container).toHaveTextContent('An approval is waiting. Decide it in the current app.')
-  expect(container).not.toHaveTextContent('rm -rf')
-  expect(screen.getByRole('link', { name: 'Decide it in the current app' })).toHaveAttribute('href', '/session/s1?ui=old')
-  expect(container.querySelector('button, input, textarea, select')).toBeNull()
+const approval = (over: Partial<OpenAsk> = {}): OpenAsk => ask({
+  question: 'Allow SHELL_EXEC {"command":"rm -rf build"}? [y/N] ',
+  options: [],
+  approval: { tool: 'SHELL_EXEC', input: '{\n  "command": "rm -rf build"\n}' },
+  ...over,
+})
+
+it('an approval names the tool and shows its input, with every decision the gateway takes', () => {
+  const scopes: string[] = []
+  render(<AskCard ask={approval()} agent="seal-coder" onAnswer={() => {}} onDecide={(s) => scopes.push(s)} />)
+  const card = screen.getByRole('region', { name: 'Approval' })
+  expect(card).toHaveTextContent('seal-coder is waiting for your approval')
+  expect(card).toHaveTextContent('Run SHELL_EXEC?')
+  expect(screen.getByLabelText('Input')).toHaveTextContent('"command": "rm -rf build"')
+  for (const name of ['Allow once', 'Allow for this session', 'Always allow', 'Reject']) fireEvent.click(screen.getByRole('button', { name }))
+  expect(scopes).toEqual(['once', 'for_session', 'always', 'rejected'])
+  // Never a free-text answer: an approval is decided, not answered.
+  expect(card.querySelector('input, textarea')).toBeNull()
+})
+
+it('an approval of a tool that handles secrets says its input is not shown', () => {
+  render(<AskCard ask={approval({ approval: { tool: 'SECRET_MANAGE', input: null } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(screen.queryByLabelText('Input')).toBeNull()
+  expect(screen.getByRole('region', { name: 'Approval' })).toHaveTextContent('Its input is not shown.')
+})
+
+it('while a decision is sent no second one can start; a failed one says the approval is still open', () => {
+  const { rerender } = render(<AskCard ask={approval({ state: { phase: 'sending', answer: 'once' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled()
+  rerender(<AskCard ask={approval({ state: { phase: 'failed', message: 'The gateway did not answer.' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(screen.getByRole('status')).toHaveTextContent('The gateway did not answer. The approval is still open.')
+  expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled()
+})
+
+it('an approval the server no longer had says so, without buttons', () => {
+  render(<AskCard ask={approval({ state: { phase: 'closed' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Approval' })
+  expect(card).toHaveTextContent('This approval is no longer open')
+  expect(card.querySelector('button')).toBeNull()
 })
 
 it('a choice answers with its label; while sending, no second answer can start', () => {
   const answers: string[] = []
-  const { rerender } = render(<AskCard ask={ask()} agent="seal-coder" sessionId="s1" onAnswer={(t) => answers.push(t)} />)
+  const { rerender } = render(<AskCard ask={ask()} agent="seal-coder" onAnswer={(t) => answers.push(t)} onDecide={() => {}} />)
   fireEvent.click(screen.getByRole('button', { name: 'No, leave it' }))
   expect(answers).toEqual(['No, leave it'])
-  rerender(<AskCard ask={ask({ state: { phase: 'sending', answer: 'No, leave it' } })} agent="seal-coder" sessionId="s1" onAnswer={(t) => answers.push(t)} />)
+  rerender(<AskCard ask={ask({ state: { phase: 'sending', answer: 'No, leave it' } })} agent="seal-coder" onAnswer={(t) => answers.push(t)} onDecide={() => {}} />)
   expect(screen.getByRole('button', { name: 'Yes, update it' })).toBeDisabled()
   expect(screen.getByRole('button', { name: /No, leave it/ })).toBeDisabled()
 })
 
 it('a question the server no longer had says so, without a failure or buttons', () => {
-  render(<AskCard ask={ask({ state: { phase: 'closed' } })} agent="seal-coder" sessionId="s1" onAnswer={() => {}} />)
+  render(<AskCard ask={ask({ state: { phase: 'closed' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
   const card = screen.getByRole('region', { name: 'Question' })
   expect(card).toHaveTextContent('This question is no longer open')
   expect(card).not.toHaveTextContent(/fail|error/i)
@@ -49,7 +82,7 @@ it('a question the server no longer had says so, without a failure or buttons', 
 
 it('the card has its own answer field; Send answer sends what was typed there', () => {
   const answers: string[] = []
-  render(<AskCard ask={ask()} agent="seal-coder" sessionId="s1" onAnswer={(t) => answers.push(t)} />)
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={(t) => answers.push(t)} onDecide={() => {}} />)
   const field = screen.getByRole('textbox', { name: 'Or write your own answer' })
   const send = screen.getByRole('button', { name: 'Send answer' })
   expect(send).toBeDisabled()
@@ -62,7 +95,7 @@ it('the card has its own answer field; Send answer sends what was typed there', 
 
 it('an open question without choices asks for an answer in the field', () => {
   const answers: string[] = []
-  render(<AskCard ask={ask({ options: [] })} agent="seal-coder" sessionId="s1" onAnswer={(t) => answers.push(t)} />)
+  render(<AskCard ask={ask({ options: [] })} agent="seal-coder" onAnswer={(t) => answers.push(t)} onDecide={() => {}} />)
   const field = screen.getByRole('textbox', { name: 'Your answer' })
   fireEvent.change(field, { target: { value: 'staging' } })
   fireEvent.keyDown(field, { key: 'Enter' })

@@ -5,6 +5,7 @@
  *   asks.get()        the open questions, oldest first
  *   asks.subscribe(fn)
  *   asks.answer(id, text)   answers an open question; its `state` shows how it went
+ *   asks.decide(id, scope)  decides an open approval: once, for_session, always or rejected
  *
  * The list is loaded when the first subscriber arrives, and again each
  * time the live connection catches up on missed updates, and kept up to
@@ -17,12 +18,13 @@
  * frame. Every page does get the session's `needs-you` count, so when it
  * says the session waits on more than is shown, the list is read again.
  *
- * Only ordinary questions are answerable here. An approval (`gate`) is
- * listed, so the page can say one is waiting, but nothing in this module
- * can decide it.
+ * An approval (`gate`) is a question the gateway asks before a tool runs.
+ * It is decided with a scope, never with text, and says which tool would run
+ * with what input.
  */
 
-import { answerQuestion, getQuestions } from '../api/questions'
+import { answerQuestion, decideApproval, getQuestions, type ApprovalScope } from '../api/questions'
+import { HIDDEN } from '../transcript/tools'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
 import type { LiveConnection } from '../stream/live'
@@ -40,23 +42,50 @@ export type AnswerState =
   | { phase: 'closed' }
   | { phase: 'failed' | 'unknown'; message: string }
 
+/** What an approval would allow. */
+export type Approval = {
+  /** The tool that waits to run. */
+  tool: string
+  /** Its input, laid out to read; null for a tool that handles secrets, or when the gateway's text could not be read. */
+  input: string | null
+}
+
 export type OpenAsk = {
   id: string
   question: string
   options: readonly AskOption[]
-  /** False for an approval: this page shows it but can't decide it. */
-  answerable: boolean
+  /** Set on an approval: decided with `decide`, never answered with text. */
+  approval: Approval | null
   state: AnswerState
 }
 
 const IDLE: AnswerState = { phase: 'idle' }
 
-function toOpen(a: Ask): OpenAsk {
-  const answerable = a.kind === 'ask_human'
-  return { id: a.id, question: a.question, options: answerable ? a.options : [], answerable, state: IDLE }
+/** The gateway asks an approval as `Allow <TOOL> <input as JSON>? [y/N] `. */
+const GATE = /^Allow (\S+) (.*)\? \[y\/N\]\s*$/s
+
+/** The tool and input an approval's text names; the whole text as the input when it has another shape. */
+export function approvalOf(question: string): Approval {
+  const m = GATE.exec(question)
+  if (!m) return { tool: 'a tool', input: question.trim() || null }
+  const tool = m[1]!
+  if (HIDDEN.has(tool)) return { tool, input: null }
+  try {
+    return { tool, input: JSON.stringify(JSON.parse(m[2]!), null, 2) }
+  } catch {
+    return { tool, input: m[2]! }
+  }
 }
 
-export type Asks = Store<readonly OpenAsk[]> & { answer(askId: string, text: string): Promise<void> }
+function toOpen(a: Ask): OpenAsk {
+  const approval = a.kind === 'gate' ? approvalOf(a.question) : null
+  return { id: a.id, question: a.question, options: approval ? [] : a.options, approval, state: IDLE }
+}
+
+export type Asks = Store<readonly OpenAsk[]> & {
+  answer(askId: string, text: string): Promise<void>
+  decide(askId: string, scope: ApprovalScope): Promise<void>
+}
 
 export function openAsks(ports: Ports, sessionId: string, live: LiveConnection): Asks {
   const store = createStore<readonly OpenAsk[]>([])
@@ -94,17 +123,20 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
     if (store.get().some((a) => a.id === id)) store.set(store.get().map((a) => (a.id === id ? { ...a, state } : a)))
   }
 
-  const answer = async (id: string, text: string) => {
+  /** Sends a reply to an open question or approval, unless one is on its way or it is closed. */
+  const reply = async (id: string, approval: boolean, text: string, send: () => ReturnType<typeof answerQuestion>) => {
     const ask = store.get().find((a) => a.id === id)
-    if (!ask || !ask.answerable || ask.state.phase === 'sending' || ask.state.phase === 'closed') return
+    if (!ask || (ask.approval !== null) !== approval || ask.state.phase === 'sending' || ask.state.phase === 'closed') return
     setState(id, { phase: 'sending', answer: text })
-    const r = await answerQuestion(ports, sessionId, id, text)
+    const r = await send()
     if (r.ok && r.value.accepted) remove(id)
     else if (r.ok) {
       gone.add(id)
       setState(id, { phase: 'closed' })
     } else setState(id, { phase: r.error.kind === 'unknown' ? 'unknown' : 'failed', message: r.error.message })
   }
+  const answer = (id: string, text: string) => reply(id, false, text, () => answerQuestion(ports, sessionId, id, text))
+  const decide = (id: string, scope: ApprovalScope) => reply(id, true, scope, () => decideApproval(ports, sessionId, id, scope))
 
   /** Reads the list again; it replaces what is shown, keeping questions that arrive meanwhile. */
   const reload = () => {
@@ -138,6 +170,7 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
   return {
     get: store.get,
     answer,
+    decide,
     subscribe(fn) {
       if (listeners++ === 0) start()
       const off = store.subscribe(fn)

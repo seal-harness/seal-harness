@@ -36,3 +36,22 @@ export const answerQuestion = (
     { method: 'POST', path: `${path(sessionId)}/${encodeURIComponent(askId)}/answer`, body: { answer } },
     obj({ accepted: bool }),
   )
+
+/** How far an approval reaches: this call, the rest of the session, every session, or not at all. */
+export type ApprovalScope = 'once' | 'for_session' | 'always' | 'rejected'
+
+/**
+ * Decides an open approval. `accepted: false` means it was no longer open:
+ * already decided, cancelled, or unknown to the server.
+ */
+export const decideApproval = (
+  ports: Ports,
+  sessionId: string,
+  askId: string,
+  scope: ApprovalScope,
+): Promise<Result<{ accepted: boolean }>> =>
+  request(
+    ports,
+    { method: 'POST', path: `${path(sessionId)}/${encodeURIComponent(askId)}/answer`, body: { scope } },
+    obj({ accepted: bool }),
+  )
