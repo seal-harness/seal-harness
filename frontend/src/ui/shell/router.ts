@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { format, parse, type Route } from '../../core/routes'
+import { format, normalAddress, parse, type Route } from '../../core/routes'
 
 // The address bar is the one source of the current route.
 let current: Route = parse(window.location.pathname, window.location.search)
@@ -12,17 +12,10 @@ function publish(): void {
 
 window.addEventListener('popstate', publish)
 
-/** Rewrite an old or unusual path to the route's own path, without a new history entry. */
+/** Rewrite an old or unusual address to the route's own, without a new history entry. */
 export function normaliseAddress(): void {
-  const path = format(current)
-  // Today's files address keeps its path in the query; the route's own address keeps it in the path.
-  const query = new URLSearchParams(window.location.search)
-  const oldFiles = current.page === 'files' && query.has('path')
-  if (oldFiles) query.delete('path')
-  if (path !== window.location.pathname || oldFiles) {
-    const search = query.size > 0 ? `?${query.toString()}` : ''
-    window.history.replaceState(null, '', path + (oldFiles ? search : window.location.search) + window.location.hash)
-  }
+  const to = normalAddress(current, window.location.pathname, window.location.search)
+  if (to !== null) window.history.replaceState(null, '', to + window.location.hash)
 }
 
 export function navigate(route: Route): void {

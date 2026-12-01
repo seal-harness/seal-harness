@@ -1,4 +1,4 @@
-import { currentAppSession, format, parse, type Route } from './routes'
+import { currentAppSession, format, normalAddress, parse, type Route } from './routes'
 
 it('each route survives a trip to its path and back', () => {
   const routes: Route[] = [
@@ -40,14 +40,29 @@ it("today's app opens a session at its own address, and the link switches to it"
   expect(parse(currentAppSession('a b/c').split('?')[0]!)).toEqual({ page: 'session', id: 'a b/c' })
 })
 
-it('the files page holds an absolute path in its address, one segment at a time', () => {
+it('the files page keeps its absolute path in the query, never in the address path', () => {
   expect(format({ page: 'files' })).toBe('/files')
-  expect(format({ page: 'files', path: '/' })).toBe('/files/')
-  expect(format({ page: 'files', path: '/home/rs/a b' })).toBe('/files/home/rs/a%20b/')
-  expect(format({ page: 'files', path: '/srv/logo.png' })).toBe('/files/srv/logo.png/')
+  expect(format({ page: 'files', path: '/' })).toBe('/files?path=%2F')
+  expect(format({ page: 'files', path: '/home/rs/a b' })).toBe('/files?path=%2Fhome%2Frs%2Fa+b')
+  expect(format({ page: 'files', path: '/home/u/.ssh' })).toBe('/files?path=%2Fhome%2Fu%2F.ssh')
+  expect(parse('/files', '?path=%2Fhome%2Frs%2Fa+b')).toEqual({ page: 'files', path: '/home/rs/a b' })
+  expect(parse('/files', '?path=//home///rs/')).toEqual({ page: 'files', path: '/home/rs' })
+  expect(parse('/files', '?path=/')).toEqual({ page: 'files', path: '/' })
+})
+
+it('a files address with the path in its segments still leads there', () => {
   expect(parse('/files/home/rs/a%20b')).toEqual({ page: 'files', path: '/home/rs/a b' })
   expect(parse('/files/home/rs/a%20b/')).toEqual({ page: 'files', path: '/home/rs/a b' })
-  expect(parse('/files//home///rs/')).toEqual({ page: 'files', path: '/home/rs' })
+  expect(parse('/files/')).toEqual({ page: 'files', path: '/' })
+})
+
+it('the address is rewritten to the route’s own, keeping other query words and moving a files path into the query', () => {
+  expect(normalAddress({ page: 'files', path: '/home/u/.ssh' }, '/files/home/u/.ssh/', '?ui=new')).toBe('/files?ui=new&path=%2Fhome%2Fu%2F.ssh')
+  expect(normalAddress({ page: 'files', path: '/srv' }, '/files', '?path=/srv')).toBe('/files?path=%2Fsrv')
+  expect(normalAddress({ page: 'files', path: '/srv' }, '/files', '?path=%2Fsrv')).toBeNull()
+  expect(normalAddress({ page: 'files' }, '/files', '?path=/a/../b&ui=new')).toBe('/files?ui=new')
+  expect(normalAddress({ page: 'settings', section: 'agents' }, '/agents', '?ui=new')).toBe('/settings/agents?ui=new')
+  expect(normalAddress({ page: 'start' }, '/', '?ui=new')).toBeNull()
 })
 
 it('a files address that would climb, or hides a slash in a segment, opens the home folder', () => {

@@ -35,31 +35,38 @@ function decode(part: string): string | null {
  * The absolute path named by a files address's segments, or null when one
  * would climb (`.` or `..`), hides a slash or a NUL, or can't be decoded.
  */
-function filesPath(segments: string[]): string | null {
+function filesPath(segments: string[], decoded = false): string | null {
   const names: string[] = []
   for (const s of segments) {
-    const name = decode(s)
+    const name = decoded ? s : decode(s)
     if (name === null || name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) return null
     names.push(name)
   }
   return `/${names.join('/')}`
 }
 
-/** Today's app keeps the files path in the query: `/files?path=/home/rs`. */
-function oldFilesPath(search: string): string | null {
+/**
+ * The files page keeps its path in the query, `/files?path=/home/rs`, as
+ * today's app does: the gateway logs request paths, and a host path has no
+ * place there.
+ */
+function queryFilesPath(search: string): string | null {
   const path = new URLSearchParams(search).get('path')
-  return path?.startsWith('/') ? filesPath(path.split('/').filter(Boolean)) : null
+  return path?.startsWith('/') ? filesPath(path.split('/').filter(Boolean), true) : null
 }
 
-/** The route for a path (and its query, which only today's files address uses). Unknown paths lead to the start page. */
-export function parse(path: string, search = ''): Route {
+/** The route for a path (and its query, which only the files page uses). Unknown paths lead to the start page. */
+export function parse(address: string, query = ''): Route {
+  const at = address.indexOf('?')
+  const path = at < 0 ? address : address.slice(0, at)
+  const search = at < 0 ? query : address.slice(at)
   const parts = path.split('/').filter(Boolean)
   const [first, second, ...rest] = parts
   if (!first) return { page: 'start' }
   if (first === 'files') {
     if (path === '/files/') return { page: 'files', path: '/' }
     if (!second) {
-      const old = oldFilesPath(search)
+      const old = queryFilesPath(search)
       return old === null ? { page: 'files' } : { page: 'files', path: old }
     }
     const p = filesPath(parts.slice(1))
@@ -96,10 +103,23 @@ export function format(route: Route): string {
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'
     case 'files':
-      if (route.path === undefined) return '/files'
-      // Always a closing slash: the gateway answers a last name like `logo.png` with a file of its own, not the app.
-      return `/files/${route.path.split('/').filter(Boolean).map((n) => `${encodeURIComponent(n)}/`).join('')}`
+      return route.path === undefined ? '/files' : `/files?${new URLSearchParams({ path: route.path }).toString()}`
   }
+}
+
+/**
+ * The address to show instead of `pathname` + `search` for `route`, or null
+ * when it is already the route's own. Other query words (like `ui`) stay; on
+ * the files page, the path moves into the query.
+ */
+export function normalAddress(route: Route, pathname: string, search: string): string | null {
+  const [path = '/', own = ''] = format(route).split('?')
+  if (route.page !== 'files') return path === pathname ? null : path + search
+  const query = new URLSearchParams(search)
+  query.delete('path')
+  new URLSearchParams(own).forEach((v, k) => query.append(k, v))
+  const want = query.size > 0 ? `?${query.toString()}` : ''
+  return path === pathname && want === search ? null : path + want
 }
 
 /** Where today's app opens a session, and the switch to it. */

@@ -20,7 +20,9 @@ async function fixture(home: string): Promise<string> {
   return dir
 }
 
-const filesUrl = (path: string) => `/files/${path.split('/').filter(Boolean).map((n) => `${encodeURIComponent(n)}/`).join('')}?ui=new`
+const filesUrl = (path: string) => `/files?ui=new&path=${encodeURIComponent(path)}`
+/** The address the page shows for a path: always in the query. */
+const addressOf = (path: string) => new RegExp(`/files\\?(?:ui=new&)?path=${encodeURIComponent(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
 async function openFolder(page: Page, dir: string) {
   await page.goto(filesUrl(dir))
@@ -39,7 +41,7 @@ test('browse: folders first, hidden files on request, into a folder and back by 
   await expect(list.getByRole('button', { name: /\.hidden/ })).toBeVisible()
 
   await list.getByRole('button', { name: /^sub/ }).click()
-  await expect(page).toHaveURL(new RegExp(`/files${dir}/sub/`))
+  await expect(page).toHaveURL(addressOf(`${dir}/sub`))
   await expect(list.getByRole('button', { name: /inner\.txt/ })).toBeVisible()
   const base = dir.split('/').pop()!
   await list.getByRole('navigation', { name: 'Folder path' }).getByRole('button', { name: base }).click()
@@ -56,7 +58,7 @@ test('text is shown as written, and the address names the file so a reload shows
   await list.getByRole('button', { name: /notes\.txt/ }).click()
   const file = page.getByRole('region', { name: 'File notes.txt' })
   await expect(file.getByLabel('Text of notes.txt')).toHaveText('first line\n<b>not bold</b>\n')
-  await expect(page).toHaveURL(new RegExp(`/files${dir}/notes\\.txt/`))
+  await expect(page).toHaveURL(addressOf(`${dir}/notes.txt`))
   await page.reload()
   await expect(page.getByRole('region', { name: 'File notes.txt' }).getByLabel('Text of notes.txt')).toContainText('<b>not bold</b>')
 })
@@ -137,4 +139,23 @@ test('a folder that is not there says so and offers the home folder', async ({ p
   await list.getByRole('button', { name: 'Go to your home folder' }).click()
   await expect(page).toHaveURL(/\/files\?ui=new$|\/files$/)
   await expect(list.getByRole('navigation', { name: 'Folder path' })).toBeVisible()
+})
+
+test('a folder like .ssh opens by address and again after a reload, with its warning on top; its path stays out of the request path', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const ssh = join(dir, '.ssh')
+  await mkdir(ssh)
+  await writeFile(join(ssh, 'config'), 'Host x\n')
+  const paths: string[] = []
+  page.on('request', (r) => { if (r.isNavigationRequest()) paths.push(new URL(r.url()).pathname) })
+  await page.goto(filesUrl(ssh))
+  const list = page.getByRole('region', { name: 'Folder' })
+  await expect(list.getByRole('button', { name: /config/ })).toBeVisible({ timeout: 15_000 })
+  await expect(list.locator('.files-warning')).toHaveText('This directory contains sensitive files')
+  await expect(list.locator('.files-warning')).toBeInViewport()
+  await page.reload()
+  await expect(list.getByRole('button', { name: /config/ })).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(addressOf(ssh))
+  expect(paths.length).toBeGreaterThan(1)
+  for (const p of paths) expect(p).toBe('/files')
 })
