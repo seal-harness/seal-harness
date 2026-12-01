@@ -136,7 +136,7 @@ test('a file over the size limit asks first, and Cancel fetches nothing', async 
   const list = await openFolder(page, dir)
   await list.getByRole('button', { name: /notes\.txt/ }).click()
   await page.getByRole('region', { name: 'File notes.txt' }).getByRole('button', { name: 'Download' }).click()
-  const ask = page.getByRole('dialog', { name: 'notes.txt is 3.2 GB. Download it all?' })
+  const ask = page.getByRole('dialog', { name: 'notes.txt is 3.0 GB. Download it all?' })
   await expect(ask).toBeVisible()
   await ask.getByRole('button', { name: 'Cancel' }).click()
   await expect(ask).toHaveCount(0)

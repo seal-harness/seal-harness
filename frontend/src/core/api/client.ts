@@ -63,15 +63,15 @@ function failureFor(status: number, body: unknown): ApiError | null {
   return null
 }
 
-/** Runs `send` with a deadline; a throw or a missed deadline reads as no answer. */
+/** Runs `send` with a deadline (none when null); a throw or a missed deadline reads as no answer. */
 async function withDeadline<T>(
   ports: Ports,
-  deadlineMs: number,
+  deadlineMs: number | null,
   send: (signal: AbortSignal) => Promise<Result<T>>,
 ): Promise<Result<T>> {
   const abort = new AbortController()
   let timedOut = false
-  const cancel = ports.clock.setTimer(deadlineMs, () => { timedOut = true; abort.abort() })
+  const cancel = deadlineMs === null ? () => undefined : ports.clock.setTimer(deadlineMs, () => { timedOut = true; abort.abort() })
   try {
     return await send(abort.signal)
   } catch (e) {
@@ -86,7 +86,7 @@ export async function request<T>(
   ports: Ports,
   req: Omit<HttpRequest, 'signal'>,
   decode: Decoder<T>,
-  deadlineMs = DEFAULT_DEADLINE_MS,
+  deadlineMs: number | null = DEFAULT_DEADLINE_MS,
 ): Promise<Result<T>> {
   return withDeadline(ports, deadlineMs, async (signal) => {
     const res = await ports.http({ ...req, signal })

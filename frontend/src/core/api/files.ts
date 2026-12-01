@@ -17,13 +17,20 @@ const fileText = obj<FileText>({ path: str, content: str, truncated: bool, lines
 export const getWorkdir = (ports: Ports, sessionId: string): Promise<Result<string>> =>
   request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/workdir` }, (v) => obj({ path: str })(v).path)
 
+/**
+ * The Files page's reads wait as long as the gateway takes, as they always
+ * did: on a remote machine a large folder can take a while, and the page
+ * stays usable meanwhile (Refresh asks again).
+ */
+const NO_DEADLINE = null
+
 /** One folder's entries; without a path, the home folder's (its path is in the answer). */
 export const listFolder = (ports: Ports, path?: string): Promise<Result<FileListing>> =>
-  request(ports, { method: 'GET', path: path === undefined ? '/api/files' : `/api/files?path=${encodeURIComponent(path)}` }, fileListing)
+  request(ports, { method: 'GET', path: path === undefined ? '/api/files' : `/api/files?path=${encodeURIComponent(path)}` }, fileListing, NO_DEADLINE)
 
 /** A file's text, cut off by the gateway at its preview limit. */
 export const readFileText = (ports: Ports, path: string): Promise<Result<FileText>> =>
-  request(ports, { method: 'GET', path: `/api/files/content?path=${encodeURIComponent(path)}` }, fileText)
+  request(ports, { method: 'GET', path: `/api/files/content?path=${encodeURIComponent(path)}` }, fileText, NO_DEADLINE)
 
 /** Today's download route, for the one place that saves a file's bytes. */
 export const downloadPath = (path: string): string => `/api/files/download?path=${encodeURIComponent(path)}`
@@ -39,7 +46,7 @@ export const inlineImagePath = (path: string): string => `${downloadPath(path)}&
 
 /** A file's size, time changed and chunk layout, for a chunked download. */
 export const getManifest = (ports: Ports, path: string): Promise<Result<FileManifest>> =>
-  request(ports, { method: 'GET', path: `/api/files/download/manifest?path=${encodeURIComponent(path)}` }, fileManifest)
+  request(ports, { method: 'GET', path: `/api/files/download/manifest?path=${encodeURIComponent(path)}` }, fileManifest, NO_DEADLINE)
 
 /**
  * One chunk of a file, with the SHA-256 the gateway computed for it (hex,
