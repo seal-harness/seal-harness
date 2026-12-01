@@ -17,6 +17,7 @@ module Seal.Attachment
   ( -- * Limits
     maxAttachmentBytes
   , maxAttachmentsPerMessage
+  , maxUnsentBytesPerSession
   , maxImageBytes
   , maxImageSide
   , maxFileNameLength
@@ -65,6 +66,11 @@ maxAttachmentBytes = 20 * 1024 * 1024
 -- | The most attachments one message may carry.
 maxAttachmentsPerMessage :: Int
 maxAttachmentsPerMessage = 10
+
+-- | The most bytes of uploaded-but-unsent attachments one session may hold
+-- (200 MiB). Sent attachments do not count.
+maxUnsentBytesPerSession :: Int
+maxUnsentBytesPerSession = 200 * 1024 * 1024
 
 -- | The largest image sent to a model as an image (5 MB, the smallest
 -- per-image limit among the supported providers). A larger image is kept as

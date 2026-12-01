@@ -9,6 +9,8 @@
 -- session, which attachments exist and whether they were sent: an attachment
 -- belongs to the session it was uploaded to and can be sent once. A repeated
 -- client @uploadId@ gets the first upload's answer and stores nothing twice.
+-- A session may hold at most 'maxUnsentBytesPerSession' of unsent uploads
+-- (counting uploads still being stored); sent ones do not count.
 --
 -- The store lives in memory. After a restart, unsent uploads are forgotten
 -- (the files stay in the working copy); sent ones live on in the transcript,
@@ -16,6 +18,7 @@
 module Seal.Gateway.Attachments
   ( AttachmentStore
   , newAttachmentStore
+  , newAttachmentStoreWithLimit
   , AttachmentError (..)
   , attachmentErrorStatus
   , attachmentErrorJson
@@ -52,24 +55,39 @@ data Stored = Stored
   , _stored_sent :: !Bool
   }
 
--- | A client upload id is either still being stored or answered.
-data Slot = SlotBusy | SlotDone !Text
+-- | A client upload id is either still being stored (with the bytes it has
+-- reserved against the session's limit) or answered.
+data Slot = SlotBusy !Int | SlotDone !Text
 
 data StoreState = StoreState
   { _storeState_byId :: !(Map Text Stored)
   , _storeState_byUpload :: !(Map (SessionId, UploadId) Slot)
   }
 
-newtype AttachmentStore = AttachmentStore (TVar StoreState)
+-- | The store and its per-session limit on unsent bytes.
+data AttachmentStore = AttachmentStore !Int !(TVar StoreState)
 
 newAttachmentStore :: IO AttachmentStore
-newAttachmentStore = AttachmentStore <$> newTVarIO (StoreState Map.empty Map.empty)
+newAttachmentStore = newAttachmentStoreWithLimit maxUnsentBytesPerSession
+
+-- | A store with another per-session limit on unsent bytes (for tests).
+newAttachmentStoreWithLimit :: Int -> IO AttachmentStore
+newAttachmentStoreWithLimit limit = AttachmentStore limit <$> newTVarIO (StoreState Map.empty Map.empty)
+
+-- | The bytes a session holds in unsent uploads, including the bytes
+-- reserved by uploads still being stored, leaving out one upload id.
+unsentBytes :: SessionId -> (SessionId, UploadId) -> StoreState -> Int
+unsentBytes sid skip st =
+  sum [ _attachmentRef_size (_stored_ref s)
+      | s <- Map.elems (_storeState_byId st), _stored_session s == sid, not (_stored_sent s) ]
+  + sum [ n | (key@(ksid, _), SlotBusy n) <- Map.toList (_storeState_byUpload st), ksid == sid, key /= skip ]
 
 -- | Why an attachment request was refused. Each has a fixed wire reason.
 data AttachmentError
   = AttBadRequest Text      -- ^ a missing or malformed field
   | AttTooLarge             -- ^ the file is over 'maxAttachmentBytes'
   | AttTooMany              -- ^ more than 'maxAttachmentsPerMessage'
+  | AttSessionLimit         -- ^ the session's unsent uploads would exceed its limit
   | AttInProgress           -- ^ the same uploadId is still being stored
   | AttUnknown              -- ^ no such attachment for this session
   | AttAlreadySent          -- ^ the attachment was already sent once
@@ -81,6 +99,7 @@ attachmentErrorStatus = \case
   AttBadRequest _ -> status400
   AttTooLarge -> status413
   AttTooMany -> status400
+  AttSessionLimit -> status413
   AttInProgress -> status409
   AttUnknown -> status404
   AttAlreadySent -> status409
@@ -92,6 +111,7 @@ attachmentErrorReason = \case
   AttBadRequest _ -> "invalid-request"
   AttTooLarge -> "too-large"
   AttTooMany -> "too-many"
+  AttSessionLimit -> "session-upload-limit"
   AttInProgress -> "upload-in-progress"
   AttUnknown -> "unknown-attachment"
   AttAlreadySent -> "already-sent"
@@ -102,6 +122,8 @@ attachmentErrorMessage = \case
   AttBadRequest m -> m
   AttTooLarge -> "the file is larger than " <> T.pack (show (maxAttachmentBytes `div` (1024 * 1024))) <> " MB"
   AttTooMany -> "a message can carry at most " <> T.pack (show maxAttachmentsPerMessage) <> " attachments"
+  AttSessionLimit -> "this session already holds " <> T.pack (show (maxUnsentBytesPerSession `div` (1024 * 1024)))
+    <> " MB of files that were not sent yet; send or drop some first"
   AttInProgress -> "this upload is still being stored"
   AttUnknown -> "no such attachment in this session"
   AttAlreadySent -> "this attachment was already sent"
@@ -140,7 +162,7 @@ handleUpload
   :: AttachmentStore -> UntrustedIO -> SessionId -> UploadRequest
   -> (Int -> IO (Either () ByteString))
   -> IO (Either AttachmentError AttachmentRef)
-handleUpload (AttachmentStore tv) uio sid req readBody =
+handleUpload (AttachmentStore limit tv) uio sid req readBody =
   case (_uploadRequest_uploadId req, _uploadRequest_name req) of
     (Nothing, _) -> pure (Left (AttBadRequest "uploadId is required"))
     (_, Nothing) -> pure (Left (AttBadRequest "name is required"))
@@ -155,18 +177,32 @@ handleUpload (AttachmentStore tv) uio sid req readBody =
               Left err -> pure (Left err)
               Right (Just ref) -> pure (Right ref)
               Right Nothing -> do
-                r <- storeUpload rawName
+                r <- storeUpload (sid, uid) rawName
                 atomically (finishSlot (sid, uid) r)
                 pure r
   where
     claimSlot key = do
       st <- readTVar tv
       case Map.lookup key (_storeState_byUpload st) of
-        Just SlotBusy -> pure (Left AttInProgress)
+        Just (SlotBusy _) -> pure (Left AttInProgress)
         Just (SlotDone aid) -> pure (Right (_stored_ref <$> Map.lookup aid (_storeState_byId st)))
-        Nothing -> do
-          writeTVar tv st { _storeState_byUpload = Map.insert key SlotBusy (_storeState_byUpload st) }
-          pure (Right Nothing)
+        Nothing
+          | Just n <- _uploadRequest_declaredLength req
+          , unsentBytes sid key st + n > limit -> pure (Left AttSessionLimit)
+          | otherwise -> do
+              writeTVar tv st { _storeState_byUpload = Map.insert key (SlotBusy 0) (_storeState_byUpload st) }
+              pure (Right Nothing)
+    -- Reserve the read bytes against the session's limit, or give the slot
+    -- up when they do not fit.
+    reserve key n = do
+      st <- readTVar tv
+      if unsentBytes sid key st + n > limit
+        then do
+          writeTVar tv st { _storeState_byUpload = Map.delete key (_storeState_byUpload st) }
+          pure False
+        else do
+          writeTVar tv st { _storeState_byUpload = Map.insert key (SlotBusy n) (_storeState_byUpload st) }
+          pure True
     finishSlot key = \case
       Left _ -> modifyTVar' tv $ \st ->
         st { _storeState_byUpload = Map.delete key (_storeState_byUpload st) }
@@ -174,47 +210,50 @@ handleUpload (AttachmentStore tv) uio sid req readBody =
         { _storeState_byUpload = Map.insert key (SlotDone (_attachmentRef_id ref)) (_storeState_byUpload st)
         , _storeState_byId = Map.insert (_attachmentRef_id ref) (Stored sid ref False) (_storeState_byId st)
         }
-    storeUpload rawName = do
+    storeUpload key rawName = do
       eBody <- readBody maxAttachmentBytes
       case eBody of
         Left () -> pure (Left AttTooLarge)
         Right bytes -> do
-          let digest = TE.decodeLatin1 (sha256Hash bytes)
-              (kind, mediaType) = classifyUpload (_uploadRequest_declaredType req) bytes
-              fmt = case (kind, sniffImage bytes) of
-                (KindImage, Just (f, _, _)) -> Just f
-                _ -> Nothing
-              name = uploadNameFor digest rawName fmt
-          stored <- uioWriteUpload uio name bytes
-          ok <- case stored of
-            Right _ -> pure (Right ())
-            Left err -> do
-              -- The stored name starts with the content hash, so the same
-              -- file uploaded again under a new uploadId lands on the same
-              -- name. That is fine when the file there is the same.
-              back <- uioReadUpload uio name maxAttachmentBytes
-              pure $ case back of
-                Right existing | sha256Hash existing == sha256Hash bytes -> Right ()
-                _ -> Left (AttStoreFailed (renderUntrustedErr err))
-          case ok of
-            Left e -> pure (Left e)
-            Right () -> do
-              token <- generateToken 12
-              pure (Right AttachmentRef
-                { _attachmentRef_id = "att_" <> token
-                , _attachmentRef_name = displayName rawName
-                , _attachmentRef_file = name
-                , _attachmentRef_kind = kind
-                , _attachmentRef_mediaType = mediaType
-                , _attachmentRef_size = BS.length bytes
-                , _attachmentRef_sha256 = digest
-                })
+          fits <- atomically (reserve key (BS.length bytes))
+          if fits then writeUpload rawName bytes else pure (Left AttSessionLimit)
+    writeUpload rawName bytes = do
+      let digest = TE.decodeLatin1 (sha256Hash bytes)
+          (kind, mediaType) = classifyUpload (_uploadRequest_declaredType req) bytes
+          fmt = case (kind, sniffImage bytes) of
+            (KindImage, Just (f, _, _)) -> Just f
+            _ -> Nothing
+          name = uploadNameFor digest rawName fmt
+      stored <- uioWriteUpload uio name bytes
+      ok <- case stored of
+        Right _ -> pure (Right ())
+        Left err -> do
+          -- The stored name starts with the content hash, so the same
+          -- file uploaded again under a new uploadId lands on the same
+          -- name. That is fine when the file there is the same.
+          back <- uioReadUpload uio name maxAttachmentBytes
+          pure $ case back of
+            Right existing | sha256Hash existing == sha256Hash bytes -> Right ()
+            _ -> Left (AttStoreFailed (renderUntrustedErr err))
+      case ok of
+        Left e -> pure (Left e)
+        Right () -> do
+          token <- generateToken 12
+          pure (Right AttachmentRef
+            { _attachmentRef_id = "att_" <> token
+            , _attachmentRef_name = displayName rawName
+            , _attachmentRef_file = name
+            , _attachmentRef_kind = kind
+            , _attachmentRef_mediaType = mediaType
+            , _attachmentRef_size = BS.length bytes
+            , _attachmentRef_sha256 = digest
+            })
 
 -- | Mark the given attachments as sent with a message to @sid@ and return
 -- them, or refuse the whole set: at most 'maxAttachmentsPerMessage', each
 -- uploaded to this session, none sent before, no id twice.
 takeAttachments :: AttachmentStore -> SessionId -> [Text] -> IO (Either AttachmentError [AttachmentRef])
-takeAttachments (AttachmentStore tv) sid ids
+takeAttachments (AttachmentStore _ tv) sid ids
   | length ids > maxAttachmentsPerMessage = pure (Left AttTooMany)
   | nub ids /= ids = pure (Left (AttBadRequest "an attachment is listed twice"))
   | otherwise = atomically $ do
@@ -233,7 +272,7 @@ takeAttachments (AttachmentStore tv) sid ids
 
 -- | An attachment uploaded to @sid@ (sent or not), if the store knows it.
 lookupAttachment :: AttachmentStore -> SessionId -> Text -> IO (Maybe AttachmentRef)
-lookupAttachment (AttachmentStore tv) sid aid = do
+lookupAttachment (AttachmentStore _ tv) sid aid = do
   st <- readTVarIO tv
   pure $ case Map.lookup aid (_storeState_byId st) of
     Just s | _stored_session s == sid -> Just (_stored_ref s)

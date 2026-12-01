@@ -29,6 +29,8 @@ import Seal.Attachment (maxAttachmentBytes)
 import Seal.Config.Paths (sessionConversationPath, sessionWorkdir)
 import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
+import Seal.Gateway.Attachments (newAttachmentStoreWithLimit)
+import Seal.Gateway.Send (SendDeps (..))
 import Seal.TestHelpers.ApiTestHarness
 
 -- | A tiny PNG header (signature + IHDR, 2x2).
@@ -157,6 +159,39 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     noId <- postChunks ["api", "sessions", sid, "attachments"] [("name", Just "a.txt")] [] ["x"]
     fmap fst (run (ateApp env) noId) `shouldReturn` 400
     fmap fst (upload env "no-such-session" "a.txt" "u2" "x") `shouldReturn` 404
+
+  describe "unsent uploads are capped per session; sent ones do not count" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sid <- newSession env
+    small <- newAttachmentStoreWithLimit 10
+    let deps = ateDeps env
+        app = apiApp deps { adSend = (\s -> s { sdAttachments = small }) <$> adSend deps }
+        up name uid bytes = do
+          req <- postChunks ["api", "sessions", sid, "attachments"]
+            [("name", Just name), ("uploadId", Just uid)] [] [bytes]
+          run app req
+    (st1, first) <- up "a.txt" "u1" "12345"
+    st1 `shouldBe` 200
+    (st2, over) <- up "b.txt" "u2" "123456"
+    st2 `shouldBe` 413
+    field "reason" over `shouldBe` Just "session-upload-limit"
+    field "code" over `shouldBe` Just "bad_request"
+    -- Declared too large for what is left: refused before reading.
+    declared <- postChunks ["api", "sessions", sid, "attachments"]
+      [("name", Just "c.txt"), ("uploadId", Just "u3")] [] ["123456"]
+    (st3, b3) <- run app declared { requestBodyLength = KnownLength 6 }
+    st3 `shouldBe` 413
+    field "reason" b3 `shouldBe` Just "session-upload-limit"
+    -- A repeat of an earlier uploadId still gets its first answer.
+    (st4, again) <- up "a.txt" "u1" "12345"
+    st4 `shouldBe` 200
+    field "attachmentId" again `shouldBe` field "attachmentId" first
+    -- Once the first is sent, its bytes no longer count.
+    aid <- maybe (fail "no attachmentId") pure (field "attachmentId" first)
+    sendReq <- postChunks ["api", "sessions", sid, "send"] [] []
+      [BL.toStrict (A.encode (A.object ["message" A..= ("read it" :: Text), "attachments" A..= [aid]]))]
+    fmap fst (run app sendReq) `shouldReturn` 200
+    _ <- waitForTranscript env sid (\es -> "done" `T.isInfixOf` T.pack (show es))
+    fmap fst (up "b.txt" "u2" "123456") `shouldReturn` 200
 
   describe "a cross-site upload is refused" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     sid <- newSession env
