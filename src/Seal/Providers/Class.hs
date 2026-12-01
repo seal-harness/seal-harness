@@ -26,6 +26,7 @@ module Seal.Providers.Class
   , CompletionResponse (..)
   , Provider (..)
   , SomeProvider (..)
+  , KeyCheck (..)
   , StreamEvent (..)
   , StreamOutcome (..)
   , providerStreamWithRetry
@@ -313,6 +314,11 @@ class Provider p where
   -- a provider that does not say otherwise is not counted as asked.
   modelListAsksProvider :: p -> Bool
   modelListAsksProvider _ = False
+  -- | Check the stored key with a call that needs it and spends no tokens,
+  -- for providers whose model list answers without a key. The default is
+  -- for a provider whose model list already needs the key.
+  checkKey :: p -> IO KeyCheck
+  checkKey _ = pure KeyProvenByList
   -- | Stream a completion request, invoking the callback for each 'StreamEvent'
   -- as it arrives. The callback returns 'True' to continue streaming or 'False'
   -- to abort early (e.g. the consumer is no longer interested). The final
@@ -347,6 +353,18 @@ emitBlock k block = case block of
   CbAttachment{} -> pure ()  -- attachments come from people, not the model
 
 data SomeProvider = forall p. Provider p => SomeProvider p
+
+-- | What a provider found out about its stored key, beyond its model list.
+data KeyCheck
+  = KeyProvenByList
+    -- ^ The model list itself needs the key, so a passing list is the check.
+  | KeyAccepted
+  | KeyRejected !Text
+    -- ^ The provider refused the key; the text is the client's error sentence.
+  | KeyNotChecked
+    -- ^ The model list answers without a key and the key check could not be
+    -- made, so nothing is known about the key.
+  deriving stock (Eq, Show)
 
 -- | A single streaming event emitted by 'streamComplete'. Mirrors the
 -- 'LLMEvent' contract from OpenCode: text deltas, tool-call lifecycle

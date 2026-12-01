@@ -33,6 +33,10 @@ module Seal.Providers.OpenRouter
   ( OpenRouter (..)
   , mkOpenRouter
   , mkOpenAICompatible
+  , KeyCheckCall (..)
+  , withKeyCheck
+  , ollamaCloudKeyCheck
+  , openRouterKeyCheck
   , defaultOpenRouterBaseUrl
   , openRouterBaseUrl
   , encodeRequest
@@ -68,11 +72,11 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TEE
 import Data.Vector qualified as V
 import Network.HTTP.Client
-  ( HttpException (..), Manager, RequestBody (RequestBodyLBS), Response
-  , brConsume, brRead, brReadSome, httpLbs, parseRequest, requestBody, requestHeaders
+  ( HttpException (..), Manager, Request, RequestBody (RequestBodyLBS), Response
+  , brConsume, brRead, brReadSome, httpLbs, httpNoBody, method, parseRequest, requestBody, requestHeaders
   , responseBody, responseHeaders, responseStatus, responseTimeout, responseTimeoutMicro
   , withResponse, HttpExceptionContent (..) )
-import Network.HTTP.Types (hContentType, statusCode)
+import Network.HTTP.Types (Method, hContentType, methodGet, methodPost, statusCode)
 import Network.HTTP.Types.Header (RequestHeaders)
 
 import qualified OpenAI.V1.Chat.Completions as Chat
@@ -90,7 +94,8 @@ import Seal.Providers.Class
   , attachmentPart
   , Message
   , pattern Message
-  , Provider (complete, listModels, modelListAsksProvider, streamComplete, supportsImages)
+  , KeyCheck (..)
+  , Provider (checkKey, complete, listModels, modelListAsksProvider, streamComplete, supportsImages)
   , Role (Assistant, User)
   , StopReason (StopEnd)
   , StreamEvent (..)
@@ -116,13 +121,53 @@ data OpenRouter = OpenRouter
   , orBaseUrl      :: !Text
   , orDefaultModel :: !ModelId
   , orManager      :: !Manager
+  , orKeyCheck     :: !(Maybe KeyCheckCall)
+    -- ^ For an endpoint whose model list answers without a key: the call
+    -- that needs the key. 'Nothing' when the model list needs the key.
+  }
+
+-- | A request that needs the key, spends no tokens, and whose body is
+-- thrown away.
+data KeyCheckCall = KeyCheckCall
+  { _keyCheck_method :: !Method
+  , _keyCheck_url    :: !Text
+  }
+  deriving stock (Eq, Show)
+
+-- | Check the key with this call (see 'checkKey').
+withKeyCheck :: KeyCheckCall -> OpenRouter -> OpenRouter
+withKeyCheck call prov = prov { orKeyCheck = Just call }
+
+-- | Ollama Cloud lists its models to anyone. @POST /api/me@ needs the key:
+-- it lives at the host root, beside the @/v1@ the client talks to.
+ollamaCloudKeyCheck :: Text -> KeyCheckCall
+ollamaCloudKeyCheck base = KeyCheckCall
+  { _keyCheck_method = methodPost
+  , _keyCheck_url = root <> "/api/me"
+  }
+  where
+    trimmed = trimTrailingSlash base
+    root = fromMaybe trimmed (T.stripSuffix "/v1" trimmed)
+
+-- | OpenRouter lists its models to anyone. @GET {base}/key@ describes the key
+-- and needs it.
+openRouterKeyCheck :: Text -> KeyCheckCall
+openRouterKeyCheck base = KeyCheckCall
+  { _keyCheck_method = methodGet
+  , _keyCheck_url = trimTrailingSlash base <> "/key"
   }
 
 -- | Build an 'OpenRouter' with an externally-owned 'Manager' and an optional
 -- API key ('Nothing' => 'complete' returns an actionable error without
 -- touching the network).
 mkOpenRouter :: Manager -> Maybe ApiKey -> Text -> ModelId -> OpenRouter
-mkOpenRouter mgr key base model = OpenRouter key base model mgr
+mkOpenRouter mgr key base model = OpenRouter
+  { orApiKey = key
+  , orBaseUrl = base
+  , orDefaultModel = model
+  , orManager = mgr
+  , orKeyCheck = Nothing
+  }
 
 -- | Build a client for /any/ OpenAI-compatible @\/v1\/chat\/completions@
 -- endpoint. This is the same value 'mkOpenRouter' builds: OpenRouter is one
@@ -504,6 +549,12 @@ instance Provider OpenRouter where
   -- Without a key the list is the built-in default, so nothing was asked.
   modelListAsksProvider prov = isJust (orApiKey prov)
 
+  checkKey prov = case (orKeyCheck prov, orApiKey prov) of
+    (Nothing, _) -> pure KeyProvenByList
+    (Just _, Nothing) -> pure KeyNotChecked
+    (Just call, Just key) ->
+      withApiKey key $ \bytes -> runKeyCheck (orManager prov) call (bearerHeaders bytes)
+
   -- Read from the endpoint's model list when it says (OpenRouter lists each
   -- model's input modalities). An endpoint that does not say is tried: the
   -- image goes out, and a refusal comes back as the endpoint's own error.
@@ -532,6 +583,34 @@ instance Provider OpenRouter where
 needsKeyText :: OpenRouter -> Text
 needsKeyText prov =
   "the endpoint " <> orBaseUrl prov <> " needs an API key \x2014 run /vault setup then /provider add"
+
+-- | Make the key check. The body is never read into anything kept: only the
+-- status decides. A refusal (401/403) is the key's fault; anything else
+-- (no answer, an unknown path, a rate limit) leaves the key unchecked.
+runKeyCheck :: Manager -> KeyCheckCall -> RequestHeaders -> IO KeyCheck
+runKeyCheck mgr call hdrs = do
+  built <- try (parseRequest (T.unpack (_keyCheck_url call)))
+    :: IO (Either HttpException Request)
+  case built of
+    Left _ -> pure KeyNotChecked
+    Right initReq -> do
+      let httpReq = initReq
+            { method = _keyCheck_method call
+            , requestHeaders = hdrs
+            , responseTimeout = responseTimeoutMicro keyCheckTimeoutMicro
+            }
+      result <- try (httpNoBody httpReq mgr)
+        :: IO (Either HttpException (Response ()))
+      pure $ case result of
+        Left _ -> KeyNotChecked
+        Right resp -> case statusCode (responseStatus resp) of
+          code | code >= 200 && code <= 299 -> KeyAccepted
+               | code == 401 || code == 403 -> KeyRejected (httpErrorText 401 "")
+               | otherwise -> KeyNotChecked
+
+-- | The key check is one small request; ten seconds is generous.
+keyCheckTimeoutMicro :: Int
+keyCheckTimeoutMicro = 10_000_000
 
 -- | @GET {base}\/models@ — the OpenAI-compatible model-list endpoint.
 listModelsHttp :: Manager -> Text -> RequestHeaders -> IO (Either Text [ModelId])

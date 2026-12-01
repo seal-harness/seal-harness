@@ -73,7 +73,8 @@ import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
-import Seal.Providers.Class (Provider (modelListAsksProvider), SomeProvider (..))
+import Seal.Providers.Class
+  ( KeyCheck (..), Provider (checkKey, modelListAsksProvider), SomeProvider (..) )
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..), readinessWire)
 import Seal.Providers.Registry
   ( KnownProvider, customProviderNames, listSome, parseProvider
@@ -438,19 +439,30 @@ handleProviderTest env rawName req = do
               case listed of
                 Right models | asked -> lmRemember (sdListedModels (seDeps env)) rawName models
                 _ -> pure ()
-              pure $ case listed of
-                Left err -> pingFailed (testFailureCause err)
-                -- "verified" only when the list was a request to the
-                -- provider; a built-in list proves nothing about the key.
-                Right models -> setupJson status200 (object (
+              -- Some providers list their models to anyone, so for them a
+              -- passing list says nothing about the key: one more call that
+              -- needs the key (and spends no tokens) decides.
+              keyCheck <- case listed of
+                Right _ | asked -> checkSome provider
+                _ -> pure KeyProvenByList
+              let verified = asked && keyCheck `elem` [KeyProvenByList, KeyAccepted]
+              pure $ case (listed, keyCheck) of
+                (Left err, _) -> pingFailed (testFailureCause err)
+                (Right _, KeyRejected err) -> pingFailed (testFailureCause err)
+                -- "verified" only when the provider was asked and the key
+                -- was really checked; a built-in list proves nothing.
+                (Right models, _) -> setupJson status200 (object (
                   [ "ok" .= True
                   , "detail" .= ("credentials resolved" :: Text)
                   , "models" .= length models
-                  , "verified" .= asked
-                  ] <> [ "latencyMs" .= latencyMs | asked ]
+                  , "verified" .= verified
+                  ] <> [ "latencyMs" .= latencyMs | verified ]
                     -- Names only from a real listing, in the provider's
                     -- order; a built-in list says nothing worth offering.
                     <> [ "modelNames" .= capListed models | asked ]))
+
+checkSome :: SomeProvider -> IO KeyCheck
+checkSome (SomeProvider p) = checkKey p
 
 asksProvider :: SomeProvider -> Bool
 asksProvider (SomeProvider p) = modelListAsksProvider p

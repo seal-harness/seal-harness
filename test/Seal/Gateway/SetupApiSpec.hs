@@ -60,7 +60,7 @@ import Seal.Gateway.Setup (SetupDeps (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
-import Seal.Providers.Class (CompletionResponse, Provider (..), SomeProvider (..))
+import Seal.Providers.Class (CompletionResponse, KeyCheck (..), Provider (..), SomeProvider (..))
 import Seal.Providers.ListedModels (newListedModels)
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.Adoption (ConsentChannel (..))
@@ -398,6 +398,34 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (_, _, body) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
         listedOf "ollama" body `shouldBe` Nothing
 
+    -- Ollama Cloud and OpenRouter list their models to anyone: the list
+    -- passing must not read as a working key.
+    it "fails with key rejected when the list answers but the key check refuses the key" $
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"]
+        , hcKeyCheck = KeyRejected "the endpoint rejected the API key (HTTP 401) \8212 re-enter it with /provider remove and /provider add for this provider." } $ \h -> do
+          publishHandle h
+          (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          body `shouldSatisfy` hasBoolField "ok" False
+          body `shouldSatisfy` contains "\"cause\":\"provider-key-rejected\""
+          body `shouldNotSatisfy` contains "/provider"
+
+    it "passes unchecked, never verified, when the key check cannot be made" $
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"], hcKeyCheck = KeyNotChecked } $ \h -> do
+          publishHandle h
+          (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          body `shouldSatisfy` hasBoolField "ok" True
+          body `shouldSatisfy` hasBoolField "verified" False
+          body `shouldNotSatisfy` contains "latencyMs"
+
+    it "verifies when the key check accepts the key" $
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"], hcKeyCheck = KeyAccepted } $ \h -> do
+          publishHandle h
+          (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          body `shouldSatisfy` hasBoolField "verified" True
+
     it "caps the named models but still counts them all" $ do
       let listed = [ "m" <> T.pack (show i) | i <- [1 .. 600 :: Int] ]
       withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
@@ -464,6 +492,7 @@ data HarnessConfig = HarnessConfig
   , hcListFails        :: Maybe Text
   , hcAsksProvider     :: Bool
   , hcListed           :: Maybe [Text]
+  , hcKeyCheck         :: KeyCheck
   }
 
 defaultHarness :: HarnessConfig
@@ -478,6 +507,7 @@ defaultHarness = HarnessConfig
   , hcListFails = Nothing
   , hcAsksProvider = False
   , hcListed = Nothing
+  , hcKeyCheck = KeyProvenByList
   }
 
 data Harness = Harness
@@ -539,7 +569,7 @@ harnessAppWith config paths ref calls = do
           else Right (maybe scripted (SomeProvider . ListFails) (hcListFails config))
       scripted
         | Just names <- hcListed config =
-            SomeProvider (Lists (hcAsksProvider config) (map ModelId names))
+            SomeProvider (Lists (hcAsksProvider config) (map ModelId names) (hcKeyCheck config))
         | hcAsksProvider config = SomeProvider (AsksProvider script)
         | otherwise = SomeProvider (ScriptProvider script)
       deps = ApiDeps
@@ -784,12 +814,13 @@ instance Provider AsksProvider where
 
 -- | A provider with a fixed model list; the flag says whether reading it
 -- asks the provider.
-data Lists = Lists !Bool ![ModelId]
+data Lists = Lists !Bool ![ModelId] !KeyCheck
 
 instance Provider Lists where
-  listModels (Lists _ names) = pure (Right names)
+  listModels (Lists _ names _) = pure (Right names)
   complete _ _ = pure (Left "not scripted")
-  modelListAsksProvider (Lists asks _) = asks
+  modelListAsksProvider (Lists asks _ _) = asks
+  checkKey (Lists _ _ check) = pure check
 
 -- | A provider row's remembered model names, and whether it says when they
 -- were fetched, from a @GET /api/providers/all@ body.

@@ -17,6 +17,11 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Network.HTTP.Client.TLS (newTlsManager)
+import Network.HTTP.Client qualified as HC
+import Network.HTTP.Types (status200, status401, status404)
+import Network.Wai (pathInfo, requestHeaders, responseLBS)
+import Network.Wai qualified as Wai
+import Network.Wai.Handler.Warp (testWithApplication)
 import Network.HTTP.Client
   ( HttpException (..), HttpExceptionContent (..)
   , parseRequest )
@@ -30,12 +35,14 @@ import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types (ModelId (ModelId), OpName (OpName), ToolCallId (ToolCallId))
 import Seal.Providers.Class
   ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..), ImageData (..), noImageData
-  , pattern Message, Provider (..), Role (..), StopReason (..), ToolChoice (..)
+  , KeyCheck (..), pattern Message, Provider (..), Role (..), StopReason (..), ToolChoice (..)
   , ToolResultPart (..), Usage (..), textMsg )
 import Seal.Providers.OpenRouter
   ( bearerHeaders, decodeModelIds, decodeResponse, encodeRequest, modelAcceptsImages
   , mapFinishReason, mkOpenRouter, defaultOpenRouterBaseUrl
-  , sendChatCompletion, httpTransportErrorText, chatCompletionTimeoutMicro )
+  , sendChatCompletion, httpTransportErrorText, chatCompletionTimeoutMicro
+  , ollamaCloudKeyCheck, openRouterKeyCheck, withKeyCheck )
+import Seal.Security.Secrets (mkApiKey)
 
 -- | A minimal request: one user text message, no tools, ToolAuto, 256 tokens.
 minimalReq :: CompletionRequest
@@ -323,6 +330,39 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       r <- listModels prov
       r `shouldBe` Right [ModelId "deepseek/deepseek-v4.1-flash-1017"]
 
+  -- Ollama Cloud and OpenRouter answer their model list without any key, so
+  -- a passing list proves nothing about the key; a separate, token-free call
+  -- that needs the key does.
+  describe "checkKey" $ do
+    let withPublicList auth act = testWithApplication (pure (publicListApp auth)) $ \port ->
+          act ("http://127.0.0.1:" <> T.pack (show port))
+        cloud mgr base key = withKeyCheck (ollamaCloudKeyCheck (base <> "/v1"))
+          (mkOpenRouter mgr (Just (mkApiKey key)) (base <> "/v1") (ModelId "gpt-oss:120b"))
+    it "rejects a wrong key even though the model list answers" $
+      withPublicList (Just ["api", "me"]) $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        let prov = cloud mgr base "wrong"
+        listModels prov `shouldReturn` Right [ModelId "gpt-oss:120b"]
+        checkKey prov >>= (`shouldSatisfy` isRejected)
+    it "accepts the right key" $
+      withPublicList (Just ["api", "me"]) $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        checkKey (cloud mgr base "good") `shouldReturn` KeyAccepted
+    it "says the key was not checked when the check cannot be made" $
+      withPublicList Nothing $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        checkKey (cloud mgr base "good") `shouldReturn` KeyNotChecked
+    it "asks OpenRouter's key endpoint under its base URL" $
+      withPublicList (Just ["api", "v1", "key"]) $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        let prov key = withKeyCheck (openRouterKeyCheck (base <> "/api/v1"))
+              (mkOpenRouter mgr (Just (mkApiKey key)) (base <> "/api/v1") (ModelId "m"))
+        checkKey (prov "good") `shouldReturn` KeyAccepted
+        checkKey (prov "wrong") >>= (`shouldSatisfy` isRejected)
+    it "leaves a provider whose list needs the key as it was" $ do
+      mgr <- newTlsManager
+      checkKey (mkOpenRouter mgr Nothing defaultOpenRouterBaseUrl (ModelId "m")) `shouldReturn` KeyProvenByList
+
   describe "decodeModelIds" $ do
     it "reads the OpenAI-compatible model list" $
       decodeModelIds "{\"data\":[{\"id\":\"gpt-4o-mini\"},{\"id\":\"local-llama\"}]}"
@@ -342,3 +382,24 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       -- No header's VALUE is the bare key (the key only appears inside the
       -- Bearer prefix in authorization).
       [ () | (_, v) <- hdrs, v == ("sk-test-key" :: ByteString) ] `shouldBe` []
+
+-- | A fake endpoint whose model list answers anyone, and whose key check
+-- (at the given path, when there is one) accepts only @Bearer good@.
+publicListApp :: Maybe [Text] -> Wai.Application
+publicListApp auth req respond
+  | Just p <- auth, pathInfo req == p =
+      respond $ if lookup hAuthorization (requestHeaders req) == Just "Bearer good"
+        then responseLBS status200 [] "{\"user\":\"x\"}"
+        else responseLBS status401 [] "{\"error\":\"unauthorized\"}"
+  | last' (pathInfo req) == Just "models" =
+      respond (responseLBS status200 [] "{\"data\":[{\"id\":\"gpt-oss:120b\"}]}")
+  | otherwise = respond (responseLBS status404 [] "")
+  where
+    last' xs = case reverse xs of
+      (x : _) -> Just x
+      [] -> Nothing
+
+isRejected :: KeyCheck -> Bool
+isRejected = \case
+  KeyRejected _ -> True
+  _ -> False
