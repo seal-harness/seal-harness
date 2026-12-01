@@ -19,6 +19,7 @@ import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
+import { FilesPage } from '../ui/files/FilesPage'
 import { HealthProvider } from '../ui/health/context'
 import { HealthPage } from '../ui/health/HealthPage'
 import { ForkDraftPage } from '../ui/session/ForkDraftPage'
@@ -60,6 +61,7 @@ function App() {
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
         {route.page === 'health' ? <HealthPage /> : null}
+        {route.page === 'files' ? <FilesPage path={route.path} /> : null}
       </AppShell>
     </HealthProvider>
   )

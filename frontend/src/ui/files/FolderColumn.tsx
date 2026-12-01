@@ -1,0 +1,103 @@
+import type { FileEntry } from '../../core/api/files'
+import { visibleEntries, type BrowserState, type FilesBrowser } from '../../core/files/browser'
+import { formatClock, formatModified, formatSize } from '../../core/files/format'
+import { collapseCrumbs, crumbs } from '../../core/files/paths'
+import type { Problem } from '../../core/files/problem'
+import { ChevronRight } from '../kit/icons'
+import { navigate } from '../shell/router'
+import { CopyIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
+import { useCopy } from './useCopy'
+
+const PAD = { padding: '12px 16px', margin: 0 } as const
+const ROW = { flexDirection: 'row', alignItems: 'center', gap: 8, padding: '8px 16px', minHeight: 40 } as const
+const CRUMB = { display: 'inline-flex', alignItems: 'center', minHeight: 24, padding: 0, border: 'none', background: 'none', color: 'var(--acc)', textDecoration: 'underline' } as const
+
+const open = (path: string) => navigate({ page: 'files', path })
+const join = (folder: string, name: string) => (folder === '/' ? `/${name}` : `${folder}/${name}`)
+
+function EntryRow({ e, folder, shown, now }: { e: FileEntry; folder: string; shown: boolean; now: number }) {
+  const meta = [e.isDir ? 'folder' : formatSize(e.size), formatModified(now, e.mtime)].filter(Boolean).join(' · ')
+  const body = (
+    <>
+      <span className="faint" style={{ display: 'flex' }}>{e.isDir ? <FolderIcon /> : e.isSymlink ? <LinkIcon /> : <FileIcon />}</span>
+      <span className={`grow clip${shown ? ' strong' : ''}`} title={e.name}>{e.name}</span>
+      {e.isSymlink ? <span className="pill">link, not followed</span> : null}
+      <span className="t-meta nowrap">{e.isSymlink ? '' : meta}</span>
+      {e.isDir ? <span className="faint" style={{ display: 'flex' }}><ChevronRight /></span> : null}
+    </>
+  )
+  // A link could lead anywhere, so it is listed but never opened.
+  if (e.isSymlink) return <div className="lrow" style={ROW} title="Links aren't followed, so they can't be opened here.">{body}</div>
+  return (
+    <button type="button" className={`lrow${shown ? ' is-active' : ''}`} style={ROW} aria-current={shown ? 'true' : undefined} onClick={() => open(join(folder, e.name))}>
+      {body}
+    </button>
+  )
+}
+
+function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => void }) {
+  return (
+    <div className="col" style={{ padding: 16 }} role="alert">
+      <span className="t-label">{problem.kind === 'missing' ? "This folder isn't there any more." : problem.text}</span>
+      {problem.kind === 'off' ? <span className="muted">Whoever runs this Seal can switch them on in its gateway settings.</span> : null}
+      <span className="row" style={{ marginTop: 8 }}>
+        {problem.kind === 'unreachable' || problem.kind === 'other' ? <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button> : null}
+        {problem.kind === 'missing' || problem.kind === 'blocked' || problem.kind === 'denied'
+          ? <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'files' })}>Go to your home folder</button> : null}
+      </span>
+    </div>
+  )
+}
+
+/** The list column: where the page is, and what that folder holds. */
+export function FolderColumn({ state, browser, now }: { state: BrowserState; browser: FilesBrowser; now: number }) {
+  const { folder, file, showHidden } = state
+  const listed = folder.phase === 'ready' ? folder : folder.phase === 'loading' ? folder.previous : null
+  const path = folder.phase === 'ready' ? folder.path : folder.path ?? listed?.path ?? null
+  const entries = listed ? visibleEntries(listed.entries, showHidden) : []
+  const { copy, said } = useCopy(path ?? '')
+  const trail = path ? collapseCrumbs(crumbs('/', path), 5) : []
+  return (
+    <section className="list" aria-label="Folder" data-loaded={listed !== null || folder.phase === 'failed'}>
+      <div className="list-head">
+        <h2 className="t-head">Files</h2>
+        {folder.phase === 'ready' ? <span className="t-meta">{entries.length}</span> : null}
+        <button type="button" className="btn btn-sm push" onClick={browser.refresh}>Refresh</button>
+      </div>
+      {path ? (
+        <div className="col" style={{ padding: '12px 16px', gap: 4, borderBottom: '1px solid var(--line)' }}>
+          <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+            <nav className="row grow" aria-label="Folder path" style={{ gap: 4, minHeight: 24, flexWrap: 'wrap', minWidth: 0 }}>
+              {trail.map((c, i) => i === trail.length - 1
+                ? <span key={c.path} className="strong" aria-current="page" style={{ overflowWrap: 'anywhere' }}>{c.name}</span>
+                : <span key={`${c.name}${c.path}`} className="row" style={{ gap: 4 }}>
+                    <button type="button" style={CRUMB} onClick={() => open(c.path)} title={c.path}>{c.name}</button>
+                    {c.name === '/' ? null : <span className="faint" aria-hidden="true">/</span>}
+                  </span>)}
+            </nav>
+            <button type="button" className="icon-btn" style={{ width: 24, height: 24 }} aria-label="Copy folder path" title={path} onClick={() => void copy()}><CopyIcon /></button>
+          </div>
+          <div className="row" style={{ gap: 12 }}>
+            <span className="t-meta grow" role="status">
+              {said || (folder.phase === 'loading' ? 'Loading the folder…' : folder.phase === 'ready' ? `As of ${formatClock(folder.asOf)}.` : '')}
+            </span>
+            <label className="check t-meta">
+              <input type="checkbox" checked={showHidden} onChange={(e) => browser.setShowHidden(e.target.checked)} />Show hidden
+            </label>
+          </div>
+        </div>
+      ) : null}
+      {folder.phase === 'failed' ? <FolderProblem problem={folder.problem} onRetry={browser.refresh} />
+        : !listed ? <p className="t-meta" role="status" style={PAD}>Files appear here when they load</p>
+        : (
+          <div className="col" style={{ gap: 0, opacity: folder.phase === 'loading' ? 0.5 : undefined }} aria-busy={folder.phase === 'loading' || undefined}>
+            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} now={now} shown={file?.path === join(listed.path, e.name)} />)}
+            {listed.entries.length === 0 ? <p className="t-meta" style={PAD}>This folder is empty.</p>
+              : entries.length === 0 ? <p className="t-meta" style={PAD}>Only hidden files here. Turn on Show hidden to see them.</p> : null}
+            {listed.truncated ? <p className="t-meta" style={PAD}>Only the first 10,000 entries are listed.</p> : null}
+            {listed.warning ? <p className="t-meta" style={PAD}>{listed.warning}</p> : null}
+          </div>
+        )}
+    </section>
+  )
+}

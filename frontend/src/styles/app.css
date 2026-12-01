@@ -69,3 +69,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 
 /* An approval's tool input: as the gateway sent it, laid out, scrolling when long. */
 .seal .ask-input { margin: 0; max-height: 240px; overflow: auto; padding: 8px 12px; border-radius: 6px; background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The Files page: the list is wider than a settings list, so a name, its size and its time fit on one row.
+   An image is drawn fitted on a checkerboard, so transparent parts show as such; a click opens it large. */
+.seal .files .list { width: 440px; }
+.seal.is-slim .files .list { width: 100%; }
+.seal .files .lrow { color: var(--text); }
+.seal .files-image { display: flex; align-items: center; justify-content: center; align-self: flex-start; max-width: 100%; padding: 8px;
+  border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in;
+  background: repeating-conic-gradient(var(--sunken) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px; }
+.seal .files-image img { display: block; max-width: 100%; max-height: calc(100vh - 240px); object-fit: contain; }
+.seal .files-markdown { max-width: 760px; }
+.seal .files-progress { width: 160px; accent-color: var(--acc); }

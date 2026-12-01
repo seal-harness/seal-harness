@@ -1,0 +1,76 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import type { FileEntry, FileText } from '../../core/api/files'
+import type { FileView as File } from '../../core/files/browser'
+import { createChunkedDownload } from '../../core/files/chunked'
+import { createFakePorts } from '../../core/connection/fakePorts'
+import { DownloadConfirm } from './DownloadConfirm'
+import { FileView } from './FileView'
+
+const entry = (size: number): FileEntry => ({ name: 'x', isDir: false, isSymlink: false, size, mtime: null })
+const text = (content: string, more: Partial<FileText> = {}): FileText => ({ path: '/p', content, truncated: false, linesRead: content.split('\n').length, isBinary: false, ...more })
+const ready = (name: string, kind: 'text' | 'markdown' | 'json' | 'image', t: FileText | null, size = 10): File =>
+  ({ phase: 'ready', path: `/srv/${name}`, name, kind, entry: entry(size), text: t })
+
+function show(file: File) {
+  const download = createChunkedDownload({ ports: createFakePorts().ports, sha256: async () => '', save: () => undefined })
+  return render(<FileView file={file} download={download} now={0} />)
+}
+
+it('text is shown as written, and a file cut short says so', () => {
+  show(ready('notes.txt', 'text', text('<b>hi</b>', { truncated: true })))
+  expect(screen.getByLabelText('Text of notes.txt')).toHaveTextContent('<b>hi</b>')
+  expect(screen.getByText('Only the first 128 kB is shown. Download it for the whole file.')).toBeInTheDocument()
+})
+
+it('Markdown is rendered at first, and Source shows it as written', () => {
+  show(ready('README.md', 'markdown', text('# Title\n\nSome *words*')))
+  expect(screen.getByRole('heading', { name: 'Title' })).toBeInTheDocument()
+  expect(screen.queryByLabelText('Text of README.md')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+  expect(screen.getByRole('button', { name: 'Source' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByLabelText('Text of README.md')).toHaveTextContent('# Title')
+  expect(screen.queryByRole('heading', { name: 'Title' })).toBeNull()
+})
+
+it('JSON is laid out when it parses, and shown as written with a note when it does not', () => {
+  const { unmount } = show(ready('a.json', 'json', text('{"a":1}')))
+  expect(screen.getByLabelText('Text of a.json').textContent).toBe('{\n  "a": 1\n}')
+  unmount()
+  show(ready('b.json', 'json', text('{"a":')))
+  expect(screen.getByLabelText('Text of b.json').textContent).toBe('{"a":')
+  expect(screen.getByText("Shown as written: this isn't valid JSON.")).toBeInTheDocument()
+})
+
+it('an image is drawn from the gateway and opens large', () => {
+  show(ready('logo.png', 'image', null))
+  expect(screen.getByRole('img', { name: 'logo.png' })).toHaveAttribute('src', '/api/files/download?path=%2Fsrv%2Flogo.png&inline=1')
+  fireEvent.click(screen.getByRole('button', { name: 'Open logo.png large' }))
+  expect(screen.getByRole('dialog', { name: 'logo.png' })).toBeInTheDocument()
+})
+
+it('an image too large to preview is not requested', () => {
+  show(ready('huge.png', 'image', null, 40 * 1024 * 1024))
+  expect(screen.queryByRole('img')).toBeNull()
+  expect(screen.getByText('Too large to preview (over 32 MB). Download it instead.')).toBeInTheDocument()
+})
+
+it('a binary file and a link say why they are not shown; a link has no Download', () => {
+  const { unmount } = show(ready('a.bin', 'text', text('', { isBinary: true })))
+  expect(screen.getByText("This file isn't text. Download it to open it.")).toBeInTheDocument()
+  unmount()
+  show({ phase: 'link', path: '/srv/current', name: 'current' })
+  expect(screen.getByText("current is a link. Links aren't followed here, so it isn't shown.")).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+})
+
+it('the size question offers all of it, only the start, or nothing', () => {
+  const chose: string[] = []
+  render(<DownloadConfirm name="data.bin" size={3_200_000_000} limit={268_435_456}
+    onAll={() => chose.push('all')} onStart={() => chose.push('start')} onCancel={() => chose.push('cancel')} />)
+  expect(screen.getByRole('dialog', { name: 'data.bin is 3.2 GB. Download it all?' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  fireEvent.click(screen.getByRole('button', { name: 'Only the first 268.4 MB' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Download all' }))
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  expect(chose).toEqual(['start', 'all', 'cancel'])
+})
