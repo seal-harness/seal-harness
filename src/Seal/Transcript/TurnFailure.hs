@@ -68,6 +68,7 @@ data FailureCause
   | CauseProviderError       -- ^ any other provider error
   | CauseUnusableResponse    -- ^ no text or tool calls, after the retries
   | CauseImagesNotSupported  -- ^ the message has an image the model cannot take
+  | CauseInterrupted -- ^ Seal stopped (crashed or was killed) during the turn
   | CauseOther Text         -- ^ exception TYPE name only — never a message
   deriving stock (Eq, Show)
 
@@ -173,6 +174,7 @@ headlineFor = \case
   CauseProviderError      -> "the provider returned an error"
   CauseUnusableResponse   -> "the model returned an unusable response"
   CauseImagesNotSupported -> "the model does not accept images"
+  CauseInterrupted -> "the turn was cut off when Seal stopped"
   CauseOther _            -> "an internal error stopped the turn"
 
 -- | The cause line. Fixed strings only: an exception /type name/ is not a
@@ -191,6 +193,7 @@ renderCause = \case
   CauseProviderError      -> "provider error"
   CauseUnusableResponse   -> "unusable model response"
   CauseImagesNotSupported -> "images not supported"
+  CauseInterrupted -> "Seal stopped during the turn"
   CauseOther tn           -> tn
 
 -- | The full user-facing report: the web transcript entry and the CLI line.
@@ -243,6 +246,7 @@ causeWire = \case
   CauseProviderError      -> "provider-error"
   CauseUnusableResponse   -> "unusable-response"
   CauseImagesNotSupported -> "images-not-supported"
+  CauseInterrupted -> "interrupted"
   CauseOther tn           -> "other:" <> tn
 
 -- | Parse a wire tag. An /unknown/ tag degrades to 'CauseOther' carrying the
@@ -262,6 +266,7 @@ parseCause t = case t of
   "provider-error"      -> CauseProviderError
   "unusable-response"   -> CauseUnusableResponse
   "images-not-supported" -> CauseImagesNotSupported
+  "interrupted" -> CauseInterrupted
   other                 -> maybe (CauseOther other) CauseOther (T.stripPrefix "other:" other)
 
 instance ToJSON TurnFailure where

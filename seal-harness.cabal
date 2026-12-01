@@ -144,6 +144,7 @@ library
         Seal.Transcript.Entries
         Seal.Transcript.Error
         Seal.Transcript.Origin
+        Seal.Transcript.InFlight
         Seal.Transcript.TurnFailure
         Seal.Transcript.Reconstruct
         Seal.Handles.Channel
@@ -547,6 +548,7 @@ test-suite tests
         Seal.Transcript.ConvIndexSpec
         Seal.Transcript.EntriesSpec
         Seal.Transcript.OriginSpec
+        Seal.Transcript.InFlightSpec
         Seal.Transcript.TurnFailureSpec
         Seal.Transcript.ReconstructSpec
         Seal.Handles.ChannelSpec
