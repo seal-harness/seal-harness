@@ -84,3 +84,4 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .files-warning { display: flex; align-items: flex-start; gap: 8px; padding: 8px 16px; background: var(--warn-soft); color: var(--warn);
   border-bottom: 1px solid var(--line); font-weight: 600; }
 .seal .files-warning svg { flex-shrink: 0; margin-top: 2px; }
+.seal .files-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -13,13 +13,13 @@ const ready = (name: string, kind: 'text' | 'markdown' | 'json' | 'image', t: Fi
 
 function show(file: File) {
   const download = createChunkedDownload({ ports: createFakePorts().ports, sha256: async () => '', save: () => undefined })
-  return render(<FileView file={file} download={download} now={0} />)
+  return render(<FileView file={file} download={download} />)
 }
 
 it('text is shown as written, and a file cut short says so', () => {
   show(ready('notes.txt', 'text', text('<b>hi</b>', { truncated: true })))
   expect(screen.getByLabelText('Text of notes.txt')).toHaveTextContent('<b>hi</b>')
-  expect(screen.getByText('Only the first 128 kB is shown. Download it for the whole file.')).toBeInTheDocument()
+  expect(screen.getByText('Only the first 128.0 KB is shown. Download it for the whole file.')).toBeInTheDocument()
 })
 
 it('Markdown is shown as written at first, and Rendered draws it with links as text only', () => {
@@ -57,7 +57,7 @@ it('the large image has no new-tab link, and its Download fetches the file in ch
   const asked: string[] = []
   fake.answerHttp((req) => { asked.push(req.path); return { status: 500, body: { error: 'no' } } })
   const download = createChunkedDownload({ ports: fake.ports, sha256: async () => '', save: () => undefined })
-  const { container } = render(<FileView file={ready('logo.svg', 'image', null)} download={download} now={0} />)
+  const { container } = render(<FileView file={ready('logo.svg', 'image', null)} download={download} />)
   fireEvent.click(screen.getByRole('button', { name: 'Open logo.svg large' }))
   const dialog = screen.getByRole('dialog', { name: 'logo.svg' })
   expect(dialog.querySelector('a')).toBeNull()
@@ -70,7 +70,7 @@ it('the large image has no new-tab link, and its Download fetches the file in ch
 it('an image too large to preview is not requested', () => {
   show(ready('huge.png', 'image', null, 40 * 1024 * 1024))
   expect(screen.queryByRole('img')).toBeNull()
-  expect(screen.getByText('Too large to preview (over 32 MB). Download it instead.')).toBeInTheDocument()
+  expect(screen.getByText('Too large to preview (over 32.0 MB). Download it instead.')).toBeInTheDocument()
 })
 
 it('a binary file and a link say why they are not shown; a link has no Download', () => {
@@ -86,10 +86,32 @@ it('the size question offers all of it, only the start, or nothing', () => {
   const chose: string[] = []
   render(<DownloadConfirm name="data.bin" size={3_200_000_000} limit={268_435_456}
     onAll={() => chose.push('all')} onStart={() => chose.push('start')} onCancel={() => chose.push('cancel')} />)
-  expect(screen.getByRole('dialog', { name: 'data.bin is 3.2 GB. Download it all?' })).toBeInTheDocument()
+  expect(screen.getByRole('dialog', { name: 'data.bin is 3.0 GB. Download it all?' })).toBeInTheDocument()
+  expect(screen.getByText('Only the first 256.0 MB is saved as data.bin.256.0 MiB-of-2.98 GiB.partial.')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
-  fireEvent.click(screen.getByRole('button', { name: 'Only the first 268.4 MB' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Only the first 256.0 MB' }))
   fireEvent.click(screen.getByRole('button', { name: 'Download all' }))
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
   expect(chose).toEqual(['start', 'all', 'cancel'])
+})
+
+it('the size question keeps the focus inside, cancels on Escape from anywhere, and gives the focus back', () => {
+  const chose: string[] = []
+  const before = document.createElement('button')
+  document.body.appendChild(before)
+  before.focus()
+  const { unmount } = render(<DownloadConfirm name="data.bin" size={3_200_000_000} limit={268_435_456}
+    onAll={() => chose.push('all')} onStart={() => chose.push('start')} onCancel={() => chose.push('cancel')} />)
+  const cancel = screen.getByRole('button', { name: 'Cancel' })
+  const all = screen.getByRole('button', { name: 'Download all' })
+  all.focus()
+  fireEvent.keyDown(all, { key: 'Tab' })
+  expect(cancel).toHaveFocus()
+  fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true })
+  expect(all).toHaveFocus()
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(chose).toEqual(['cancel'])
+  unmount()
+  expect(before).toHaveFocus()
+  before.remove()
 })

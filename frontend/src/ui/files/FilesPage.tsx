@@ -31,8 +31,8 @@ export function FilesPage({ path }: { path?: string }) {
   return (
     <main className="main files" style={slim ? undefined : ROW} aria-label="Files">
       <div className={`steps is-${file ? 'editor' : 'list'}`}>
-        <FolderColumn state={state} browser={browser} now={ports.clock.now()} />
-        {file ? <FileView key={file.path} file={file} download={download} now={ports.clock.now()} />
+        <FolderColumn state={state} browser={browser} />
+        {file ? <FileView key={file.path} file={file} download={download} />
           : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
           : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}
       </div>

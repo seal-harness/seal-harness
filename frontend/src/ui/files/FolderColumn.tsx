@@ -1,6 +1,6 @@
 import type { FileEntry } from '../../core/api/files'
 import { visibleEntries, type BrowserState, type FilesBrowser } from '../../core/files/browser'
-import { formatClock, formatModified, formatSize } from '../../core/files/format'
+import { formatClock, formatFileSize, formatFileTime } from '../../core/files/format'
 import { collapseCrumbs, crumbs } from '../../core/files/paths'
 import type { Problem } from '../../core/files/problem'
 import { ChevronRight, WarnTriangle } from '../kit/icons'
@@ -15,8 +15,8 @@ const CRUMB = { display: 'inline-flex', alignItems: 'center', minHeight: 24, pad
 const open = (path: string) => navigate({ page: 'files', path })
 const join = (folder: string, name: string) => (folder === '/' ? `/${name}` : `${folder}/${name}`)
 
-function EntryRow({ e, folder, shown, now }: { e: FileEntry; folder: string; shown: boolean; now: number }) {
-  const meta = [e.isDir ? 'folder' : formatSize(e.size), formatModified(now, e.mtime)].filter(Boolean).join(' · ')
+function EntryRow({ e, folder, shown }: { e: FileEntry; folder: string; shown: boolean }) {
+  const meta = [e.isDir ? 'folder' : formatFileSize(e.size), formatFileTime(e.mtime)].filter(Boolean).join(' · ')
   const body = (
     <>
       <span className="faint" style={{ display: 'flex' }}>{e.isDir ? <FolderIcon /> : e.isSymlink ? <LinkIcon /> : <FileIcon />}</span>
@@ -50,7 +50,7 @@ function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => 
 }
 
 /** The list column: where the page is, and what that folder holds. */
-export function FolderColumn({ state, browser, now }: { state: BrowserState; browser: FilesBrowser; now: number }) {
+export function FolderColumn({ state, browser }: { state: BrowserState; browser: FilesBrowser }) {
   const { folder, file, showHidden } = state
   const listed = folder.phase === 'ready' ? folder : folder.phase === 'loading' ? folder.previous : null
   const path = folder.phase === 'ready' ? folder.path : folder.path ?? listed?.path ?? null
@@ -94,7 +94,7 @@ export function FolderColumn({ state, browser, now }: { state: BrowserState; bro
         : !listed ? <p className="t-meta" role="status" style={PAD}>Files appear here when they load</p>
         : (
           <div className="col" style={{ gap: 0, opacity: folder.phase === 'loading' ? 0.5 : undefined }} aria-busy={folder.phase === 'loading' || undefined}>
-            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} now={now} shown={file?.path === join(listed.path, e.name)} />)}
+            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} shown={file?.path === join(listed.path, e.name)} />)}
             {listed.entries.length === 0 ? <p className="t-meta" style={PAD}>This folder is empty.</p>
               : entries.length === 0 ? <p className="t-meta" style={PAD}>Only hidden files here. Turn on Show hidden to see them.</p> : null}
             {listed.truncated ? <p className="t-meta" style={PAD}>Only the first 10,000 entries are listed.</p> : null}

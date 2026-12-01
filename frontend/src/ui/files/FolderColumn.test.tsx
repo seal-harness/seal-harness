@@ -13,7 +13,7 @@ it('a folder with sensitive files says so in a warning above its entries', () =>
     file: null,
     showHidden: false,
   }
-  render(<FolderColumn state={state} browser={openFilesBrowser(createFakePorts().ports)} now={0} />)
+  render(<FolderColumn state={state} browser={openFilesBrowser(createFakePorts().ports)} />)
   const warning = screen.getByText('This directory contains sensitive files').closest('.files-warning')!
   expect(warning).toHaveAttribute('role', 'status')
   const first = screen.getByRole('button', { name: /key0/ })

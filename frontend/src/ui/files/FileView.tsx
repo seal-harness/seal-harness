@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { inlineImagePath } from '../../core/api/files'
 import type { FileView as File } from '../../core/files/browser'
-import { describeDownload, type ChunkedDownload } from '../../core/files/chunked'
-import { formatModified, formatSize } from '../../core/files/format'
+import { announceDownload, describeDownload, type ChunkedDownload } from '../../core/files/chunked'
+import { formatFileSize, formatFileTime } from '../../core/files/format'
 import { parent } from '../../core/files/paths'
-import { IMAGE_PREVIEW_LIMIT, prettyJson } from '../../core/files/preview'
+import { IMAGE_PREVIEW_LIMIT, prettyJson, TEXT_PREVIEW_LIMIT } from '../../core/files/preview'
 import type { RowAttachment } from '../../core/transcript/messages'
 import { useStore } from '../bind/core'
 import { ChevronLeft } from '../kit/icons'
@@ -20,7 +20,7 @@ const NOTE = { margin: 0 } as const
 function ImagePreview({ path, name, size, onDownload }: { path: string; name: string; size: number | null; onDownload: () => void }) {
   const [large, setLarge] = useState(false)
   const [broken, setBroken] = useState(false)
-  if (size !== null && size > IMAGE_PREVIEW_LIMIT) return <p className="muted" style={NOTE}>Too large to preview (over 32 MB). Download it instead.</p>
+  if (size !== null && size > IMAGE_PREVIEW_LIMIT) return <p className="muted" style={NOTE}>Too large to preview (over {formatFileSize(IMAGE_PREVIEW_LIMIT)}). Download it instead.</p>
   if (broken) return <p className="muted" role="alert" style={NOTE}>Couldn't show this image. Download it instead.</p>
   const src = inlineImagePath(path)
   // The viewer gets no download address: its Download is the page's checked one.
@@ -43,7 +43,7 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
   const text = file.text
   if (!text) return null
   if (text.isBinary) return <p className="muted" style={NOTE}>This file isn't text. Download it to open it.</p>
-  const cut = text.truncated ? <p className="t-meta" style={NOTE}>Only the first 128 kB is shown. Download it for the whole file.</p> : null
+  const cut = text.truncated ? <p className="t-meta" style={NOTE}>Only the first {formatFileSize(TEXT_PREVIEW_LIMIT)} is shown. Download it for the whole file.</p> : null
   if (file.kind === 'markdown' && mode === 'rendered') {
     return <><div className="files-markdown" role="document" aria-label={`${file.name}, rendered`}><Markdown text={text.content} links="inert" /></div>{cut}</>
   }
@@ -61,14 +61,14 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
 }
 
 /** The shown file: its name and facts, Download and Copy path, and the file itself in the way that suits it. */
-export function FileView({ file, download, now }: { file: File; download: ChunkedDownload; now: number }) {
+export function FileView({ file, download }: { file: File; download: ChunkedDownload }) {
   const { slim } = useLayout()
   const d = useStore(download)
   const [mode, setMode] = useState<'rendered' | 'source'>('source')
   const { copy, said } = useCopy(file.path)
   const entry = file.phase === 'link' ? null : file.entry
   const lines = file.phase === 'ready' && file.text && !file.text.isBinary ? `${file.text.linesRead} ${file.text.linesRead === 1 ? 'line' : 'lines'}` : ''
-  const meta = [formatSize(entry?.size ?? null), lines, formatModified(now, entry?.mtime ?? null)].filter(Boolean).join(' · ')
+  const meta = [formatFileSize(entry?.size ?? null), lines, formatFileTime(entry?.mtime ?? null)].filter(Boolean).join(' · ')
   const running = d.phase === 'preparing' || d.phase === 'running'
   const note = describeDownload(d)
   const markdown = file.phase !== 'link' && file.kind === 'markdown' && file.phase === 'ready'
@@ -95,7 +95,8 @@ export function FileView({ file, download, now }: { file: File; download: Chunke
       </div>
       <div className="editor-body" style={{ gap: 12 }}><Body file={file} mode={mode} onDownload={() => { if (!running) void download.start(file.path) }} /></div>
       <div className="editor-actions" style={{ minHeight: 0, display: note || said ? undefined : 'none' }}>
-        <span className="t-meta grow" role="status">{[said, note].filter(Boolean).join(' ')}</span>
+        <span className="t-meta grow">{[said, note].filter(Boolean).join(' ')}</span>
+        <span className="files-live" role="status" aria-live="polite">{[said, announceDownload(d)].filter(Boolean).join(' ')}</span>
         {d.phase === 'running' ? <progress className="files-progress" max={d.total || 1} value={d.done} aria-label="Download progress" /> : null}
         {running ? <button type="button" className="btn btn-sm" onClick={download.cancel}>Cancel</button> : null}
         {d.phase === 'failed' && d.canResume ? <button type="button" className="btn btn-sm" onClick={() => void download.resume()}>Try again</button> : null}
