@@ -95,7 +95,13 @@ export const browserPorts: Ports = {
   async http(req) {
     const res = await fetch(req.path, requestInit(req))
     const timing = res.headers.get('server-timing')
-    return { status: res.status, body: parsed(await res.text()), ...(timing ? { timing } : {}) }
+    const more = res.headers.get('x-has-more')
+    return {
+      status: res.status,
+      body: parsed(await res.text()),
+      ...(timing ? { timing } : {}),
+      ...(more === 'true' || more === 'false' ? { hasMore: more === 'true' } : {}),
+    }
   },
   async httpFile(req) {
     const res = await fetch(req.path, requestInit(req))

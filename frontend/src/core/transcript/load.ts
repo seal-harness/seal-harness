@@ -1,4 +1,4 @@
-import { request, type Result } from '../api/client'
+import { request, requestAnswer, type Result } from '../api/client'
 import { DecodeError, nullable, num, obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { decodeEntryList, type WireEntry } from '../wire/entry'
@@ -21,9 +21,23 @@ export const PART_BYTES = 262_144
 /** Asks for long tool results shortened; only for a server that offers it. */
 const PREVIEW_QUERY = `preview_bytes=${PREVIEW_BYTES}`
 
-/** The session's newest entries, oldest first. */
-export const getTranscript = (ports: Ports, sessionId: string, previews = false): Promise<Result<WireEntry[]>> =>
-  request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${FIRST_LOAD}${previews ? `&${PREVIEW_QUERY}` : ''}` }, entryList)
+/**
+ * The session's newest entries, oldest first, and whether there are entries
+ * before them. Seal says so itself: the page can hold fewer than asked for
+ * and still not reach back to the start, as some entries are not shown.
+ * Without its word, only a full page may have more before it.
+ */
+export type TranscriptPage = { entries: WireEntry[]; more: boolean }
+
+export const getTranscript = (ports: Ports, sessionId: string, previews = false): Promise<Result<TranscriptPage>> =>
+  requestAnswer(
+    ports,
+    { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${FIRST_LOAD}${previews ? `&${PREVIEW_QUERY}` : ''}` },
+    (body, res) => {
+      const entries = entryList(body)
+      return { entries, more: res.hasMore ?? entries.length >= FIRST_LOAD }
+    },
+  )
 
 /**
  * Every entry of the session, oldest first. The transcript route can only

@@ -160,6 +160,27 @@ describe('earlier messages', () => {
     expect(older(t)).toBe('start')
   })
 
+  it('a first load Seal says has more before it is not the start, even when it is not full', async () => {
+    const { ports, settle } = heldPorts()
+    const answers: ((r: HttpResponse) => void)[] = []
+    ports.http = () => new Promise((resolve) => answers.push(resolve))
+    const t = quiet(ports, 'a')
+    // Entries Seal does not show (e.g. its own steps) can make the newest page short.
+    answers[0]!({ status: 200, body: many(5, 49), hasMore: true })
+    await settle()
+    expect(older(t)).toBe('more')
+  })
+
+  it('a full first load Seal says has nothing before it is the start', async () => {
+    const { ports, settle } = heldPorts()
+    const answers: ((r: HttpResponse) => void)[] = []
+    ports.http = () => new Promise((resolve) => answers.push(resolve))
+    const t = quiet(ports, 'a')
+    answers[0]!({ status: 200, body: many(0, 50), hasMore: false })
+    await settle()
+    expect(older(t)).toBe('start')
+  })
+
   it('a full first load may have more before it; loading them puts them first and reaches the start', async () => {
     const { t, answer, settle, calls } = await full()
     expect(older(t)).toBe('more')

@@ -12,8 +12,12 @@ export type HttpRequest = {
   signal?: AbortSignal
 }
 
-/** `timing`: the answer's `Server-Timing` header, when it sent one. */
-export type HttpResponse = { status: number; body: unknown; timing?: string }
+/**
+ * `timing`: the answer's `Server-Timing` header, when it sent one.
+ * `hasMore`: its `X-Has-More` header, when it sent one: whether a page of a
+ * list left out earlier items.
+ */
+export type HttpResponse = { status: number; body: unknown; timing?: string; hasMore?: boolean }
 
 /** An answer read as bytes; header names are lower case. */
 export type FileResponse = { status: number; headers: Record<string, string>; bytes: Blob }

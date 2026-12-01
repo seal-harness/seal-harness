@@ -50,7 +50,7 @@ import type { Ports } from '../ports'
 import { createFrameStore, createStore, type Store, type WritableStore } from '../store'
 import { createStreamSocket, type ConnState, type SocketOptions } from '../connection/socket'
 import { getTurnRunning } from '../api/sessions'
-import { FIRST_LOAD, PREVIEW_BYTES, getTranscript, getWholeTranscript } from '../transcript/load'
+import { PREVIEW_BYTES, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
 import type { WireEntry } from '../wire/entry'
 import { perf } from '../perf/perf'
@@ -139,10 +139,10 @@ export function createLiveConnection(
 
   /** The entries after `from`: the newest page when it reaches back that far, else the whole transcript. */
   const loadAfter = async (id: string, from: string | undefined) => {
-    const tail = await getTranscript(ports, id, previews)
-    if (!tail.ok || from === undefined || tail.value.length < FIRST_LOAD || tail.value.some((e) => e.id === from)) {
-      return tail
-    }
+    const page = await getTranscript(ports, id, previews)
+    if (!page.ok) return page
+    const tail = { ok: true as const, value: page.value.entries }
+    if (from === undefined || !page.value.more || tail.value.some((e) => e.id === from)) return tail
     const whole = await getWholeTranscript(ports, id, previews)
     if (!whole.ok) return whole
     const at = whole.value.findIndex((e) => e.id === from)

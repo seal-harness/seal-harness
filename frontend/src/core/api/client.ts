@@ -1,6 +1,6 @@
 import { DecodeError, type Decoder } from '../decode'
 import { reportSignedOut } from '../auth/signedOut'
-import type { HttpRequest, Ports, UploadRequest } from '../ports'
+import type { HttpRequest, HttpResponse, Ports, UploadRequest } from '../ports'
 import { perf, routeName } from '../perf/perf'
 
 /**
@@ -83,10 +83,20 @@ async function withDeadline<T>(
   }
 }
 
-export async function request<T>(
+export function request<T>(
   ports: Ports,
   req: Omit<HttpRequest, 'signal'>,
   decode: Decoder<T>,
+  deadlineMs: number | null = DEFAULT_DEADLINE_MS,
+): Promise<Result<T>> {
+  return requestAnswer(ports, req, (body) => decode(body), deadlineMs)
+}
+
+/** `request` whose decoder also sees the answer's headers. */
+export async function requestAnswer<T>(
+  ports: Ports,
+  req: Omit<HttpRequest, 'signal'>,
+  decode: (body: unknown, res: HttpResponse) => T,
   deadlineMs: number | null = DEFAULT_DEADLINE_MS,
 ): Promise<Result<T>> {
   const route = perf.enabled() ? routeName(req.method, req.path) : null
@@ -98,7 +108,7 @@ export async function request<T>(
       perf.recordServerTiming(res.timing, route)
     }
     const failure = failureFor(res.status, res.body)
-    return failure ? { ok: false, error: failure } : { ok: true, value: decode(res.body) }
+    return failure ? { ok: false, error: failure } : { ok: true, value: decode(res.body, res) }
   })
 }
 

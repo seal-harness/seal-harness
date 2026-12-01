@@ -24,8 +24,9 @@
  * `get()` returns the same object until something visible changes. Once
  * rows are shown, a failed or damaged reload leaves them as they are.
  *
- * Earlier messages: the first load holds the newest entries; when it was
- * full there may be more. `loadOlder()` loads the whole session once (the
+ * Earlier messages: the first load holds the newest entries; when Seal
+ * says it left some out (or, without its word, when it was full) there may
+ * be more. `loadOlder()` loads the whole session once (the
  * transcript route has no paging by position) and keeps the entries before
  * the first loaded one, so `older` goes more, loading, then start, or
  * failed with the rows left as they were.
@@ -40,7 +41,7 @@ import { emptySession } from '../stream/reduce'
 import type { WireEntry } from '../wire/entry'
 import { createStore } from '../store'
 import { perf } from '../perf/perf'
-import { FIRST_LOAD, getTranscript, getWholeTranscript } from './load'
+import { getTranscript, getWholeTranscript } from './load'
 import { messageRows, type MessageRow, type TranscriptRow } from './messages'
 import { withNotices } from './notices'
 
@@ -98,6 +99,8 @@ export function openTranscript(
   const streamListeners = new Set<() => void>()
   let newestLoaded: string | undefined
   let hasLoaded = false
+  // Whether Seal said the first load left out earlier entries.
+  let firstMore = true
   const focus = () => {
     stream = live.openSession(sessionId, newestLoaded)
     streamListeners.forEach((fn) => fn())
@@ -105,14 +108,15 @@ export function openTranscript(
   const loaded = createResource(async () => {
     const done = perf.begin('transcript.load')
     const r = await getTranscript(ports, sessionId, live.previews())
-    if (r.ok) {
-      done(r.value.length)
-      live.addEntries(sessionId, r.value)
-      newestLoaded = r.value[r.value.length - 1]?.id
-      hasLoaded = true
-      if (isOpen()) focus()
-    }
-    return r
+    if (!r.ok) return r
+    const entries = r.value.entries
+    done(entries.length)
+    firstMore = r.value.more
+    live.addEntries(sessionId, entries)
+    newestLoaded = entries[entries.length - 1]?.id
+    hasLoaded = true
+    if (isOpen()) focus()
+    return { ok: true as const, value: entries }
   })
 
   type Older = { state: OlderState; entries: readonly WireEntry[] }
@@ -154,8 +158,8 @@ export function openTranscript(
     if (r.data === undefined && rows.length === 0) {
       return r.phase === 'failed' ? { phase: 'failed', message: r.error.message } : LOADING
     }
-    // A first load that wasn't full holds the start of the session.
-    const state = o.state === 'more' && r.data !== undefined && r.data.length < FIRST_LOAD ? 'start' : o.state
+    // A first load with nothing before it holds the start of the session.
+    const state = o.state === 'more' && r.data !== undefined && !firstMore ? 'start' : o.state
     const same = view.phase === 'ready' && view.older === state && view.gap === s.gap && view.replaced === s.replaced && sameRows(view.rows, rows)
     return same ? view : { phase: 'ready', rows, older: state, gap: s.gap, replaced: s.replaced }
   }
