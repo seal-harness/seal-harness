@@ -204,6 +204,22 @@ spec = describe "Seal.Setup.State" $ do
       (pcReadiness =<< Map.lookup "ollama" byId) `shouldBe` Just RdNotRunning
       (pcReadiness =<< Map.lookup "anthropic" byId) `shouldBe` Nothing
 
+    it "providerCards name the model a new session would use and the configured address" $ do
+      -- Positional: the card and the config share field names. Default model,
+      -- address, frequent models.
+      let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing
+          anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing
+      state <- deriveSetupState
+        (emptySetupInputs fakePaths)
+          { siRuntime = defaultRuntimeConfig
+              { rcProviders = Map.fromList [("ollama", ollamaCfg), ("anthropic", anthropicCfg)] }
+          , siConfiguredProviders = pure [] }
+      let byId = Map.fromList [(pcId c, c) | c <- ssProviders state]
+      (pcModel <$> Map.lookup "anthropic" byId) `shouldBe` Just "claude-haiku-4-5"
+      (pcModel <$> Map.lookup "ollama" byId) `shouldBe` Just "llama3.2"
+      (pcAddress =<< Map.lookup "ollama" byId) `shouldBe` Just "http://gpu-box:11434"
+      (pcAddress =<< Map.lookup "anthropic" byId) `shouldBe` Nothing
+
     it "provider: default without credential is pending, naming the provider" $ do
       state <- deriveSetupState
         (emptySetupInputs fakePaths)

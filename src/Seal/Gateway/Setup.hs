@@ -214,6 +214,8 @@ setupStateJson state = object
       , "isDefault" .= pcIsDefault card
       , "default_model" .= pcDefaultModel card
       , "models" .= pcModels card
+      , "model" .= pcModel card
+      , "base_url" .= pcAddress card
       ]
       -- These two keys are OMITTED, not nulled, for a card with no readiness
       -- (every non-Ollama provider). `(.=)` on a `Maybe` emits an explicit

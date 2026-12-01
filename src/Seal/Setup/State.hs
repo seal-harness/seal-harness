@@ -38,7 +38,7 @@ import Data.Text qualified as T
 import System.FilePath (takeDirectory, takeFileName)
 
 import Seal.Config.File
-  ( RuntimeConfig (..), defaultRuntimeConfig, providerDefaultModel, providerModels )
+  ( RuntimeConfig (..), defaultRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels )
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security (SecurityConfig (..), defaultSecurityConfig)
 import Seal.Core.Types (ModelId (..))
@@ -93,6 +93,11 @@ data ProviderCard = ProviderCard
     -- ^ The observed readiness of Ollama, or 'Nothing' for every other
     -- provider. Ollama-only by design: the remote HTTPS providers' config plus
     -- credential genuinely is their whole story (design D1).
+  , pcModel :: Text
+    -- ^ The model a new session would use with this provider: its configured
+    -- default model, else the provider's built-in one.
+  , pcAddress :: Maybe Text
+    -- ^ The address configured for this provider, when one is.
   } deriving stock (Eq, Show)
 
 data SetupState = SetupState
@@ -344,6 +349,8 @@ providerCards inputs configured readiness =
       , pcReadiness = case known of
           OllamaProvider -> Just readiness
           _ -> Nothing
+      , pcModel = let ModelId m = resolveDefaultModelForName (siRuntime inputs) (providerLabel known) in m
+      , pcAddress = providerBaseUrl (siRuntime inputs) (providerLabel known)
       }
   | known <- knownProviders
   ]
