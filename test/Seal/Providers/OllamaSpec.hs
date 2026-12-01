@@ -11,12 +11,17 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (group, sort)
 import Data.Text qualified as T
 import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Network.HTTP.Types (status200, status401, status404)
+import Network.HTTP.Types.Header (hAuthorization)
+import Network.Wai qualified as Wai
+import Network.Wai.Handler.Warp (testWithApplication)
 import Test.Hspec
 
 import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types
 import Seal.Providers.Class
 import Seal.Providers.Ollama
+import Seal.Security.Secrets (mkApiKey)
 import Seal.TestHelpers.RawHttpServer (chunked, chunkedCut, closeDelimited, serveOnce)
 import Seal.Transcript.TurnFailure (FailureCause (..), classifyProviderError)
 
@@ -55,6 +60,28 @@ fileRef = AttachmentRef "att_file" "notes.pdf"
 
 spec :: Spec
 spec = describe "Seal.Providers.Ollama" $ do
+  -- ollama.com answers /api/tags without a key, so with a key the model list
+  -- proves nothing: a call that needs the key decides.
+  describe "checkKey" $ do
+    let serve act = testWithApplication (pure publicTagsApp) $ \port ->
+          act ("http://127.0.0.1:" <> T.pack (show port))
+        build base key = do
+          mgr <- newManager defaultManagerSettings
+          counter <- newIORef 0
+          mkOllama mgr base (mkApiKey <$> key) (ModelId "gpt-oss:120b") counter
+    it "rejects a wrong key even though the model list answers" $ serve $ \base -> do
+      o <- build base (Just "wrong")
+      listModels o `shouldReturn` Right [ModelId "gpt-oss:120b"]
+      checkKey o >>= (`shouldSatisfy` \case
+        KeyRejected _ -> True
+        _ -> False)
+    it "accepts the right key" $ serve $ \base -> do
+      o <- build base (Just "good")
+      checkKey o `shouldReturn` KeyAccepted
+    it "has nothing to check without a key" $ serve $ \base -> do
+      o <- build base Nothing
+      checkKey o `shouldReturn` KeyProvenByList
+
   describe "streamComplete (against a local server)" $ do
     it "streams a whole reply" $ do
       (_, (r, evs)) <- serveOnce (chunked "application/x-ndjson" [BL.toStrict (line (textLine "Hi") <> line doneLine)]) streamFrom
@@ -405,3 +432,13 @@ uniqLen = length . group . sort
 -- lives outside any single 'Ollama' value.
 mkOllama' :: IORef Int -> IO Ollama
 mkOllama' = mkOllama undefined "" Nothing (ModelId "m")
+
+-- | A fake Ollama whose model list answers anyone and whose @POST /api/me@
+-- accepts only @Bearer good@.
+publicTagsApp :: Wai.Application
+publicTagsApp req respond = respond $ case Wai.pathInfo req of
+  ["api", "tags"] -> Wai.responseLBS status200 [] "{\"models\":[{\"name\":\"gpt-oss:120b\"}]}"
+  ["api", "me"]
+    | lookup hAuthorization (Wai.requestHeaders req) == Just "Bearer good" -> Wai.responseLBS status200 [] "{}"
+    | otherwise -> Wai.responseLBS status401 [] "{}"
+  _ -> Wai.responseLBS status404 [] ""

@@ -52,6 +52,7 @@ import Network.HTTP.Types.Header (RequestHeaders)
 
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..))
 import Seal.Providers.Class
+import Seal.Providers.OpenRouter (ollamaCloudKeyCheck, runKeyCheck)
 import Seal.Security.Secrets (ApiKey, withApiKey)
 
 -- | Response timeout for Ollama @/api/chat@ requests, in microseconds.
@@ -464,6 +465,13 @@ parseTags = mapLeft T.pack . parseEither p
 instance Provider Ollama where
   listModels o = withHeaders o (listTags (olManager o) (olBaseUrl o))
   modelListAsksProvider _ = True
+  -- With a key (ollama.com) the model list answers anyone, so it says
+  -- nothing about the key: @POST /api/me@ needs it. Without a key there is
+  -- nothing to check beyond the server answering.
+  checkKey o = case olApiKey o of
+    Nothing -> pure KeyProvenByList
+    Just _ -> withHeaders o $ \hdrs ->
+      runKeyCheck (olManager o) (ollamaCloudKeyCheck (olBaseUrl o)) hdrs
   supportsImages o model = withHeaders o (showSupportsImages (olManager o) (olBaseUrl o) model)
   complete o cr =
     withHeaders o (\hdrs -> sendChat o hdrs cr)

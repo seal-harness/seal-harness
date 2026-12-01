@@ -37,6 +37,7 @@ module Seal.Providers.OpenRouter
   , withKeyCheck
   , ollamaCloudKeyCheck
   , openRouterKeyCheck
+  , runKeyCheck
   , defaultOpenRouterBaseUrl
   , openRouterBaseUrl
   , encodeRequest
