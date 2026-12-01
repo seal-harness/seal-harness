@@ -53,8 +53,15 @@ export const HEALTH_OK = {
   checks: ['access', 'vault', 'provider', 'schedules', 'channels'].map((id) => ({ id, status: 'ok', code: `${id}_ok`, checkedAt: at('09:00'), data: {} })),
 }
 
+const LIMITS = { maxUnsentMbPerSession: 200, maxFileMb: 20, maxFilesPerMessage: 10 }
+const ATTACHMENT_LIMITS = {
+  ...LIMITS,
+  defaults: LIMITS,
+  bounds: { maxUnsentMbPerSession: { min: 1, max: 2048 }, maxFileMb: { min: 1, max: 200 }, maxFilesPerMessage: { min: 1, max: 50 } },
+}
+
 export function appApi(lists: unknown = LISTS): Api {
-  return { 'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists, 'GET /api/health/checks': HEALTH_OK }
+  return { 'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists, 'GET /api/health/checks': HEALTH_OK, 'GET /api/settings/attachments': ATTACHMENT_LIMITS }
 }
 
 export const HELLO = { type: 'hello', serverStartedAt: at('09:00') }
