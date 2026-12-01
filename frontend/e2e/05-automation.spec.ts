@@ -6,7 +6,7 @@ const automation = (page: Page) => page.getByRole('main', { name: 'Automation' }
 test('schedules and channels sit in the settings menu and open by their address', async ({ page }) => {
   await page.goto('/automation?ui=new')
   const main = page.getByRole('navigation', { name: 'Main' })
-  await expect(main.getByRole('link')).toHaveText(['Sessions', 'Files', 'Settings'])
+  await expect(main.getByRole('link')).toHaveText(['Sessions', 'Files', 'Machines', 'Settings'])
   await expect(main.locator('[aria-current=page]')).toHaveText('Settings')
   const menu = page.getByRole('navigation', { name: 'Settings' })
   await expect(menu.locator('[aria-current=page]')).toHaveText('Schedules')
