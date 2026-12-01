@@ -6,7 +6,7 @@ import Data.Text (Text)
 import Data.Text.IO qualified as TIO
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -248,6 +248,42 @@ spec = describe "Seal.Agent.Def.Backend" $ do
             doesFileExist (agentsDir </> "core" </> "del.md") `shouldReturn` True
             adbDelete backend did
             doesFileExist (agentsDir </> "core" </> "del.md") `shouldReturn` False
+          Left _ -> expectationFailure "invalid id"
+
+    it "deleting the last def of a group leaves no empty group folder that lists as an agent" $
+      withSystemTempDirectory "seal-def" $ \root -> do
+        let cfgRoot = root </> "config"
+            agentsDir = cfgRoot </> "agents"
+        ensureConfigRepo cfgRoot
+        backend <- markdownAgentDefBackend agentsDir (openConfigRepo cfgRoot)
+        case mkAgentDefId "lone" of
+          Right lid -> do
+            adbUpdate backend ((mkDef "l") { adId = lid, adGroup = Just "core" })
+            adbDelete backend lid
+            doesDirectoryExist (agentsDir </> "core") `shouldReturn` False
+            (map (agentDefIdText . adId) <$> adbList backend) `shouldReturn` []
+          Left _ -> expectationFailure "invalid id"
+
+    it "moving a def to another group or out of its group keeps exactly one copy" $
+      withSystemTempDirectory "seal-def" $ \root -> do
+        let cfgRoot = root </> "config"
+            agentsDir = cfgRoot </> "agents"
+        ensureConfigRepo cfgRoot
+        backend <- markdownAgentDefBackend agentsDir (openConfigRepo cfgRoot)
+        case mkAgentDefId "mover" of
+          Right mid -> do
+            let d = (mkDef "m") { adId = mid, adGroup = Just "core" }
+                listed = map (\x -> (agentDefIdText (adId x), adGroup x)) <$> adbList backend
+            adbUpdate backend d
+            adbUpdate backend d { adGroup = Just "ops" }
+            listed `shouldReturn` [("mover", Just "ops")]
+            doesDirectoryExist (agentsDir </> "core") `shouldReturn` False
+            adbUpdate backend d { adGroup = Nothing }
+            listed `shouldReturn` [("mover", Nothing)]
+            doesDirectoryExist (agentsDir </> "ops") `shouldReturn` False
+            adbUpdate backend d { adGroup = Just "core" }
+            listed `shouldReturn` [("mover", Just "core")]
+            doesFileExist (agentsDir </> "mover.md") `shouldReturn` False
           Left _ -> expectationFailure "invalid id"
 
   describe "DirScheme discovery (PureClaw-style subdirectories)" $ do

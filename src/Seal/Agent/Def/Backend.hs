@@ -77,7 +77,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory
-  , removeFile, renameFile )
+  , removeDirectory, removeFile, renameFile )
 import System.FilePath (takeDirectory, (</>), (<.>))
 import System.Posix.Files (setFileMode)
 
@@ -162,7 +162,9 @@ writeAgentDef dir repo d = do
           T.unpack (T.strip g) </> (T.unpack (agentDefIdText (adId d)) <.> "md")
         _ -> T.unpack (agentDefIdText (adId d)) <.> "md"
   _ <- gitCommitAll repo rel ("seal: AGENT_DEF write " <> agentDefIdText (adId d))
-  pure ()
+  -- A def moved to another group (or out of one) leaves its old file
+  -- behind; remove it so the def lives in exactly one place.
+  removeDefFiles dir repo (adId d) (Just path) ("seal: AGENT_DEF move " <> agentDefIdText (adId d))
 
 -- | Delete one def file and auto-commit. Idempotent (no-op if the file is
 -- absent). Searches both the grouped and flat layouts: a def written under
@@ -171,17 +173,27 @@ writeAgentDef dir repo d = do
 -- PureClaw-style subdirectories (a directory is a human-authored import
 -- path; the model does not delete those).
 deleteAgentDef :: FilePath -> ConfigRepo -> AgentDefId -> IO ()
-deleteAgentDef dir repo aid = do
+deleteAgentDef dir repo aid =
+  removeDefFiles dir repo aid Nothing ("seal: AGENT_DEF delete " <> agentDefIdText aid)
+
+-- | Remove every file of one def (flat and in any group directory) except
+-- @keep@, committing each removal. A group directory left empty is removed
+-- too: an empty directory would otherwise list as a DirScheme agent named
+-- after the group.
+removeDefFiles :: FilePath -> ConfigRepo -> AgentDefId -> Maybe FilePath -> Text -> IO ()
+removeDefFiles dir repo aid keep msg = do
   let base = T.unpack (agentDefIdText aid) <.> "md"
   groups <- listGroupSubdirs dir
-  let groupedPaths = [ dir </> T.unpack g </> base | g <- groups ]
-      flatPath     = defFile dir aid
-  candidates <- filterM doesFileExist (groupedPaths ++ [flatPath])
-  forM_ candidates $ \path -> do
+  let groupedPaths = [ (Just (dir </> T.unpack g), dir </> T.unpack g </> base) | g <- groups ]
+      flatPath     = (Nothing, defFile dir aid)
+  candidates <- filterM (doesFileExist . snd) (filter ((/= keep) . Just . snd) (groupedPaths ++ [flatPath]))
+  forM_ candidates $ \(mGroupDir, path) -> do
     removeFile path
     let rel = "agents" </> fromMaybe base (stripRoot dir path)
-    _ <- gitCommitAll repo rel ("seal: AGENT_DEF delete " <> agentDefIdText aid)
-    pure ()
+    _ <- gitCommitAll repo rel msg
+    forM_ mGroupDir $ \gDir -> do
+      left <- listDirectory gDir
+      when (null left) (removeDirectory gDir)
   where
     stripRoot r p =
       let r' = dropTrailingSlash r
