@@ -17,6 +17,9 @@ it('each route survives a trip to its path and back', () => {
     { page: 'files', path: '/' },
     { page: 'files', path: '/home/rs/repo/README.md' },
     { page: 'files', path: '/tmp/a b/50% #1?.txt' },
+    { page: 'harness', index: 0 },
+    { page: 'harness', index: 12 },
+    { page: 'tab', index: 3 },
   ]
   for (const r of routes) expect(parse(format(r))).toEqual(r)
 })
@@ -31,7 +34,7 @@ it("today's paths lead to their new place", () => {
 })
 
 it('unknown or broken paths lead to the start page', () => {
-  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/sessions/a/fork/x', '/sessions/a/fork/-1', '/sessions/a/fork/1.5', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3', '/automation/schedules/x', '/automation/channels/x/runs']) {
+  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/sessions/a/fork/x', '/sessions/a/fork/-1', '/sessions/a/fork/1.5', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/x', '/tab/1/2', '/sessions/harness/x', '/automation/schedules/x', '/automation/channels/x/runs']) {
     expect(parse(p)).toEqual({ page: 'start' })
   }
 })
@@ -89,4 +92,13 @@ it('the session list shows only on the start, session and fork pages', () => {
   ]
   for (const r of shown) expect(showsSessions(r)).toBe(true)
   for (const r of hidden) expect(showsSessions(r)).toBe(false)
+})
+
+it("today's tab and harness addresses lead to the harness pages, under Sessions", () => {
+  expect(parse('/tab/3')).toEqual({ page: 'tab', index: 3 })
+  expect(format(parse('/harness/2'))).toBe('/sessions/harness/2')
+  expect(showsSessions({ page: 'harness', index: 0 })).toBe(true)
+  expect(showsSessions({ page: 'tab', index: 0 })).toBe(true)
+  // A session may be named "harness".
+  expect(parse('/sessions/harness')).toEqual({ page: 'session', id: 'harness' })
 })

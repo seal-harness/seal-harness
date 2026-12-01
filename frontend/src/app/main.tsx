@@ -21,6 +21,8 @@ import { LiveProvider, useLive } from '../ui/bind/live'
 import { FilesPage } from '../ui/files/FilesPage'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
+import { HarnessPage } from '../ui/harness/HarnessPage'
+import { TabAddress } from '../ui/harness/TabAddress'
 import { HealthProvider } from '../ui/health/context'
 import { HealthPage } from '../ui/health/HealthPage'
 import { MachinesPage } from '../ui/machines/MachinesPage'
@@ -56,7 +58,7 @@ function App() {
   return (
     <HealthProvider store={health}>
       <AppShell route={route} theme={theme}>
-        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} /> : null}
+        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} activeId={activeId} harnessIndex={route.page === 'harness' ? route.index : undefined} starting={route.page === 'start'} now={ports.clock.now()} /> : null}
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
@@ -65,6 +67,8 @@ function App() {
         {route.page === 'health' ? <HealthPage /> : null}
         {route.page === 'files' ? <FilesPage path={route.path} /> : null}
         {route.page === 'machines' ? <MachinesPage /> : null}
+        {route.page === 'harness' ? <HarnessPage key={route.index} index={route.index} lists={lists} /> : null}
+        {route.page === 'tab' ? <TabAddress index={route.index} /> : null}
       </AppShell>
     </HealthProvider>
   )

@@ -29,3 +29,9 @@ export function useRoute(): Route {
     () => current,
   )
 }
+
+/** Go to `route` in place of the current address, as when an old address leads on. */
+export function redirect(route: Route): void {
+  window.history.replaceState(null, '', format(route) + window.location.search)
+  publish()
+}
