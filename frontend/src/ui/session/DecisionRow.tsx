@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { clockTime, type DecisionRow as Row } from '../../core/transcript/messages'
+import { messageTime, type DecisionRow as Row } from '../../core/transcript/messages'
 import { Check, Cross } from '../kit/icons'
 import { RowTools } from './RowTools'
 
@@ -13,7 +13,7 @@ function Mark({ ok }: { ok: boolean }) {
 }
 
 function Time({ at, prefix }: { at: string; prefix: string }) {
-  const time = clockTime(at)
+  const time = messageTime(at)
   return time ? <time dateTime={at} title={new Date(at).toLocaleString()}>{prefix}{time}</time> : null
 }
 

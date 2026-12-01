@@ -55,6 +55,8 @@ export type MessageRow = {
   stopped?: true
   /** The row says a turn failed; left out otherwise. */
   failed?: true
+  /** A short note from Seal (e.g. the model was changed), shown small; left out otherwise. */
+  note?: true
   /**
    * How many conversation lines a fork made at this message copies. Set on a
    * reply that ends its turn (no tool uses waiting for results); left out
@@ -150,6 +152,18 @@ function preambleRow(m: Message, e: WireEntry): PreambleRow | null {
   return null
 }
 
+/** A loaded skill: "Skill demo-skill", its description, and its text. */
+function skillRow(m: Message, e: WireEntry, call: { input: unknown; result?: string }): PreambleRow {
+  const p = typeof e.payload === 'object' ? e.payload : {}
+  const result = (p.result ?? {}) as { id?: unknown; description?: unknown }
+  const inputId = (call.input as { id?: unknown } | null)?.id
+  const id = typeof result.id === 'string' && result.id ? result.id : typeof inputId === 'string' ? inputId : ''
+  const body = call.result ?? ''
+  const description = typeof result.description === 'string' ? result.description.trim() : ''
+  const summary = description || oneLine(body.split('\n').find((l) => l.trim()) ?? '')
+  return { kind: 'preamble', key: m.id, entry: e.id, at: e.timestamp, streaming: false, title: id ? `Skill ${id}` : 'Skill', summary, body, mono: false }
+}
+
 function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | PreambleRow | null {
   if (m.id === `${e.id}-sys` || m.id === `${e.id}-tools`) return preambleRow(m, e)
   const text = textOf(m, e)
@@ -160,6 +174,11 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
     const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
     return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}) }
   }
+  // A loaded skill is its own row: its name, and the skill itself in a part that opens.
+  const skill = m.id === `${e.id}-skillload` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
+  if (skill) return skillRow(m, e, skill)
+  // A model change is a small note from Seal, not a reply: no fork starts there.
+  if (m.kind === 'model-change') return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: 'Seal', at, model: null, tokens: null, text, note: true, streaming: false }
   // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
   const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
   if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false }
@@ -314,4 +333,17 @@ export function clockTime(iso: string): string {
   if (!iso || Number.isNaN(d.getTime())) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/**
+ * When a message was written: the time of day for today, "14:02"; the date
+ * too for an earlier day, "2026-11-30 14:02"; empty when unknown.
+ */
+export function messageTime(iso: string, now: Date = new Date()): string {
+  const time = clockTime(iso)
+  if (!time) return ''
+  const d = new Date(iso)
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) return time
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
 }

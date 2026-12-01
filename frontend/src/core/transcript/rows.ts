@@ -199,9 +199,10 @@ export interface Message {
    *  confirmation says "sent as the answer — not saved". */
   slashBubbleLabel?: string
   /** Discriminant for rows that are not ordinary conversation. Currently only
-   *  'turn-failure': a turn that died before producing a reply. Absent on
+   *  'turn-failure': a turn that died before producing a reply;
+   *  'model-change': a note that the session's model was changed. Absent on
    *  every other row, so existing consumers are unaffected. */
-  kind?: 'turn-failure'
+  kind?: 'turn-failure' | 'model-change'
   /** Present iff `kind === 'turn-failure'`. `cause` is a closed kebab-case
    *  vocabulary from the backend (already mapped to user-facing text by the
    *  renderer), and `ref` joins this row to the full detail in seal.log. */
@@ -461,6 +462,22 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
         })
         return messages
       }
+      // A model change (`/model use`, the model picker): a note naming the new model.
+      const change = parsed.modelChange as { provider?: unknown; model?: unknown } | null | undefined
+      if (change && typeof change === 'object' && typeof change.model === 'string') {
+        const provider = typeof change.provider === 'string' && change.provider ? ` (${change.provider})` : ''
+        messages.push({
+          id: e.id + '-model',
+          entryId: e.id,
+          agentName: 'Seal',
+          agentStatus: 'idle',
+          timestamp: ts,
+          kind: 'model-change',
+          blocks: [{ id: 'model-' + e.id, text: `Model changed to ${change.model}${provider}` }],
+          rawJson,
+        })
+        return messages
+      }
       const opName = (parsed.op as { name?: string } | undefined)?.name
       const isSkillLoad = opName === 'SKILL_LOAD' || (opName === 'SKILL_MANAGE' && (parsed.input as { action?: string } | undefined)?.action === 'load')
       if (isSkillLoad && parsed.result) {
@@ -651,6 +668,9 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
         blocks.push({ id: 'r-' + e.id + '-tk-' + i, thinkingText: tk }))
       if (textParts) blocks.push({ id: 'r-' + e.id + '-text', text: textParts })
       for (const tc of toolCalls) blocks.push({ id: 'tc-' + tc.id, toolCall: tc })
+      // A response with nothing in it and no stop reason is not a reply from
+      // the model (a real reply always says why it stopped): leave no row.
+      if (blocks.length === 0 && (parsed.stop === null || parsed.stop === undefined)) return messages
       if (blocks.length === 0) {
         const stopReason = parsed.stop as string | undefined
         const isEmptyMaxTokens = stopReason === 'max_tokens'

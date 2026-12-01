@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import type { FailedMessage } from '../../core/drafts/sendAgain'
-import { clockTime, type MessageRow as Row } from '../../core/transcript/messages'
+import { messageTime, type MessageRow as Row } from '../../core/transcript/messages'
 import { Cross } from '../kit/icons'
 import { RowTools } from './RowTools'
 
@@ -32,7 +32,7 @@ export const FailureRow = memo(function FailureRow({ row, message, sendAgain, ta
   targeted?: boolean
 }) {
   const [step, setStep] = useState<'idle' | 'asking' | { missing: string[] }>('idle')
-  const time = clockTime(row.at)
+  const time = messageTime(row.at)
   const put = async (m: FailedMessage) => {
     if (!sendAgain) return
     const missing = await sendAgain.put(m)

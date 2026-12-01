@@ -40,3 +40,16 @@ it('thinking is closed under a Thinking button and opens to its text', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Thinking' }))
   expect(screen.getByText('First I check the tests.')).toBeInTheDocument()
 })
+
+it('a message from an earlier day shows its date, not only the time', () => {
+  render(<MessageRow row={{ ...reply, at: new Date(2026, 0, 2, 9, 5).toISOString() }} agent="seal-coder" />)
+  expect(screen.getByRole('article')).toHaveTextContent('2026-01-02 09:05')
+})
+
+it('a note from Seal is one small line, with no fork', () => {
+  const note: Row = { kind: 'message', key: 'm-model', entry: 'm', from: 'seal', sender: 'Seal', at, model: null, tokens: null, text: 'Model changed to fake:latest (ollama)', note: true, streaming: false }
+  render(<MessageRow row={note} agent="seal-coder" onFork={() => {}} />)
+  const row = screen.getByRole('note', { name: 'Model changed to fake:latest (ollama)' })
+  expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
+  expect(screen.queryByRole('button', { name: /Fork/ })).toBeNull()
+})
