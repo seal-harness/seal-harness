@@ -377,6 +377,22 @@ test('while a question is open, the message box points to the question and sends
 test('a working session shows Working with Stop; Stop shows Stopping until the turn ends', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Warm up')
   await replied(page, id)
+  // The gateway may end the turn within milliseconds of the Stop. So that
+  // the page can be seen before it hears the end, what the gateway says
+  // from the turn's end on is held back, in order, until let through.
+  let holding = false
+  const held: (string | Buffer)[] = []
+  let toPage = (_m: string | Buffer) => {}
+  await page.routeWebSocket(() => true, (ws) => {
+    const server = ws.connectToServer()
+    toPage = (m) => ws.send(m)
+    server.onMessage((m) => {
+      const ended = typeof m === 'string' && m.includes('"activity"') && m.includes(id) && m.includes('"state":"ended"')
+      if (holding && ended) held.push(m)
+      else if (held.length > 0) held.push(m)
+      else ws.send(m)
+    })
+  })
   await page.goto(`/sessions/${id}?ui=new`)
   const head = page.locator('.page-head')
   await expect(head.locator('.pill')).toHaveCount(0)
@@ -384,9 +400,12 @@ test('a working session shows Working with Stop; Stop shows Stopping until the t
   await page.getByRole('button', { name: 'Send' }).click()
   await expect(head.locator('.pill')).toHaveText('Working')
   await expect(head).toContainText('Started in the web app')
+  holding = true
   await head.getByRole('button', { name: 'Stop this turn' }).click()
   await expect(head.locator('.pill')).toHaveText('Stopping')
   await expect(head.getByRole('button', { name: 'Stopping…' })).toBeDisabled()
+  holding = false
+  for (const m of held.splice(0)) toPage(m)
   await expect(head.locator('.pill')).toHaveCount(0, { timeout: 15_000 })
   await expect(head.getByRole('button', { name: /Stop/ })).toHaveCount(0)
 })
