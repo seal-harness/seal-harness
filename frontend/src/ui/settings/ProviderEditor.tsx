@@ -3,7 +3,7 @@ import { createAction } from '../../core/actions/runner'
 import { isVaultLocked } from '../../core/api/client'
 import type { Provider, ProviderTest } from '../../core/api/providers'
 import {
-  changeOf, changeProblem, editorStatus, formOf, hasAddress, providerLabel, providerPill, testStillHolds, type ProviderForm, type ProvidersPage,
+  changeOf, changeProblem, editorStatus, formOf, hasAddress, modelSuggestions, providerLabel, providerPill, testStillHolds, type ProviderForm, type ProvidersPage,
 } from '../../core/settings/providers'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -66,6 +66,8 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
   const pill = testFailed ? { text: 'Test failed', tone: 'bad' as const } : providerPill(p)
   const lockedSave = (saving.phase === 'failed' || saving.phase === 'refused') && isVaultLocked(saving.error)
   const name = providerLabel(p)
+  // What the provider listed: from the test just run, else what Seal last fetched.
+  const listed = tested?.ok && tested.modelNames.length > 0 ? tested.modelNames : p.listedModels
   return (
     <div className="editor">
       <div className="page-head">
@@ -99,10 +101,10 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
             <label htmlFor="prModel">Default model</label>
             <input id="prModel" className="input mono" type="text" autoComplete="off" spellCheck={false} list="prModelList" value={form.defaultModel}
               onChange={(e) => edit({ ...form, defaultModel: e.target.value })} aria-describedby="prModelHint" />
-            <datalist id="prModelList">{form.models.map((m) => <option key={m} value={m} />)}</datalist>
-            <span className="hint" id="prModelHint">Type the name exactly as the provider writes it.</span>
+            <datalist id="prModelList">{modelSuggestions(form.models, listed).map((m) => <option key={m} value={m} />)}</datalist>
+            <span className="hint" id="prModelHint">{listed.length > 0 ? 'Pick one the provider listed, or type the name exactly as the provider writes it.' : 'Type the name exactly as the provider writes it.'}</span>
           </div>
-          <ModelTags models={form.models} onChange={(models) => edit({ ...form, models })} />
+          <ModelTags models={form.models} listed={listed} onChange={(models) => edit({ ...form, models })} />
           <DefaultToggle provider={p} onMake={() => page.makeDefault(p.name)} />
         </div>
       </div>
