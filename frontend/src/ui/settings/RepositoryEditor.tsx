@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Repo } from '../../core/api/repos'
 import {
-  formOfRepo, HOSTS, repoChanged, vaultKeyFor, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, signInChangeProblem, splitAddress,
+  formOfRepo, HOSTS, repoChanged, vaultKeyFor, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, keepsSignInKind, signInChangeProblem, splitAddress,
   type RepoForm, type ReposPage, type SignInChange,
 } from '../../core/settings/repos'
 import { usePorts, useStore } from '../bind/core'
@@ -17,7 +17,7 @@ const TOKEN_KINDS = ['pat', 'machine_user'] as const
 
 /**
  * Asks before switching a token repository to the other token sign-in, or a
- * bot account to another bot account, then
+ * bot account to another bot account (keeping its token unless a new one is typed), then
  * makes the change in one step. Seal stores the new token before it
  * switches, so a failure on the way keeps the current sign-in.
  */
@@ -49,7 +49,8 @@ function ChangeSignIn({ repo: r, page, onClose }: { repo: Repo; page: ReposPage;
       ) : null}
       <div className="field">
         <label htmlFor="rpNewToken">Access token for the new sign-in</label>
-        <input id="rpNewToken" className="input" type="password" autoComplete="new-password" spellCheck={false} value={c.token} onChange={(e) => setC({ ...c, token: e.target.value })} />
+        <input id="rpNewToken" className="input" type="password" autoComplete="new-password" spellCheck={false} value={c.token} aria-describedby={keepsSignInKind(r, c) ? 'rpNewTokenHint' : undefined} onChange={(e) => setC({ ...c, token: e.target.value })} />
+        {keepsSignInKind(r, c) ? <span className="hint" id="rpNewTokenHint">Leave it empty to keep the token Seal has for this repository.</span> : null}
       </div>
       <span className="hint">{problem ?? ''}</span>
       {changing.phase === 'unknown' ? <p className="warn">No answer from Seal, so it is not known whether the sign-in changed. The list was loaded again and shows what Seal has.</p> : null}

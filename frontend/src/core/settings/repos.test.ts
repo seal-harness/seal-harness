@@ -198,10 +198,18 @@ it('a sign-in change that fails on the server is reported as not done, and the l
 it('a bot account can be changed to another bot account, with its token', () => {
   const bot = repo('docs', { signIn: 'machine_user', username: 'old-bot', url: 'https://github.com/acme/docs.git', vaultKey: 'seal-machine_user-docs' })
   expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'old-bot', token: 'x' })).toMatch(/new bot account/)
-  expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'new-bot', token: ' ' })).toMatch(/access token/)
   expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'new-bot', token: 'x' })).toBeNull()
   expect(signInChangeBody(bot, { kind: 'machine_user', username: ' new-bot ', token: ' x ' })).toEqual({
     url: 'https://github.com/acme/docs.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'seal-machine_user-docs', username: 'new-bot' }, token: 'x',
+  })
+})
+
+it('changing only the bot account keeps the stored token when no new one is typed', () => {
+  const bot = repo('docs', { signIn: 'machine_user', username: 'old-bot', url: 'https://github.com/acme/docs.git', vaultKey: 'GH_BOT' })
+  expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'new-bot', token: '' })).toBeNull()
+  expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'new-bot', token: ' ' })).toMatch(/only spaces/)
+  expect(signInChangeBody(bot, { kind: 'machine_user', username: ' new-bot ', token: '' })).toEqual({
+    url: 'https://github.com/acme/docs.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'GH_BOT', username: 'new-bot' },
   })
 })
 

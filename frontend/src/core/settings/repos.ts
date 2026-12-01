@@ -170,29 +170,38 @@ export function deployKeysPage(r: Repo): string | null {
   return a && a.host === 'github.com' ? `https://github.com/${a.owner}/${a.name}/settings/keys` : null
 }
 
-/** A change to another token sign-in: the other kind, or another bot account, with its new token. */
+/**
+ * A change to another token sign-in: the other kind with its new token, or
+ * another bot account, whose token is optional (the stored one is kept).
+ */
 export type SignInChange = { kind: 'pat' | 'machine_user'; username: string; token: string }
+
+/** Whether the change keeps the kind, so the stored token may stay. */
+export const keepsSignInKind = (r: Repo, c: SignInChange): boolean => c.kind === r.signIn
 
 /** Why a sign-in change can't be sent yet, or null. */
 export function signInChangeProblem(r: Repo, c: SignInChange): string | null {
   if (c.kind === r.signIn && c.kind === 'pat') return 'Choose the other way to sign in. To replace the token, type it in the form.'
   if (c.kind === r.signIn && c.username.trim() === (r.username ?? '')) return 'Type the new bot account, or choose the other way to sign in.'
   if (c.kind === 'machine_user' && !c.username.trim()) return "Add the bot account's user name."
-  if (!c.token.trim()) return 'Add the access token for the new sign-in.'
+  if (!c.token.trim() && !keepsSignInKind(r, c)) return 'Add the access token for the new sign-in.'
+  if (c.token && !c.token.trim()) return 'The token is only spaces.'
   return null
 }
 
 /**
- * The body for a sign-in change. The new token goes to a secret named for
+ * The body for a sign-in change. A new token goes to a secret named for
  * the new sign-in; Seal stores it, then the repository, and only then
  * removes the old secret, so a failure on the way keeps the old sign-in.
+ * Another bot account with no new token keeps the secret it has.
  */
 export function signInChangeBody(r: Repo, c: SignInChange): RepoBody {
+  const token = c.token.trim()
   return {
     url: r.url,
     vcs_kind: r.vcsKind,
-    credential: { kind: c.kind, vault_key: vaultKeyFor(r.id, c.kind), ...(c.kind === 'machine_user' ? { username: c.username.trim() } : {}) },
-    token: c.token.trim(),
+    credential: { kind: c.kind, vault_key: token ? vaultKeyFor(r.id, c.kind) : r.vaultKey, ...(c.kind === 'machine_user' ? { username: c.username.trim() } : {}) },
+    ...(token ? { token } : {}),
   }
 }
 
