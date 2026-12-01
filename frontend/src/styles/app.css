@@ -206,3 +206,8 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .perf-op { display: flex; flex-direction: column; padding: 2px 0; }
 .seal .perf-name { color: var(--text); overflow-wrap: anywhere; }
 .seal .perf-nums { padding-left: 8px; color: var(--muted); }
+
+/* Shell: a tab's character in the session list, and how a chat channel writes to it. */
+.seal .srow-tab { min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
+  font-size: 11px; line-height: 16px; text-align: center; }
+.seal .chat-address { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }

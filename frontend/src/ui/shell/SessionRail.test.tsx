@@ -67,3 +67,19 @@ it('an unread session shows how many replies came while it was out of sight', ()
   // Read sessions show no number.
   expect(within(row('b')).queryByLabelText(/new repl/)).toBeNull()
 })
+
+it("a row shows its tab's character; a session a harness works in is listed once, under the harness", () => {
+  const tab = (index: number, kind: string, sessionId: string) =>
+    ({ index, kind, label: kind === 'harness' ? 'hx' : null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  const withTabs: Lists = { ...lists, recentSessions: [s('a'), s('b'), s('c')], tabs: [tab(10, 'session:ai', 'a'), tab(2, 'harness', 'b')] }
+  render(
+    <PortsProvider ports={createFakePorts().ports}>
+      <SessionRail lists={withTabs} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  expect(within(row('a')).getByRole('img', { name: 'Tab a' })).toHaveAttribute('title', 'Tab a. From Telegram or Signal: /a <message>')
+  expect(within(row('c')).queryByRole('img', { name: /^Tab / })).toBeNull()
+  const b = screen.getAllByRole('link', { name: /session b / })
+  expect(b.map((x) => x.getAttribute('href'))).toEqual(['/sessions/harness/2'])
+  expect(within(b[0]!).getByRole('img', { name: 'Tab 2' })).toBeInTheDocument()
+})

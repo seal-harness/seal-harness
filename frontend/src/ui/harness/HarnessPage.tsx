@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction, type ActionState } from '../../core/actions/runner'
 import { acknowledgeTab, closeTab, destroyHarness, dismissTab, releaseHarness } from '../../core/api/tabs'
-import { followTab, identityOf, isAdopted, isDead, isRawShell, statusText, tabTitle, type TabIdentity } from '../../core/harness/tabs'
+import { chatAddress, followTab, identityOf, isAdopted, isDead, isRawShell, statusText, tabTitle, type TabIdentity } from '../../core/harness/tabs'
 import { format } from '../../core/routes'
 import { findSession, sessionTitle, type Lists, type OpenTab } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { WarnTriangle } from '../kit/icons'
 import { CopyCommand } from '../setup/parts'
 import { navigate, redirect } from '../shell/router'
+import { ChatAddress } from './ChatAddress'
 import { HarnessMark } from './HarnessGroup'
 
 type Act = 'close' | 'dismiss' | 'acknowledge' | 'release' | 'destroy' | 'destroy-adopted'
@@ -92,7 +93,7 @@ export function HarnessPage({ index, lists }: { index: number; lists: Lists | un
           <div className="kv">
             <span>Status</span>
             <span className="row" style={{ gap: 4 }}>
-              <HarnessMark tab={tab} working={false} />
+              <HarnessMark tab={tab} />
               {statusText(tab)}
               {tab.stale && <span className="faint">(stale: Seal's last look failed, so this is the status from before)</span>}
             </span>
@@ -109,6 +110,8 @@ export function HarnessPage({ index, lists }: { index: number; lists: Lists | un
             ) : <span className="faint">No session associated yet.</span>}
             {session && <><span>Agent</span><span>{session.agent ?? '—'}</span></>}
             {session && <><span>Model</span><span>{session.model || '—'}</span></>}
+            {session && <><span>Machine</span><span>{!session.machine || session.machine === 'local' ? 'This machine' : session.machine}</span></>}
+            {chatAddress(tab) && <><span>Chat channels</span><ChatAddress tab={tab} /></>}
           </div>
 
           {tab.attachCommand && (

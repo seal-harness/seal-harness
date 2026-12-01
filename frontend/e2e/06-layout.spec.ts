@@ -323,7 +323,13 @@ test.describe('390 px phone', () => {
         })
       })
       expect(out).toEqual([])
-      await expect(page.locator('.topbar .health')).toBeInViewport({ ratio: 1 })
+      // Under 800 px the whole page scrolls, and a session opens at its latest message: back at the top,
+      // the health button is whole.
+      const health = page.locator('.topbar .health')
+      await expect(async () => {
+        await health.scrollIntoViewIfNeeded()
+        await expect(health).toBeInViewport({ ratio: 1, timeout: 500 })
+      }).toPass()
     }
   })
 })

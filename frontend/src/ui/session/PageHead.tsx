@@ -6,7 +6,8 @@ import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { titleChange } from '../../core/sessions/title'
 import { clockTime } from '../../core/transcript/messages'
-import { sessionTitle, type SessionInfo } from '../../core/wire/session'
+import { sessionTitle, type OpenTab, type SessionInfo } from '../../core/wire/session'
+import { ChatAddress } from '../harness/ChatAddress'
 import { usePorts, useStore } from '../bind/core'
 import { copyText } from '../platform/clipboard'
 import { archiveProblem } from './ArchivedNotice'
@@ -101,9 +102,11 @@ function CopyId({ sessionId }: { sessionId: string }) {
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
-export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive }: {
+export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab }: {
   sessionId: string
   session: SessionInfo | undefined
+  /** The tab the session is in, if any: a chat channel reaches it by its character. */
+  tab?: OpenTab
   /** The session this one was forked from, when the list has it. */
   original?: SessionInfo
   status: SessionStatus
@@ -143,6 +146,7 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
       <Title sessionId={sessionId} session={session} />
       {pill}
       {session && <span className="t-meta nowrap">{startedBy(session)}</span>}
+      <ChatAddress tab={tab} />
       {session?.branchedFrom && <ForkedFrom id={session.branchedFrom} title={original ? sessionTitle(original) : null} />}
       {state.s === 'working' && !offlineSince && (
         <button type="button" className="btn btn-sm btn-danger push" disabled={stopping.phase === 'pending'} onClick={() => void stop.start(undefined)}>

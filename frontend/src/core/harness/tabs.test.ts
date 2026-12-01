@@ -1,5 +1,5 @@
 import type { Lists, OpenTab, SessionInfo } from '../wire/session'
-import { followTab, harnessTabs, identityOf, isDead, statusText, stillOpen, tabDestination, tabTitle } from './tabs'
+import { chatAddress, followTab, harnessActivity, harnessSessionIds, harnessTabs, identityOf, isDead, sessionTab, statusText, stillOpen, tabChar, tabDestination, tabTitle } from './tabs'
 
 const tab = (index: number, more: Partial<OpenTab> = {}): OpenTab => ({
   index, kind: 'harness', label: `h${index}`, status: 'running', sessionId: null, edited: false, stale: false, origin: null, attachCommand: null, ...more,
@@ -55,4 +55,36 @@ it('the Harnesses group opens again when a harness is added, and otherwise stays
   expect(stillOpen(false, 2, 2)).toBe(false)
   expect(stillOpen(false, 2, 1)).toBe(false)
   expect(stillOpen(true, 2, 1)).toBe(true)
+})
+
+it('names a tab by one character, 0-9 then a-z, the way chat channels address it', () => {
+  expect([0, 1, 9, 10, 11, 35].map(tabChar)).toEqual(['0', '1', '9', 'a', 'b', 'z'])
+  expect([-1, 36, 1.5].map(tabChar)).toEqual([null, null, null])
+  expect(chatAddress(tab(3))).toBe('/3')
+  expect(chatAddress(tab(12))).toBe('/c')
+  expect(chatAddress(tab(40))).toBeNull()
+})
+
+it("finds a session's tab: its own tab first, else the harness working in it", () => {
+  const own = tab(4, { kind: 'session:ai', label: null, sessionId: 's1' })
+  const l = lists([tab(0, { sessionId: 's1' }), own, tab(5, { sessionId: 's2' })])
+  expect(sessionTab(l, 's1')).toBe(own)
+  expect(sessionTab(l, 's2')?.index).toBe(5)
+  expect(sessionTab(l, 'none')).toBeUndefined()
+  expect(sessionTab({ ...l, tabs: undefined }, 's1')).toBeUndefined()
+})
+
+it('the sessions a harness works in are listed under the harness, not again on their own', () => {
+  const l = lists([tab(0, { sessionId: 's1' }), tab(1, { kind: 'session:ai', label: null, sessionId: 's2' }), tab(2)])
+  expect([...harnessSessionIds(l)]).toEqual(['s1'])
+})
+
+it("a harness row shows its session's state: needs you, working, failed, or nothing", () => {
+  const base = lists([])
+  const t = tab(0, { sessionId: 's1' })
+  expect(harnessActivity(t, base)).toBeNull()
+  expect(harnessActivity(tab(0), { ...base, thinkingSessionIds: ['s1'] })).toBeNull()
+  expect(harnessActivity(t, { ...base, failedSessionIds: ['s1'] })).toBe('failed')
+  expect(harnessActivity(t, { ...base, failedSessionIds: ['s1'], thinkingSessionIds: ['s1'] })).toBe('working')
+  expect(harnessActivity(t, { ...base, thinkingSessionIds: ['s1'], needsYouSessionIds: ['s1'] })).toBe('needs-you')
 })

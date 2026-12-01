@@ -75,3 +75,42 @@ export function tabDestination(tabs: OpenTab[], index: number): Route {
 export function stillOpen(open: boolean, before: number, now: number): boolean {
   return now > before ? true : open
 }
+
+/**
+ * The one character a chat channel (Telegram, Signal) uses for the tab at
+ * `index`: 0-9, then a-z, as the gateway numbers its 36 tab slots. Null for
+ * an index outside them.
+ */
+export function tabChar(index: number): string | null {
+  if (!Number.isInteger(index) || index < 0 || index > 35) return null
+  return index < 10 ? String(index) : String.fromCharCode(97 + index - 10)
+}
+
+/** What a chat message starts with to go to this tab: `/3`. */
+export function chatAddress(t: OpenTab): string | null {
+  const c = tabChar(t.index)
+  return c === null ? null : `/${c}`
+}
+
+/** The tab a session is in: its own tab, else the harness working in it. */
+export function sessionTab(l: Lists, sessionId: string): OpenTab | undefined {
+  const tabs = (l.tabs ?? []).filter((t) => t.sessionId === sessionId)
+  return tabs.find((t) => t.kind !== 'harness') ?? tabs[0]
+}
+
+/** The sessions harnesses work in: the Harnesses group lists them, under their harness. */
+export function harnessSessionIds(l: Lists): Set<string> {
+  return new Set((l.tabs ?? []).flatMap((t) => (t.kind === 'harness' && t.sessionId !== null ? [t.sessionId] : [])))
+}
+
+export type HarnessActivity = 'needs-you' | 'working' | 'failed'
+
+/** What the harness's session is doing, in the order the session list ranks it; null when idle or it has none. */
+export function harnessActivity(t: OpenTab, l: Lists): HarnessActivity | null {
+  const id = t.sessionId
+  if (id === null) return null
+  if (l.needsYouSessionIds.includes(id)) return 'needs-you'
+  if (l.thinkingSessionIds.includes(id)) return 'working'
+  if ((l.failedSessionIds ?? []).includes(id)) return 'failed'
+  return null
+}
