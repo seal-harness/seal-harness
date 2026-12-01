@@ -9,9 +9,8 @@
 -- further than the failure did. Other entries (requests, compactions,
 -- sub-agent completions) say nothing about how a turn ended.
 --
--- This is what a session's "Failed" status shows. The Problems list keeps
--- every unresolved failure on its own; a later turn that ends well clears
--- the status, not the problem.
+-- This is what a session's "Failed" status shows; a later turn that ends
+-- well clears it.
 module Seal.Transcript.LastTurn
   ( lastTurnFailed
   , sessionLastTurnFailed

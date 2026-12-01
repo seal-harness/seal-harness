@@ -89,7 +89,7 @@ import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..), UntrustedExecMode (.
 import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sessionsRoot, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
 import Seal.Security.DaemonLock (ServeLock, acquireServeLock)
 import Seal.Gateway.AccessControl
-  ( NewAccess (..), accessControlCaller, accessControlCredentialCount, accessControlMode
+  ( NewAccess (..), accessControlCredentialCount, accessControlMode
   , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.ProviderIcon (newIconCache)
@@ -149,15 +149,11 @@ import Seal.Cron.Scheduler (CronScheduler (..), newRunNow, startCronScheduler, d
 import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Transcript.InFlight (repairInterruptedTurns)
-import Seal.Problems
-  ( openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore
-  , resolveWorkedAgain, sessionProviderKey )
-import Seal.Problems.Model (TurnFailureNotice (..), WorkedAgain (..), noticeOccurrence)
-import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems)
 import Seal.Gateway.Health
   ( HealthDeps (..), HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
   , providerOutcomeOf, vaultHeld )
 import Seal.Transcript.TurnFailure (TurnFailure (..))
+import Seal.Core.TurnEngine (TurnFailureNotice (..))
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
@@ -387,18 +383,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- audited agent write changed what they show.
   setAuditLogger ((fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
     { asOnWrite = announceAudited (Just broker) })
-  -- The Problems list: failures recorded by the turn engine and the
-  -- scheduler, written only by this process.
-  problems <- openProblems (problemsLogPath paths) (announceProblems broker)
-  -- The schedule each running scheduled session belongs to, so its failure
-  -- is recorded against the schedule. Removed with the run's completion
-  -- handler, after the turn has reported.
-  cronSessionJobs <- newIORef (Map.empty :: Map.Map T.Text CronJob)
-  -- The scheduler's view of the schedule store, which also records the
-  -- failures a run row shows by itself (could not start, cut off, switched
-  -- off). The API and the agent's schedule operation use the plain store.
-  -- Every run row it writes tells open pages that the schedule's runs changed.
-  let schedulerStore = announceRunWrites (Just broker) (recordingCronStore problems (bCronStore backends0))
+  -- The scheduler's view of the schedule store. The API and the agent's
+  -- schedule operation use the plain store. Every run row it writes tells
+  -- open pages that the schedule's runs changed.
+  let schedulerStore = announceRunWrites (Just broker) (bCronStore backends0)
   -- The last real provider call's outcome, from finished turns, for the
   -- health check. Nothing calls a provider to fill it.
   providerOutcomeVar <- newTVarIO Nothing
@@ -427,14 +415,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- Something a health check reads changed: send the summary if it differs.
   let healthChanged = announceHealthIfChanged healthNotifier
         `catch` \(_ :: SomeException) -> pure ()
-  let recordTurnProblem notice = do
-        let sid = sessionIdText (smId (_turnFailureNotice_meta notice))
-            failure = _turnFailureNotice_failure notice
-        for_ (providerOutcomeOf (tfCause failure) (_turnFailureNotice_at notice)) $ \o -> do
+  -- A failed turn that says something about the provider updates its
+  -- health check.
+  let noteTurnFailure notice =
+        for_ (providerOutcomeOf (tfCause (_turnFailureNotice_failure notice)) (_turnFailureNotice_at notice)) $ \o -> do
           atomically (writeTVar providerOutcomeVar (Just o))
           healthChanged
-        mJob <- Map.lookup sid <$> readIORef cronSessionJobs
-        void (recordOccurrence problems (noticeOccurrence mJob notice))
   -- Per-fire completion handlers, keyed by the session id the fire minted.
   -- Keyed rather than a single slot because up to csMaxConcurrent fires can be
   -- in flight at once. An entry is inserted before the turn is forked and
@@ -443,9 +429,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- non-cron session) make sdTurnComplete a no-op.
   cronRunHandlers <- newIORef (Map.empty :: Map.Map T.Text (Either T.Text () -> IO ()))
   let lookupCronHandler sid = Map.lookup sid <$> readIORef cronRunHandlers
-      unregisterCronHandler sid = do
+      unregisterCronHandler sid =
         modifyIORef' cronRunHandlers (Map.delete sid)
-        modifyIORef' cronSessionJobs (Map.delete sid)
       registerCronHandler sid h =
         modifyIORef' cronRunHandlers (Map.insert sid h)
       turnComplete sid outcome = do
@@ -459,15 +444,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         case mH of
           Nothing -> pure ()
           Just h  -> h outcome
-      -- A turn that worked resolves the session's problems and its
-      -- provider's. Best-effort: the turn already worked either way.
-      turnWorked sid = (do
-        let sidT = sessionIdText sid
-        mKey <- sessionProviderKey paths sidT
-        now <- getCurrentTime
-        void (resolveWorkedAgain problems
-          (WorkedInSession sidT : maybe [] (pure . WorkedOnProvider) mKey) now))
-        `catch` \(_ :: SomeException) -> pure ()
   let loadCfgLocal = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
       cronFireDelegate :: CronFireDelegate
       cronFireDelegate job = do
@@ -510,7 +486,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- can finish (or fail) as soon as it starts, and a completion with
             -- no registered handler would be dropped, leaving the run looking
             -- in-flight forever — the bug this all exists to fix.
-            modifyIORef' cronSessionJobs (Map.insert (sessionIdText sid) job)
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
               csUpdateRun schedulerStore (cjId job)
@@ -540,8 +515,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- here must not prevent the gateway from starting.
   -- Record each turn the last process died in the middle of: a session still
   -- marked in flight gets one failure entry saying the turn was cut off.
-  -- Before the Problems scan below, so the list counts these too, and before
-  -- any turn can start. Best-effort: a failure here must not stop the gateway.
+  -- Before any turn can start. Best-effort: a failure here must not stop the
+  -- gateway.
   (do
       repaired <- repairInterruptedTurns (sessionsRoot paths)
       for_ repaired $ \(sid, failureRef) ->
@@ -549,17 +524,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
           <> " was cut off when Seal stopped; recorded it (ref " <> failureRef <> ")")))
     `catch` (\e -> logIO logger WarningS
                  (ls ("interrupted turns: startup repair failed: " <> T.pack (show (e :: SomeException)))))
-  -- Bring the Problems list up to date with the saved failures of the last
-  -- 30 days (after a crash, or the first time), before anything new is
-  -- recorded. Best-effort, like the run repair below.
-  (do
-      now <- getCurrentTime
-      n <- reconcileProblems problems paths (bCronStore backends0) now
-      when (n > 0) $
-        logIO logger InfoS (ls ("problems: added " <> T.pack (show n)
-                                <> " saved failure(s) at startup")))
-    `catch` (\e -> logIO logger WarningS
-                 (ls ("problems: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   -- Mark the sessions whose last turn failed, the cut-off turns recorded
   -- above included.
   restoreFailedLastTurns broker (sessionsRoot paths)
@@ -742,7 +706,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdApprovals   = approvals
         , sdReplies     = cdReplies chanDeps
         , sdTurnComplete = turnComplete
-        , sdTurnWorked = turnWorked
         , sdLocks       = cdLocks chanDeps
         , sdAbortReg    = cdAbortReg chanDeps
         , sdRepeatReg   = cdRepeatReg chanDeps
@@ -773,7 +736,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdEnableIdleWake = True
           -- ^ Irrelevant in production ('sdMkWorker' is 'Nothing'); the
           -- default keeps the depth-conditional stub semantics coherent.
-        , sdOnTurnFailure = Just recordTurnProblem
+        , sdOnTurnFailure = Just noteTurnFailure
         }
   -- Publish the fully-constructed sendDeps to the cron fire delegate so
   -- the scheduler can start spawning sessions for due jobs.
@@ -868,10 +831,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adHttpManager = Just mgr
         , adIconCache = Just iconCache
         , adRunNow = Just runScheduleNow
-        , adProblems = Just ProblemsDeps
-            { _problemsDeps_handle = problems
-            , _problemsDeps_caller = accessControlCaller (naHandle access)
-            }
         , adHealth = Just HealthDeps
             { _healthDeps_sources = healthSources
             , _healthDeps_changed = healthChanged

@@ -18,6 +18,7 @@ module Seal.Core.TurnEngine
   , TurnDeps (..)
   , reportTurnFailure
   , TurnFailureReport (..)
+  , TurnFailureNotice (..)
   , TurnAdapter (..)
   , TurnOutcome (..)
   , runSessionTurn
@@ -83,8 +84,8 @@ import Seal.Core.Backends (Backends (..))
 import Seal.Core.MessageSource (MessageSource)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Broadcast
-  (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastReplyDelivered,
-   broadcastTurnFailure, noteLastTurnOutcome, wrapCapsForAskStatus)
+  (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
+   broadcastReplyDelivered, broadcastTurnFailure, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
 import Seal.Handles.AskReply (ApprovalCache)
@@ -144,7 +145,6 @@ import Seal.Session.Lock
   (ReplyRegistry, replyFanout, replySubscriberCount,
    SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
-import Seal.Problems.Model (TurnFailureNotice (..))
 import Seal.Session.Store
   ( autoBindRepoAgentWith, formatSessionId, saveSessionMeta
   , updateSessionRepo )
@@ -500,8 +500,26 @@ data TurnDeps = TurnDeps
     -- 'sdEnableIdleWake' switch as 'tdOnIdleCompletion'.
   , tdOnTurnFailure :: Maybe (TurnFailureNotice -> IO ())
     -- ^ Told about every reported turn failure, after its transcript entry
-    -- was written (or failed to be). The gateway records it in the Problems
-    -- list; 'Nothing' on surfaces without one (the CLI).
+    -- was written (or failed to be). The gateway updates the provider's
+    -- health from it; 'Nothing' on surfaces without one (the CLI).
+  }
+
+-- | A failed turn, as the turn engine reports it ('tdOnTurnFailure'): the
+-- failure's closed-vocabulary descriptor, and its own text only as a
+-- cleaned 'Scrubbed' detail.
+data TurnFailureNotice = TurnFailureNotice
+  { _turnFailureNotice_meta :: !SessionMeta
+  , _turnFailureNotice_source :: !(Maybe MessageSource)
+    -- ^ Where the turn's message came from, when known.
+  , _turnFailureNotice_entryId :: !Text
+    -- ^ The id of the failure's transcript entry.
+  , _turnFailureNotice_at :: !UTCTime
+    -- ^ The entry's time.
+  , _turnFailureNotice_saved :: !Bool
+    -- ^ Whether the entry was written. When it wasn't, nothing has that id.
+  , _turnFailureNotice_failure :: !TurnFailure
+  , _turnFailureNotice_detail :: !(Maybe Scrubbed)
+    -- ^ The failure's own text, already cleaned of secrets.
   }
 
 
@@ -974,7 +992,7 @@ newtype TurnFailureReport = TurnFailureReport { tfrUserText :: Text }
 -- messages actually passed here -- exactly one, from 'renderForModel'. A
 -- mismatch silently corrupts every later entry's cursor.
 --
--- @mRaw@ is the failure's own text ('failureDetail'). It goes to the Problems
+-- @mRaw@ is the failure's own text ('failureDetail'). It goes to the failure
 -- listener only, cleaned of secrets first ('captureDetail'); the transcript,
 -- the live signal and the chat channels get the fixed sentence alone.
 reportTurnFailure
@@ -997,13 +1015,15 @@ reportTurnFailure td tHandle meta mSrc paths failure mRaw = do
   when saved $
     runDuty "entry" (broadcastNewEntries (tdBroker td) paths sid (smModel meta) (smCreatedAt meta)) ()
   -- The session now shows as failed: its last turn ended in this entry.
-  -- Before the Problems listener, so a page that reloads its lists on the
-  -- Problems frame already sees it.
-  when saved $
+  -- Open pages get the lists with the mark, also when the turn never
+  -- started and so sends no end signal of its own.
+  when saved $ do
     runDuty "failed-mark" (noteLastTurnOutcome (tdBroker td) sid (sessionDir paths sid)) ()
+    for_ (tdBroker td) $ \broker ->
+      runDuty "lists" (broadcastListsSnapshot broker (tdTabsHandle td) paths) ()
   runDuty "fanout"    (fanoutFailure (tdReplies td) sid (renderForChat failure)) ()
-  -- After the entry, so the Problems list only points at what was written.
-  for_ (tdOnTurnFailure td) $ \onFailure -> runDuty "problems" (do
+  -- After the entry, so the listener only points at what was written.
+  for_ (tdOnTurnFailure td) $ \onFailure -> runDuty "listener" (do
     detail <- captureDetail (tdVault td) mRaw
     onFailure TurnFailureNotice
       { _turnFailureNotice_meta = meta

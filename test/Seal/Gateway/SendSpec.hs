@@ -44,8 +44,7 @@ import Seal.Config.Paths (SealPaths (..), sessionDir, sessionWorkdir, sshAgentsD
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
-import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
-import Seal.Problems.Model (TurnFailureNotice (..))
+import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -317,7 +316,7 @@ mkSendDepsWith paths resolveStub = do
       sendDeps = SendDeps
         { sdPaths      = paths
         , sdVault      = rt
-        , sdTurnComplete = \_ _ -> pure (), sdTurnWorked = \_ -> pure ()
+        , sdTurnComplete = \_ _ -> pure ()
         , sdRepoReg    = fakeRepoRegistryHandle
         , sdAgentReg   = agentRegH
         , sdProvider   = pr
@@ -1624,9 +1623,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider prov, ModelId "llama3.2")))
         tabsH <- newTabsHandle
         done <- newEmptyMVar
-        worked <- newIORef []
-        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r
-                            , sdTurnWorked = \s -> modifyIORef' worked (s :) }
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
         seedSession paths sid
         -- The held lock stands for a running turn (or a slow start): the
         -- message is accepted, then Stop arrives before its turn starts.
@@ -1637,13 +1634,10 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         length <$> readIORef reqRef `shouldReturn` 0
         conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
         [ t | m <- conv, CbText t <- msgContent m ] `shouldBe` ["first", "(stopped)"]
-        -- A stopped turn did not work: it is not reported as one that did.
-        readIORef worked `shouldReturn` []
         -- A message sent after the Stop runs normally.
         handleSend deps sid Nothing "second" `shouldReturn` SendAssistant
         timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
         length <$> readIORef reqRef `shouldReturn` 1
-        readIORef worked `shouldReturn` [sid]
 
   describe "/stop slash command targets the request session" $ do
     it "aborts the request's session, not srActive" $
@@ -2823,6 +2817,26 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       runWith unresolved `shouldReturn` Set.singleton sid
       runWith ok `shouldReturn` Set.empty
 
+  it "sends the session lists with the session marked failed when a turn fails" $
+    -- A provider that can't be resolved fails the turn without the turn's
+    -- own end signals, so the lists frame is what tells open pages.
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-lists"
+      seedSession paths sid
+      broker <- newStreamBroker 10
+      tabsH <- newTabsHandle
+      eventsRef <- newIORef ([] :: [BrokerEvent])
+      _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+      unresolved <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
+      let td = mkWebTurnDeps unresolved { sdTabsHandle = tabsH, sdBroker = Just broker }
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      sent <- readIORef eventsRef
+      [ () | BeListsSnapshot v <- sent
+           , Just (A.Array ids) <- [failedIdsOf v]
+           , A.String (sessionIdText sid) `elem` ids ]
+        `shouldSatisfy` (not . null)
+
   it "does NOT record a failure entry for a successful turn" $
     -- The control: reporting must not fire on the happy path. This is what
     -- catches the "reporting lives in the bracket cleanup" mistake, which
@@ -2839,6 +2853,12 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
       entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
       [ e | e <- entries, erHarness e == Just "turn-failure" ] `shouldBe` []
+
+-- | The @failedSessionIds@ of a lists frame.
+failedIdsOf :: A.Value -> Maybe A.Value
+failedIdsOf = \case
+  A.Object o -> KeyMap.lookup (fromText "failedSessionIds") o
+  _ -> Nothing
 
 testTurnAdapter :: TurnDeps -> TurnAdapter
 testTurnAdapter td = TurnAdapter

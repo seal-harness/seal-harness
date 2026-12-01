@@ -284,7 +284,6 @@ library
          Seal.Gateway.Server
          Seal.Gateway.OpenApi
          Seal.Gateway.Health
-         Seal.Gateway.Problems
          Seal.Gateway.Schedules
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
@@ -347,8 +346,6 @@ library
         Seal.Cron.Store
         Seal.Cron.Scheduler
         Seal.Cron.Operations
-        Seal.Problems
-        Seal.Problems.Model
         Seal.ISA.Ops.Cron
         Seal.Logging.ChannelContext
         Seal.Logging.Exceptions
@@ -575,9 +572,6 @@ test-suite tests
        Seal.Cron.OperationsSpec
         Seal.ISA.Ops.CronSpec
         Seal.Cron.SchedulerSpec
-        Seal.ProblemsSpec
-        Seal.Problems.ModelSpec
-        Seal.Gateway.ProblemsSpec
         Seal.Gateway.SchedulesSpec
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec

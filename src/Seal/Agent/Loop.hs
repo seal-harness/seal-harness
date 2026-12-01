@@ -500,7 +500,7 @@ runTurnWithAttachments env userText attachments = do
                 aeOnEntry env
           -- A provider failure fails the turn: the engine records a
           -- turn-failure entry with a fixed sentence for the cause. The
-          -- provider's text rides on the exception to the Problems list
+          -- provider's text rides on the exception to the failure listener
           -- (cleaned of secrets there), never into the transcript. A reply that
           -- broke off first keeps the text the person already saw.
           unless isStop $ do

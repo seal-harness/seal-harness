@@ -33,7 +33,7 @@ data ListsSnapshotWire = ListsSnapshotWire
   , lswNeedsYouSessionIds :: [Text]
     -- ^ Sessions waiting for a person (an open question or approval).
   , lswFailedSessionIds :: [Text]
-    -- ^ Sessions with an unresolved problem in the Problems list.
+    -- ^ Sessions whose last turn failed.
   } deriving stock (Eq, Show, Generic)
 
 instance ToJSON ListsSnapshotWire where

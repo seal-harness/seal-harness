@@ -178,9 +178,6 @@ import qualified Seal.Cron.StoreSpec
 import qualified Seal.Cron.OperationsSpec
 import qualified Seal.ISA.Ops.CronSpec
 import qualified Seal.Cron.SchedulerSpec
-import qualified Seal.ProblemsSpec
-import qualified Seal.Problems.ModelSpec
-import qualified Seal.Gateway.ProblemsSpec
 import qualified Seal.Gateway.SchedulesSpec
 import qualified Seal.Gateway.HealthSpec
 import qualified Seal.Gateway.ToolResultPreviewSpec
@@ -433,9 +430,6 @@ specs = do
   Seal.Cron.OperationsSpec.spec
   Seal.ISA.Ops.CronSpec.spec
   Seal.Cron.SchedulerSpec.spec
-  Seal.ProblemsSpec.spec
-  Seal.Problems.ModelSpec.spec
-  Seal.Gateway.ProblemsSpec.spec
   Seal.Gateway.SchedulesSpec.spec
   Seal.Gateway.HealthSpec.spec
   Seal.Gateway.ToolResultPreviewSpec.spec

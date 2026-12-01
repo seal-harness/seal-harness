@@ -29,8 +29,8 @@
 -- report by 'tfRef'.
 --
 -- The raw text is also what a person needs to find out what went wrong, so
--- 'failureDetail' extracts it for the gateway's Problems list only, which
--- keeps it after 'Seal.Security.Scrub.scrubDetail' removed secrets from it.
+-- 'failureDetail' extracts it for the turn engine's failure listener only,
+-- after 'Seal.Security.Scrub.scrubDetail' removed secrets from it.
 -- It is never part of a 'TurnFailure'.
 module Seal.Transcript.TurnFailure
   ( TurnFailure (..)
@@ -98,7 +98,7 @@ data TurnFailure = TurnFailure
 -- the provider's own text when there is one. The text is never part of the
 -- 'TurnFailure' (so it never reaches the transcript, the model or a chat
 -- channel) and is not shown by 'show'; 'failureDetail' hands it to the
--- gateway's Problems list, which cleans it of secrets before keeping it.
+-- failure listener, cleaned of secrets first.
 data ProviderFailed = ProviderFailed !FailureCause !(Maybe Text)
 
 instance Show ProviderFailed where

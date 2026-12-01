@@ -55,13 +55,9 @@ import Seal.Config.Security
 import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
-  ( NewAccess (..), RequestCaller (..), accessControlMiddleware, newAccessControlHandle )
+  ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
 import Seal.Gateway.Setup (SetupDeps (..))
 import Seal.Gateway.Health (HealthDeps (..), HealthSources (..))
-import Seal.Gateway.Problems (ProblemsDeps (..))
-import Seal.Problems (ProblemsHandle, openProblems, readProblemsState, recordOccurrence)
-import Seal.Problems.Model (Occurrence (..), StartedBy (..), providerKeyOf, turnOccurrence, unresolvedNewestFirst)
-import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -122,8 +118,8 @@ spec = describe "Seal.Gateway.Setup API" $ do
         doesFileExist (securityFilePath (hPaths h)) `shouldReturn` False
 
   describe "GET /api/health/checks" $
-    it "answers with the checks without the Problems list" $
-      withHarness defaultHarness { hcProblems = Nothing } $ \h -> do
+    it "answers with the checks" $
+      withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/health/checks" []
         statusCode status `shouldBe` 200
         body `shouldSatisfy` hasField "overall"
@@ -446,20 +442,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
         modelNamesOf body `shouldBe` Just (take 500 listed)
         body `shouldSatisfy` contains "\"models\":600"
-    it "resolves the provider's failures only when a test asked the provider and it answered" $
-      forM_ [(True, 0), (False, 1 :: Int)] $ \(asks, left) ->
-        withSystemTempDirectory "setup-problems" $ \dir -> do
-          problems <- openProblems (dir </> "problems.jsonl") (\_ -> pure ())
-          let at = UTCTime (fromGregorian 2026 11 1) 0
-              failure = TurnFailure { tfHeadline = "h", tfCause = CauseProviderKeyRejected, tfRef = "r" }
-          _ <- recordOccurrence problems (turnOccurrence Nothing StartedWeb "s1" "e1" at failure)
-                 { _occurrence_providerKey = Just (providerKeyOf "ollama") }
-          withHarness defaultHarness { hcAsksProvider = asks, hcProblems = Just problems } $ \h -> do
-            publishHandle h
-            (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
-            body `shouldSatisfy` hasBoolField "verified" asks
-            (length . unresolvedNewestFirst <$> readProblemsState problems) `shouldReturn` left
-
     it "names a failed resolve by its cause code and never echoes the resolver's text" $
       withHarness defaultHarness { hcResolverFails = True } $ \h -> do
         publishHandle h
@@ -519,7 +501,6 @@ data HarnessConfig = HarnessConfig
   , hcAsksProvider     :: Bool
   , hcListed           :: Maybe [Text]
   , hcKeyCheck         :: KeyCheck
-  , hcProblems         :: Maybe ProblemsHandle
   }
 
 defaultHarness :: HarnessConfig
@@ -535,7 +516,6 @@ defaultHarness = HarnessConfig
   , hcAsksProvider = False
   , hcListed = Nothing
   , hcKeyCheck = KeyProvenByList
-  , hcProblems = Nothing
   }
 
 data Harness = Harness
@@ -637,19 +617,11 @@ harnessAppWith config paths ref calls = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
-, adProblems = fmap problemsDepsFor (hcProblems config)
 , adHealth = Just stubHealthDeps
 , adPartCache = Nothing
         , adRunNow = Nothing
         }
   pure (apiApp deps)
-
--- | The Problems list's deps around @h@, with every caller counted as unknown.
-problemsDepsFor :: ProblemsHandle -> ProblemsDeps
-problemsDepsFor h = ProblemsDeps
-  { _problemsDeps_handle = h
-  , _problemsDeps_caller = \_ -> pure CallerUnknown
-  }
 
 -- | Health checks over sources that report nothing.
 stubHealthDeps :: HealthDeps

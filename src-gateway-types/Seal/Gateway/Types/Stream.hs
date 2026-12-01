@@ -48,7 +48,6 @@ data BrokerEvent
   | BeAgentDefsChanged                 -- ^ agent defs were created/updated/deleted; clients should re-fetch
   | BeSkillsChanged                    -- ^ skills were created/updated/deleted; clients should re-fetch
   | BeReposChanged                     -- ^ the source-control repo registry was mutated; clients should re-fetch /api/repos
-  | BeProblems Value                   -- ^ the Problems list changed: its version and counts only; clients re-fetch /api/problems
   | BeHealth Value                     -- ^ the health summary changed: overall state, attention count and reason codes only
   | BeChanged ChangedArea              -- ^ a settings area was saved; clients re-fetch it. Names the area only, never what changed in it
   deriving stock (Eq, Show)

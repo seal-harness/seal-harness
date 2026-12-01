@@ -12,9 +12,9 @@
 -- On start-up, before anything else writes to a session, the gateway calls
 -- 'repairInterruptedTurns': each session still marked gets one
 -- @turn-failure@ entry with cause 'CauseInterrupted', written through the
--- session's transcript writer like any other failure, so every view shows it
--- and the Problems start-up scan counts it. Text the model streamed but the
--- turn never stored is gone; the entry says only that the turn was cut off.
+-- session's transcript writer like any other failure, so every view shows
+-- it. Text the model streamed but the turn never stored is gone; the entry
+-- says only that the turn was cut off.
 --
 -- The file holds the id the entry will get. A start that dies after writing
 -- the entry but before removing the file is repaired by the next start

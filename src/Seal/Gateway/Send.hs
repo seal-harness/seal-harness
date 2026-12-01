@@ -78,12 +78,11 @@ import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
 import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
 import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
 import Seal.Core.TurnEngine
-  (TurnDeps (..), TurnAdapter (..),
+  (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.ChannelKind (channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
-import Seal.Problems.Model (TurnFailureNotice)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
@@ -275,17 +274,13 @@ data SendDeps = SendDeps
     -- caller that spawned the session (the cron fire delegate) can record a
     -- terminal state. Runs in the turn's forked body, including on the path
     -- where the turn threw. No-op for surfaces that do not track turn outcomes.
-  , sdTurnWorked :: SessionId -> IO ()
-    -- ^ Called when a plain turn finished without failing and without being
-    -- stopped, before 'sdTurnComplete': proof the session and its provider
-    -- work, which resolves their problems on the Problems list.
   , sdEnableIdleWake :: Bool
     -- ^ When True, the wake-up hook is wired into 'TurnDeps'. When False
     -- (tests with scripted providers), the wake-up is disabled so
     -- synthetic turns don't consume scripted responses.
   , sdOnTurnFailure :: Maybe (TurnFailureNotice -> IO ())
     -- ^ Told about every reported turn failure ('tdOnTurnFailure'). The
-    -- gateway records it in the Problems list; 'Nothing' in tests.
+    -- gateway updates the provider's health from it; 'Nothing' in tests.
   }
 
 -- | Replace the @call@, @skill@, @stop@, and @model@ specs in a registry with
@@ -829,7 +824,6 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
       Left e -> sdTurnComplete deps sid' (Left (T.pack (show e)))
       Right (Left e) -> sdTurnComplete deps sid' (Left e)
       Right (Right ()) -> do
-        when (stopsNow <= stops) $ sdTurnWorked deps sid'
         sdTurnComplete deps sid' (Right ())
         when (shouldAutoTab meta) $
           ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider sid'

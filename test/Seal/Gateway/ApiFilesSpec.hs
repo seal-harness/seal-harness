@@ -484,7 +484,6 @@ mkDepsWithCache cacheRoot fe enabled = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
-, adProblems = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
         , adRunNow = Nothing
