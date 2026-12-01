@@ -13,7 +13,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Seal.Attachment (UploadName, maxAttachmentBytes, mkUploadName)
+import Seal.Attachment (UploadName, attachmentBytesCeiling, mkUploadName)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Tools.Exec.Remote (mkFakeRemoteRunnerRecording)
 import Seal.Tools.Exec.Types (ExecError, RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser)
@@ -73,8 +73,8 @@ spec = describe "Seal.Tools.Exec.UntrustedIO uploads" $ do
     it "refuses content over the attachment limit" $
       withSystemTempDirectory "seal-upload" $ \ws -> do
         let uio = mkLocalUntrustedIO (WorkspaceRoot ws)
-        r <- uioWriteUpload uio (uploadName "abc-big") (BS.replicate (maxAttachmentBytes + 1) 0)
-        r `shouldBe` Left (UeBounded maxAttachmentBytes)
+        r <- uioWriteUpload uio (uploadName "abc-big") (BS.replicate (attachmentBytesCeiling + 1) 0)
+        r `shouldBe` Left (UeBounded attachmentBytesCeiling)
         doesFileExist (ws </> "uploads" </> "abc-big") `shouldReturn` False
 
     it "refuses to read a file over the given limit" $

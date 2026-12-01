@@ -70,7 +70,7 @@ import System.Process
   )
 
 import Seal.Attachment
-  ( UploadName, maxAttachmentBytes, uploadNameText, uploadRelPath, uploadsDir )
+  ( UploadName, attachmentBytesCeiling, uploadNameText, uploadRelPath, uploadsDir )
 import Seal.Security.Path
   ( PathError (..), SafePath, WorkspaceRoot (..), getSafePath, mkSafePath
   , mkSafePathForWrite
@@ -211,7 +211,7 @@ data UntrustedIO = UntrustedIO
     -- @uploads@ folder is created when missing and must not be a symlink;
     -- the file is created exclusively, so an existing file is never
     -- overwritten and a symlink is never followed. Content above
-    -- 'maxAttachmentBytes' is refused with 'UeBounded'.
+    -- 'attachmentBytesCeiling' is refused with 'UeBounded'.
 
   , uioReadUpload :: UploadName -> Int -> IO (Either UntrustedErr BS.ByteString)
     -- ^ Read @uploads/<name>@ from the workspace, refusing a file larger
@@ -443,7 +443,7 @@ writeLocal sp content mode =
 -- overwrite an existing file nor write through a link.
 writeUploadLocal :: WorkspaceRoot -> UploadName -> BS.ByteString -> IO (Either UntrustedErr Text)
 writeUploadLocal wsRoot@(WorkspaceRoot root) name bytes
-  | BS.length bytes > maxAttachmentBytes = pure (Left (UeBounded maxAttachmentBytes))
+  | BS.length bytes > attachmentBytesCeiling = pure (Left (UeBounded attachmentBytesCeiling))
   | otherwise = do
       eDir <- try prepareDir :: IO (Either IOException (Maybe FilePath))
       case eDir of
@@ -506,7 +506,7 @@ uploadStoredMarker = "seal-upload-stored"
 -- only when every step succeeded.
 writeUploadRemote :: SshConfig -> RemoteRunner -> UploadName -> BS.ByteString -> IO (Either UntrustedErr Text)
 writeUploadRemote sshCfg runner name bytes
-  | BS.length bytes > maxAttachmentBytes = pure (Left (UeBounded maxAttachmentBytes))
+  | BS.length bytes > attachmentBytesCeiling = pure (Left (UeBounded attachmentBytesCeiling))
   | otherwise =
       case ( mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack uploadsDir)
            , mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack (uploadRelPath name)) ) of

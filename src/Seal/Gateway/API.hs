@@ -128,9 +128,10 @@ import Seal.Gateway.SessionJson
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Attachment
-  ( AttachmentKind (..), AttachmentRef (..), maxAttachmentBytes, maxImageBytes, uploadNameText )
+  ( AttachmentKind (..), AttachmentRef (..), attachmentBytesCeiling, maxImageBytes, uploadNameText )
 import Seal.Gateway.Attachments
   ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
+  , loadAttachmentLimits
   , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
@@ -1836,7 +1837,8 @@ handleAttachmentUpload deps sidText req = case adSend deps of
                     KnownLength n -> Just (fromIntegral (min n (fromIntegral (maxBound :: Int))))
                     ChunkedBody -> Nothing
                 }
-          r <- handleUpload (sdAttachments sendDeps) (uieUntrustedIO (seUIOEnv exec)) sid upload
+          limits <- loadAttachmentLimits (srConfigPath (adSessionRuntime deps))
+          r <- handleUpload (sdAttachments sendDeps) limits (uieUntrustedIO (seUIOEnv exec)) sid upload
                  (`collectBodyLimited` req)
           pure $ case r of
             Left err -> jsonLBS (attachmentErrorStatus err) (A.encode (attachmentErrorJson err))
@@ -1873,7 +1875,7 @@ handleAttachmentGet deps sidText aid req = case adSend deps of
           exec <- sessionExecFor deps sendDeps sid
           let limit = case _attachmentRef_kind ref of
                 KindImage -> maxImageBytes
-                KindFile -> maxAttachmentBytes
+                KindFile -> attachmentBytesCeiling
           eBytes <- uioReadUpload (uieUntrustedIO (seUIOEnv exec)) (_attachmentRef_file ref) limit
           pure $ case eBytes of
             Right bytes | TE.decodeLatin1 (sha256Hash bytes) == _attachmentRef_sha256 ref ->

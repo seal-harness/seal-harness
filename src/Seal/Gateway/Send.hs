@@ -76,7 +76,7 @@ import Seal.Command.Skill (skillCommandSpec)
 import Seal.Command.Model (modelCommandSpecForSession, mkModelTranscriptWriter)
 import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
 import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
-import Seal.Config.Paths (SealPaths, sessionLogPath)
+import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..),
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
@@ -107,10 +107,10 @@ import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
 import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
-import Seal.Attachment (AttachmentRef)
+import Seal.Attachment (AttachmentLimits (..), AttachmentRef)
 import Seal.Gateway.Attachments
   ( AttachmentError (..), AttachmentStore, attachmentErrorJson, attachmentErrorStatus
-  , takeAttachments )
+  , loadAttachmentLimits, takeAttachments )
 import Seal.Gateway.Broadcast
   ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
   , broadcastTurnStarting, broadcastTurnsStopping )
@@ -718,7 +718,8 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
     Nothing -> pure (SendError 404 "session not found")
     Just meta | not (null attachmentIds) -> case route rawText of
       Right (Plain t) -> do
-        taken <- takeAttachments (sdAttachments deps) (smId meta) attachmentIds
+        limits <- loadAttachmentLimits (configFilePath (sdPaths deps))
+        taken <- takeAttachments (sdAttachments deps) (_attachmentLimits_maxFilesPerMessage limits) (smId meta) attachmentIds
         case taken of
           Left e -> pure (SendAttachmentError e)
           Right refs -> startPlainTurnWith deps tid meta mSrc t refs

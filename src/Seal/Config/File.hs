@@ -21,6 +21,13 @@ module Seal.Config.File
   , SkillsConfig (..)
   , AgentConfig (..)
   , ToolTimeoutFileConfig (..)
+  , AttachmentsFileConfig (..)
+  , emptyAttachmentsFileConfig
+  , LimitBounds (..)
+  , unsentMbBounds
+  , fileMbBounds
+  , filesPerMessageBounds
+  , resolveAttachmentLimits
   , defaultRuntimeConfig
   , defaultRetrievalConfig
   , defaultRetrievalMaxScanBytes
@@ -73,6 +80,8 @@ import Toml ((.=))
 import Toml qualified
 import Toml.Type.Key (pattern (:||))
 
+import Seal.Attachment
+  ( AttachmentLimits (..), maxAttachmentBytes, maxAttachmentsPerMessage, maxUnsentBytesPerSession )
 import Seal.Signal.Config (SignalConfig (..), signalConfigCodec)
 import Seal.Telegram.Config (TelegramConfig (..), telegramConfigCodec)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), channelConfigCodec, keyChannelIdBiMap, fromSignalConfig, fromTelegramConfig)
@@ -174,7 +183,73 @@ data RuntimeConfig = RuntimeConfig
     -- ^ Per-channel config sections (@[channels.\<id\>]@). Multi-instance
     -- chat channel management (design §3.1). Legacy @[signal]@\/@[telegram]@
     -- sections are migrated into this map at load time ('migrateLegacyChannels').
+  , rcAttachments :: Maybe AttachmentsFileConfig
+    -- ^ Optional @[attachments]@ section: limits on files people attach
+    -- to messages. Absent means the built-in limits apply. Changed only by
+    -- a person (the settings route or the file), never by an opcode.
   } deriving stock (Eq, Show)
+
+-- | The @[attachments]@ section. Every key is optional; an absent or
+-- out-of-range value means the built-in default ('resolveAttachmentLimits').
+data AttachmentsFileConfig = AttachmentsFileConfig
+  { afcMaxUnsentMbPerSession :: Maybe Int
+    -- ^ The most MB of uploaded-but-unsent files one session may hold.
+  , afcMaxFileMb :: Maybe Int
+    -- ^ The largest file, in MB.
+  , afcMaxFilesPerMessage :: Maybe Int
+    -- ^ The most files one message may carry.
+  } deriving stock (Eq, Show)
+
+emptyAttachmentsFileConfig :: AttachmentsFileConfig
+emptyAttachmentsFileConfig = AttachmentsFileConfig
+  { afcMaxUnsentMbPerSession = Nothing
+  , afcMaxFileMb = Nothing
+  , afcMaxFilesPerMessage = Nothing
+  }
+
+-- | The allowed range of one setting, both ends included.
+data LimitBounds = LimitBounds
+  { _limitBounds_min :: !Int
+  , _limitBounds_max :: !Int
+  } deriving stock (Eq, Show)
+
+-- | @max_unsent_mb_per_session@: 1 to 2048 MB.
+unsentMbBounds :: LimitBounds
+unsentMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 2048 }
+
+-- | @max_file_mb@: 1 to 200 MB (the storage ceiling).
+fileMbBounds :: LimitBounds
+fileMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 200 }
+
+-- | @max_files_per_message@: 1 to 50.
+filesPerMessageBounds :: LimitBounds
+filesPerMessageBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 50 }
+
+-- | The attachment limits in effect, and a warning for each configured
+-- value that is out of range (that value falls back to its default).
+resolveAttachmentLimits :: RuntimeConfig -> (AttachmentLimits, [Text])
+resolveAttachmentLimits cfg =
+  ( AttachmentLimits
+      { _attachmentLimits_maxFileBytes = mb fileMb
+      , _attachmentLimits_maxFilesPerMessage = files
+      , _attachmentLimits_maxUnsentBytesPerSession = mb unsentMb
+      }
+  , concat [fileWarn, filesWarn, unsentWarn] )
+  where
+    sec = fromMaybe emptyAttachmentsFileConfig (rcAttachments cfg)
+    mb n = n * 1024 * 1024
+    pick key bounds dflt = \case
+      Nothing -> (dflt, [])
+      Just n
+        | n >= _limitBounds_min bounds && n <= _limitBounds_max bounds -> (n, [])
+        | otherwise ->
+            ( dflt
+            , [ "[attachments] " <> key <> " = " <> T.pack (show n) <> " is outside "
+                <> T.pack (show (_limitBounds_min bounds)) <> ".." <> T.pack (show (_limitBounds_max bounds))
+                <> "; using the default " <> T.pack (show dflt) ] )
+    (fileMb, fileWarn) = pick "max_file_mb" fileMbBounds (maxAttachmentBytes `div` (1024 * 1024)) (afcMaxFileMb sec)
+    (files, filesWarn) = pick "max_files_per_message" filesPerMessageBounds maxAttachmentsPerMessage (afcMaxFilesPerMessage sec)
+    (unsentMb, unsentWarn) = pick "max_unsent_mb_per_session" unsentMbBounds (maxUnsentBytesPerSession `div` (1024 * 1024)) (afcMaxUnsentMbPerSession sec)
 
 -- | One @[providers.<label>]@ section: per-provider overrides.
 data ProviderConfig = ProviderConfig
@@ -318,6 +393,7 @@ defaultRuntimeConfig = RuntimeConfig
   , rcToolTimeout      = Nothing
   , rcEmbedding        = Nothing
   , rcChannels         = Map.empty
+  , rcAttachments      = Nothing
   }
 
 -- | 'WebConfig' with all fields absent (operator did not set them).
@@ -487,6 +563,14 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table toolTimeoutConfigCodec "tool_timeout") .= rcToolTimeout
   <*> Toml.dioptional (Toml.table embeddingConfigCodec "embedding")       .= rcEmbedding
   <*> Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) "channels" .= rcChannels
+  <*> Toml.dioptional (Toml.table attachmentsConfigCodec "attachments") .= rcAttachments
+
+-- | Bidirectional tomland codec for the @[attachments]@ section.
+attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
+attachmentsConfigCodec = AttachmentsFileConfig
+  <$> Toml.dioptional (Toml.int "max_unsent_mb_per_session") .= afcMaxUnsentMbPerSession
+  <*> Toml.dioptional (Toml.int "max_file_mb") .= afcMaxFileMb
+  <*> Toml.dioptional (Toml.int "max_files_per_message") .= afcMaxFilesPerMessage
 
 -- | Bidirectional tomland codec for one @[providers.<label>]@ section.
 providerConfigCodec :: Toml.TomlCodec ProviderConfig

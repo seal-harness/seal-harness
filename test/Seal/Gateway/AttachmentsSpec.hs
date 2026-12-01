@@ -26,11 +26,10 @@ import System.FilePath ((</>))
 import Test.Hspec
 
 import Seal.Attachment (maxAttachmentBytes)
-import Seal.Config.Paths (sessionConversationPath, sessionWorkdir)
+import Seal.Config.File (AttachmentsFileConfig (..), RuntimeConfig (..), emptyAttachmentsFileConfig, updateRuntimeConfig)
+import Seal.Config.Paths (configFilePath, sessionConversationPath, sessionWorkdir)
 import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
-import Seal.Gateway.Attachments (newAttachmentStoreWithLimit)
-import Seal.Gateway.Send (SendDeps (..))
 import Seal.TestHelpers.ApiTestHarness
 
 -- | A tiny PNG header (signature + IHDR, 2x2).
@@ -106,6 +105,12 @@ attachmentIdText = \case
   A.String t -> t
   _ -> ""
 
+-- | Write the @[attachments]@ settings, as a person would.
+setLimits :: ApiTestEnv -> AttachmentsFileConfig -> IO ()
+setLimits env afc =
+  updateRuntimeConfig (configFilePath (atePaths env)) (\c -> c { rcAttachments = Just afc })
+    >>= either (fail . T.unpack) pure
+
 newSession :: ApiTestEnv -> IO Text
 newSession env = callApiNewTab env "ollama" "llama3.2"
 
@@ -160,38 +165,54 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     fmap fst (run (ateApp env) noId) `shouldReturn` 400
     fmap fst (upload env "no-such-session" "a.txt" "u2" "x") `shouldReturn` 404
 
-  describe "unsent uploads are capped per session; sent ones do not count" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+  describe "unsent uploads are capped per session from the settings; sent ones do not count" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     sid <- newSession env
-    small <- newAttachmentStoreWithLimit 10
-    let deps = ateDeps env
-        app = apiApp deps { adSend = (\s -> s { sdAttachments = small }) <$> adSend deps }
-        up name uid bytes = do
-          req <- postChunks ["api", "sessions", sid, "attachments"]
-            [("name", Just name), ("uploadId", Just uid)] [] [bytes]
-          run app req
-    (st1, first) <- up "a.txt" "u1" "12345"
+    setLimits env emptyAttachmentsFileConfig { afcMaxUnsentMbPerSession = Just 1 }
+    let part = BS.replicate (600 * 1024) 0x61
+        up = upload env sid "a.txt"
+    (st1, first) <- up "u1" part
     st1 `shouldBe` 200
-    (st2, over) <- up "b.txt" "u2" "123456"
+    (st2, over) <- up "u2" part
     st2 `shouldBe` 413
     field "reason" over `shouldBe` Just "session-upload-limit"
     field "code" over `shouldBe` Just "bad_request"
     -- Declared too large for what is left: refused before reading.
     declared <- postChunks ["api", "sessions", sid, "attachments"]
-      [("name", Just "c.txt"), ("uploadId", Just "u3")] [] ["123456"]
-    (st3, b3) <- run app declared { requestBodyLength = KnownLength 6 }
+      [("name", Just "c.txt"), ("uploadId", Just "u3")] [] [part]
+    (st3, b3) <- run (ateApp env) declared { requestBodyLength = KnownLength (600 * 1024) }
     st3 `shouldBe` 413
     field "reason" b3 `shouldBe` Just "session-upload-limit"
     -- A repeat of an earlier uploadId still gets its first answer.
-    (st4, again) <- up "a.txt" "u1" "12345"
+    (st4, again) <- up "u1" part
     st4 `shouldBe` 200
     field "attachmentId" again `shouldBe` field "attachmentId" first
     -- Once the first is sent, its bytes no longer count.
     aid <- maybe (fail "no attachmentId") pure (field "attachmentId" first)
-    sendReq <- postChunks ["api", "sessions", sid, "send"] [] []
-      [BL.toStrict (A.encode (A.object ["message" A..= ("read it" :: Text), "attachments" A..= [aid]]))]
-    fmap fst (run app sendReq) `shouldReturn` 200
+    fmap fst (sendWith env sid "read it" [aid]) `shouldReturn` 200
     _ <- waitForTranscript env sid (\es -> "done" `T.isInfixOf` T.pack (show es))
-    fmap fst (up "b.txt" "u2" "123456") `shouldReturn` 200
+    fmap fst (up "u2" part) `shouldReturn` 200
+    -- A changed setting applies to the next upload, without a restart.
+    fmap fst (up "u4" part) `shouldReturn` 413
+    setLimits env emptyAttachmentsFileConfig { afcMaxUnsentMbPerSession = Just 2 }
+    fmap fst (up "u4" part) `shouldReturn` 200
+
+  describe "the largest file and the files per message come from the settings" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sid <- newSession env
+    setLimits env emptyAttachmentsFileConfig { afcMaxFileMb = Just 1, afcMaxFilesPerMessage = Just 1 }
+    (st, big) <- upload env sid "big.bin" "u1" (BS.replicate (1024 * 1024 + 1) 0)
+    st `shouldBe` 413
+    field "reason" big `shouldBe` Just "too-large"
+    (_, a) <- upload env sid "a.txt" "u2" "a"
+    (_, b) <- upload env sid "b.txt" "u3" "b"
+    ids <- maybe (fail "no ids") pure (traverse (field "attachmentId") [a, b])
+    (st2, many) <- sendWith env sid "hi" ids
+    st2 `shouldBe` 400
+    field "reason" many `shouldBe` Just "too-many"
+
+  describe "an out-of-range setting falls back to the default" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    sid <- newSession env
+    setLimits env emptyAttachmentsFileConfig { afcMaxUnsentMbPerSession = Just 0, afcMaxFileMb = Just 999 }
+    fmap fst (upload env sid "a.txt" "u1" "hello") `shouldReturn` 200
 
   describe "a cross-site upload is refused" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     sid <- newSession env

@@ -18,6 +18,9 @@ module Seal.Attachment
     maxAttachmentBytes
   , maxAttachmentsPerMessage
   , maxUnsentBytesPerSession
+  , attachmentBytesCeiling
+  , AttachmentLimits (..)
+  , defaultAttachmentLimits
   , maxImageBytes
   , maxImageSide
   , maxFileNameLength
@@ -59,18 +62,38 @@ import Data.Text qualified as T
 -- Limits
 -- ---------------------------------------------------------------------------
 
--- | The largest file a person may attach (20 MiB).
+-- | The default largest file a person may attach (20 MiB). The settings
+-- may change it, up to 'attachmentBytesCeiling'.
 maxAttachmentBytes :: Int
 maxAttachmentBytes = 20 * 1024 * 1024
 
--- | The most attachments one message may carry.
+-- | The default most attachments one message may carry.
 maxAttachmentsPerMessage :: Int
 maxAttachmentsPerMessage = 10
 
--- | The most bytes of uploaded-but-unsent attachments one session may hold
--- (200 MiB). Sent attachments do not count.
+-- | The default most bytes of uploaded-but-unsent attachments one session
+-- may hold (200 MiB). Sent attachments do not count.
 maxUnsentBytesPerSession :: Int
 maxUnsentBytesPerSession = 200 * 1024 * 1024
+
+-- | The largest file the working copy ever stores as an upload (200 MiB),
+-- whatever the settings say: the largest per-file limit they may set.
+attachmentBytesCeiling :: Int
+attachmentBytesCeiling = 200 * 1024 * 1024
+
+-- | The attachment limits in effect, read from the settings at request time.
+data AttachmentLimits = AttachmentLimits
+  { _attachmentLimits_maxFileBytes :: !Int
+  , _attachmentLimits_maxFilesPerMessage :: !Int
+  , _attachmentLimits_maxUnsentBytesPerSession :: !Int
+  } deriving stock (Eq, Show)
+
+defaultAttachmentLimits :: AttachmentLimits
+defaultAttachmentLimits = AttachmentLimits
+  { _attachmentLimits_maxFileBytes = maxAttachmentBytes
+  , _attachmentLimits_maxFilesPerMessage = maxAttachmentsPerMessage
+  , _attachmentLimits_maxUnsentBytesPerSession = maxUnsentBytesPerSession
+  }
 
 -- | The largest image sent to a model as an image (5 MB, the smallest
 -- per-image limit among the supported providers). A larger image is kept as

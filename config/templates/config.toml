@@ -75,6 +75,18 @@ debug_model_responses = false
 max_scan_bytes = 131072
 
 # ---------------------------------------------------------------------------
+# Attachments
+# ---------------------------------------------------------------------------
+
+# Limits on files people attach to chat messages. Read on every upload and
+# send, so a change applies without a restart. A value out of range is ignored
+# (the default applies) and logged. The web app's Settings page edits these.
+# [attachments]
+# max_unsent_mb_per_session = 200   # 1..2048; uploaded but not sent yet
+# max_file_mb = 20                  # 1..200
+# max_files_per_message = 10        # 1..50
+
+# ---------------------------------------------------------------------------
 # Tool dispatch
 # ---------------------------------------------------------------------------
 
