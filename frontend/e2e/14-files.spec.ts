@@ -82,6 +82,29 @@ test('Markdown is shown as written, Rendered draws it with links as text; JSON i
   await expect(page.getByLabel('Text of data.json')).toHaveText('{\n  "name": "seal",\n  "list": [\n    1,\n    2\n  ]\n}')
 })
 
+test('code is coloured by its language, its text unchanged; text of an unknown kind stays plain', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const sources = {
+    'app.ts': 'const answer: number = 42 // the answer\n',
+    'Main.hs': 'module Main where\n\nmain :: IO ()\nmain = putStrLn "hi"\n',
+  }
+  for (const [name, text] of Object.entries(sources)) await writeFile(join(dir, name), text)
+  const list = await openFolder(page, dir)
+  for (const [name, source] of Object.entries(sources)) {
+    await list.getByRole('button', { name: new RegExp(name.replace('.', '\\.')) }).click()
+    const text = page.getByRole('region', { name: `File ${name}` }).getByLabel(`Text of ${name}`)
+    const keyword = text.locator('span[style*="--hl-token-keyword"]').first()
+    await expect(keyword).toHaveText(/^(const|module)$/, { timeout: 15_000 })
+    await expect(keyword).not.toHaveCSS('color', await text.evaluate((e) => getComputedStyle(e).color))
+    await expect(text).toHaveText(source)
+  }
+  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  const plain = page.getByLabel('Text of notes.txt')
+  await expect(plain).toHaveAttribute('data-language', 'text')
+  await expect(plain.locator('span')).toHaveCount(0)
+  await expect(plain).toHaveText('first line\n<b>not bold</b>\n')
+})
+
 test('an image is drawn, and opens large with no link to the file; its Download is checked', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
   const list = await openFolder(page, dir)
