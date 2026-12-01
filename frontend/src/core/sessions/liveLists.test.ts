@@ -43,16 +43,16 @@ it('a needs-you update moves its session; turns ending in a burst cause one relo
   expect(loads).toBe(3)
 })
 
-it('a change to the Problems list reloads once, so failed sessions are marked', async () => {
+it('the lists Seal sends after a failed turn mark the session failed, without a reload', async () => {
   let push!: (f: Frame) => void
   const live = { onFrame: (fn: (f: Frame) => void) => ((push = fn), () => {}), state: createStore<ConnState>({ s: 'live' }) } as unknown as LiveConnection
   let loads = 0
-  const lists = createLiveLists(async () => (loads++, { ok: true, value: { ...empty, failedSessionIds: loads > 1 ? ['s1'] : [] } }) as Result<Lists>, live)
+  const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live)
   lists.follow()
   await tick()
-  push({ type: 'problems', version: 2, counts: { unresolved: 1, resolved: 0 } })
+  push({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['s1'] } as unknown as Frame)
   await tick()
-  expect(loads).toBe(2)
+  expect(loads).toBe(1)
   expect(lists.get().data?.failedSessionIds).toEqual(['s1'])
 })
 

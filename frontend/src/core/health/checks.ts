@@ -91,7 +91,7 @@ function detailFor(c: HealthCheck, time: (iso: string) => string): { title: stri
     case 'check_failed': return { title: "Couldn't check", detail: 'This check could not be read.' }
   }
   // A provider failure carries the turn's cause code.
-  if (c.id === 'provider' && c.status === 'failed') return { title: 'The last request failed', detail: `The provider's last answer${at ? ` ${at}` : ''} was a failure. It is listed under Problems.` }
+  if (c.id === 'provider' && c.status === 'failed') return { title: 'The last request failed', detail: `The provider's last answer${at ? ` ${at}` : ''} was a failure. The session it happened in shows it.` }
   return { title: c.status === 'ok' ? null : 'Unknown', detail: 'This app does not know this result.' }
 }
 

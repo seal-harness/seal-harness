@@ -13,7 +13,6 @@ it('each route survives a trip to its path and back', () => {
     { page: 'settings' },
     { page: 'settings', section: 'repositories' },
     { page: 'settings', section: 'appearance' },
-    { page: 'problems' },
     { page: 'health' },
   ]
   for (const r of routes) expect(parse(format(r))).toEqual(r)

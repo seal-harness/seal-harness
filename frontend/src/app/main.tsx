@@ -10,7 +10,6 @@ import { createDrafts } from '../core/drafts/drafts'
 import { createSessionCache } from '../core/sessions/cache'
 import { lastSeenFor } from '../core/sessions/lastSeen'
 import { createHealthSummary } from '../core/health/summary'
-import { createProblemsSummary } from '../core/problems/summary'
 import { createLiveLists } from '../core/sessions/liveLists'
 import { createUnread } from '../core/sessions/unread'
 import { createLiveConnection } from '../core/stream/live'
@@ -22,8 +21,6 @@ import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { HealthProvider } from '../ui/health/context'
 import { HealthPage } from '../ui/health/HealthPage'
-import { ProblemsProvider } from '../ui/problems/context'
-import { ProblemsPage } from '../ui/problems/ProblemsPage'
 import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
@@ -45,8 +42,6 @@ function App() {
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   // Sessions opened recently stay in memory, so switching back shows them at once.
   const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
-  const [summary] = useState(() => createProblemsSummary(ports, live))
-  useEffect(() => summary.follow(), [summary])
   const [health] = useState(() => createHealthSummary(ports, live))
   useEffect(() => health.follow(), [health])
   const lists = useStore(listsResource).data
@@ -57,7 +52,6 @@ function App() {
     (id) => id === shown.current && document.visibilityState !== 'hidden'))
   return (
     <HealthProvider store={health}>
-    <ProblemsProvider store={summary}>
       <AppShell route={route} theme={theme} lists={lists}>
         <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
@@ -65,10 +59,8 @@ function App() {
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} runsOf={route.runsOf} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
-        {route.page === 'problems' ? <ProblemsPage lists={lists} /> : null}
         {route.page === 'health' ? <HealthPage /> : null}
       </AppShell>
-    </ProblemsProvider>
     </HealthProvider>
   )
 }

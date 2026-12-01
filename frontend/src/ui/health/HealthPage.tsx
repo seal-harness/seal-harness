@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react'
 import { checkRows, createHealthChecks, liveRow, type CheckRow } from '../../core/health/checks'
 import { healthLook } from '../../core/health/summary'
-import { format } from '../../core/routes'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { IdleDot, WarnTriangle } from '../kit/icons'
 import { useConnection } from '../shell/Connection'
-import { navigate } from '../shell/router'
 import { useHealthStore } from './context'
 import { LookIcon } from './HealthButton'
-import { Back, Check, Cross } from './icons'
+import { Check, Cross } from './icons'
 import { whenText } from './time'
 
 const LABEL = { width: 120, flexShrink: 0 }
@@ -47,12 +45,10 @@ export function HealthPage() {
   useEffect(() => checks.follow(), [checks])
   const v = useStore(checks)
   const look = summary ? healthLook(summary) : null
-  const back = { page: 'problems' } as const
   const rows = v.data ? checkRows(v.data, (iso) => whenText(iso, ports.clock.now())) : null
   return (
     <main className="main" aria-label="System health">
       <div className="page-head">
-        <a href={format(back)} className="btn btn-sm btn-quiet" onClick={(e) => { e.preventDefault(); navigate(back) }}><Back />Problems</a>
         <h1 className="t-head">System health</h1>
         {look && (
           <span className={look.tone === 'warn' ? 'pill pill-warn' : look.tone === 'bad' ? 'pill pill-bad' : look.tone === 'ok' ? 'pill pill-ok' : 'pill'}>
@@ -62,7 +58,7 @@ export function HealthPage() {
       </div>
       <div className="editor-body">
         <div className="col-16" style={{ maxWidth: 880 }}>
-          <p className="muted">Whether the parts of Seal are working right now. A single run or session that failed is listed under Problems, not here.</p>
+          <p className="muted">Whether the parts of Seal are working right now. A single session that failed shows it in the session list, not here.</p>
           {rows === null && v.phase === 'loading' && (
             <span className="result is-working" role="status"><span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Checking…</span>
           )}

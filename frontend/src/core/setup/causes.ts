@@ -17,10 +17,8 @@ const CAUSES: Record<string, string> = {
   'provider-error': 'The provider returned an error',
   'unusable-response': 'The model returned an unusable response',
   'interrupted': 'The turn was cut off when Seal stopped',
+  'images-not-supported': 'The model does not accept images',
   'other': 'An internal error stopped the turn',
-  'schedule-start-failed': 'The schedule could not start its run',
-  'schedule-interrupted': 'The run was cut off when Seal stopped',
-  'schedule-switched-off': 'The schedule was switched off after repeated failures',
 }
 
 export function causeSentence(code: string): string {

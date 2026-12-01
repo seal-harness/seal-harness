@@ -24,7 +24,7 @@ export const NOTES: NoteSection[] = [
     title: 'On every app screen',
     scenes: [...WIDE, ...NARROW],
     items: [
-      '**Top bar: "Problems" and its count left out.** The app shows Problems only once the server offers it, and the example data doesn\'t yet.',
+      '**Top bar: "Problems" and its count left out.** This app has no Problems page.',
       '**Top bar: "Report a problem" button left out.** Postponed by the owner.',
     ],
   },
@@ -57,8 +57,8 @@ export const NOTES: NoteSection[] = [
     scenes: ['WorkSessionFailed.light'],
     items: [
       '**The failure card says "Turn failed — the provider refused the request: too many requests", with one sentence under it.** Seal sends a fixed headline for each cause, not the provider\'s own words; "What to try" and "Technical details" aren\'t built, so the card is shorter.',
-      '**"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. The report is copied from Problems.',
-      '**The person\'s message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps.',
+      '**"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. This app has no report for a failed turn.',
+      '**The person\'s message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps, and this app has no Problems page.',
     ],
   },
   {

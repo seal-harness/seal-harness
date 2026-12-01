@@ -32,7 +32,7 @@ export type ListsFrame = {
   archivedSessions: (Obj & { id: string })[]
   tabSessions: (Obj & { id: string })[]
   thinkingSessionIds: string[]
-  /** Sessions with an unresolved problem; missing from older servers. */
+  /** Sessions whose last turn failed; missing from older servers. */
   failedSessionIds: string[]
   /** Sessions waiting for a person; missing from older servers. */
   needsYouSessionIds: string[]
@@ -40,9 +40,6 @@ export type ListsFrame = {
 
 /** A session event's number: counts that session's events since the server started. */
 export type Seq = { seq?: number }
-
-/** The Problems list changed: its new version and the server's counts. */
-export type ProblemsFrame = { type: 'problems'; version: number; counts: { unresolved: number; resolved: number } }
 
 export type HealthOverall = 'ok' | 'attention' | 'unknown'
 
@@ -81,7 +78,6 @@ export type Frame =
     }
   | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' | 'access' | 'schedules' | 'schedule-runs' | 'attachments' | 'channels' | 'secrets' | 'providers' }
   | { type: 'overflow' }
-  | ProblemsFrame
   | HealthFrame
   | { type: 'error'; code: string | null; message: string }
 
@@ -129,11 +125,6 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
       const features = v.features
       if (features === undefined) return ok({ type, serverStartedAt: v.serverStartedAt, bootId })
       return isStrings(features) ? ok({ type, serverStartedAt: v.serverStartedAt, bootId, features }) : fail('hello features')
-    }
-    case 'problems': {
-      const c = v.counts
-      if (!isCount(v.version) || !isObj(c) || !isCount(c.unresolved) || !isCount(c.resolved)) return fail('problems')
-      return ok({ type, version: v.version, counts: { unresolved: c.unresolved, resolved: c.resolved } })
     }
     case 'health': {
       const overall = v.overall

@@ -135,12 +135,9 @@ it('reads turn and needs-you activity, without any question text', () => {
   expect(decodeFrame('{"type":"activity","sessionId":"s1","activity":{"kind":"turn","turnId":"t_1","state":"odd","outcome":null}}')).toBeNull()
 })
 
-it('decodes what the server offers, the Problems count and the health summary', () => {
-  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: ['seq', 'problems'] }))).toEqual({
-    type: 'hello', serverStartedAt: 't', bootId: null, features: ['seq', 'problems'],
-  })
-  expect(decodeFrame(j({ type: 'problems', version: 4, counts: { unresolved: 2, resolved: 0 } }))).toEqual({
-    type: 'problems', version: 4, counts: { unresolved: 2, resolved: 0 },
+it('decodes what the server offers and the health summary', () => {
+  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: ['seq', 'fork'] }))).toEqual({
+    type: 'hello', serverStartedAt: 't', bootId: null, features: ['seq', 'fork'],
   })
   expect(decodeFrame(j({ type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'] }))).toEqual({
     type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'],
@@ -148,11 +145,9 @@ it('decodes what the server offers, the Problems count and the health summary', 
   const lists = { type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [] }
   expect(decodeFrame(j({ ...lists, failedSessionIds: ['s1'] }))).toMatchObject({ failedSessionIds: ['s1'] })
   expect(decodeFrame(j(lists))).toMatchObject({ failedSessionIds: [] })
-  // A damaged count or summary is dropped rather than shown as a number.
-  expect(decodeFrame(j({ type: 'problems', version: 4, counts: { unresolved: -1, resolved: 0 } }))).toBeNull()
-  expect(decodeFrame(j({ type: 'problems', version: 4 }))).toBeNull()
+  // A damaged summary is dropped rather than shown.
   expect(decodeFrame(j({ type: 'health', overall: 'fine', attention: 0, reasons: [] }))).toBeNull()
-  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: 'problems' }))).toBeNull()
+  expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: 'fork' }))).toBeNull()
 })
 
 it('keeps which sessions need a person in a lists frame', () => {

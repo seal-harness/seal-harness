@@ -11,10 +11,9 @@ import { findSession, lists as decodeLists, type Lists } from '../wire/session'
  * or running joins Working, ending leaves Working (and Needs you), to Failed
  * when the turn failed or reported an error, out of Failed otherwise.
  * A session being created, or a turn starting to run or ending, still leads
- * to one reload (titles and order change then), as do a question in a
- * session still listed without a title and a change to the Problems list
- * (failed sessions). A reconnect also reloads once, as frames
- * may have been missed. Reloads asked for while one is running become a
+ * to one reload (titles and order change then), as does a question in a
+ * session still listed without a title. A reconnect also reloads once, as
+ * frames may have been missed. Reloads asked for while one is running become a
  * single later one, and an answer to a reload that started before a frame
  * moved a session is dropped, so it can't undo the move.
  */
@@ -78,8 +77,6 @@ export function createLiveLists(load: () => Promise<Result<Lists>>, live: LiveCo
           else if (a.kind === 'needs-you' && untitled(f.sessionId)) reload()
           return
         }
-        // A failure was saved: which sessions are marked failed may have changed.
-        if (f.type === 'problems') { reload(); return }
         if (f.type !== 'lists') return
         try {
           const data = decodeLists(f)

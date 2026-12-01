@@ -306,41 +306,15 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expectFailedTurn(page, 'the provider returned an error')
   })
 
-  /** A failed turn on a server that refuses `stream_options`, and its card on Problems with Details open. */
-  async function refusedFieldProblem(page: Page): Promise<{ id: string; card: Locator; detail: Locator }> {
+  test('a provider that refuses a request field: the session shows only the fixed sentence, never the provider\'s text', async ({ page }) => {
     const name = await provider(page, STREAM_OPTIONS_KEY)
     const id = await failedSession(page, name, `Draft the release notes ${Date.now()}`)
-    await page.goto('/problems?ui=new')
-    const card = page.getByRole('article').filter({ has: page.locator(`a[href="/sessions/${id}"]`) })
-    await expect(card.getByRole('heading')).toHaveText('The provider returned an error', { timeout: 20_000 })
-    await expect(card).not.toContainText('stream_options')
-    const toggle = card.getByRole('button', { name: /^Details/ })
-    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    return { id, card, detail: card.locator('pre.detail-text') }
-  }
-
-  test('a provider that refuses a request field: Problems shows its own message under Details, the session only the fixed sentence', async ({ page }) => {
-    const { id, card, detail } = await refusedFieldProblem(page)
-    await expect(detail).toContainText('HTTP 400')
-    await expect(detail).toContainText('unknown field stream_options')
-    await expect(card).toContainText('Reference:')
     await page.goto(`/sessions/${id}?ui=new`)
     await expectFailedTurn(page, 'the provider returned an error')
     await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('stream_options')
     const transcript = await (await page.request.get(`/api/sessions/${id}/transcript`)).text()
     expect(transcript).not.toContain('stream_options')
-  })
-
-  test('a provider that echoes the API key: the key is hidden in the details', async ({ page }) => {
-    const { detail } = await refusedFieldProblem(page)
-    await expect(detail).toContainText('stream_options')
-    await expect(detail).toContainText('[redacted]')
-    await expect(detail).not.toContainText(STREAM_OPTIONS_KEY)
-    const listed = await (await page.request.get('/api/problems')).text()
-    expect(listed).toContain('stream_options')
-    expect(listed).not.toContain(STREAM_OPTIONS_KEY)
+    expect(transcript).not.toContain(STREAM_OPTIONS_KEY)
   })
 
   test('a refused key fails the turn with a fixed sentence', async ({ page }) => {

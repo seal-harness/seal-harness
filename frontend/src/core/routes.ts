@@ -7,7 +7,6 @@ export type Route =
   /** `runsOf`: the runs page of that schedule. */
   | { page: 'automation'; section?: 'schedules' | 'channels'; runsOf?: string }
   | { page: 'settings'; section?: SettingsSection }
-  | { page: 'problems' }
   /** Whether the parts of Seal are working now. */
   | { page: 'health' }
 
@@ -57,7 +56,6 @@ export function parse(path: string): Route {
     const section = SETTINGS.find((s) => s === second)
     if (section) return { page: 'settings', section }
   }
-  if (first === 'problems' && !second) return { page: 'problems' }
   if (first === 'health' && !second) return { page: 'health' }
   return OLD_SECTIONS[first] ?? { page: 'start' }
 }
@@ -72,7 +70,6 @@ export function format(route: Route): string {
       if (route.runsOf !== undefined) return `/automation/schedules/${encodeURIComponent(route.runsOf)}/runs`
       return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
-    case 'problems': return '/problems'
     case 'health': return '/health'
   }
 }
