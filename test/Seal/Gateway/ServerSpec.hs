@@ -7,7 +7,7 @@ import Data.List (isInfixOf)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Time (UTCTime(..), fromGregorian)
 import Control.Monad (when)
-import Network.HTTP.Types (methodGet, methodPost, status200, statusCode)
+import Network.HTTP.Types (methodDelete, methodGet, methodPost, methodPut, status200, status401, statusCode)
 import Network.Wai
   ( Application, Request, Response, defaultRequest, pathInfo, requestMethod
   , responseLBS, responseHeaders, responseStatus )
@@ -26,7 +26,9 @@ import Seal.Agent.Def.Backend (noneBackend)
 import Seal.Config.Paths (SealPaths (..), sshAgentsDir)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.Types (mkSessionId)
-import Seal.Gateway.Server (gatewayApp, isExposedBind, requestTimingMiddlewareWith, warpSettingsFor)
+import Seal.Gateway.Server (announceAccessChanges, gatewayApp, isExposedBind, requestTimingMiddlewareWith, warpSettingsFor)
+import Seal.Gateway.StreamBroker (newStreamBroker, subscribe)
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..))
 import Seal.Gateway.Embedded (embeddedAssetCount)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Providers.Registry (knownProviders)
@@ -254,6 +256,37 @@ spec = describe "Seal.Gateway.Server" $ do
     status `shouldBe` 200
 
   -- ── requestTimingMiddleware ─────────────────────────────────────────
+
+  describe "announceAccessChanges" $ do
+    let capture = do
+          broker <- newStreamBroker 10
+          seen <- newIORef []
+          let sid = either (error . show) id (mkSessionId "changes")
+          _ <- subscribe broker sid (\case BeChanged a -> modifyIORef' seen (a :); _ -> pure ()) (pure ())
+          pure (Just broker, readIORef seen)
+        okApp _ respond = respond (responseLBS status200 [] "{}")
+        refusedApp _ respond = respond (responseLBS status401 [] "{}")
+        call app m path = runAppStatus app (defaultRequest { pathInfo = path, requestMethod = m })
+
+    it "announces access after a passkey is renamed, removed, added or confirmed with" $ do
+      (mBroker, seen) <- capture
+      let app = announceAccessChanges mBroker okApp
+      _ <- call app methodPut ["api", "auth", "credentials", "abc"]
+      _ <- call app methodDelete ["api", "auth", "credentials", "abc"]
+      _ <- call app methodPost ["api", "auth", "credentials", "verify"]
+      _ <- call app methodPost ["api", "auth", "enroll", "verify"]
+      seen `shouldReturn` replicate 4 ChangedAccess
+
+    it "announces nothing for a refused request or one that changes no passkey" $ do
+      (mBroker, seen) <- capture
+      _ <- call (announceAccessChanges mBroker refusedApp) methodDelete ["api", "auth", "credentials", "abc"]
+      _ <- call (announceAccessChanges mBroker refusedApp) methodPost ["api", "auth", "enroll", "verify"]
+      let app = announceAccessChanges mBroker okApp
+      _ <- call app methodGet ["api", "auth", "credentials"]
+      _ <- call app methodPost ["api", "auth", "credentials", "options"]
+      _ <- call app methodPost ["api", "auth", "enroll", "options"]
+      _ <- call app methodPost ["api", "auth", "login", "verify"]
+      seen `shouldReturn` []
 
   describe "Seal.Gateway.Server.requestTimingMiddlewareWith" $ do
     let okApp _ respond = respond (responseLBS status200 [] "ok")
