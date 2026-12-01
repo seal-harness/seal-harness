@@ -1,4 +1,4 @@
-import { currentAppSession, format, normalAddress, parse, showsSessions, type Route } from './routes'
+import { currentAppSession, format, normalAddress, parse, sessionsReturn, showsSessions, type Route } from './routes'
 
 it('each route survives a trip to its path and back', () => {
   const routes: Route[] = [
@@ -89,4 +89,15 @@ it('the session list shows only on the start, session and fork pages', () => {
   ]
   for (const r of shown) expect(showsSessions(r)).toBe(true)
   for (const r of hidden) expect(showsSessions(r)).toBe(false)
+})
+
+it('the Sessions area returns to the session that was open last', () => {
+  const start: Route = { page: 'start' }
+  const open: Route = { page: 'session', id: 's1' }
+  const files: Route = { page: 'files' }
+  expect(sessionsReturn(start, open)).toEqual(open)
+  expect(sessionsReturn(open, files)).toEqual(open)
+  expect(sessionsReturn(open, { page: 'settings', section: 'access' })).toEqual(open)
+  expect(sessionsReturn(open, start)).toEqual(start)
+  expect(sessionsReturn(open, { page: 'fork', id: 's1', at: 3 })).toEqual({ page: 'fork', id: 's1', at: 3 })
 })

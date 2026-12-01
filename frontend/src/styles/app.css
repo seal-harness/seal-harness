@@ -119,3 +119,8 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
    paint containment never clips it, and find and select still reach every line. */
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* Shell: the access warning and Sign out in the top bar. */
+.seal .topbar-line > .push { gap: 8px; }
+.seal .topbar-line .access-off { flex-shrink: 1; min-width: 0; }
+.seal .access-off { text-decoration: none; }
