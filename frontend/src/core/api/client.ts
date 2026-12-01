@@ -21,6 +21,12 @@ export type ApiError = {
   reason?: string
 }
 
+/** The vault is locked, so a stored secret couldn't be read or written. */
+export const isVaultLocked = (e: ApiError): boolean => e.code === 'vault_locked'
+
+/** Seal can't read its settings file, so nothing was shown or changed. */
+export const isSettingsUnreadable = (e: ApiError): boolean => e.code === 'settings_unreadable'
+
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 
 export const DEFAULT_DEADLINE_MS = 15_000

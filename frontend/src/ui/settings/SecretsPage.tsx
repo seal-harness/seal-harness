@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { isVaultLocked } from '../../core/settings/providers'
+import { isVaultLocked } from '../../core/api/client'
 import { createSecretsPage } from '../../core/settings/secrets'
 import { shown, type Selection } from '../../core/settings/selection'
 import { usePorts, useStore } from '../bind/core'

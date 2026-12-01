@@ -1,6 +1,6 @@
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
-import { request, requestFile } from './client'
+import { isSettingsUnreadable, isVaultLocked, request, requestFile } from './client'
 
 function portsWith(http: Ports['http']) {
   const timers: (() => void)[] = []
@@ -70,4 +70,16 @@ describe('requestFile', () => {
     hanging.fireTimers()
     expect(await late).toMatchObject({ ok: false, error: { kind: 'unknown', message: 'No answer in time.' } })
   })
+})
+
+it("tells a locked vault apart from other failures by the gateway's code, not its words", () => {
+  expect(isVaultLocked({ kind: 'failed', message: 'vault locked — run /vault unlock', code: 'vault_locked' })).toBe(true)
+  expect(isVaultLocked({ kind: 'failed', message: 'Something else', code: 'vault_locked' })).toBe(true)
+  expect(isVaultLocked({ kind: 'failed', message: 'VaultLocked' })).toBe(false)
+  expect(isVaultLocked({ kind: 'failed', message: 'the vault is not open', code: 'internal' })).toBe(false)
+})
+
+it('tells an unreadable settings file by its code', () => {
+  expect(isSettingsUnreadable({ kind: 'failed', status: 503, message: 'x', code: 'settings_unreadable' })).toBe(true)
+  expect(isSettingsUnreadable({ kind: 'failed', status: 503, message: "Seal can't read its settings file" })).toBe(false)
 })

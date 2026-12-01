@@ -1,4 +1,4 @@
-import type { ActionState } from '../../core/actions/runner'
+import { nextStep, type ActionState } from '../../core/actions/runner'
 import { Check, Cross, Warn } from './icons'
 
 const CARD = { maxWidth: 640 }
@@ -8,6 +8,13 @@ export function clockTime(ms: number): string {
   const d = new Date(ms)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
+
+const SAVE_STEP = {
+  'change': 'Change what the message above points at, then save again.',
+  'again': 'Save again. A short interruption on the server is the usual cause.',
+  'reopen-vault': 'Reopen the vault, then save again.',
+  'fix-settings-file': 'Fix the settings file on the machine Seal runs on, then save again.',
+} as const
 
 /** The failure card between the form and the action bar when a save was refused or failed. */
 export function SaveFailed({ state, at, title = 'Your changes were not saved' }: { state: ActionState; at: number; title?: string }) {
@@ -24,9 +31,7 @@ export function SaveFailed({ state, at, title = 'Your changes were not saved' }:
           <p>{state.error.message} Your edits are still in the form above.</p>
           <p className="t-label">What to try</p>
           <ol>
-            {state.phase === 'refused'
-              ? <li>Change what the message above points at, then save again.</li>
-              : <li>Save again. A short interruption on the server is the usual cause.</li>}
+            <li>{SAVE_STEP[nextStep(state) ?? 'again']}</li>
             <li>Or press Revert to go back to the saved version.</li>
           </ol>
         </div>

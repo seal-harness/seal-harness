@@ -396,7 +396,7 @@ test('providers: a provider whose key sits in a locked vault says so and offers 
 test('secrets: a locked vault is not shown as an empty list, and Reopen the vault loads the names again', async ({ page }) => {
   let locked = true
   await page.route('**/api/secrets', (route) => (locked && route.request().method() === 'GET'
-    ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"VaultLocked"}' })
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"vault locked — run /vault unlock","code":"vault_locked"}' })
     : route.continue()))
   await page.route('**/api/setup/vault/reopen', (route) => { locked = false; return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
   await page.goto('/settings/secrets?ui=new')
@@ -405,6 +405,21 @@ test('secrets: a locked vault is not shown as an empty list, and Reopen the vaul
   await expect(list.getByRole('button', { name: 'Add secret' })).toHaveCount(0)
   await settings(page).getByRole('button', { name: 'Reopen the vault' }).click()
   await expect(list.getByRole('button', { name: 'E2E_TOKEN' })).toBeVisible()
+})
+
+test('providers: a save refused because the settings file is unreadable says to fix the file, not to save again', async ({ page }) => {
+  // The gateway's own answer when it can't read its settings file (503, code settings_unreadable).
+  await page.route('**/api/providers/ollama', (route) => (route.request().method() === 'PUT'
+    ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.", code: 'settings_unreadable' }) })
+    : route.continue()))
+  await page.goto('/settings/providers?ui=new')
+  await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
+  await page.getByLabel('Address').fill('http://127.0.0.1:9')
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  const card = settings(page).getByRole('alert').filter({ hasText: 'Your changes were not saved' })
+  await expect(card).toContainText('Fix the settings file on the machine Seal runs on, then save again.')
+  await expect(card).not.toContainText('A short interruption')
+  await expect(page.getByLabel('Address')).toHaveValue('http://127.0.0.1:9')
 })
 
 test('repositories: add one with an access token, which is sent once and never shown', async ({ page }) => {

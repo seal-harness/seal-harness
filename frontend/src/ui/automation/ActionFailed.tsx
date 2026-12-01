@@ -1,8 +1,15 @@
-import type { ActionState } from '../../core/actions/runner'
+import { nextStep, type ActionState } from '../../core/actions/runner'
 import { Cross } from '../settings/icons'
 import { clockTime } from '../settings/results'
 
 const CARD = { maxWidth: 640 }
+
+const STEP = {
+  'change': 'Check what the message above points at, then try again.',
+  'again': 'Try again. A short interruption on the server is the usual cause.',
+  'reopen-vault': 'Reopen the vault, then try again.',
+  'fix-settings-file': 'Fix the settings file on the machine Seal runs on, then try again.',
+} as const
 
 /** The failure card above the action bar when an action other than Save was refused or failed. */
 export function ActionFailed({ state, at, title }: { state: ActionState; at: number; title: string }) {
@@ -19,9 +26,7 @@ export function ActionFailed({ state, at, title }: { state: ActionState; at: num
           <p>{state.error.message} Nothing was changed.</p>
           <p className="t-label">What to try</p>
           <ol>
-            {state.phase === 'refused'
-              ? <li>Check what the message above points at, then try again.</li>
-              : <li>Try again. A short interruption on the server is the usual cause.</li>}
+            <li>{STEP[nextStep(state) ?? 'again']}</li>
           </ol>
         </div>
       </div>

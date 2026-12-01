@@ -1,4 +1,4 @@
-import type { ApiError, Result } from '../api/client'
+import { isSettingsUnreadable, isVaultLocked, type ApiError, type Result } from '../api/client'
 import { createStore, type Store } from '../store'
 
 export type ActionState =
@@ -34,4 +34,18 @@ export function createAction<A>(run: (arg: A) => Promise<Result<unknown>>): Stor
       return next
     },
   }
+}
+
+/**
+ * What a person can do after a refused or failed action: change what the
+ * message points at, try again, reopen the vault, or fix the settings file.
+ * Null when the action didn't fail.
+ */
+export type NextStep = 'change' | 'again' | 'reopen-vault' | 'fix-settings-file'
+
+export function nextStep(s: ActionState): NextStep | null {
+  if (s.phase !== 'refused' && s.phase !== 'failed') return null
+  if (isSettingsUnreadable(s.error)) return 'fix-settings-file'
+  if (isVaultLocked(s.error)) return 'reopen-vault'
+  return s.phase === 'refused' ? 'change' : 'again'
 }

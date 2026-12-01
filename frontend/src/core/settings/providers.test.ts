@@ -2,7 +2,7 @@ import type { Provider } from '../api/providers'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  addModel, changeOf, createProvidersPage, isVaultLocked, newProviderProblem, offerable, providerPill, splitProviders,
+  addModel, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders,
 } from './providers'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -104,8 +104,3 @@ it('a refused removal changes nothing on the page; a removal Seal confirms reloa
   expect(page.list.get().data?.[0]?.auth).toBe('none')
 })
 
-it('tells a locked vault apart from other failures', () => {
-  expect(isVaultLocked({ kind: 'failed', message: 'VaultLocked' })).toBe(true)
-  expect(isVaultLocked({ kind: 'failed', message: 'the vault is not open' })).toBe(true)
-  expect(isVaultLocked({ kind: 'failed', message: 'vault not configured — run /vault setup' })).toBe(false)
-})

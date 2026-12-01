@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
+import { isVaultLocked } from '../../core/api/client'
 import type { Provider, ProviderTest } from '../../core/api/providers'
 import {
-  changeOf, changeProblem, formOf, hasAddress, isVaultLocked, providerLabel, providerPill, type ProviderForm, type ProvidersPage,
+  changeOf, changeProblem, formOf, hasAddress, providerLabel, providerPill, type ProviderForm, type ProvidersPage,
 } from '../../core/settings/providers'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
+import { isVaultLocked } from '../../core/api/client'
 import {
-  emptyNewProvider, isVaultLocked, newProviderProblem, offerable, providerLabel, type NewProviderForm, type ProvidersPage,
+  emptyNewProvider, newProviderProblem, offerable, providerLabel, type NewProviderForm, type ProvidersPage,
 } from '../../core/settings/providers'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'

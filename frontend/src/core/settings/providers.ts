@@ -1,4 +1,4 @@
-import type { ApiError, Result } from '../api/client'
+import type { Result } from '../api/client'
 import {
   createProvider, listProviders, removeProvider, setDefaultProvider, testProvider, updateProvider,
   type NewProvider, type Provider, type ProviderChange, type ProviderTest,
@@ -143,11 +143,6 @@ export function changeProblem(p: Provider, f: ProviderForm): string | null {
 export function addModel(models: readonly string[], model: string): string[] {
   const m = model.trim()
   return !m || models.includes(m) ? [...models] : [...models, m]
-}
-
-/** Whether a failure means the vault is locked rather than broken. */
-export function isVaultLocked(e: ApiError): boolean {
-  return /^VaultLocked$|vault locked|vault is not open/i.test(e.message)
 }
 
 const refused = (message: string): Result<never> => ({ ok: false, error: { kind: 'refused', message } })
