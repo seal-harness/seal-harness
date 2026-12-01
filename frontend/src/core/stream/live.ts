@@ -48,6 +48,8 @@ import { addEntries, emptySession, lastEntryId, reduce, type GapState, type Sess
 
 export interface LiveConnection {
   state: Store<ConnState>
+  /** What the server said it can do in its latest hello; empty until it says. */
+  features: Store<readonly string[]>
   /** Streams `sessionId`; `since` is the newest entry the caller already has. */
   openSession(sessionId: string, since?: string): Store<SessionStream>
   addEntries(sessionId: string, entries: readonly WireEntry[]): void
@@ -85,6 +87,7 @@ export function createLiveConnection(
   const socket = createStreamSocket(ports, url, options)
   const sessions = new Map<string, SessionStore>()
   const catchingUp = createStore(false)
+  const features = createStore<readonly string[]>([])
   // The newest entry held before each session's last gap: its reload loads from there.
   const gapFrom = new Map<string, string | undefined>()
   const catchUpFns = new Set<(sessionId: string) => void>()
@@ -216,6 +219,7 @@ export function createLiveConnection(
   })
   socket.onFrame((f) => {
     if (f.type === 'hello') {
+      features.set(f.features ?? [])
       const restarted = bootId !== null && f.bootId !== null && f.bootId !== bootId
       if (f.bootId !== null) bootId = f.bootId
       if (restarted && focused) {
@@ -235,6 +239,7 @@ export function createLiveConnection(
 
   return {
     state: socket.state,
+    features,
     catchingUp,
     openSession(id, since) {
       const store = storeFor(id)

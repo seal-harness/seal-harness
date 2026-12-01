@@ -261,3 +261,13 @@ it('one reconnect loads the session once, however many signals say to and howeve
   await settle()
   expect(loads(t)).toHaveLength(2)
 })
+
+it('keeps what the server says it can do, from its latest hello', () => {
+  const t = setup()
+  expect(t.live.features.get()).toEqual([])
+  t.lastSocket().open()
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq', 'fork'] })
+  expect(t.live.features.get()).toEqual(['seq', 'fork'])
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
+  expect(t.live.features.get()).toEqual([])
+})
