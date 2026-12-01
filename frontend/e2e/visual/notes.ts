@@ -15,9 +15,9 @@ export type NoteSection = {
 }
 
 const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.dark`])
-const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light']
+const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light']
 
 export const NOTES: NoteSection[] = [
   {
@@ -45,7 +45,7 @@ export const NOTES: NoteSection[] = [
     items: [
       '**The steps summary ("23 steps, 1 failed, 6 min 12 s") left out.** The page shows messages only; tool steps aren\'t drawn yet. Everything below it moves up.',
       '**Page head: "Started in the web app", not "Started by you".** Same reason as the session list\'s sub-line.',
-      '**Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork isn\'t built.',
+      '**Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork is offered at each reply that ends a turn, and only when the server lists it; the example data doesn\'t.',
       '**Question card: no "asked 2 min ago", and "Yes, update it" isn\'t drawn as the main button.** The app shows every choice alike.',
       '**"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.',
       '**Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren\'t built; a message sent while a turn runs is refused.',
@@ -59,6 +59,16 @@ export const NOTES: NoteSection[] = [
       '**The failure card says "Turn failed — the provider refused the request: too many requests", with one sentence under it.** Seal sends a fixed headline for each cause, not the provider\'s own words; "What to try" and "Technical details" aren\'t built, so the card is shorter.',
       '**"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. The report is copied from Problems.',
       '**The person\'s message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps.',
+    ],
+  },
+  {
+    title: 'WorkFork (a fork not started yet)',
+    scenes: ['WorkFork.light'],
+    items: [
+      '**Page head: the "Draft, not started" pill has no icon, and the agent is shown without the repository ("seal-coder", not "seal-coder · seal-harness").**',
+      '**The copied messages have no "copied, read-only" mark; the reply shows its token count, and the steps row ("23 steps") is left out.** Message rows are drawn as on the session page, and the example data has no tool steps; the whole reply is shown, so the divider sits lower.',
+      '**Message box: no agent and model pickers.** A fork keeps the original session\'s agent and model.',
+      '**Status bar: no copied context size.** Seal doesn\'t send context use to the page yet; only the number of copied messages is shown.',
     ],
   },
   {

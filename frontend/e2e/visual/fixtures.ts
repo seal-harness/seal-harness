@@ -144,6 +144,12 @@ export const failedSession: { api: Api; stream: Stream } = {
   },
 }
 
+/** A fork of the waiting session at its reply, not started yet: the whole transcript is loaded to copy from. */
+export const forkDraft: { api: Api; stream: Stream } = {
+  api: { ...appApi(), 'GET /api/sessions/s-cache/transcript': [CACHE_REQUEST, CACHE_REPLY] },
+  stream: quietStream,
+}
+
 // ---------- settings: skills ----------
 
 const skill = (id: string, description: string, group: string | null, body = '') =>

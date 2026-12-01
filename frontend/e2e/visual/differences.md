@@ -26,6 +26,7 @@ Last full run: Linux, chromium 156.0.8078.4. 18 scenes, 18 not approved yet. Eve
 | SetSkills.light | 68,870 of 1,296,000 | 5.3% | reported: not approved yet | `23d5ae478b32` |
 | WorkFirstSession.dark | 18,507 of 1,296,000 | 1.4% | reported: dark scene, not approved yet | `251d2af1b55f` |
 | WorkFirstSession.light | 18,314 of 1,296,000 | 1.4% | reported: not approved yet | `4e6b6771f2fd` |
+| WorkFork.light | 96,761 of 1,296,000 | 7.5% | reported: not approved yet | `a335e3c24961` |
 | WorkNarrow.dark | 226,442 of 720,000 | 31.5% | reported: dark scene, not approved yet | `00d80b6a39e7` |
 | WorkNarrow.light | 225,130 of 720,000 | 31.3% | reported: not approved yet | `0e287bb9d9d9` |
 | WorkNarrowList.light | 181,577 of 720,000 | 25.2% | reported: not approved yet | `9b6e55526ffe` |
@@ -70,7 +71,7 @@ Scenes: WorkSession.light, WorkSession.dark.
 
 7. **The steps summary ("23 steps, 1 failed, 6 min 12 s") left out.** The page shows messages only; tool steps aren't drawn yet. Everything below it moves up.
 8. **Page head: "Started in the web app", not "Started by you".** Same reason as the session list's sub-line.
-9. **Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork isn't built.
+9. **Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork is offered at each reply that ends a turn, and only when the server lists it; the example data doesn't.
 10. **Question card: no "asked 2 min ago", and "Yes, update it" isn't drawn as the main button.** The app shows every choice alike.
 11. **"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.
 12. **Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren't built; a message sent while a turn runs is refused.
