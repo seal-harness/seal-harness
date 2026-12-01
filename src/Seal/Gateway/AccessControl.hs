@@ -20,9 +20,12 @@ module Seal.Gateway.AccessControl
   ( AccessControlHandle
   , NewAccess (..)
   , AuthDecision (..)
+  , RequestCaller (..)
   , GrantBanner (..)
   , newAccessControlHandle
   , accessControlAuthorize
+  , accessControlCaller
+  , callerIsPerson
   , accessControlMiddleware
   , accessControlStatusJson
   , accessControlMode
@@ -177,6 +180,29 @@ data AuthDecision
     -- ^ @unconfigured@: 403, only the setup screen is served.
   deriving stock (Eq, Show)
 
+-- | Who sent a request, as far as how it was authenticated shows. Nothing
+-- the request says about itself (a body field, a header other than the
+-- credential) can change it.
+data RequestCaller
+  = CallerSignedIn
+    -- ^ A browser session cookie earned by signing in with a passkey.
+  | CallerLocalOpen
+    -- ^ Access control is off, so the local app needs no sign-in.
+  | CallerService
+    -- ^ Seal's own per-boot service token: chat channels and other
+    -- in-process callers, never a person.
+  | CallerUnknown
+    -- ^ None of these.
+  deriving stock (Eq, Show)
+
+-- | Is the caller a person at a browser?
+callerIsPerson :: RequestCaller -> Bool
+callerIsPerson = \case
+  CallerSignedIn -> True
+  CallerLocalOpen -> True
+  CallerService -> False
+  CallerUnknown -> False
+
 -- Constants ------------------------------------------------------------------
 
 challengeTtlSeconds, sessionIdleSeconds, sessionAbsoluteSeconds :: Int
@@ -313,6 +339,21 @@ accessControlAuthorize h req = do
             | hasServiceToken st req && not (isAuthPath path) -> AuthAllow
             | sessionValid now st (sessionKeyFromRequest req) -> AuthAllow
             | otherwise -> AuthUnauthorized
+
+-- | Who sent the request ('RequestCaller'). The service token is checked
+-- first, so a request carrying it is never a person, whatever else it
+-- carries. In @passkey@ mode only the session cookie counts: a session token
+-- sent as a bearer token is not a browser.
+accessControlCaller :: AccessControlHandle -> Request -> IO RequestCaller
+accessControlCaller h req = do
+  now <- getCurrentTime
+  st <- withMVar (achState h) pure
+  pure $ if hasServiceToken st req then CallerService else case acsMode st of
+    AccessOpen -> CallerLocalOpen
+    AccessUnconfigured -> CallerUnknown
+    AccessPasskey
+      | sessionValid now st (tokenKey <$> cookieValue cookieName req) -> CallerSignedIn
+      | otherwise -> CallerUnknown
 
 unconfiguredAllow :: [[Text]]
 unconfiguredAllow =
