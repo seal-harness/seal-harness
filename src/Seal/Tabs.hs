@@ -13,6 +13,8 @@ module Seal.Tabs
   , renameTabH
   , rebindTabH
   , focusTabH
+  , removeTabAt
+  , removeTabForSession
   , ensureTabForSession
   ) where
 
@@ -28,7 +30,8 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Tabs.Persist (saveTabList)
 import Seal.Tabs.Types
   ( Tab (..), TabList (..), TabRef (..), emptyTabList, insertTab
-  , removeTab, renameTab, rebindTab, tabCount )
+  , lookupTab, removeTab, renameTab, rebindTab, slotOf
+  , tabCount )
 
 -- | The live tab-list handle. Backed by a 'TVar' so concurrent tab commands
 -- are race-safe (each operation is one STM transaction). The optional
@@ -142,6 +145,56 @@ persistIf h r = do
       Nothing  -> pure ()
       Just act -> act `catch` \e -> globalLogIO WarningS ("[persist] tabs.json save failed: " <> ls (T.pack (show (e :: SomeException))))
   pure r
+
+-- | Remove the tab at @idx@ in ONE STM transaction, returning the removed
+-- 'TabRef' so the caller can notify attached channels. 'Left' when the index
+-- is out of range.
+--
+-- Folds what used to be 'tabRefAt' + 'removeTabH' (two transactions, so a
+-- concurrent removal of a lower index could shift the target and remove the
+-- WRONG tab, then notify the wrong conversation's cursors). Persists on
+-- success.
+removeTabAt :: TabsHandle -> TabIndex -> IO (Either Text (Maybe TabRef))
+removeTabAt h idx = do
+  r <- atomically $ do
+    let tv = thVar h
+    tl <- readTVar tv
+    case lookupTab tl idx of
+      Nothing -> pure (Left "tab index out of range")
+      Just t  -> case removeTab tl idx of
+        Left e   -> pure (Left e)
+        Right tl' -> do
+          writeTVar tv tl'
+          pure (Right (Just (tRef t)))
+  persistIf h r
+
+-- | Remove the tab bound to @sid@, if any, in ONE STM transaction. Returns the
+-- removed 'TabRef' (so the caller can notify) or 'Nothing' when no tab is
+-- bound.
+--
+-- Keyed by 'SessionId' because setting a session's status closes its tab and
+-- the caller has a session id, not an index. Persists on success.
+removeTabForSession :: TabsHandle -> SessionId -> IO (Maybe TabRef)
+removeTabForSession h sid = do
+  r <- atomically $ do
+    let tv = thVar h
+    tl <- readTVar tv
+    case slotOf tl (BoundSession sid) of
+      Nothing -> pure (Right Nothing)
+      Just i  -> case removeTab tl i of
+        Left e    -> pure (Left e)
+        Right tl' -> do
+          writeTVar tv tl'
+          pure (Right (Just (BoundSession sid)))
+  case r of
+    Left e ->
+      -- Unreachable: the slot came from the same snapshot in this
+      -- transaction. Log rather than throw — the status write still proceeds.
+      globalLogIO WarningS
+        ("[status] could not remove tab for " <> ls (sessionIdText sid)
+          <> ": " <> ls e)
+        >> pure Nothing
+    Right mr -> persistIf h r >> pure mr
 
 -- | Idempotent: if no tab binds @sid@, insert a @'BoundSession' sid@ tab of
 -- the given kind at the lowest free slot. Sources the 'SessionId' only from

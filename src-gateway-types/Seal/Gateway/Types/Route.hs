@@ -105,6 +105,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionAgents :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionDescription :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionArchived :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
+  RouteSessionStatus :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionPrompt :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionAgent  :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionQuestions :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
@@ -217,6 +218,7 @@ routeMeta = \case
   RouteSessionAgents -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "agents" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionDescription -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "description" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionArchived -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "archived" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
+  RouteSessionStatus -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "status" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionPrompt -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "prompt" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionAgent -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "agent" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionQuestions -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ end) qend bodyless (resp (one respCodec)) M.get
@@ -310,6 +312,7 @@ allRoutes =
   , Constructed RouteSessionAgents
   , Constructed RouteSessionDescription
   , Constructed RouteSessionArchived
+  , Constructed RouteSessionStatus
   , Constructed RouteSessionPrompt
   , Constructed RouteSessionAgent
   , Constructed RouteSessionQuestions
@@ -391,6 +394,10 @@ sealRouter = routerWith (mapMeta captureCodecToCaptureDecoding captureCodecToCap
 -- triggered by a capture decode failure.
 newtype SessionIdOrErr = SessionIdOrErr (Either Text Text)
 
+-- | NOTE: this capture does NOT validate. Its decode arm is
+-- @Right@ unconditionally and it carries raw 'Text', so WAI pathInfo's
+-- percent-decoded segment (which can contain @..@ or @/@) reaches the handler
+-- untouched. Every handler MUST call 'mkSessionId' itself.
 sessionIdCapture :: CaptureCodec SessionIdOrErr
 sessionIdCapture = CaptureCodec
   { captureCodecEncode = \(SessionIdOrErr e) -> fromRight "" e

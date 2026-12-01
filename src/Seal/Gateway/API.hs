@@ -152,6 +152,8 @@ import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Session.Status
+  ( SessionStatus (..), parseSessionStatus, sessionStatusWire )
 import Seal.SourceControl.Repo
   ( RepoCredential (..), RepoId, SourceRepo (..), hostAllowed, mkRepoId
   , parseCredentialKind, parseRepoHost, parseVcsKind, repoCredentialKindText
@@ -167,12 +169,14 @@ import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
   , saveSessionMeta, updateSessionAgent
-  , updateSessionArchived, updateSessionSystemOverride
+  , updateSessionStatus, updateSessionSystemOverride
   , updateSessionDescription
   , updateSessionSealFrontMatter )
 import Seal.Command.Tab (TabCloseNotifier)
-import Seal.Tabs (TabsHandle, insertTabH, removeTabH, rebindTabH, renameTabH, snapshotTabs)
-import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs, lookupTab)
+import Seal.Tabs
+  ( TabsHandle, insertTabH, removeTabAt, removeTabForSession, rebindTabH
+  , renameTabH, snapshotTabs )
+import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Web.UiState
   ( LastOptions (..), UiState (..), UiStateHandle
   , addCustomModel, addRepoHistory, getUiState, setLastOptions )
@@ -527,7 +531,20 @@ dispatchApi deps req respond =
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> case parseArchivedFlag body of
           Nothing       -> respond (errJson status400 "missing or invalid 'archived' field")
-          Just archived -> respond =<< handleSessionArchived deps sId archived
+          Just archived -> respond =<< handleSessionStatus deps sId
+                                        (if archived then StArchived else StRecent)
+    -- PUT /api/sessions/:id/status — set the session's parking status. Body:
+    -- {"status":"backlog"}. Closes the session's tab if it has one (a statused
+    -- session is not in the active area). Returns 200 with the stored status,
+    -- 400 on a missing/invalid status word or a bad session id, 404 when the
+    -- session has no session.json on disk.
+    (m', ["api", "sessions", sid, "status"]) | m' == methodPut -> do
+      body <- collectBody req
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> case parseStatusField body of
+          Nothing     -> respond (errJson status400 "missing or invalid 'status' field")
+          Just status -> respond =<< handleSessionStatus deps sId status
     -- PUT /api/sessions/:id/prompt — set or clear an ad-hoc system prompt
     -- override for the session (the Session setup screen's "Use a one-off
     -- agent file" upload). Body: {"prompt":"<text>"} (empty/missing
@@ -2126,11 +2143,45 @@ handleMachineDefault deps body =
 -- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
 -- via 'updateSessionArchived'. Returns 200 {ok:true} on success, 404 when
 -- the session has no @session.json@ on disk.
-handleSessionArchived :: ApiDeps -> SessionId -> Bool -> IO Response
-handleSessionArchived deps sid archived = do
-  ok <- updateSessionArchived (srPaths (adSessionRuntime deps)) sid archived
-  if ok then triggerBroadcast deps >> pure (jsonOk (object ["ok" .= True]))
-        else pure (errJson status404 "session not found")
+-- | Handle PUT /api/sessions/:id/status (and the legacy @/archived@ route,
+-- which maps its boolean onto 'StArchived'/'StRecent' and delegates here).
+--
+-- The tab is removed FIRST and unconditionally: the status control replaced
+-- the close button on session tab rows, so it is the only close affordance
+-- those rows have. A session whose @session.json@ has gone missing must still
+-- be closable, which is why the write (and its possible 404) comes after.
+--
+-- Then: broadcast, notify the attached channels (the same notification
+-- /api/tabs/:index/close sends, so per-conversation cursors clear), write the
+-- status, broadcast again. Two frames are deliberate — the first reflects the
+-- tab removal, the second the new section.
+handleSessionStatus :: ApiDeps -> SessionId -> SessionStatus -> IO Response
+handleSessionStatus deps sid status = do
+  mRef <- removeTabForSession (adTabsHandle deps) sid
+  case mRef of
+    Just ref -> do
+      triggerBroadcast deps
+      adTabCloseNotifier deps ref
+    Nothing -> pure ()
+  ok <- updateSessionStatus (srPaths (adSessionRuntime deps)) sid status
+  if ok
+    then do
+      triggerBroadcast deps
+      pure (jsonOk (object [ "ok" .= True
+                           , "sessionStatus" .= sessionStatusWire status ]))
+    else pure (errJson status404 "session not found")
+
+-- | Parse the @status@ field from a PUT /api/sessions/:id/status body.
+-- Returns 'Nothing' when the body is invalid JSON, the field is
+-- missing/non-string, or the word is outside the closed vocabulary (which
+-- includes @active@ — derived, never settable).
+parseStatusField :: BL.ByteString -> Maybe SessionStatus
+parseStatusField body =
+  case A.decode body :: Maybe A.Value of
+    Just (A.Object o) -> case KeyMap.lookup (Key.fromText "status") o of
+      Just (A.String t) -> parseSessionStatus t
+      _                 -> Nothing
+    _ -> Nothing
 
 -- | Handle PUT /api/sessions/:id/description. Parses the @description@
 -- field from the body (an empty/missing/whitespace value clears it),
@@ -3172,11 +3223,10 @@ handleTabRemove deps idxTxt =
   case parseIndex idxTxt of
     Nothing   -> pure (errJson status400 "invalid tab index")
     Just idx  -> do
-      mRef <- tabRefAt (adTabsHandle deps) idx
-      r <- removeTabH (adTabsHandle deps) idx
+      r <- removeTabAt (adTabsHandle deps) idx
       case r of
         Left _  -> pure (errJson status404 "tab index out of range")
-        Right _ -> do
+        Right mRef -> do
           triggerBroadcast deps
           maybe (pure ()) (adTabCloseNotifier deps) mRef
           pure noContent
@@ -3196,11 +3246,10 @@ handleTabDestroy deps idxTxt _body =
   case parseIndex idxTxt of
     Nothing   -> pure (errJson status400 "invalid tab index")
     Just idx  -> do
-      mRef <- tabRefAt (adTabsHandle deps) idx
-      r <- removeTabH (adTabsHandle deps) idx
+      r <- removeTabAt (adTabsHandle deps) idx
       case r of
         Left _  -> pure (errJson status404 "tab index out of range")
-        Right _ -> do
+        Right mRef -> do
           triggerBroadcast deps
           maybe (pure ()) (adTabCloseNotifier deps) mRef
           pure noContent
@@ -3721,14 +3770,6 @@ parseIndex t =
         Right idx -> Just idx
         Left _    -> Nothing
     _ -> Nothing
-
--- | Look up the 'TabRef' at a tab index ('Nothing' if out of range). Used
--- by close/destroy to snapshot the backing ref before removal so attached
--- channels can be notified.
-tabRefAt :: TabsHandle -> TabIndex -> IO (Maybe TabRef)
-tabRefAt h idx = do
-  tl <- snapshotTabs h
-  pure (tRef <$> lookupTab tl idx)
 
 -- | T11: handle GET /api/sessions/:id/transcript. Returns the session's
 -- transcript as the frontend's @TranscriptEntry@ shape

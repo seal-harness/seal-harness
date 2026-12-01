@@ -91,8 +91,11 @@ import Seal.Tools.Exec.WorkdirFs (StubEntry (..), mkInMemWorkdirFs)
 import Seal.Security.Vault (VaultHandle (vhGet))
 import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVaultRuntime)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Status
+  ( SessionStatus (..), sessionStatusWire, settableStatuses )
 import Seal.Session.Store
-  ( SessionRuntime (..), listSessions, newSession, saveSessionMeta )
+  ( SessionRuntime (..), listSessions, newSession, readSessionStatus
+  , saveSessionMeta, updateSessionStatus )
 import Seal.TestHelpers.ApiTestHarness
   ( ApiTestEnv (..), defaultApiTestOptions, noOllamaReadiness, runApiTestLocal )
 import Options.Applicative (info)
@@ -108,8 +111,8 @@ import Seal.Handles.Tab (TabKind (KindAi, KindHarness, KindProvider))
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Harness.Id (newHarnessId)
 import Seal.Command.Tab (noTabCloseNotifier)
-import Seal.Tabs (newTabsHandle, insertTabH)
-import Seal.Tabs.Types (TabRef (BoundSession, BoundHarness))
+import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
+import Seal.Tabs.Types (TabList (..), TabRef (BoundSession, BoundHarness))
 import Seal.Util.StrictIO (decodeFileStrict)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
@@ -313,6 +316,14 @@ withCaptureGlobalLogger action = do
 
 -- | Build 'ApiDeps' against the given paths with the common test fakes.
 -- Used by the transcript tests that need a per-test temp dir.
+-- | A minimal session meta for the status-route tests.
+mkStatusTestMeta :: SessionId -> SessionMeta
+mkStatusTestMeta sid =
+  SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+    Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+    (UTCTime (fromGregorian 2026 7 1) 0)
+    (UTCTime (fromGregorian 2026 7 1) 0)
+
 mkDepsFor :: SealPaths -> IO ApiDeps
 mkDepsFor paths = do
   tabsH <- newTabsHandle
@@ -2149,6 +2160,142 @@ spec = describe "Seal.Gateway.API" $ do
       status <- runAppStatus app req
       status `shouldBe` 400
 
+  -- ── PUT /api/sessions/<sid>/status (session statuses) ────────────────
+
+  it "PUT /api/sessions/<sid>/status stores each of the six words and echoes it" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      forM_ (zip [1 :: Int ..] settableStatuses) $ \(n, st) -> do
+        let sidTxt = T.pack ("20260701-120000-1" <> show n)
+            sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+        createDirectoryIfMissing True (sessionDir paths sid)
+        saveSessionMeta paths (mkStatusTestMeta sid)
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= sessionStatusWire st ]))
+        (code, body) <- runAppBody app req
+        code `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "ok" o `shouldBe` Just (A.Bool True)
+            lookupK "sessionStatus" o
+              `shouldBe` Just (A.String (sessionStatusWire st))
+          other -> error ("unexpected status body: " ++ show other)
+        readSessionStatus paths sid `shouldReturn` st
+
+  it "PUT /api/sessions/<sid>/status rejects active, unknown, missing and non-string" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-201"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      saveSessionMeta paths (mkStatusTestMeta sid)
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+          bad =
+            [ A.object [ "status" .= ("active" :: T.Text) ]
+            , A.object [ "status" .= ("nonsense" :: T.Text) ]
+            , A.object [ "status" .= ("Backlog" :: T.Text) ]
+            , A.object [ "status" .= (3 :: Int) ]
+            , A.object []
+            ]
+      forM_ bad $ \payload -> do
+        req <- testPut ["api", "sessions", sidTxt, "status"] (A.encode payload)
+        code <- runAppStatus app req
+        code `shouldBe` 400
+      readSessionStatus paths sid `shouldReturn` StRecent
+
+  it "PUT /api/sessions/<sid>/status returns 404 for an unknown session" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      req <- testPut ["api", "sessions", "20260701-120000-202", "status"]
+        (A.encode (A.object [ "status" .= ("backlog" :: T.Text) ]))
+      code <- runAppStatus (apiApp deps) req
+      code `shouldBe` 404
+
+  it "PUT /api/sessions/..%2f..%2fetc/status is a 400 and writes nothing" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      -- WAI decodes %2f into the segment, so this reaches the handler as a
+      -- single path component containing ../../ . mkSessionId must reject it.
+      req <- testPut ["api", "sessions", "..%2f..%2fetc", "status"]
+        (A.encode (A.object [ "status" .= ("backlog" :: T.Text) ]))
+      code <- runAppStatus (apiApp deps) req
+      code `shouldBe` 400
+
+  it "setting a status closes the session's tab and notifies" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-203"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      saveSessionMeta paths (mkStatusTestMeta sid)
+      closedRef <- newIORef Nothing
+      deps0 <- mkDepsFor paths
+      let deps = deps0
+            { adTabCloseNotifier = writeIORef closedRef . Just }
+      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
+      req <- testPut ["api", "sessions", sidTxt, "status"]
+        (A.encode (A.object [ "status" .= ("backlog" :: T.Text) ]))
+      code <- runAppStatus (apiApp deps) req
+      code `shouldBe` 200
+      tl <- snapshotTabs (adTabsHandle deps)
+      tlTabs tl `shouldBe` []
+      readIORef closedRef `shouldReturn` Just (BoundSession sid)
+
+  it "setting a status on a session with no session.json STILL closes the tab, then 404s" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-204"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      deps <- mkDepsFor paths
+      -- A tab bound to a session whose session.json is absent: exactly the
+      -- orphaned/dead-row case, where the status control is the only close
+      -- affordance. A tab that cannot be closed would violate the requirement.
+      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
+      req <- testPut ["api", "sessions", sidTxt, "status"]
+        (A.encode (A.object [ "status" .= ("backlog" :: T.Text) ]))
+      code <- runAppStatus (apiApp deps) req
+      code `shouldBe` 404
+      tl <- snapshotTabs (adTabsHandle deps)
+      tlTabs tl `shouldBe` []
+
+  it "setting a session to the status it already has succeeds and is a no-op on disk" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-205"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      saveSessionMeta paths (mkStatusTestMeta sid)
+      _ <- updateSessionStatus paths sid StBacklog
+      deps <- mkDepsFor paths
+      req <- testPut ["api", "sessions", sidTxt, "status"]
+        (A.encode (A.object [ "status" .= ("backlog" :: T.Text) ]))
+      code <- runAppStatus (apiApp deps) req
+      code `shouldBe` 200
+      readSessionStatus paths sid `shouldReturn` StBacklog
+
+  it "legacy PUT /archived false unarchives into Recent and closes the tab" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-206"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      saveSessionMeta paths (mkStatusTestMeta sid)
+      _ <- updateSessionStatus paths sid StArchived
+      deps <- mkDepsFor paths
+      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
+      req <- testPut ["api", "sessions", sidTxt, "archived"]
+        (A.encode (A.object [ "archived" .= False ]))
+      code <- runAppStatus (apiApp deps) req
+      code `shouldBe` 200
+      readSessionStatus paths sid `shouldReturn` StRecent
+      tl <- snapshotTabs (adTabsHandle deps)
+      tlTabs tl `shouldBe` []
+
   it "PUT /api/sessions/<sid>/archived returns 200 {ok:true} and moves the session to /archived" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -2170,8 +2317,11 @@ spec = describe "Seal.Gateway.API" $ do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> lookupK "ok" o `shouldBe` Just (A.Bool True)
         other -> error ("unexpected archived body: " ++ show other)
-      -- Marker file now exists on disk
-      doesFileExist (sdir </> "archived") >>= (`shouldBe` True)
+      -- The status file now says "archived" and no legacy marker remains
+      -- (session statuses replaced the marker; see Seal.Session.Status).
+      doesFileExist (sdir </> "archived") >>= (`shouldBe` False)
+      statusFile <- readFile (sdir </> "status")
+      statusFile `shouldBe` "archived\n"
       -- /api/sessions no longer lists it
       (status2, body2) <- runAppBody app (testRequest methodGet ["api", "sessions"])
       status2 `shouldBe` 200
