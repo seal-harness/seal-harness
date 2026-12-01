@@ -19,3 +19,9 @@ export const Check = () => (
 export const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" {...bold} aria-hidden="true" style={{ flexShrink: 0 }}><path d="M4 4 L12 12 M12 4 L4 12" /></svg>
 )
+export const ChevronLeft = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><path d="M10 3 L5 8 L10 13" /></svg>
+)
+export const Magnifier = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 L14 14" /></svg>
+)
