@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { inlineImagePath } from '../../core/api/files'
 import type { FileView as File } from '../../core/files/browser'
-import { announceDownload, describeDownload, type ChunkedDownload } from '../../core/files/chunked'
+import type { ChunkedDownload } from '../../core/files/chunked'
 import { formatFileSize, formatFileTime } from '../../core/files/format'
 import { parent } from '../../core/files/paths'
 import { IMAGE_PREVIEW_LIMIT, prettyJson, TEXT_PREVIEW_LIMIT } from '../../core/files/preview'
@@ -60,7 +60,7 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
   return <><TextView text={text.content} path={file.path} />{cut}</>
 }
 
-/** The shown file: its name and facts, Download and Copy path, and the file itself in the way that suits it. */
+/** The shown file: its name and facts, Download and Copy path, and the file itself in the way that suits it. How a download goes is the page's. */
 export function FileView({ file, download }: { file: File; download: ChunkedDownload }) {
   const { slim } = useLayout()
   const d = useStore(download)
@@ -70,7 +70,6 @@ export function FileView({ file, download }: { file: File; download: ChunkedDown
   const lines = file.phase === 'ready' && file.text && !file.text.isBinary ? `${file.text.linesRead} ${file.text.linesRead === 1 ? 'line' : 'lines'}` : ''
   const meta = [formatFileSize(entry?.size ?? null), lines, formatFileTime(entry?.mtime ?? null)].filter(Boolean).join(' · ')
   const running = d.phase === 'preparing' || d.phase === 'running'
-  const note = describeDownload(d)
   const markdown = file.phase !== 'link' && file.kind === 'markdown' && file.phase === 'ready'
   return (
     <section className="editor" aria-label={`File ${file.name}`}>
@@ -94,12 +93,9 @@ export function FileView({ file, download }: { file: File; download: ChunkedDown
         </span>
       </div>
       <div className="editor-body" style={{ gap: 12 }}><Body file={file} mode={mode} onDownload={() => { if (!running) void download.start(file.path) }} /></div>
-      <div className="editor-actions" style={{ minHeight: 0, display: note || said ? undefined : 'none' }}>
-        <span className="t-meta grow">{[said, note].filter(Boolean).join(' ')}</span>
-        <span className="files-live" role="status" aria-live="polite">{[said, announceDownload(d)].filter(Boolean).join(' ')}</span>
-        {d.phase === 'running' ? <progress className="files-progress" max={d.total || 1} value={d.done} aria-label="Download progress" /> : null}
-        {running ? <button type="button" className="btn btn-sm" onClick={download.cancel}>Cancel</button> : null}
-        {d.phase === 'failed' && d.canResume ? <button type="button" className="btn btn-sm" onClick={() => void download.resume()}>Try again</button> : null}
+      <div className="editor-actions" style={{ minHeight: 0, display: said ? undefined : 'none' }}>
+        <span className="t-meta grow">{said}</span>
+        <span className="files-live" role="status" aria-live="polite">{said}</span>
       </div>
     </section>
   )

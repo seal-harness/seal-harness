@@ -91,8 +91,8 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .files-tree-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 2px 12px 2px 8px; border: none;
   background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .seal div.files-tree-row { cursor: default; color: var(--muted); }
-.seal button.files-tree-row:hover { background: var(--sunken); }
-.seal button.files-tree-row:focus-visible { outline-offset: -2px; }
+.seal a.files-tree-row:hover { background: var(--sunken); }
+.seal a.files-tree-row:focus-visible { outline-offset: -2px; }
 .seal .files-tree-row.is-active { background: var(--acc-soft); }
 .seal .files-tree-chevron { display: flex; transition: transform 120ms ease; }
 .seal.is-slim .steps:not(.is-tree) > .files-tree { display: none; }
@@ -119,3 +119,12 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
    paint containment never clips it, and find and select still reach every line. */
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* Files: rows are links; a file row's own Download sits over its right end; the download line spans the page. */
+.seal a.files-tree-row, .seal .files a.lrow { text-decoration: none; }
+.seal .files-row { position: relative; }
+.seal .files-row-download { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; }
+.seal .files-body { flex: 1; min-height: 0; display: flex; }
+.seal.is-slim .files-body { flex: none; flex-direction: column; }
+.seal .files-download { min-height: 0; padding: 8px 24px; }
+.seal.is-slim .files-download { position: sticky; bottom: 0; padding: 8px 16px; }

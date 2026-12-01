@@ -8,18 +8,18 @@ import { sha256OfBlob } from '../platform/sha256'
 import { EditorEmpty, EditorLoading } from '../settings/states'
 import { useLayout } from '../shell/layout'
 import { navigate } from '../shell/router'
+import { DownloadBar } from './DownloadBar'
 import { DownloadConfirm } from './DownloadConfirm'
 import { FileView } from './FileView'
 import { FolderColumn } from './FolderColumn'
 import { FolderTree } from './FolderTree'
 
-const ROW = { flexDirection: 'row' } as const
-
 /**
  * The host's files, read-only: the folder tree from `/`, then a folder's
  * entries beside the file chosen from it. The address is the one source of
  * where the page is; under 800 px the folder and the file are two steps,
- * and the tree opens in place of the folder from its Folders button.
+ * and the tree opens in place of the folder from its Folders button. A
+ * download, started from a row or from the file, is shown under all of it.
  */
 export function FilesPage({ path }: { path?: string }) {
   const ports = usePorts()
@@ -41,16 +41,21 @@ export function FilesPage({ path }: { path?: string }) {
   const refresh = () => { browser.refresh(); tree.refresh() }
   const step = slim && treeOpen ? 'tree' : file ? 'editor' : 'list'
   return (
-    <main className="main files" style={slim ? undefined : ROW} aria-label="Files">
-      <div className={`steps is-${step}`}>
-        <FolderTree tree={tree} showHidden={state.showHidden} selected={selected}
-          onOpen={(p) => { setTreeOpen(false); if (p !== path) navigate({ page: 'files', path: p }) }}
-          onClose={slim ? () => setTreeOpen(false) : undefined} />
-        <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined} />
-        {file ? <FileView key={file.path} file={file} download={download} />
-          : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
-          : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}
+    <main className="main files" aria-label="Files">
+      <div className="files-body">
+        <div className={`steps is-${step}`}>
+          <FolderTree tree={tree} showHidden={state.showHidden} selected={selected}
+            onOpen={(p) => { setTreeOpen(false); if (p !== path) navigate({ page: 'files', path: p }) }}
+            onClose={slim ? () => setTreeOpen(false) : undefined} />
+          <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined}
+            onDownload={(p) => void download.start(p)} downloading={d.phase === 'preparing' || d.phase === 'running'} />
+          {file ? <FileView key={file.path} file={file} download={download} />
+            : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
+            : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}
+        </div>
       </div>
+      {/* Here, not beside the file: a download goes on while the page shows another place. */}
+      <DownloadBar download={download} />
       {d.phase === 'confirm' ? (
         <DownloadConfirm name={d.name} size={d.size} limit={d.limit}
           onAll={() => void download.confirm('all')} onStart={() => void download.confirm('start')} onCancel={download.cancel} />

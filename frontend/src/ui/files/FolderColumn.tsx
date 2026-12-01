@@ -5,7 +5,8 @@ import { collapseCrumbs, crumbs } from '../../core/files/paths'
 import type { Problem } from '../../core/files/problem'
 import { ChevronRight, WarnTriangle } from '../kit/icons'
 import { navigate } from '../shell/router'
-import { CopyIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
+import { CopyIcon, DownloadIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
+import { filesLink } from './link'
 import { useCopy } from './useCopy'
 
 const PAD = { padding: '12px 16px', margin: 0 } as const
@@ -15,8 +16,11 @@ const CRUMB = { display: 'inline-flex', alignItems: 'center', minHeight: 24, pad
 const open = (path: string) => navigate({ page: 'files', path })
 const join = (folder: string, name: string) => (folder === '/' ? `/${name}` : `${folder}/${name}`)
 
-function EntryRow({ e, folder, shown }: { e: FileEntry; folder: string; shown: boolean }) {
+function EntryRow({ e, folder, shown, onDownload, downloading }: {
+  e: FileEntry; folder: string; shown: boolean; onDownload?: (path: string) => void; downloading: boolean
+}) {
   const meta = [e.isDir ? 'folder' : formatFileSize(e.size), formatFileTime(e.mtime)].filter(Boolean).join(' · ')
+  const path = join(folder, e.name)
   const body = (
     <>
       <span className="faint" style={{ display: 'flex' }}>{e.isDir ? <FolderIcon /> : e.isSymlink ? <LinkIcon /> : <FileIcon />}</span>
@@ -28,10 +32,17 @@ function EntryRow({ e, folder, shown }: { e: FileEntry; folder: string; shown: b
   )
   // A link could lead anywhere, so it is listed but never opened.
   if (e.isSymlink) return <div className="lrow" style={ROW} title="Links aren't followed, so they can't be opened here.">{body}</div>
+  const saves = !e.isDir && onDownload !== undefined
   return (
-    <button type="button" className={`lrow${shown ? ' is-active' : ''}`} style={ROW} aria-current={shown ? 'true' : undefined} onClick={() => open(join(folder, e.name))}>
-      {body}
-    </button>
+    <div className="files-row">
+      <a className={`lrow${shown ? ' is-active' : ''}`} style={saves ? { ...ROW, paddingRight: 52 } : ROW} aria-current={shown ? 'true' : undefined} {...filesLink(path)}>
+        {body}
+      </a>
+      {saves ? (
+        <button type="button" className="icon-btn files-row-download" aria-label={`Download ${e.name}`} title={`Download ${e.name}`}
+          disabled={downloading} onClick={() => onDownload(path)}><DownloadIcon /></button>
+      ) : null}
+    </div>
   )
 }
 
@@ -49,12 +60,18 @@ function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => 
   )
 }
 
-/** The list column: where the page is, and what that folder holds. On a narrow window, `onShowTree` offers the folder tree. */
-export function FolderColumn({ state, browser, onRefresh = browser.refresh, onShowTree }: {
+/**
+ * The list column: where the page is, and what that folder holds. On a
+ * narrow window, `onShowTree` offers the folder tree; with `onDownload` each
+ * file row has its own Download, off while `downloading`.
+ */
+export function FolderColumn({ state, browser, onRefresh = browser.refresh, onShowTree, onDownload, downloading = false }: {
   state: BrowserState
   browser: FilesBrowser
   onRefresh?: () => void
   onShowTree?: () => void
+  onDownload?: (path: string) => void
+  downloading?: boolean
 }) {
   const { folder, file, showHidden } = state
   const listed = folder.phase === 'ready' ? folder : folder.phase === 'loading' ? folder.previous : null
@@ -102,7 +119,7 @@ export function FolderColumn({ state, browser, onRefresh = browser.refresh, onSh
         : !listed ? <p className="t-meta" role="status" style={PAD}>Files appear here when they load</p>
         : (
           <div className="col" style={{ gap: 0, opacity: folder.phase === 'loading' ? 0.5 : undefined }} aria-busy={folder.phase === 'loading' || undefined}>
-            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} shown={file?.path === join(listed.path, e.name)} />)}
+            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} shown={file?.path === join(listed.path, e.name)} onDownload={onDownload} downloading={downloading} />)}
             {listed.entries.length === 0 ? <p className="t-meta" style={PAD}>This folder is empty.</p>
               : entries.length === 0 ? <p className="t-meta" style={PAD}>Only hidden files here. Turn on Show hidden to see them.</p> : null}
             {listed.truncated ? <p className="t-meta" style={PAD}>Only the first 10,000 entries are listed.</p> : null}
