@@ -200,22 +200,25 @@ test('the folder tree: folders above the address are open, a folder opens and cl
   const dir = await fixture(gateway.home)
   await openFolder(page, dir)
   const tree = page.getByRole('navigation', { name: 'Folder tree' })
-  const homeName = gateway.home.split('/').pop()!
-  const home = tree.getByRole('link', { name: homeName, exact: true })
-  const mine = tree.getByRole('link', { name: dir.split('/').pop()!, exact: true })
+  // The rows are found by their path: the tree lists all of /tmp, and finding one of thousands of
+  // rows by its accessible name takes the browser long enough to run out the time on a busy machine.
+  const row = (path: string) => tree.locator(`a.files-tree-row[title="${path}"]`)
+  const home = row(gateway.home)
+  const mine = row(dir)
   // Each folder down from / is listed after the one above it, through big folders like /tmp.
   await expect(home).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
   await expect(mine).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 })
+  await expect(mine).toHaveAccessibleName(dir.split('/').pop()!)
 
   await mine.click()
   await expect(mine).toHaveAttribute('aria-expanded', 'true')
-  const sub = tree.getByRole('link', { name: 'sub', exact: true })
+  const sub = row(`${dir}/sub`)
   await sub.click()
   await expect(page).toHaveURL(addressOf(`${dir}/sub`))
   await expect(sub).toHaveAttribute('aria-expanded', 'true')
-  await expect(tree.getByRole('link', { name: 'inner.txt', exact: true })).toBeVisible()
+  await expect(row(`${dir}/sub/inner.txt`)).toBeVisible()
   // Hidden names stay hidden in the tree too until Show hidden is on.
-  await expect(tree.getByText('.hidden')).toHaveCount(0)
+  await expect(row(`${dir}/.hidden`)).toHaveCount(0)
 
   // Closed by hand: stays closed, also after a reload.
   await home.click()
@@ -238,7 +241,7 @@ test('on a narrow window the folder tree opens from Folders and leads back to th
   await list.getByRole('button', { name: 'Folders' }).click()
   await expect(tree).toBeVisible()
   await expect(list).toBeHidden()
-  await tree.getByRole('link', { name: dir.split('/').pop()!, exact: true }).click()
+  await tree.locator(`a.files-tree-row[title="${dir}"]`).click()
   await expect(list.getByRole('link', { name: /notes\.txt/ })).toBeVisible()
   await expect(tree).toBeHidden()
   await list.getByRole('link', { name: /notes\.txt/ }).click()
