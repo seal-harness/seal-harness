@@ -526,7 +526,9 @@ test('access: passkeys are listed with where they work, and switching off is lef
   await expect(list.getByRole('button').filter({ hasText: 'Works here' })).toHaveCount(1)
   await expect(settings(page)).toContainText('Access control is on')
   await expect(settings(page)).toContainText('seal access-control disable --yes')
-  await expect(settings(page).getByRole('button', { name: /Switch access control off|Remove passkey/ })).toHaveCount(0)
+  await expect(settings(page).getByRole('button', { name: /Switch access control off/ })).toHaveCount(0)
+  // The only passkey that works here can't be removed.
+  await expect(settings(page).getByRole('button', { name: 'Remove passkey' })).toBeDisabled()
   await page.getByLabel('Name').fill('E2E laptop')
   await settings(page).getByRole('button', { name: 'Save name' }).click()
   await expect(settings(page).getByRole('status').first()).toHaveText(/^Saved/)
