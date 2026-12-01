@@ -23,6 +23,8 @@ export type WireEntry = {
   internal: boolean | null
   /** The verbatim on-disk line; empty when there is none. */
   raw: string
+  /** How a response ended (`stopped`, ...); left out when the gateway doesn't say. */
+  outcome?: string
 }
 
 export function decodeEntry(v: unknown): Decoded<WireEntry> {
@@ -46,7 +48,9 @@ export function decodeEntry(v: unknown): Decoded<WireEntry> {
   if (convLen !== null && !(typeof convLen === 'number' && Number.isInteger(convLen) && convLen >= 0)) {
     return fail('entry convLen')
   }
-  return ok({ id, timestamp, direction, payload, harness, model, convLen, channel, userId, internal, raw })
+  const outcome = strOrNull(v.outcome)
+  if (outcome === undefined) return fail('entry outcome')
+  return ok({ id, timestamp, direction, payload, harness, model, convLen, channel, userId, internal, raw, ...(outcome !== null ? { outcome } : {}) })
 }
 
 /** Decodes a list, keeping the good entries in order and counting the rest. */

@@ -36,6 +36,13 @@ it('lists who wrote each message, when, and its text; setup rows are left out', 
   ])
 })
 
+it('a reply that was stopped keeps its text and says so', () => {
+  const [, partial] = messageRows('s1', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Half a rep' }]), outcome: 'stopped' }])
+  expect(partial).toMatchObject({ kind: 'message', from: 'agent', text: 'Half a rep', stopped: true })
+  const [, whole] = messageRows('s3', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Done' }]), outcome: 'completed' }])
+  expect(whole && 'stopped' in whole).toBe(false)
+})
+
 it('a reply without usage claims no token count', () => {
   const [row] = messageRows('s1', [replied('1', [{ type: 'text', text: 'ok' }])])
   expect(row).toMatchObject({ kind: 'message', tokens: null })

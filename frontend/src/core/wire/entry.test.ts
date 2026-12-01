@@ -38,6 +38,14 @@ it('accepts the entries the gateway sends', () => {
   expect(decodeEntry({ ...finished, payload: '{"a":1}' }).ok).toBe(true)
 })
 
+it('keeps how a response ended, when the gateway says', () => {
+  const stopped = decodeEntry({ ...finished, outcome: 'stopped', responseId: 'r1', turnId: 't1' })
+  expect(stopped.ok && stopped.value.outcome).toBe('stopped')
+  const unsaid = decodeEntry({ ...finished, outcome: null })
+  expect(unsaid.ok && 'outcome' in unsaid.value).toBe(false)
+  expect(decodeEntry({ ...finished, outcome: 3 }).ok).toBe(false)
+})
+
 it('rejects a damaged entry as a whole', () => {
   for (const bad of [
     null,

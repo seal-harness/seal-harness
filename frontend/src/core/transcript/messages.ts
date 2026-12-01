@@ -47,6 +47,8 @@ export type MessageRow = {
   text: string
   /** Files the person attached; left out when there are none. */
   attachments?: RowAttachment[]
+  /** The reply was stopped before it was finished; left out otherwise. */
+  stopped?: true
   streaming: boolean
 }
 
@@ -102,7 +104,8 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
   }
   if (!text) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {
-    return { kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false }
+    const stopped = e.direction === 'response' && e.outcome === 'stopped'
+    return { kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false, ...(stopped ? { stopped: true as const } : {}) }
   }
   return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false }
 }

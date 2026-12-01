@@ -176,11 +176,12 @@ test('stopped: the same live, after a reload and in a second tab', async ({ page
       expect(f.statusBar ?? '').not.toContain('Working since')
       expect(f.workingLine).toBeNull()
       nothingWritten(f)
-      // The stopped turn: the message, then one reply that says it was stopped.
+      // The stopped turn: the message, then one reply that keeps what was
+      // written and says under it that it was stopped.
       const after = f.transcript.rows.slice(2)
       expect(after[0]?.text).toBe('slow: write a long report')
       expect(after.length, 'one row for the stopped reply').toBe(2)
-      expect(after[1]?.text).toMatch(/stopped/i)
+      expect(after[1]?.text).toMatch(/^Received: .+ Stopped at \S+ The reply is incomplete\. Work already done isn't undone\.$/)
       expect(f.box.note).toBe('Ctrl Enter sends')
     },
   })

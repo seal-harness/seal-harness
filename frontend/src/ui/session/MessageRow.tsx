@@ -29,6 +29,20 @@ function Attached({ files }: { files: RowAttachment[] }) {
   )
 }
 
+/** Under a reply that was stopped: when, and that it is incomplete. */
+function Stopped({ at }: { at: string }) {
+  const time = clockTime(at)
+  return (
+    <div className="step">
+      <span className="faint" style={{ display: 'flex' }}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
+      </span>
+      <span className="strong">{time ? <>Stopped at <time dateTime={at}>{time}</time></> : 'Stopped'}</span>
+      <span className="muted wrap">The reply is incomplete. Work already done isn&apos;t undone.</span>
+    </div>
+  )
+}
+
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 
@@ -47,6 +61,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1 }
       </div>
       {row.text ? <Markdown text={row.text} streaming={row.streaming} /> : null}
       {row.attachments ? <Attached files={row.attachments} /> : null}
+      {row.stopped ? <Stopped at={row.at} /> : null}
     </article>
   )
 })
