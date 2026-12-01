@@ -110,3 +110,20 @@ it('a reload answer that started before a turn frame does not undo it', async ()
   expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: ['s1'], needsYou: [] })
   expect(answers).toEqual([])
 })
+
+it('a question or a running turn in a session still listed without a title reloads the list once', async () => {
+  const untitled = { id: 's1', description: null, autoSummary: null, firstMessageSnippet: null } as unknown as Lists['recentSessions'][number]
+  const titled = { id: 's2', description: null, autoSummary: null, firstMessageSnippet: 'Ship it?' } as unknown as Lists['recentSessions'][number]
+  let loads = 0
+  const { push } = following(async () => (loads++, { ok: true, value: { ...empty, recentSessions: [untitled, titled] } }))
+  await tick()
+  push({ type: 'activity', sessionId: 's2', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
+  push(turn('starting'))
+  await tick()
+  expect(loads).toBe(1)
+  push({ type: 'activity', sessionId: 's1', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
+  push({ type: 'activity', sessionId: 's1', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
+  await tick()
+  await tick()
+  expect(loads).toBe(3)
+})

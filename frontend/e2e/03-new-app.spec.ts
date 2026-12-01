@@ -368,13 +368,10 @@ test('a working session shows Working with Stop; Stop shows Stopping until the t
   await expect(head.getByRole('button', { name: /Stop/ })).toHaveCount(0)
 })
 
-// A new session whose first turn asks a question often keeps "New session"
-// as its title in the list: a plain turn pushes a new list only once it has
-// ended (Send.hs, startPlainTurnWith), and this one waits for an answer, so
-// the title shows only when some other refresh came after the message was
-// saved. It passed while every spec shared one gateway in one fixed order;
-// on a gateway of its own it fails most runs. Re-enable once that is fixed.
-test.fixme('the session list follows the gateway: new sessions and questions appear without reloading', async ({ page }) => {
+// A turn waiting for an answer has not ended, so the gateway sends no new
+// list for it; the question makes the page reload the list once, so the new
+// session's title shows.
+test('the session list follows the gateway: new sessions and questions appear without reloading', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Already here')
   await replied(page, id)
   await page.goto(`/sessions/${id}?ui=new`)
