@@ -600,6 +600,8 @@ spec = describe "Seal.Agent.Runtime.Delegation.Concurrent" $ do
         `shouldBe` Just CskTruncation
     it "classifies the abort marker (exact)" $
       childStopKind "(stopped)" `shouldBe` Just CskAbort
+    it "classifies the abort marker after partial text" $
+      childStopKind "partial answer\n\n(stopped)" `shouldBe` Just CskAbort
     it "does not classify a genuine final answer" $
       childStopKind "Here is your answer: the build succeeded." `shouldBe` Nothing
     it "does not classify text that merely mentions stopping" $

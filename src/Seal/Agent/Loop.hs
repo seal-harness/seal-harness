@@ -18,6 +18,7 @@ import Control.Exception (SomeException, catch, throwIO)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
 import Control.Monad (unless, when)
+import Data.Maybe (isJust)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson qualified as A
@@ -87,6 +88,17 @@ data ChildStopKind
   | CskAbort
   deriving stock (Eq, Show)
 
+-- | What a stopped reply ends with in the chat channels: alone when no text
+-- had arrived, else after the partial text and a blank line.
+stoppedMarker :: Text
+stoppedMarker = "(stopped)"
+
+-- | The chat text of a reply stopped after @partial@ arrived.
+stoppedNotice :: Text -> Text
+stoppedNotice partial
+  | T.null (T.strip partial) = stoppedMarker
+  | otherwise = partial <> "\n\n" <> stoppedMarker
+
 -- | Classify a stop text produced by this module's 'notifyStop' sites.
 -- Exactly the five markers below match; a genuine final answer (and any
 -- other text) yields 'Nothing'. The abort marker is checked exactly
@@ -95,7 +107,7 @@ data ChildStopKind
 -- are unambiguous prefixes/infixes of their own notices).
 childStopKind :: Text -> Maybe ChildStopKind
 childStopKind t
-  | t == "(stopped)" = Just CskAbort
+  | t == stoppedMarker || ("\n\n" <> stoppedMarker) `T.isSuffixOf` t = Just CskAbort
   | "(stopped: reached the " `T.isInfixOf` t = Just CskMaxTurns
   | "(stopped: response truncated at the " `T.isInfixOf` t = Just CskTruncation
   | "provider error: " `T.isInfixOf` t = Just CskProviderError
@@ -312,6 +324,21 @@ runTurnWithAttachments env userText attachments = do
         Nothing
           | streamed  -> pure ()
           | otherwise -> ccSend (aeCaps env) text
+    -- | Deliver a stopped reply. With the fan-out wired (web + inbox
+    -- channels) the chat channels get the notice once and the engine's
+    -- cleanup does not send the saved text again; nothing goes to
+    -- 'ccSend', which on the web would preview a stray reply after the
+    -- saved one. Without it, the arrival channel gets the marker (after
+    -- the streamed text) or the whole notice.
+    deliverStopped :: Bool -> Text -> IO ()
+    deliverStopped streamedPartial notice =
+      case aeOnStop env of
+        Just fanout -> do
+          fanout notice
+          writeIORef (aeStopFanoutDone env) True
+        Nothing
+          | streamedPartial && notice /= stoppedMarker -> ccSend (aeCaps env) ("\n\n" <> stoppedMarker)
+          | otherwise -> ccSend (aeCaps env) notice
     imageLoader = ImageLoader
       { _imageLoader_supported = case aeProvider env of
           SomeProvider p -> supportsImages p (aeModel env)
@@ -452,8 +479,11 @@ runTurnWithAttachments env userText attachments = do
           -- turn-failure entry with a fixed sentence for the cause. The
           -- provider's text stays in the session log only.
           unless isStop $ throwIO (ProviderFailed (classifyProviderError err))
-          let errMsg = err
-              assistantMsg = Message Assistant [CbText errMsg]
+          -- Keep the text that had arrived; "(stopped)" only when none had.
+          events <- readIORef collectedRef
+          let partial = T.concat [ t | StreamTextChunk t <- events ]
+              saved = if T.null (T.strip partial) then stoppedMarker else partial
+              assistantMsg = Message Assistant [CbText saved]
               conv = msgs <> [assistantMsg]
           now <- getCurrentTime
           let entry = EntryRecord
@@ -471,8 +501,7 @@ runTurnWithAttachments env userText attachments = do
                 }
           itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
           aeOnEntry env
-          ccSend (aeCaps env) errMsg
-          notifyStop errMsg
+          deliverStopped (streamSends || isJust (aeOnTextDelta env)) (stoppedNotice partial)
         Right outcome -> do
           events <- liftIO (readIORef collectedRef)
           let resp = aggregateStreamEvents events outcome
@@ -610,7 +639,7 @@ runTurnWithAttachments env userText attachments = do
           aborted <- liftIO (isAborted (aeAbortFlag env'))
           if aborted
             then liftIO $ do
-              let stopMsg = "(stopped)"
+              let stopMsg = stoppedMarker
                   assistantMsg = Message Assistant (rsContent resp)
                   resultMsg = Message User results
                   conv = msgs <> [assistantMsg, resultMsg]
@@ -631,8 +660,7 @@ runTurnWithAttachments env userText attachments = do
                     }
               itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
               aeOnEntry env'
-              ccSend (aeCaps env') stopMsg
-              notifyStop stopMsg
+              deliverStopped False stopMsg
             else do
               let assistantMsg = Message Assistant (rsContent resp)
                   resultMsg = Message User results

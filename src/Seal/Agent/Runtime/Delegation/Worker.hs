@@ -415,8 +415,9 @@ mkDelegateWorker deps agentDef childSid task _hooks = do
 
 -- | The structural exit reason. A crash reason recorded by the catch
 -- handler always wins (it cannot co-occur with a genuine final answer).
--- Absent a crash, the fan-out having fired is THE completion signal:
--- only 'deliverFinal' sets it. Non-completion returns still carry the
+-- Absent a crash, the fan-out having fired is the completion signal, except
+-- for a stopped reply (its text ends with the abort marker), which fans out
+-- too. Non-completion returns still carry the
 -- loop's outcome text in the summary; classify it with 'childStopKind'.
 -- Anything else (loop returned with neither a fan-out nor a marker —
 -- e.g. a turn budget of zero) keeps the historical residual reason.
@@ -436,7 +437,11 @@ resolveExitReason summary fanoutDone terminalReason = fromMaybe fallback classif
       CskAbort          -> CerInterrupted
     classified = case (terminalReason, fanoutDone) of
       (Just reason, _) -> Just reason
-      (Nothing, True)   -> Just CerCompleted
+      -- A stopped reply also fans out (its partial text), so the abort
+      -- marker is checked before the fan-out counts as completion.
+      (Nothing, True)
+        | (childStopKind <$> summary) == Just (Just CskAbort) -> Just CerInterrupted
+        | otherwise -> Just CerCompleted
       (Nothing, False)  -> case summary of
         Just s -> case childStopKind s of
           Just kind -> Just (kindToReason kind)

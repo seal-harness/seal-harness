@@ -162,12 +162,12 @@ data AgentEnv = AgentEnv
     -- for tests and the standalone CLI) means no fan-out; the arrival
     -- channel alone is notified via 'ccSend'.
   , aeStopFanoutDone :: IORef Bool
-    -- ^ Flipped to 'True' by the loop's final-answer stop branch after
-    -- 'aeOnStop' delivers the final text, so the turn engine's bracket
-    -- cleanup skips 'fanoutLastReply' (which would re-send the identical
-    -- last-assistant text — the double-delivery bug). The error/abort/
-    -- max-turns stop branches do NOT set it: the engine's cleanup must
-    -- still deliver the partial/notice text on those paths.
+    -- ^ Flipped to 'True' by the loop's final-answer and stopped-reply
+    -- branches after 'aeOnStop' delivers the text, so the turn engine's
+    -- bracket cleanup skips 'fanoutLastReply' (which would re-send the
+    -- last-assistant text — the double-delivery bug). The error and
+    -- max-turns branches do NOT set it: the engine's cleanup must still
+    -- deliver the notice text on those paths.
   , aeOnToolCall :: OpName -> Value -> IO ()
     -- ^ The loop calls @aeOnToolCall opName input@ before each tool
     -- dispatch. Chat channels wire this (via the turn adapter) to the
@@ -227,9 +227,9 @@ data TurnEnv = TurnEnv
   , teChannel       :: Text
   , teOnStop        :: Maybe (Text -> IO ())
   , teStopFanoutDone :: IORef Bool
-    -- ^ Set by the loop's final-answer stop branch AFTER 'teOnStop' fires,
-    -- so the turn engine's bracket cleanup skips the redundant
-    -- 'fanoutLastReply' re-send (double delivery to subscribed chat
+    -- ^ Set by the loop's final-answer and stopped-reply branches AFTER
+    -- 'teOnStop' fires, so the turn engine's bracket cleanup skips the
+    -- redundant 'fanoutLastReply' re-send (double delivery to subscribed chat
     -- channels). 'Nothing' is not possible here — the engine always
     -- supplies the ref; direct 'TurnEnv' constructions in tests pass a
     -- fresh ref.

@@ -2,6 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Agent.LoopSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -153,6 +154,66 @@ instance Provider CapturingProvider where
     case rs of
       (x:xs) -> writeIORef scriptRef xs >> pure (Right x)
       [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
+
+-- | A provider that streams the given text chunks, then sets the abort
+-- flag (as a Stop would) and hangs until the loop cancels it.
+data PartialStreamProvider = PartialStreamProvider AbortFlag [Text]
+
+instance Provider PartialStreamProvider where
+  listModels _ = pure (Right [])
+  complete _ _ = pure (Left "not used")
+  streamComplete (PartialStreamProvider flag chunks) _ k = do
+    mapM_ (k . StreamTextChunk) chunks
+    setAbort flag
+    threadDelay 5000000
+    pure (Left "should have been cancelled")
+
+-- | Run one turn against 'PartialStreamProvider'; the conversation, the
+-- entries, what the arrival channel was sent, what the fan-out got, and
+-- whether the stop fan-out counted as done.
+runStoppedStream :: [Text] -> IO ([Message], [EntryRecord], [Text], [Text], Bool)
+runStoppedStream chunks = do
+  approvals <- newApprovalCache
+  sent <- newIORef ([] :: [Text])
+  fanned <- newIORef ([] :: [Text])
+  abortFlag <- newAbortFlag
+  (h, readState) <- fakeIndexedTranscript
+  stopFanoutDoneRef <- newIORef False
+  let env = AgentEnv
+        { aeProvider = SomeProvider (PartialStreamProvider abortFlag chunks)
+        , aeProviderLabel = "ollama"
+        , aeModel = ModelId "m"
+        , aeSystem = Nothing
+        , aeRegistry = mkRegistry []
+        , aeTranscript = h
+        , aeBackend = localBackend
+        , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+        , aeCaps = def { ccSend = \t -> modifyIORef' sent (++ [t]), ccStreaming = True }
+        , aeSession = either (error "sid") id (mkSessionId "s1")
+        , aeMaxTurns = 8
+        , aeChannel = "test"
+        , aeMessageSource = Nothing
+        , aeAutonomy = Full
+        , aeApprovals = approvals
+        , aeDebugRequestsPath = Nothing
+        , aeDebugResponsePath = Nothing
+        , aeOnEntry = pure ()
+        , aeMaxModelRetries = 3
+        , aeRetryBaseDelayMs = 1000
+        , aeOnUserMessage = Nothing
+        , aeOnStop = Just (\t -> modifyIORef' fanned (++ [t]))
+        , aeStopFanoutDone = stopFanoutDoneRef
+        , aeOnToolCall = \_ _ -> pure ()
+        , aeOnTextDelta = Nothing
+        , aeOnDemandSchemas = False
+        , aeLogPath = Nothing
+        , aeAbortFlag = abortFlag
+        , aeRepeatTrack = testRepeatTrack
+        , aeToolTimeout = defaultToolTimeoutConfig
+        }
+  runTestApp (runTurn env "hello")
+  (conv, entries) <- readState
+  (,,,,) conv entries <$> readIORef sent <*> readIORef fanned <*> readIORef stopFanoutDoneRef
 
 runTestApp :: App a -> IO a
 runTestApp act = do
@@ -2677,6 +2738,26 @@ spec = describe "Seal.Agent.Loop" $ do
   -- this guard the turn keeps running — the LLM emits a follow-up response
   -- and the tab stays "thinking" until that response completes, so the
   -- user-visible stop button appears to do nothing.
+  describe "a reply stopped while it streams" $ do
+    it "keeps the text received so far as one stopped response" $ do
+      (conv, entries, sent, fanned, fanoutDone) <- runStoppedStream ["Hello ", "wor"]
+      [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["Hello wor"]
+      [ Map.lookup "outcome" (erMeta e) | e <- entries, erKind e == EKResponse ]
+        `shouldBe` [Just (String "stopped")]
+      -- Chat channels get the partial text with the stop marked, once.
+      fanned `shouldBe` ["Hello wor\n\n(stopped)"]
+      fanoutDone `shouldBe` True
+      -- Nothing reaches the arrival channel after the reply is saved: the
+      -- streamed text only.
+      sent `shouldBe` ["Hello ", "wor"]
+      childStopKind "Hello wor\n\n(stopped)" `shouldBe` Just CskAbort
+
+    it "keeps \"(stopped)\" when no text arrived" $ do
+      (conv, _, sent, fanned, _) <- runStoppedStream []
+      [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["(stopped)"]
+      fanned `shouldBe` ["(stopped)"]
+      sent `shouldBe` []
+
   it "stops the turn when a tool call is aborted" $ do
     approvals <- newApprovalCache
     sent <- newIORef ([] :: [Text])

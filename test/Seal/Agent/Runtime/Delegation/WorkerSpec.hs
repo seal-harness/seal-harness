@@ -144,6 +144,9 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         `shouldBe` CerError
     it "abort text (exact (stopped)) classifies to CerInterrupted" $ do
       resolveExitReason (Just "(stopped)") False Nothing `shouldBe` CerInterrupted
+    it "a stopped reply's text classifies to CerInterrupted even though its fan-out fired" $ do
+      resolveExitReason (Just "partial answer\n\n(stopped)") True Nothing `shouldBe` CerInterrupted
+      resolveExitReason (Just "(stopped)") True Nothing `shouldBe` CerInterrupted
     it "non-completion with no summary is CerMaxIterations (preserved residual)" $ do
       resolveExitReason Nothing False Nothing `shouldBe` CerMaxIterations
     it "fanoutDone with no summary is still CerCompleted (fanout is the completion signal)" $ do
