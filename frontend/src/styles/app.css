@@ -81,3 +81,6 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .files-image img { display: block; max-width: 100%; max-height: calc(100vh - 240px); object-fit: contain; }
 .seal .files-markdown { max-width: 760px; }
 .seal .files-progress { width: 160px; accent-color: var(--acc); }
+.seal .files-warning { display: flex; align-items: flex-start; gap: 8px; padding: 8px 16px; background: var(--warn-soft); color: var(--warn);
+  border-bottom: 1px solid var(--line); font-weight: 600; }
+.seal .files-warning svg { flex-shrink: 0; margin-top: 2px; }

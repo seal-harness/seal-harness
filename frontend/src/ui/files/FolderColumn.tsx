@@ -3,7 +3,7 @@ import { visibleEntries, type BrowserState, type FilesBrowser } from '../../core
 import { formatClock, formatModified, formatSize } from '../../core/files/format'
 import { collapseCrumbs, crumbs } from '../../core/files/paths'
 import type { Problem } from '../../core/files/problem'
-import { ChevronRight } from '../kit/icons'
+import { ChevronRight, WarnTriangle } from '../kit/icons'
 import { navigate } from '../shell/router'
 import { CopyIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
 import { useCopy } from './useCopy'
@@ -87,6 +87,9 @@ export function FolderColumn({ state, browser, now }: { state: BrowserState; bro
           </div>
         </div>
       ) : null}
+      {listed?.warning && folder.phase !== 'failed' ? (
+        <div className="files-warning" role="status"><WarnTriangle /><span>{listed.warning}</span></div>
+      ) : null}
       {folder.phase === 'failed' ? <FolderProblem problem={folder.problem} onRetry={browser.refresh} />
         : !listed ? <p className="t-meta" role="status" style={PAD}>Files appear here when they load</p>
         : (
@@ -95,7 +98,6 @@ export function FolderColumn({ state, browser, now }: { state: BrowserState; bro
             {listed.entries.length === 0 ? <p className="t-meta" style={PAD}>This folder is empty.</p>
               : entries.length === 0 ? <p className="t-meta" style={PAD}>Only hidden files here. Turn on Show hidden to see them.</p> : null}
             {listed.truncated ? <p className="t-meta" style={PAD}>Only the first 10,000 entries are listed.</p> : null}
-            {listed.warning ? <p className="t-meta" style={PAD}>{listed.warning}</p> : null}
           </div>
         )}
     </section>
