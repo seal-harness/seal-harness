@@ -23,6 +23,11 @@ import type { AddressInfo } from 'node:net'
  *               The server is up but broken.
  * damaged       200 with a body that is not JSON at all.
  *               The server answered, but nothing usable came back.
+ * rejects-stream-options
+ *               A chat completion that names `stream_options` gets a 400 whose
+ *               JSON body names the field, and echoes the key (as some servers
+ *               do), so a test can check the key is hidden wherever the
+ *               provider's message is shown. Other requests answer normally.
  * any other     Normal behaviour (`good-key` by convention).
  *
  * ── By marker at the start of the last user message (chat completions) ──
@@ -43,6 +48,8 @@ import type { AddressInfo } from 'node:net'
 
 export const OPENAI_MODELS = ['mock-gpt', 'mock-gpt-mini'] as const
 export const GOOD_KEY = 'good-key'
+/** The key whose server refuses the `stream_options` field (see the table above). */
+export const STREAM_OPTIONS_KEY = 'rejects-stream-options'
 
 /** Text that only the mock's error bodies carry, so a test can check it is never shown. */
 export const RAW_ERROR_MARKER = 'upstream-trace-7f3a'
@@ -270,6 +277,10 @@ export function startFakeOpenAI(port = 0, slowMs = Number(process.env.SEAL_E2E_O
       return
     }
     if (await byKey(key, res, slowMs)) return
+    if (key === STREAM_OPTIONS_KEY && path === '/v1/chat/completions' && body.stream_options !== undefined) {
+      json(res, 400, { error: { message: `unknown field stream_options (request made with key ${key})`, type: 'invalid_request_error', param: 'stream_options', code: 'unknown_field' } })
+      return
+    }
     if (path === '/v1/models') {
       json(res, 200, { object: 'list', data: OPENAI_MODELS.map((id) => ({ id, object: 'model', created: 1_700_000_000, owned_by: 'seal-e2e' })) })
       return
