@@ -9,6 +9,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import Test.Hspec
+import Test.QuickCheck (NonNegative (..), Positive (..), property)
 
 import Seal.Core.Types (OpName (..), mkSystemSessionId, sessionIdText)
 import Seal.Cron.Types
@@ -69,6 +70,23 @@ spec = do
       Set.member (OpName "SHOW_HUMAN") cronSpawnBlocklist `shouldBe` False
       Set.member (OpName "FILE_READ") cronSpawnBlocklist `shouldBe` False
       Set.member (OpName "SHELL_EXEC") cronSpawnBlocklist `shouldBe` False
+
+  describe "untilNextTick" $ do
+    -- Schedules are due on whole minutes, so the scheduler wakes just after
+    -- each one instead of up to a whole interval late.
+    let at h m sec = UTCTime (fromGregorian 2026 12 1) (secondsToDiffTime (h * 3600 + m * 60) + sec)
+    it "waits until just after the next whole interval" $ do
+      untilNextTick 60 (at 9 0 20) `shouldBe` 40_000_000 + tickMargin
+      untilNextTick 60 (at 9 0 59.5) `shouldBe` 500_000 + tickMargin
+
+    it "waits a whole interval when it is exactly on one" $
+      untilNextTick 60 (at 9 1 0) `shouldBe` 60_000_000 + tickMargin
+
+    it "is never longer than one interval and a margin, nor zero" $
+      property $ \(Positive (secs :: Int)) (NonNegative (micros :: Integer)) ->
+        let now = at 9 0 (fromInteger (micros `mod` 3_600_000_000) / 1_000_000)
+            d = untilNextTick (1 + secs `mod` 3600) now
+        in d > tickMargin && d <= (1 + secs `mod` 3600) * 1_000_000 + tickMargin
 
   describe "tick" $ do
     it "fires a due job" $ do

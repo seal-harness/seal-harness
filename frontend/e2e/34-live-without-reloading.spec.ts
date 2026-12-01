@@ -10,7 +10,7 @@ import { freePort, ownGateway, type OwnGateway } from './lifecycleGateway'
  * that runs every minute makes sessions, and its Ollama stand-in is stopped.
  */
 
-// The scheduler looks for due schedules once a minute, so a run comes within two.
+// The scheduler wakes just after each whole minute, so a run comes within one.
 test.setTimeout(240_000)
 test.describe.configure({ mode: 'serial' })
 

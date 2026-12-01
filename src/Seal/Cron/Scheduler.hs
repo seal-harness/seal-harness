@@ -7,6 +7,8 @@ module Seal.Cron.Scheduler
   ( CronScheduler (..)
   , startCronScheduler
   , tick
+  , untilNextTick
+  , tickMargin
   , cronSpawnBlocklist
   , defaultTickInterval
   , defaultMaxConcurrent
@@ -29,7 +31,8 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (UTCTime, diffUTCTime)
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Seal.Core.Types (OpName (..))
 import Seal.Core.Types qualified as SCT (sessionIdText)
 import Seal.Cron.Types
@@ -77,16 +80,31 @@ data CronScheduler = CronScheduler
   , csNotifyHuman   :: Text -> IO ()     -- ^ SHOW_HUMAN callback
   }
 
--- | Start the cron scheduler. Forks a thread that ticks every
--- 'csTickInterval' seconds, checks for due jobs, and fires them.
--- Returns immediately (the scheduler runs in a forked thread).
+-- | Run the cron scheduler: tick, check for due jobs and fire them, then
+-- sleep until just after the next whole 'csTickInterval' (counted from the
+-- epoch, so whole minutes for the default), when schedules fall due. Runs
+-- until the stop signal is set; the caller forks it.
 startCronScheduler :: CronScheduler -> IO ()
 startCronScheduler scheduler = do
   stop <- readTVarIO (csStopSignal scheduler)
   unless stop $ do
     tick scheduler
-    threadDelay (csTickInterval scheduler * 1_000_000)
+    now <- getCurrentTime
+    threadDelay (untilNextTick (csTickInterval scheduler) now)
     startCronScheduler scheduler
+
+-- | How long after a whole interval the scheduler wakes, in microseconds, so
+-- the clock it reads then is past the moment a schedule fell due.
+tickMargin :: Int
+tickMargin = 50_000
+
+-- | Microseconds from @now@ until 'tickMargin' after the next whole
+-- @interval@ seconds since the epoch. On a whole interval it is a full one.
+untilNextTick :: Int -> UTCTime -> Int
+untilNextTick interval now =
+  let period = toInteger (max 1 interval) * 1_000_000
+      micros = floor (utcTimeToPOSIXSeconds now * 1_000_000) :: Integer
+  in fromInteger (period - micros `mod` period) + tickMargin
 
 -- | One tick: check for due jobs and fire them.
 tick :: CronScheduler -> IO ()
