@@ -247,6 +247,8 @@ harnessPayload msgs e =
         , "input"    .= (Map.lookup "input" (erMeta e) :: Maybe Value)
         , "result"   .= (Map.lookup "result" (erMeta e) :: Maybe Value)
         , "channel"  .= (Map.lookup "channel" (erMeta e) :: Maybe Value)
+        -- A @\/model use@ note: the provider and model the session now uses.
+        , "modelChange" .= (Map.lookup "modelChange" (erMeta e) :: Maybe Value)
         -- GATE 1 of 4 for turn-failure entries (design §3.2). Without this
         -- projection the entry reaches the frontend with no data and renders
         -- nothing -- the filter alone would let it through and still show a

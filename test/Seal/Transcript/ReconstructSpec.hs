@@ -284,6 +284,19 @@ spec = describe "Seal.Transcript.Reconstruct" $ do
           other -> expectationFailure ("expected a 2-element content array, got " ++ show other)
       other -> expectationFailure ("expected 6 entries, got " ++ show (length other))
 
+  it "a model-change note carries the new model and leaves the conversation cursor put" $ do
+    let conv = [ Message User [CbText "hi"], Message Assistant [CbText "hello"] ]
+        change = object ["provider" .= String "ollama", "model" .= String "fake:latest"]
+        note = (harnessEntry 0)
+          { erHarness = Just "model-change", erMeta = Map.fromList [("modelChange", change)] }
+    case reconstruct conv [ reqEntry emptyEnvelopeDelta 1, note, respEntry 2 ] of
+      [_, te, resp] -> do
+        payloadField "modelChange" te `shouldBe` Just change
+        payloadField "content" resp `shouldSatisfy` \case
+          Just (A.Array arr) -> length arr == 1
+          _ -> False
+      other -> expectationFailure ("expected 3 entries, got " ++ show (length other))
+
   -- v1 /skill load: a SKILL_LOAD EKHarness entry has no approval key.
   -- harnessPayload must still include "op" in the base payload so the
   -- frontend filter (reconEntryToFrontend) can whitelist it. Before the
