@@ -1,4 +1,4 @@
-import { sessionInfo } from './session'
+import { lists, sessionInfo } from './session'
 
 const wire = {
   id: 's1', agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
@@ -28,4 +28,22 @@ it('reads the machine a session runs on; an older server names none', () => {
   expect(sessionInfo({ ...base, machine: 'builder' }, 'session').machine).toBe('builder')
   expect(sessionInfo(base, 'session').machine).toBeNull()
   expect(() => sessionInfo({ ...base, machine: 3 }, 'session')).toThrow()
+})
+
+const listsWire = { tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [] }
+
+it('reads the open tabs of the lists, harness details included', () => {
+  const l = lists({ ...listsWire, tabs: [
+    { index: 0, kind: 'harness', label: 'build', status: 'running', session_id: null, ext_modified: true, stale: false, origin: 'adopted', attach_command: 'tmux attach -t seal:1' },
+    { index: 1, kind: 'session:provider', label: null, status: 'idle', session_id: 's1' },
+  ] })
+  expect(l.tabs).toEqual([
+    { index: 0, kind: 'harness', label: 'build', status: 'running', sessionId: null, edited: true, stale: false, origin: 'adopted', attachCommand: 'tmux attach -t seal:1' },
+    { index: 1, kind: 'session:provider', label: null, status: 'idle', sessionId: 's1', edited: false, stale: false, origin: null, attachCommand: null },
+  ])
+})
+
+it('an older server sends no tabs, and a damaged tab is left out', () => {
+  expect(lists(listsWire).tabs).toEqual([])
+  expect(lists({ ...listsWire, tabs: [{ index: 'x' }, { index: 2, kind: 'harness', label: null, status: 'exited', session_id: null }] }).tabs?.map((t) => t.index)).toEqual([2])
 })

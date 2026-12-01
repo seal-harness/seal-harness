@@ -49,6 +49,41 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   machine: nullable(str),
 })
 
+/**
+ * One open tab as the gateway lists it: a harness (a tmux window Seal runs or
+ * adopted), a raw shell, or a tab showing a session. `label` names a harness
+ * that has no session; `status` is `running`, `idle`, `exited` or `orphaned`
+ * (kept as sent, so a newer word still shows).
+ */
+export type OpenTab = {
+  index: number
+  kind: string
+  label: string | null
+  status: string
+  sessionId: string | null
+  /** Its window was renamed or moved outside Seal since Seal last looked. */
+  edited: boolean
+  /** Seal's last look at it failed, so its status is the one from before. */
+  stale: boolean
+  /** `spawned` (Seal started it) or `adopted` (it ran before Seal took it over); null when not said. */
+  origin: string | null
+  /** The command that attaches a terminal to it, when it has a window. */
+  attachCommand: string | null
+}
+
+const flag: Decoder<boolean> = (v) => v === true
+
+export const openTab: Decoder<OpenTab> = (v, at = '') => {
+  const w = obj({
+    index: num, kind: str, label: nullable(str), status: str, session_id: nullable(str),
+    ext_modified: flag, stale: flag, origin: nullable(str), attach_command: nullable(str),
+  })(v, at)
+  return {
+    index: w.index, kind: w.kind, label: w.label, status: w.status, sessionId: w.session_id,
+    edited: w.ext_modified, stale: w.stale, origin: w.origin, attachCommand: w.attach_command,
+  }
+}
+
 /** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */
 export type Lists = {
   tabSessions: SessionInfo[]
@@ -59,6 +94,8 @@ export type Lists = {
   needsYouSessionIds: string[]
   /** Sessions with an unresolved problem; they stay marked failed until it is resolved. */
   failedSessionIds?: string[]
+  /** The open tabs, harnesses among them; empty from a server that doesn't send them. */
+  tabs?: OpenTab[]
 }
 
 export const lists: Decoder<Lists> = obj({
@@ -68,6 +105,8 @@ export const lists: Decoder<Lists> = obj({
   thinkingSessionIds: arr(str),
   needsYouSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
   failedSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
+  // A tab that can't be read is left out rather than losing the whole list.
+  tabs: (v) => (Array.isArray(v) ? v.flatMap((t) => { try { return [openTab(t)] } catch { return [] } }) : []),
 })
 
 export function findSession(l: Lists, id: string): SessionInfo | undefined {
