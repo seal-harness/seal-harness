@@ -6,6 +6,8 @@ import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/sess
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
 import type { Unread } from '../../core/sessions/unread'
 import { useStore } from '../bind/core'
+import { HarnessGroup } from '../harness/HarnessGroup'
+import { harnessTabs } from '../../core/harness/tabs'
 import { useLayout } from './layout'
 import { navigate } from './router'
 import { useSessionKeys } from './useSessionKeys'
@@ -125,6 +127,8 @@ function RailPanel({ onClose, children }: { onClose: () => void; children: React
 /** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
 export function SessionRail(props: {
   lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number
+  /** The harness whose page is open. */
+  harnessIndex?: number
 }) {
   const layout = useLayout()
   // Here, not in the list: the keys work while the narrow list is closed too.
@@ -134,15 +138,15 @@ export function SessionRail(props: {
   return <RailPanel onClose={layout.hideRail}><RailList {...props} style={IN_PANEL} /></RailPanel>
 }
 
-function RailList({ lists, unread: record, activeId, starting = false, now, style }: {
-  lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number; style?: CSSProperties
+function RailList({ lists, unread: record, activeId, starting = false, now, style, harnessIndex }: {
+  lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number; style?: CSSProperties; harnessIndex?: number
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
   useStore(record)
   const unread = (s: SessionInfo) => record.isUnread(s)
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
-  const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length === 0
+  const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
   return (
     <nav className="rail" aria-label="Sessions" style={style}>
       <NewSessionButton current={starting} />
@@ -153,6 +157,7 @@ function RailList({ lists, unread: record, activeId, starting = false, now, styl
           <Group label="Needs you" rows={g.needsYou} kind="needs-you" activeId={activeId} unread={unread} now={now} />
           <Group label="Working" rows={g.working} kind="working" activeId={activeId} unread={unread} now={now} />
           <Group label="Failed" rows={g.failed} kind="failed" activeId={activeId} unread={unread} now={now} />
+          <HarnessGroup lists={lists} activeIndex={harnessIndex} />
           <Group label="Idle" rows={g.idle} kind="idle" activeId={activeId} unread={unread} now={now} />
           {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" activeId={activeId} unread={unread} now={now} />}
         </div>
