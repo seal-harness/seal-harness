@@ -433,7 +433,7 @@ bootstrapMachine
   -> CloneDeps
   -> IO (Either MachineError (UntrustedIO, CloneDeps))
 #if defined(REMOTE_ONLY_UNTRUSTED)
-bootstrapMachine _paths reg sid runner _mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
+bootstrapMachine _paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
 #else
 bootstrapMachine paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
 #endif
