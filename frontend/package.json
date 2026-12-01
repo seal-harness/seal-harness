@@ -14,7 +14,7 @@
     "test:e2e": "npm run build && playwright test",
     "check:browsers": "node scripts/check-browsers.mjs",
     "test:browser": "vitest run --project browser",
-    "test:visual": "vite build && playwright test -c playwright.visual.config.ts",
+    "test:visual": "vite build && node scripts/write-manifest.mjs && playwright test -c playwright.visual.config.ts",
     "visual:approve": "node e2e/visual/approve.ts"
   },
   "dependencies": {
