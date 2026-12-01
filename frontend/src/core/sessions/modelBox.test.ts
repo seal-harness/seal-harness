@@ -61,7 +61,7 @@ it('shows the whole list again while the box still shows the current choice', ()
   const current = { provider: 'mockai', model: 'mock-gpt' }
   expect(modelRows(box, 'mock-gpt · mockai', current)).toHaveLength(8)
   // A model typed before goes with the provider in use.
-  expect(texts(modelRows(box, 'mock-gpt · mockai', current)).at(-1)).toBe('pick:mock-gpt-mini · mockai')
+  expect(texts(modelRows(box, 'mock-gpt · mockai', current)).slice(-1)).toEqual(['pick:mock-gpt-mini · mockai'])
 })
 
 it('filters by what is typed and offers the typed name with each provider', () => {
@@ -109,9 +109,9 @@ it('says which model Default means', () => {
 })
 
 it('brings back the model last started with while its provider can still be used', () => {
-  expect(restoredModel({ provider: 'mockai', model: 'mock-gpt-mini', repo: '' }, box)).toEqual({ provider: 'mockai', model: 'mock-gpt-mini' })
-  expect(restoredModel({ provider: 'gone', model: 'x', repo: '' }, box)).toBeNull()
-  expect(restoredModel({ provider: '', model: '', repo: '' }, box)).toBeNull()
+  expect(restoredModel({ provider: 'mockai', model: 'mock-gpt-mini' }, box)).toEqual({ provider: 'mockai', model: 'mock-gpt-mini' })
+  expect(restoredModel({ provider: 'gone', model: 'x' }, box)).toBeNull()
+  expect(restoredModel({ provider: '', model: '' }, box)).toBeNull()
   expect(restoredModel(null, box)).toBeNull()
 })
 

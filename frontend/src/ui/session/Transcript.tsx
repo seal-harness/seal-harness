@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
@@ -114,6 +114,7 @@ export function Transcript({
   seen: seenRecord,
   sendAgain = null,
   onFork,
+  empty,
 }: {
   transcript: TranscriptStore
   agent: string
@@ -123,6 +124,8 @@ export function Transcript({
   sendAgain?: SendAgain | null
   /** Offered at each reply a fork can start at. */
   onFork?: (at: number) => void
+  /** Shown instead of "No messages yet." while there are none, e.g. the session's setup. */
+  empty?: ReactNode
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   // What scrolls the transcript: the transcript itself, or the page in a slim window.
@@ -391,7 +394,7 @@ export function Transcript({
             ) : view.phase === 'failed' ? (
               <Failed message={view.message} onRetry={transcript.retry} />
             ) : view.rows.length === 0 ? (
-              <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
+              <div className="empty" style={EMPTY}>{empty ?? <span className="muted">No messages yet.</span>}</div>
             ) : (
               rows.slice(start, end).map((row) => (
               <Fragment key={drawKey(row, replaced)}>

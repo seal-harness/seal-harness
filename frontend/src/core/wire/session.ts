@@ -26,6 +26,8 @@ export type SessionInfo = {
   branchedFrom?: string | null
   /** The machine the session runs on (`local` is this one); null from a server that doesn't say. */
   machine?: string | null
+  /** Whether Seal adds its guidance and skills to the agent's prompt; absent from a server that doesn't say. */
+  sealFrontMatter?: boolean
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -47,6 +49,7 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   lastEntryAt: nullable(str),
   branchedFrom: nullable(str),
   machine: nullable(str),
+  sealFrontMatter: (v) => v !== false,
 })
 
 /** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { listAgents } from '../../core/api/agents'
+import { listAgents, type Agent } from '../../core/api/agents'
 import { listMachines } from '../../core/api/machines'
 import type { Result } from '../../core/api/client'
 import { listProviders } from '../../core/api/providers'
 import { listRepos } from '../../core/api/repos'
-import { addRepoHistory, getRepoHistory, setSealFrontMatter, setSessionAgent, setSessionPrompt, setupRepo } from '../../core/api/sessionSetup'
+import { addRepoHistory, addTypedModel, clearSessionAgent, getUiState, putLastOptions, setSealFrontMatter, setSessionAgent, setSessionPrompt, setupRepo } from '../../core/api/sessionSetup'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
 import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
@@ -14,16 +14,21 @@ import { createResource } from '../../core/resources/resource'
 import { followChanges } from '../../core/settings/live'
 import { NO_AGENT } from '../../core/sessions/agentName'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
+import { defaultModelText, isTyped, restoredModel, usableProviders, type ModelFacts } from '../../core/sessions/modelBox'
 import { branchProblem, repoProblem, repoSuggestions } from '../../core/sessions/repo'
 import { needsSetup, prepareSession, type AgentFile, type SessionSetup, type SetupApi } from '../../core/sessions/setup'
 import { createStart, onMachine, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
+import { ModelBox } from '../kit/ModelBox'
 import { navigate } from '../shell/router'
 import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
 
 /** The draft of the first message lives beside the sessions' own drafts. */
 export const NEW_SESSION_DRAFT = 'new-session'
+
+/** The agent picker's value for "no agent at all"; no agent name has a colon. */
+const NONE = ':none'
 
 const Down = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M3 6 L8 11 L13 6" /></svg>
@@ -99,7 +104,7 @@ export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: 
 }
 
 /** The one-off agent file: dropped here or chosen, its text is the session's whole agent prompt. */
-function AgentFileDrop({ file, onFile, disabled }: { file: AgentFile | null; onFile: (f: AgentFile | null) => void; disabled: boolean }) {
+export function AgentFileDrop({ file, onFile, disabled }: { file: AgentFile | null; onFile: (f: AgentFile | null) => void; disabled: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   const read = async (f: File | undefined) => { if (f) onFile({ name: f.name, content: await f.text() }) }
@@ -135,6 +140,12 @@ function AgentFileDrop({ file, onFile, disabled }: { file: AgentFile | null; onF
   )
 }
 
+/** The provider and model an agent brings, if it names both. */
+function agentModelOf(agents: readonly Agent[], id: string | null): ModelOption | null {
+  const a = id === null ? undefined : agents.find((x) => x.id === id)
+  return a?.provider && a.model ? { provider: a.provider, model: a.model } : null
+}
+
 /** Every session starts here: describe the task, pick agent and model, start. */
 export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boolean }) {
   const ports = usePorts()
@@ -143,22 +154,50 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const [modelsRes] = useState(() => createResource(() => listProviderModels(ports)))
   const agents = useStore(agentsRes).data ?? []
   const [agentId, setAgentId] = useState<string | null>(null)
-  const [model, setModel] = useState<ModelOption | null>(null)
+  const [noAgent, setNoAgent] = useState(false)
+  const [model, setModelState] = useState<ModelOption | null>(null)
   const [providersRes] = useState(() => createResource(() => listProviders(ports)))
-  const providers = useStore(providersRes).data ?? []
-  const models = modelOptions(useStore(modelsRes).data ?? [], providers)
+  const providersNow = useStore(providersRes)
+  const modelsNow = useStore(modelsRes)
+  const providers = providersNow.data ?? []
+  const providerModels = modelsNow.data ?? []
+  const usable = usableProviders(providerModels, providers)
+  const models = modelOptions(providerModels, providers).filter((m) => usable.some((p) => p.name === m.provider))
+  // Known only once both lists came back; until then nothing is said about providers.
+  const noProvider = providersNow.phase === 'ready' && modelsNow.phase === 'ready' && usable.length === 0
   const defaultProvider = providers.find((p) => p.isDefault)?.name ?? null
   const [reposRes] = useState(() => createResource(() => listRepos(ports)))
-  const [historyRes] = useState(() => createResource(() => getRepoHistory(ports)))
-  const suggestions = repoSuggestions((useStore(reposRes).data ?? []).map((r) => r.url), useStore(historyRes).data ?? [])
-  // The machine picker is shown only when there is more than one machine to choose; none chosen leaves it to Seal.
+  const [uiStateRes] = useState(() => createResource(() => getUiState(ports)))
+  const remembered = useStore(uiStateRes).data
+  const suggestions = repoSuggestions((useStore(reposRes).data ?? []).map((r) => r.url), remembered?.repoHistory ?? [])
   const live = useLive()
+  // Every list follows its changes: agents, providers and repositories added or removed elsewhere show up here.
+  useEffect(() => followChanges(live, 'agent-defs', agentsRes.reload), [live, agentsRes])
+  useEffect(() => followChanges(live, 'repos', reposRes.reload), [live, reposRes])
+  useEffect(() => {
+    const offA = followChanges(live, 'providers', providersRes.reload)
+    const offB = followChanges(live, 'providers', modelsRes.reload)
+    return () => { offA(); offB() }
+  }, [live, providersRes, modelsRes])
+  // The machine picker is shown only when there is more than one machine to choose; none chosen leaves it to Seal.
   const [machinesRes] = useState(() => createResource(() => listMachines(ports)))
   useEffect(() => followChanges(live, 'machines', machinesRes.reload), [live, machinesRes])
   const picker = machinePicker(useStore(machinesRes).data)
   const [machineChoice, setMachineChoice] = useState<string | null>(null)
   const machine = chosenMachine(picker, machineChoice)
-  const [repo, setRepo] = useState('')
+  const [repo, setRepoState] = useState('')
+  // What was chosen when a session was last started comes back, unless something was chosen here already.
+  const touched = useRef({ model: false, repo: false, restored: false })
+  const setModel = (m: ModelOption | null) => { touched.current.model = true; setModelState(m) }
+  const setRepo = (r: string) => { touched.current.repo = true; setRepoState(r) }
+  const ready = remembered !== undefined && providersNow.phase === 'ready' && modelsNow.phase === 'ready'
+  useEffect(() => {
+    if (!ready || touched.current.restored) return
+    touched.current.restored = true
+    const last = remembered?.last ?? null
+    if (!touched.current.model) setModelState(restoredModel(last, { providers: usable }))
+    if (!touched.current.repo && last && last.repo.trim() !== '') setRepoState(last.repo)
+  }, [ready, remembered, usable])
   const [branch, setBranch] = useState('')
   const [frontMatter, setFrontMatter] = useState(true)
   const [agentFile, setAgentFile] = useState<AgentFile | null>(null)
@@ -170,6 +209,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     setPrompt: (id, text, name) => setSessionPrompt(ports, id, text, name),
     setFrontMatter: (id, on) => setSealFrontMatter(ports, id, on),
     remember: (url) => addRepoHistory(ports, url),
+    clearAgent: (id) => clearSessionAgent(ports, id),
   }
   // Files wait in the tray until the session exists; then they upload, and the first message names them.
   const tray = useTray(null)
@@ -204,17 +244,35 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   // Only a finished start leaves the page, and only while the page is still shown.
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
   // An agent file replaces the agent; otherwise the agent the person chose wins over a repository's own.
-  const chosenAgent = agentFile ? null : agentId
+  const chosenAgent = agentFile || noAgent ? null : agentId
+  const facts: ModelFacts = {
+    providers: usable,
+    options: models,
+    typedBefore: remembered?.typedModels ?? [],
+    defaultText: defaultModelText({
+      agentChosen: chosenAgent !== null,
+      agentModel: agentModelOf(agents, chosenAgent),
+      // The gateway falls back to the default agent's model whenever none is sent.
+      defaultAgentModel: agentModelOf(agents, defaultAgentId(agents)),
+      providers: usable,
+    }),
+  }
+  /** Keep the choices for next time, once a session exists; only a help, so a failure changes nothing. */
+  const rememberChoices = () => {
+    void putLastOptions(ports, { provider: model?.provider ?? '', model: model?.model ?? '', typed: isTyped(model, facts), repo: hasRepo ? repo.trim() : '' })
+    if (model && isTyped(model, facts)) void addTypedModel(ports, model.model)
+  }
   const submit = async (anyway = false) => {
-    if (blank || filesStop || setupProblem) return
-    const setup: SessionSetup = { repo: hasRepo ? { url: repo, branch } : null, agent: chosenAgent, agentFile, frontMatter }
+    if (blank || filesStop || setupProblem || noProvider) return
+    const setup: SessionSetup = { repo: hasRepo ? { url: repo, branch } : null, agent: chosenAgent, noAgent: noAgent && !agentFile, agentFile, frontMatter }
     const prepare = needsSetup(setup) ? (id: string) => prepareSession(setupApi, id, setup) : undefined
-    leaveIfStarted(await start.start(draft.text, onMachine(startChoice(agents, chosenAgent, model), machine), { anyway, prepare }))
+    const s = await start.start(draft.text, onMachine(startChoice(agents, chosenAgent, model), machine), { anyway, prepare })
+    if ('sessionId' in s) rememberChoices()
+    leaveIfStarted(s)
   }
   const def = defaultAgentId(agents)
   const provider = startChoice(agents, chosenAgent, model).provider ?? defaultProvider
   const settled = state.phase === 'idle' || state.phase === 'refused'
-  const modelKey = (m: ModelOption) => `${m.provider}/${m.model}`
 
   return (
     <main className="main" aria-label="New session">
@@ -238,18 +296,17 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           <div className="composer-bar" style={{ flexWrap: 'wrap' }}>
             <Picker
               label="Agent"
-              value={agentFile ? '' : agentId ?? ''}
-              onChange={(v) => setAgentId(v === '' ? null : v)}
+              value={agentFile ? '' : noAgent ? NONE : agentId ?? ''}
+              onChange={(v) => { setNoAgent(v === NONE); setAgentId(v === '' || v === NONE ? null : v) }}
               disabled={agentFile !== null}
-              options={[{ value: '', text: agentFile ? 'The agent file' : def ? `Default (${def})` : NO_AGENT }, ...agents.map((a) => ({ value: a.id, text: a.displayName ?? a.id }))]}
+              options={[
+                { value: '', text: agentFile ? 'The agent file' : def ? `Default (${def})` : NO_AGENT },
+                // With a default agent, "None" is the only way to start without one.
+                ...(def ? [{ value: NONE, text: 'None' }] : []),
+                ...agents.map((a) => ({ value: a.id, text: `${a.displayName ?? a.id}${a.isDefault ? ' (default)' : ''}` })),
+              ]}
             />
-            <Picker
-              label="Model"
-              mono
-              value={model ? modelKey(model) : ''}
-              onChange={(v) => setModel(models.find((m) => modelKey(m) === v) ?? null)}
-              options={[{ value: '', text: chosenAgent ? "The agent's" : 'Default' }, ...models.map((m) => ({ value: modelKey(m), text: m.model }))]}
-            />
+            <ModelBox facts={facts} value={model} onChange={setModel} disabled={busy} />
             <label className="chip">
               <span className="muted">Repository</span>
               <input
@@ -286,6 +343,12 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
         <p className="hint">Agent and model come from setup unless you choose others here.</p>
         {hasRepo && <p className="hint">Seal clones the repository first. One with .agents/agents.md brings its own agent, unless you choose one.</p>}
         {setupProblem && <p className="field-error" role="status">{setupProblem}</p>}
+        {noProvider && (
+          <p className="t-meta warn" role="status">
+            No provider can answer yet: set an API key or install Ollama.{' '}
+            <a href="/settings/providers" onClick={(e) => { e.preventDefault(); navigate({ page: 'settings', section: 'providers' }) }}>Open Settings › Providers</a>
+          </p>
+        )}
         <label className="check">
           <input type="checkbox" checked={frontMatter} disabled={busy} onChange={(e) => setFrontMatter(e.target.checked)} />
           Add Seal Harness front matter
@@ -303,7 +366,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           onOpen={(id) => open(id, state.phase === 'not-sent' || state.phase === 'not-prepared')}
         />
         <div className="row-16">
-          <button type="button" className="btn btn-primary" disabled={blank || busy || filesStop !== null || setupProblem !== null || !settled} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary" disabled={blank || busy || filesStop !== null || setupProblem !== null || noProvider || !settled} onClick={() => void submit()}>
             {busy && <span className="spin" aria-hidden="true" />}
             {state.phase === 'preparing' ? (hasRepo ? 'Setting up the repository…' : 'Setting up the session…') : busy ? 'Starting…' : 'Start session'}
           </button>

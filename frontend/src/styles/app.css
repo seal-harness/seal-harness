@@ -119,3 +119,13 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
    paint containment never clips it, and find and select still reach every line. */
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* New session: the model box's list, and the setup of a session with no messages yet. */
+.seal .model-box-list { z-index: 50; max-height: 320px; overflow-y: auto; padding: 4px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--overlay); box-shadow: 0 8px 24px rgba(15, 26, 46, 0.16); }
+.seal .model-box-heading { padding: 8px 8px 4px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted); }
+.seal .model-box-option { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 14px; line-height: 20px;
+  color: var(--text); cursor: pointer; }
+.seal .model-box-option[aria-selected='true'] { font-weight: 600; }
+.seal .model-box-option.is-active { background: var(--raised); }
+.seal .empty-setup { width: 100%; max-width: 480px; margin: 0 auto; text-align: left; }

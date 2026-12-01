@@ -23,6 +23,7 @@ import type { SendAgain } from './FailureRow'
 import { FilesPanel } from './FilesPanel'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
 import { PageHead } from './PageHead'
+import { SessionSetupPanel } from './SessionSetupPanel'
 import { StatusBar, WorkingLine } from './StatusBar'
 import { Transcript } from './Transcript'
 
@@ -70,6 +71,9 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   })
   const canFork = useFeature('fork')
   const [fork] = useState(() => (at: number) => navigate({ page: 'fork', id, at }))
+  // A session with no messages can still be set up, until a turn starts.
+  const idle = state.state.s !== 'working' && state.state.s !== 'stopping'
+  const setup = !archived && session && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -85,7 +89,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} empty={setup} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} />}
           {(open.length > 0 || offlineSince) && (
             <div className="dock">

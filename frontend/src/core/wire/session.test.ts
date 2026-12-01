@@ -29,3 +29,10 @@ it('reads the machine a session runs on; an older server names none', () => {
   expect(sessionInfo(base, 'session').machine).toBeNull()
   expect(() => sessionInfo({ ...base, machine: 3 }, 'session')).toThrow()
 })
+
+it("reads whether Seal adds its guidance; only an explicit false turns it off", () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  expect(sessionInfo({ ...base, sealFrontMatter: false }, 'session').sealFrontMatter).toBe(false)
+  expect(sessionInfo({ ...base, sealFrontMatter: true }, 'session').sealFrontMatter).toBe(true)
+  expect(sessionInfo(base, 'session').sealFrontMatter).toBe(true)
+})

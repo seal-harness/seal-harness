@@ -53,7 +53,7 @@ export type LastOptions = { provider: string; model: string; repo: string }
 /** What Seal remembers for the new-session page. */
 export type UiState = { last: LastOptions | null; typedModels: string[]; repoHistory: string[] }
 
-const strings = (x: unknown, a: string) => (x == null ? [] : arr(str)(x, a))
+const strings = (x: unknown, a?: string) => (x == null ? [] : arr(str)(x, a))
 const text = (x: unknown) => (typeof x === 'string' ? x : '')
 
 /** The remembered choices, the model names typed before and the repository addresses used before, most recent first. */

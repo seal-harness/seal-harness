@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { chooseModel, test, expect } from './fixtures'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -1361,7 +1361,7 @@ test.describe('attaching files to a message', () => {
     expect(made.status()).toBe(201)
     const before = ((await (await page.request.get(`${mock}/_mock/requests`)).json()) as unknown[]).length
     await page.goto('/?ui=new')
-    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/mock-gpt`)
+    await chooseModel(page, name, 'mock-gpt')
     const title = `Describe this picture ${Date.now()}`
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
     await page.locator('input[type=file][multiple]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') })
