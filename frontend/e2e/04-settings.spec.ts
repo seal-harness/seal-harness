@@ -268,17 +268,20 @@ function sent(page: Page, prefix: string): string[] {
   return seen
 }
 
-test('providers: set-up ones first with their state, the rest offered to set up', async ({ page }) => {
+test('providers: only the set-up ones are listed, and New provider offers the rest', async ({ page }) => {
   const changes = sent(page, '/api/providers')
   await page.goto('/settings/providers?ui=new')
   const list = settings(page).getByRole('region', { name: 'Providers' })
   const ollama = list.getByRole('button', { name: /Ollama \(local\)/ })
   await expect(ollama).toContainText('Default')
   await expect(ollama).toContainText('Running')
-  await expect(list).toContainText('Not set up yet')
-  await expect(list.getByRole('button', { name: /OpenRouter.*Set up/ })).toBeVisible()
   await expect(settings(page).getByRole('heading', { name: 'Ollama (local)' })).toBeVisible()
   await expect(page.getByLabel('Use this provider for new sessions')).toBeChecked()
+  await expect(list).not.toContainText('Not set up yet')
+  await expect(list.getByRole('button', { name: /OpenRouter/ })).toHaveCount(0)
+  await settings(page).getByRole('button', { name: 'New provider', exact: true }).click()
+  await expect(page.getByLabel('Provider', { exact: true }).locator('option', { hasText: 'OpenRouter' })).toHaveCount(1)
+  await expect(page.getByLabel('Provider', { exact: true }).locator('option', { hasText: 'OpenAI-compatible' })).toHaveCount(1)
   expect(changes).toEqual([])
 })
 

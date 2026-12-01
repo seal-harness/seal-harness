@@ -25,10 +25,10 @@ async function seenSince(page: Page, from = 0): Promise<SeenRequest[]> {
   return ((await res.json()) as SeenRequest[]).slice(from)
 }
 
-/** Fill in Add provider for an OpenAI-compatible server and create it. */
+/** Fill in New provider for an OpenAI-compatible server and create it. */
 async function addThroughForm(page: Page, name: string, key: string, address = OPENAI()): Promise<void> {
   await page.goto('/settings/providers?ui=new')
-  await settings(page).getByRole('button', { name: 'Add provider' }).click()
+  await settings(page).getByRole('button', { name: 'New provider', exact: true }).click()
   await page.getByLabel('Provider', { exact: true }).selectOption('openai-compatible')
   await page.getByLabel('Name', { exact: true }).fill(name)
   await page.getByLabel('Address', { exact: true }).fill(address)

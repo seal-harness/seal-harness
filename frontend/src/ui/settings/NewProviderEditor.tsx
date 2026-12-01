@@ -9,17 +9,16 @@ import { SaveFailed, SaveStatus } from './results'
 import { VaultLocked } from './VaultLocked'
 import { BackToList } from './steps'
 
-/** The Add provider form. Nothing typed here is kept anywhere but this form. */
-export function NewProviderEditor({ page, type, onTyped, onCancel }: {
+/** The New provider form. Nothing typed here is kept anywhere but this form. */
+export function NewProviderEditor({ page, onTyped, onCancel }: {
   page: ProvidersPage
-  type?: string
   onTyped: (typed: boolean) => void
   onCancel: () => void
 }) {
   const ports = usePorts()
   const all = useStore(page.list).data ?? []
   const kinds = offerable(all)
-  const [form, setForm] = useState<NewProviderForm>(() => emptyNewProvider(type && kinds.includes(type) ? type : kinds[0]))
+  const [form, setForm] = useState<NewProviderForm>(() => emptyNewProvider(kinds[0]))
   const [at, setAt] = useState(0)
   const [create] = useState(() => createAction(async (f: NewProviderForm) => {
     const r = await page.create(f)

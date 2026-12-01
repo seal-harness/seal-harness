@@ -11,8 +11,6 @@ import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } f
 import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
 
-const GROUP = { padding: '16px 16px 4px' }
-
 export function ProvidersPage() {
   const ports = usePorts()
   const [page] = useState(() => createProvidersPage(ports))
@@ -20,19 +18,17 @@ export function ProvidersPage() {
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const [typed, setTyped] = useState(false)
-  const [newType, setNewType] = useState<string | undefined>(undefined)
   useLeaveGuard(typed)
-  const { setUp, notSetUp } = splitProviders(state.data ?? [])
+  const { setUp } = splitProviders(state.data ?? [])
   const sel = shown(chosen, setUp.map((p) => p.name))
   const open = sel.kind === 'item' ? setUp.find((p) => p.name === sel.id) : undefined
-  const choose = (s: Selection, type?: string) => {
+  const choose = (s: Selection) => {
     if (typed && !window.confirm('Leave without saving? What you typed is not kept.')) return
     setTyped(false)
-    setNewType(type)
     page.selection.choose(s)
   }
-  const startNew = (type?: string) => choose({ kind: 'new' }, type)
-  const make = <button type="button" className="btn btn-sm push" onClick={() => startNew()}><Plus />Add provider</button>
+  // The kind of provider is chosen in the form, from the ones not set up yet.
+  const make = <button type="button" className="btn btn-sm push" onClick={() => choose({ kind: 'new' })}><Plus />New provider</button>
   return (
     <>
       <ListColumn title="Providers" noun="Providers" state={{ phase: state.phase, hasData: state.data !== undefined }} count={setUp.length} action={make}>
@@ -48,15 +44,9 @@ export function ProvidersPage() {
             </ItemRow>
           )
         })}
-        {notSetUp.length > 0 ? <span className="t-meta" style={GROUP}>Not set up yet</span> : null}
-        {notSetUp.map((p) => (
-          <ItemRow key={p.name} title={providerLabel(p)} meta={providerMeta(p)} active={false} onOpen={() => startNew(p.name)}>
-            <span className="t-meta push">Set up</span>
-          </ItemRow>
-        ))}
       </ListColumn>
       {sel.kind === 'new' && state.data !== undefined
-        ? <NewProviderEditor key={newType ?? ''} page={page} type={newType} onTyped={setTyped} onCancel={() => choose({ kind: 'none' })} />
+        ? <NewProviderEditor page={page} onTyped={setTyped} onCancel={() => choose({ kind: 'none' })} />
         : open ? <ProviderEditor key={open.name} provider={open} page={page} onTyped={setTyped} />
         : state.data !== undefined ? <EditorEmpty text="Nothing to edit yet. A new provider opens here." />
         : state.phase === 'failed' ? <EditorLoadFailed what="providers" error={state.error} onRetry={page.list.reload} />
