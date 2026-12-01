@@ -1188,3 +1188,88 @@ body {
 }
 .signout-button:hover { color: var(--text-primary); border-color: var(--text-faint); }
 .signout-button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ── Session status control (replaces the ✕ on session rows) ──────────── */
+
+/* Always in the layout. Hiding is expressed with OPACITY, never display:none
+ * or visibility:hidden — both of those remove the element from the tab order
+ * and the accessibility tree, which would make this control unreachable by
+ * keyboard. It is the only way to close a session tab once the ✕ is gone, so
+ * that would strand keyboard users.
+ *
+ * It is also always VISIBLE on hover (not revealed on hover), because the
+ * menu it opens is the point: the operator preferred hover-to-open over
+ * click-to-open as one fewer click for the common "park this session". */
+.status-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity var(--duration-fast) ease,
+              background var(--duration-fast) ease,
+              color var(--duration-fast) ease;
+  flex-shrink: 0;
+}
+
+/* Visible on row hover and while focused. `:focus-within` on the row is not
+ * needed: the button itself is focusable and carries `:focus-visible`. */
+.agent-row:hover .status-menu-trigger,
+.session-row:hover .status-menu-trigger,
+.status-menu-trigger:focus-visible,
+.status-menu-trigger[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.status-menu-trigger:hover {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+
+.status-menu-trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px rgba(124, 108, 246, 0.4);
+}
+
+.status-menu-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 132px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.status-menu-item {
+  display: block;
+  width: 100%;
+  padding: 3px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-menu-item:hover,
+.status-menu-item:focus-visible {
+  background: var(--accent-primary);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.status-menu-item-current {
+  font-weight: 600;
+}

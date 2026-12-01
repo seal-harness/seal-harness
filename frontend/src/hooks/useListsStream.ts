@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { SessionInfo, TabInfo } from '../types'
-import type { ListsSnapshot, StreamClient } from '../types/stream'
+import type { ListsSnapshot, StatusSection, StreamClient } from '../types/stream'
 import { streamClient } from '../lib/streamClient'
 import { fetchJson, mapTabInfo, type TabInfoWire } from './useApi'
 
@@ -10,6 +10,7 @@ export function useListsStream(client?: StreamClient) {
   const [recentSessions, setRecentSessions] = useState<SessionInfo[]>([])
   const [archivedSessions, setArchivedSessions] = useState<SessionInfo[]>([])
   const [tabSessions, setTabSessions] = useState<SessionInfo[]>([])
+  const [statusSections, setStatusSections] = useState<StatusSection[]>([])
   const [thinkingSessionIds, setThinkingSessionIds] = useState<string[]>([])
   // Flips true on the FIRST `lists` frame, regardless of content. App.tsx
   // uses this to switch from REST polling to WS push — the frame may carry
@@ -30,6 +31,8 @@ export function useListsStream(client?: StreamClient) {
     // separately so a tab can still resolve its session (label + edit pencil).
     // Tolerate older servers that omit the field by defaulting to [].
     setTabSessions(snapshot.tabSessions ?? [])
+    // Tolerate older servers that omit the field.
+    setStatusSections(snapshot.statusSections ?? [])
     // Hydration set for the sidebar's thinking indicator (see
     // useSessionActivityStream). Tolerate older servers that omit the field.
     setThinkingSessionIds(snapshot.thinkingSessionIds ?? [])
@@ -51,5 +54,5 @@ export function useListsStream(client?: StreamClient) {
     })
   }, [applySnapshot])
 
-  return { tabs, recentSessions, archivedSessions, tabSessions, thinkingSessionIds, received, refresh }
+  return { tabs, recentSessions, archivedSessions, tabSessions, statusSections, thinkingSessionIds, received, refresh }
 }

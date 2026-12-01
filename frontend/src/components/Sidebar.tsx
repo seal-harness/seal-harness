@@ -1,14 +1,15 @@
 import { useState, useMemo } from 'react'
-import type { SessionInfo, TabInfo } from '../types'
-import { findSession, sessionDisplayTitle, shortenModel, tabDisplayLabel, providerFromRuntime } from '../types'
+import type { SessionInfo, SessionStatus, TabInfo } from '../types'
+import { findSession, tabDisplayLabel, shortenModel, providerFromRuntime } from '../types'
 import type { SessionActivityState } from '../types/stream'
+import type { StatusSection } from '../types/stream'
 import { sortTabsForSidebar, formatAge } from '../lib/tabStatus'
 import { type TabLineField, loadTabLineFields, saveTabLineFields } from '../lib/tabLineConfig'
-import { ActiveTabs, renderConfigurableLine, deriveRepoName, type TabLineData } from './ActiveTabs'
+import { ActiveTabs } from './ActiveTabs'
 import { RunningHarnesses } from './RunningHarnesses'
 import { TabLineConfigBar } from './TabLineConfigBar'
-import { ROW_SESSION_NAME_INDENT_PX, ROW_SECOND_LINE_INDENT_PX } from './RowLayout'
-import { ActivityDot } from './StatusDot'
+import { SessionRow } from './SessionRow'
+import { StatusSections } from './StatusSections'
 
 /** A "Recent Sessions" section header — plain label, no action button.
  *  The "New Tab" button in Active Tabs is the single entry point for
@@ -29,202 +30,6 @@ function RecentSessionsHeader() {
   )
 }
 
-function ArchiveButton({ onArchive }: { onArchive: () => void }) {
-  return (
-    <button
-      className="session-archive"
-      title="Archive (hide from Recent Sessions; transcript stays on disk)"
-      aria-label="Archive session"
-      onClick={(e) => { e.stopPropagation(); onArchive() }}
-    >
-      <svg
-        width="11" height="11" viewBox="0 0 16 16" fill="none"
-        stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <rect x="2" y="3" width="12" height="3" rx="0.5" />
-        <path d="M3 6 v6 a1 1 0 0 0 1 1 h8 a1 1 0 0 0 1 -1 v-6" />
-        <path d="M6.5 9 h3" />
-      </svg>
-    </button>
-  )
-}
-
-function UnarchiveButton({ onUnarchive }: { onUnarchive: () => void }) {
-  return (
-    <button
-      className="btn btn-ghost"
-      style={{ fontSize: 10, padding: '1px 6px', lineHeight: 1.4 }}
-      aria-label="Unarchive"
-      onClick={(e) => { e.stopPropagation(); onUnarchive() }}
-    >
-      Unarchive
-    </button>
-  )
-}
-
-function SessionRow({
-  session,
-  selected,
-  onSelect,
-  onArchive,
-  onUnarchive,
-  activity,
-  fields,
-}: {
-  session: SessionInfo
-  selected: boolean
-  onSelect: () => void
-  onArchive?: (id: string) => void
-  onUnarchive?: (id: string) => void
-  activity?: SessionActivityState
-  /** Ordered list of fields to render on the second line — same config as
-   *  Active Tabs / Running Harnesses tab rows. */
-  fields?: TabLineField[]
-}) {
-  const isThinking = activity?.harness === 'thinking'
-  const unread = activity?.unread ?? 0
-
-  const rowClasses = [
-    'agent-row session-row px-3 py-2',
-    selected ? 'selected' : '',
-    isThinking ? 'shimmer' : '',
-  ].filter(Boolean).join(' ')
-
-  const displayName = sessionDisplayTitle(session)
-  const ageBasis = activity?.lastEntryAt ?? session.lastActive
-  const age = formatAge(ageBasis) || 'now'
-
-  return (
-    <div className={rowClasses} onClick={onSelect}>
-      <div className="flex items-center gap-2">
-        {/* No leading slots on a session row: the name itself is inset to
-            where a tab row's number starts (see RowLayout). The thinking dot
-            sits immediately after the name rather than before it — there is
-            no room before, since the name begins only 4px in from the row
-            edge. The two are grouped so the dot stays attached to the name
-            instead of being pushed to the row's trailing edge. */}
-        <span className="flex items-center gap-1 mr-auto min-w-0">
-          <span
-            className="text-sm truncate"
-            style={{
-              color: 'var(--text-muted)',
-              letterSpacing: 'var(--tracking-tight)',
-              marginLeft: ROW_SESSION_NAME_INDENT_PX,
-            }}
-          >
-            {displayName}
-          </span>
-          {isThinking && <ActivityDot activity="thinking" />}
-        </span>
-        {unread > 0 && (
-          <span
-            className="pill"
-            style={{
-              background: 'var(--accent-primary)',
-              color: 'var(--text-primary)',
-              padding: '0 0.4em',
-              fontSize: '0.7em',
-            }}
-            aria-label={`${unread} new entries`}
-          >
-            {unread}
-          </span>
-        )}
-        {onArchive && <ArchiveButton onArchive={() => onArchive(session.id)} />}
-        {onUnarchive && <UnarchiveButton onUnarchive={() => onUnarchive(session.id)} />}
-        <span className="pill token-count">{age}</span>
-      </div>
-      {(() => {
-        const data: TabLineData = {
-          provider: providerFromRuntime(session.runtime),
-          model: session.model ? shortenModel(session.model) : '',
-          repoName: deriveRepoName(session.repoUrl, session.agent),
-          repoUrl: session.repoUrl,
-          channel: session.channel,
-          agent: session.agent,
-          machine: session.machine,
-        }
-        const line = renderConfigurableLine(fields ?? [], data)
-        if (!line) return null
-        return (
-          <div
-            className="text-xs mt-0.5 flex items-center gap-1"
-            style={{
-              color: 'var(--text-muted)',
-              lineHeight: 'var(--leading-tight)',
-              marginLeft: ROW_SECOND_LINE_INDENT_PX,
-            }}
-            data-testid={`session-status-label-${session.id}`}
-          >
-            {line}
-          </div>
-        )
-      })()}
-    </div>
-  )
-}
-
-function ArchivedSection({
-  sessions,
-  selectedId,
-  onSelectSession,
-  onUnarchive,
-  fields,
-}: {
-  sessions: SessionInfo[]
-  selectedId: string | null
-  onSelectSession: (id: string) => void
-  onUnarchive: (id: string) => void
-  fields: TabLineField[]
-}) {
-  const [expanded, setExpanded] = useState(false)
-
-  if (sessions.length === 0) return null
-
-  return (
-    <div
-      data-testid="archived-section"
-      className="shrink-0 flex flex-col"
-      style={{
-        borderTop: '1px solid var(--border)',
-        maxHeight: '50%',
-        ...(expanded ? {} : { height: 'var(--bottombar-height)', justifyContent: 'center' }),
-      }}
-    >
-      <div
-        className="px-3 py-1.5 flex items-center justify-between cursor-pointer shrink-0"
-        style={{ color: 'var(--text-primary)' }}
-        onClick={() => setExpanded(!expanded)}
-      >
-        <span
-          className="text-xs font-semibold uppercase"
-          style={{ letterSpacing: '0.08em' }}
-        >
-          Archived ({sessions.length})
-        </span>
-        <span data-testid="collapse-icon" style={{ fontSize: 12 }}>
-          {expanded ? '▾' : '▸'}
-        </span>
-      </div>
-      {expanded && (
-        <div className="overflow-y-auto sidebar-scroll">
-          {sessions.map((s) => (
-            <SessionRow
-              key={s.id}
-              session={s}
-              selected={selectedId === `session:${s.id}`}
-              onSelect={() => onSelectSession(s.id)}
-              onUnarchive={onUnarchive}
-              fields={fields}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function Sidebar({
   tabs,
   sessions,
@@ -235,9 +40,11 @@ export function Sidebar({
   onSelectTab,
   onSelectSession,
   onNewTab,
-  onUnarchiveSession,
+  onSetSessionStatus,
+  statusSections,
+  statusOverrides,
+  statusSessions,
   onCloseTab,
-  onArchiveSession,
   onDismissTab,
   onAcknowledgeTab,
   onReleaseTab,
@@ -254,8 +61,11 @@ export function Sidebar({
   onSelectTab: (index: number) => void
   onSelectSession: (id: string) => void
   onNewTab: () => void
-  onUnarchiveSession: (id: string) => void
-  onArchiveSession: (id: string) => void
+  onSetSessionStatus: (id: string, status: SessionStatus) => void
+  statusSections?: StatusSection[]
+  /** Optimistic status overrides, consulted before the server value. */
+  statusOverrides?: Map<string, SessionStatus>
+  statusSessions?: SessionInfo[]
   onCloseTab: (index: number) => void
   onDismissTab: (index: number) => void
   onAcknowledgeTab: (index: number) => void
@@ -361,6 +171,16 @@ export function Sidebar({
   // that — this filter drops any session that's also in `tabs[].session_id`
   // so the sidebar never shows a duplicate. The backend is the source of
   // truth; this is the safety net.
+  // A row's effective status: the optimistic override wins over the server
+  // value. `recent` is the Recent list's own default, so an unknown status on
+  // a Recent row reads as `recent`; elsewhere `undefined` stays undefined so a
+  // row does not claim a fact the server never stated.
+  const statusOf = (id: string): SessionStatus | undefined =>
+    statusOverrides?.get(id)
+      ?? statusSessions?.find((s) => s.id === id)?.sessionStatus
+      ?? archivedSessions.find((s) => s.id === id)?.sessionStatus
+      ?? (sessions.some((s) => s.id === id) ? 'recent' : undefined)
+
   const recentSessions = sessions.filter(
     (s) => !tabs.some((t) => t.session_id === s.id)
   )
@@ -390,6 +210,8 @@ export function Sidebar({
           onDismiss={onDismissTab}
           onAcknowledge={onAcknowledgeTab}
           onRelease={onReleaseTab}
+          onSetStatus={onSetSessionStatus}
+          statusOf={(t) => (t.session_id ? statusOf(t.session_id) : undefined)}
         />
 
         <RunningHarnesses
@@ -410,6 +232,8 @@ export function Sidebar({
           onDismiss={onDismissTab}
           onAcknowledge={onAcknowledgeTab}
           onRelease={onReleaseTab}
+          onSetStatus={onSetSessionStatus}
+          statusOf={(t) => (t.session_id ? statusOf(t.session_id) : undefined)}
         />
         <RecentSessionsHeader/>
         {recentSessions.map((s) => (
@@ -418,17 +242,19 @@ export function Sidebar({
             session={s}
             selected={selectedId === `session:${s.id}`}
             onSelect={() => onSelectSession(s.id)}
-            onArchive={onArchiveSession}
+            status={statusOf(s.id)}
+            onSetStatus={(st) => onSetSessionStatus(s.id, st)}
             activity={sessionActivity?.[s.id]}
             fields={tabLineFields}
           />
         ))}
       </div>
-      <ArchivedSection
-        sessions={archivedSessions}
+      <StatusSections
+        sections={statusSections ?? []}
+        statusOf={statusOf}
         selectedId={selectedId}
         onSelectSession={onSelectSession}
-        onUnarchive={onUnarchiveSession}
+        onSetStatus={onSetSessionStatus}
         fields={tabLineFields}
       />
       <TabLineConfigBar

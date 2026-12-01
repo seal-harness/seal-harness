@@ -339,8 +339,7 @@ describe('Sidebar', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -351,21 +350,23 @@ describe('Sidebar', () => {
     expect(screen.getByText('Recent Sessions')).toBeTruthy()
     expect(screen.getByLabelText('New tab')).toBeTruthy()
   })
-  it('renders Active Tabs + Recent Sessions + Archived sections together', () => {
+  it('renders Active Tabs + Recent Sessions + the status accordion together', () => {
+    // Archived is no longer a bespoke section: it is one of the six parking
+    // statuses, delivered in `statusSections` and rendered by the accordion.
     const tabs = [makeTab({ index: 0, label: 'A tab' })]
     const sessions = [makeSession({ id: 's2', description: 'A session' })]
-    const archived = [makeSession({ id: 'old', description: 'Old' })]
+    const archived = [makeSession({ id: 'old', description: 'Old', sessionStatus: 'archived' })]
     render(
       <Sidebar
         tabs={tabs}
         sessions={sessions}
         archivedSessions={archived}
+        statusSections={[{ status: 'archived', sessions: archived }]}
         selectedId={null}
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -376,7 +377,8 @@ describe('Sidebar', () => {
     expect(screen.getByText('A tab')).toBeTruthy()
     expect(screen.getByText('Recent Sessions')).toBeTruthy()
     expect(screen.getByText('A session')).toBeTruthy()
-    expect(screen.getByTestId('archived-section')).toBeTruthy()
+    expect(screen.getByTestId('status-sections')).toBeTruthy()
+    expect(screen.getByTestId('status-header-archived')).toBeTruthy()
   })
   it('renders the harness-kind tabs under Running Harnesses, not Active Tabs', () => {
     const tabs = [
@@ -392,8 +394,7 @@ describe('Sidebar', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -404,8 +405,12 @@ describe('Sidebar', () => {
     expect(screen.getByText('harness tab')).toBeTruthy()
     expect(screen.getByTestId('running-harnesses-section')).toBeTruthy()
   })
-  it('fires onArchiveSession when the archive button on a session row is clicked', () => {
-    const onArchiveSession = vi.fn()
+  it('gives every Recent row a status menu instead of a separate archive button', () => {
+    // Requirement 3: a session can be parked from wherever it is shown. The
+    // separate Archive button is gone — `archived` is one of the six menu
+    // items, and keeping both would re-create the duplicate affordance the ✕
+    // replacement exists to remove.
+    const onSet = vi.fn()
     const sessions = [makeSession({ id: 's1', description: 'Sess' })]
     render(
       <Sidebar
@@ -416,40 +421,17 @@ describe('Sidebar', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={onArchiveSession}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={onSet}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
         onReleaseTab={() => {}}
       />,
     )
-    fireEvent.click(screen.getByLabelText('Archive session'))
-    expect(onArchiveSession).toHaveBeenCalledWith('s1')
-  })
-  it('shows the Unarchive button for archived sessions', () => {
-    const archived = [makeSession({ id: 'old', description: 'Old' })]
-    render(
-      <Sidebar
-        tabs={[]}
-        sessions={[]}
-        archivedSessions={archived}
-        selectedId={null}
-        onSelectTab={() => {}}
-        onSelectSession={() => {}}
-        onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
-        onCloseTab={() => {}}
-        onDismissTab={() => {}}
-        onAcknowledgeTab={() => {}}
-        onReleaseTab={() => {}}
-      />,
-    )
-    // Expand the archived section first.
-    fireEvent.click(screen.getByTestId('collapse-icon'))
-    expect(screen.getByText('Old')).toBeTruthy()
-    expect(screen.getByLabelText('Unarchive')).toBeTruthy()
+    expect(screen.queryByLabelText('Archive session')).toBeNull()
+    fireEvent.click(screen.getByTestId('session-status-s1'))
+    fireEvent.click(screen.getByText('Backlog'))
+    expect(onSet).toHaveBeenCalledWith('s1', 'backlog')
   })
   it('resolves a tab label via the backing session (session appears in Active Tabs only, NOT Recent Sessions)', () => {
     const tabs = [makeTab({ index: 0, kind: 'session:anthropic', session_id: 's1', label: 'STALE-TAB-LABEL' })]
@@ -463,8 +445,7 @@ describe('Sidebar', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -517,8 +498,7 @@ describe('Sidebar — tab status indicator', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -573,8 +553,7 @@ describe('Sidebar — tab status indicator', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -606,8 +585,7 @@ describe('Sidebar — tab status indicator', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -645,8 +623,7 @@ describe('Sidebar — tab second-line info (repo · provider · model · agent)'
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -681,8 +658,7 @@ describe('Sidebar — tab second-line info (repo · provider · model · agent)'
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -719,8 +695,7 @@ describe('Sidebar — tab second-line info (repo · provider · model · agent)'
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -756,8 +731,7 @@ describe('Sidebar — tab second-line info (repo · provider · model · agent)'
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -795,8 +769,7 @@ describe('Sidebar — configurable tab second-line fields', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -828,8 +801,7 @@ describe('Sidebar — configurable tab second-line fields', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -860,8 +832,7 @@ describe('Sidebar — configurable tab second-line fields', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -885,8 +856,7 @@ describe('Sidebar — configurable tab second-line fields', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -914,8 +884,7 @@ describe('Sidebar — tab age pill', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -954,8 +923,7 @@ describe('Sidebar — tab age pill', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -979,8 +947,7 @@ describe('Sidebar — tab age pill', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -1013,8 +980,7 @@ describe('Sidebar — session second-line configurable fields', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -1049,8 +1015,7 @@ describe('Sidebar — session second-line configurable fields', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -1076,20 +1041,20 @@ describe('Sidebar — session second-line configurable fields', () => {
         tabs={[]}
         sessions={[]}
         archivedSessions={archived}
+        statusSections={[{ status: 'archived', sessions: archived }]}
         selectedId={null}
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
         onReleaseTab={() => {}}
       />,
     )
-    // Expand the archived section.
-    fireEvent.click(screen.getByTestId('collapse-icon'))
+    // Expand the Archived section of the accordion.
+    fireEvent.click(screen.getByTestId('status-header-archived'))
     // Default config: provider · repo · channel. No channel → the provider
     // badge plus the repo name.
     const label = screen.getByTestId('session-status-label-old1')
@@ -1112,12 +1077,12 @@ describe('Sidebar — session second-line configurable fields', () => {
         tabs={[]}
         sessions={[]}
         archivedSessions={archived}
+        statusSections={[{ status: 'archived', sessions: archived }]}
         selectedId={null}
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -1151,28 +1116,28 @@ describe('Sidebar — row indentation parity across sections', () => {
     const tabs = [makeTab({ index: 0, kind: 'session:anthropic', session_id: 't1' })]
     const tabSessions = [makeSession({ id: 't1', description: 'Tab row', channel: 'web' })]
     const sessions = [makeSession({ id: 'r1', description: 'Recent row', channel: 'web' })]
-    const archivedSessions = [makeSession({ id: 'a1', description: 'Archived row', channel: 'web' })]
+    const archivedSessions = [makeSession({ id: 'a1', description: 'Archived row', channel: 'web', sessionStatus: 'archived' })]
     render(
       <Sidebar
         tabs={tabs}
         sessions={sessions}
         archivedSessions={archivedSessions}
+        statusSections={[{ status: 'archived', sessions: archivedSessions }]}
         tabSessions={tabSessions}
         selectedId={null}
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
         onReleaseTab={() => {}}
       />,
     )
-    // The Archived section is collapsed by default — expand it so its row
-    // participates in the comparison.
-    fireEvent.click(screen.getByTestId('collapse-icon'))
+    // The Archived group of the accordion is collapsed by default — expand it
+    // so its row participates in the comparison.
+    fireEvent.click(screen.getByTestId('status-header-archived'))
     return {
       tabRow: screen.getByText('Tab row').closest('.agent-row') as HTMLElement,
       recentRow: screen.getByText('Recent row').closest('.agent-row') as HTMLElement,
@@ -1229,8 +1194,7 @@ describe('Sidebar — row indentation parity across sections', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}
@@ -1252,8 +1216,7 @@ describe('Sidebar — row indentation parity across sections', () => {
         onSelectTab={() => {}}
         onSelectSession={() => {}}
         onNewTab={() => {}}
-        onArchiveSession={() => {}}
-        onUnarchiveSession={() => {}}
+        onSetSessionStatus={() => {}}
         onCloseTab={() => {}}
         onDismissTab={() => {}}
         onAcknowledgeTab={() => {}}

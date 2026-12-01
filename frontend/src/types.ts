@@ -30,6 +30,48 @@ export interface HarnessInfo {
 
 // ── Session ────────────────────────────────────────────────────────────
 
+/** A session's PARKING status — the operator's intent for it, not its
+ *  liveness. Distinct from `TabInfo.status`, which is harness liveness
+ *  (`running | idle | exited | orphaned`). The names are similar on purpose
+ *  (both are statuses of a session-ish thing) but the vocabularies do not
+ *  overlap, which is why the wire key is `sessionStatus`, not `status`.
+ *
+ *  `active` is NOT a member: it is derived from whether a session has an open
+ *  tab, so it is never stored and never settable. */
+export type SessionStatus =
+  | 'recent'
+  | 'backlog'
+  | 'icebox'
+  | 'finished'
+  | 'canceled'
+  | 'archived'
+
+/** Every settable status, in the order the sidebar menu renders them.
+ *  `recent` is first because it is how a session returns to the ordinary
+ *  recent list; `archived` is last because its section is last. */
+export const SETTABLE_STATUSES: SessionStatus[] = [
+  'recent',
+  'backlog',
+  'icebox',
+  'finished',
+  'canceled',
+  'archived',
+]
+
+/** The user-facing label for a parking status. Named `sessionStatusLabel`
+ *  rather than `statusLabel`: there are already two module-scoped
+ *  `statusLabel` maps meaning LIVENESS (`ActiveTabs.tsx`, `HarnessControls.tsx`),
+ *  and picking the wrong import would silently render "running" as a parking
+ *  status. */
+export const sessionStatusLabel: Record<SessionStatus, string> = {
+  recent: 'Recent',
+  backlog: 'Backlog',
+  icebox: 'Icebox',
+  finished: 'Finished',
+  canceled: 'Canceled',
+  archived: 'Archived',
+}
+
 /** A session row from `GET /api/sessions` / `GET /api/sessions/archived`.
  *  Matches the gateway's `SessionInfo` JSON (the widened `SessionMeta` +
  *  channel provenance from `MessageSource`). */
@@ -65,6 +107,11 @@ export interface SessionInfo {
    *  or no user message. Used by the sidebar to sort the Active Tabs list
    *  (newest last-user-message first within each status bucket). */
   lastUserMessageAt: string | null
+  /** The session's parking status. Optional so the SPA still works against an
+   *  older server that omits the field; `undefined` means "unknown", which the
+   *  status menu renders as nothing selected rather than as `recent` — a row
+   *  must not claim a fact the server never stated. */
+  sessionStatus?: SessionStatus
   /** Context occupancy of the most recent completed response (the provider's
    *  reported `input + output` tokens), derived server-side from the whole
    *  session's `entries.jsonl`. Null when no response has reported usage.
@@ -213,11 +260,13 @@ export function findSession(
   sessions: SessionInfo[],
   archivedSessions: SessionInfo[],
   tabSessions: SessionInfo[] = [],
+  statusSessions: SessionInfo[] = [],
 ): SessionInfo | undefined {
   if (!id) return undefined
   return sessions.find((s) => s.id === id)
     ?? archivedSessions.find((s) => s.id === id)
     ?? tabSessions.find((s) => s.id === id)
+    ?? statusSessions.find((s) => s.id === id)
 }
 
 /** Convert a numeric tab index (0..35) to its single-character display label,

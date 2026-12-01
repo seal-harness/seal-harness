@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { TopBar, type TopSection } from './components/TopBar'
 import { Sidebar } from './components/Sidebar'
+import type { StatusSection } from './types/stream'
+import type { SessionStatus } from './types'
 import { ChatArea } from './components/ChatArea'
 import { HarnessControls } from './components/HarnessControls'
 import { NewTabComposer } from './components/NewTabComposer'
@@ -24,7 +26,7 @@ import {
   useRecentSessions,
   useArchivedSessions,
   useListsPoll,
-  setSessionArchived,
+  setSessionStatus,
   setSessionDescription,
   setSessionAgent,
   setSessionPrompt,
@@ -235,6 +237,9 @@ export default function App() {
   const rawSessions0 = wsLive ? wsLists.recentSessions
     : usePollLists ? polledLists.recentSessions
     : polledRecent.sessions
+  const statusSections0: StatusSection[] = wsLive ? wsLists.statusSections
+    : usePollLists ? polledLists.statusSections
+    : []
   const archivedSessions0 = wsLive ? wsLists.archivedSessions
     : usePollLists ? polledLists.archivedSessions
     : polledArchived.sessions
@@ -266,6 +271,35 @@ export default function App() {
         : s
     })
   const rawSessions = applySnippet(rawSessions0)
+  // Parking-status overrides, keyed by session id. DROP-ON-CONFIRM, unlike
+  // archivedOptimistically above: the override is retired the moment the
+  // server reports the session at the overridden status. A never-cleared
+  // override would let any later divergence (a second client, a restart, a
+  // rollback) subtract the session from every section — rendered nowhere and
+  // unrecoverable until remount.
+  const [statusOverrides, setStatusOverrides] = useState<Map<string, SessionStatus>>(() => new Map())
+  // Every session from the parking groups, flattened — so a parked session
+  // resolves its title / agent / model exactly like a Recent one. Without this
+  // a session selected from Backlog renders headerless: findSession returns
+  // undefined and the chat header, agent picker and model dropdown all go
+  // blank.
+  const statusSessions = useMemo(
+    () => (statusSections0 ?? []).flatMap((s) => s.sessions),
+    [statusSections0],
+  )
+  // Retire overrides the server has confirmed. Runs on every snapshot.
+  useEffect(() => {
+    if (statusOverrides.size === 0) return
+    setStatusOverrides((prev) => {
+      const next = new Map(prev)
+      let changed = false
+      for (const [id, want] of prev) {
+        const got = statusSessions.find((s) => s.id === id)?.sessionStatus
+        if (got === want) { next.delete(id); changed = true }
+      }
+      return changed ? next : prev
+    })
+  }, [statusSessions, statusOverrides.size])
   const archivedSessions = applySnippet(archivedSessions0)
   const tabSessions = applySnippet(tabSessions0)
   // Thinking-session hydration set for the sidebar (so a refresh mid-turn
@@ -297,6 +331,8 @@ export default function App() {
   const [frontMatterOverrides, setFrontMatterOverrides] = useState<Map<string, boolean>>(() => new Map())
 
   // Optimistic strip: hide an archived session from the sidebar immediately.
+  // Written by the status menu's Archived entry (see handleSetSessionStatus);
+  // `setArchivedOptimistically` is used there.
   const [archivedOptimistically, setArchivedOptimistically] = useState<Set<string>>(() => new Set())
   const sessions = useMemo(
     () => rawSessions.filter((s) => !archivedOptimistically.has(s.id)),
@@ -960,16 +996,24 @@ export default function App() {
   }, [])
 
   // ── Tab/session mutators ──────────────────────────────────────────────
-  const handleArchiveSession = useCallback(async (id: string) => {
-    setArchivedOptimistically((s) => { const n = new Set(s); n.add(id); return n })
-    const ok = await setSessionArchived(id, true)
-    if (!ok) {
+  /** Set a session's parking status. Optimistic and drop-on-confirm: the
+   *  override moves the row immediately, and is retired once the server
+   *  reports the session at the new status (see the `statusOverrides` effect). */
+  const handleSetSessionStatus = useCallback(async (id: string, status: SessionStatus) => {
+    setStatusOverrides((m) => { const n = new Map(m); n.set(id, status); return n })
+    // Archiving also strips the session from the Recent list immediately, so
+    // the row does not linger there for a frame before the server's snapshot
+    // moves it into the Archived group.
+    if (status === 'archived') {
+      setArchivedOptimistically((s) => { const n = new Set(s); n.add(id); return n })
+    } else {
       setArchivedOptimistically((s) => { const n = new Set(s); n.delete(id); return n })
     }
-  }, [])
-
-  const handleUnarchiveSession = useCallback(async (id: string) => {
-    await setSessionArchived(id, false)
+    const ok = await setSessionStatus(id, status)
+    if (!ok) {
+      setStatusOverrides((m) => { const n = new Map(m); n.delete(id); return n })
+      setArchivedOptimistically((s) => { const n = new Set(s); n.delete(id); return n })
+    }
   }, [])
 
   const handleSetDescription = useCallback(async (id: string, description: string) => {
@@ -1124,9 +1168,11 @@ export default function App() {
             onSelectTab={handleSelectTab}
             onSelectSession={handleSelectSession}
             onNewTab={handleNewTab}
-            onUnarchiveSession={handleUnarchiveSession}
             onCloseTab={handleCloseTab}
-            onArchiveSession={handleArchiveSession}
+            onSetSessionStatus={handleSetSessionStatus}
+            statusSections={statusSections0}
+            statusOverrides={statusOverrides}
+            statusSessions={statusSessions}
             onDismissTab={handleDismissTab}
             onAcknowledgeTab={handleAcknowledgeTab}
             onReleaseTab={handleReleaseTab}

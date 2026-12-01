@@ -29,6 +29,7 @@ import type {
   MachineUpdateInput,
   MachineMutationResult,
   SessionInfo,
+  SessionStatus,
   SkillInfo,
   SkillInput,
   TabInfo,
@@ -37,6 +38,7 @@ import type {
   TranscriptEntry,
 } from '../types'
 import * as perf from '../lib/perf'
+import type { StatusSection } from '../types/stream'
 import { streamClient } from '../lib/streamClient'
 
 export const POLL_INTERVAL = 3000
@@ -228,6 +230,9 @@ export interface ListsPollResult {
   recentSessions: SessionInfo[]
   archivedSessions: SessionInfo[]
   tabSessions: SessionInfo[]
+  /** Non-recent parking groups (accordion sections). Tolerant of older
+   *  servers (defaults to []). */
+  statusSections: StatusSection[]
   /** Sessions the backend reports are currently thinking — hydrates the
    *  sidebar on (re)connect/refresh. Tolerant of older servers (defaults
    *  to []). */
@@ -241,6 +246,7 @@ interface ListsWire {
   recentSessions: SessionInfo[]
   archivedSessions: SessionInfo[]
   tabSessions: SessionInfo[]
+  statusSections?: StatusSection[]
   thinkingSessionIds?: string[]
 }
 
@@ -249,6 +255,7 @@ export function useListsPoll(disabled = false): ListsPollResult {
   const [recentSessions, setRecentSessions] = useState<SessionInfo[]>([])
   const [archivedSessions, setArchivedSessions] = useState<SessionInfo[]>([])
   const [tabSessions, setTabSessions] = useState<SessionInfo[]>([])
+  const [statusSections, setStatusSections] = useState<StatusSection[]>([])
   const [thinkingSessionIds, setThinkingSessionIds] = useState<string[]>([])
   const [error, setError] = useState(false)
 
@@ -259,6 +266,7 @@ export function useListsPoll(disabled = false): ListsPollResult {
       setRecentSessions(data.recentSessions ?? [])
       setArchivedSessions(data.archivedSessions ?? [])
       setTabSessions(data.tabSessions ?? [])
+      setStatusSections(data.statusSections ?? [])
       setThinkingSessionIds(data.thinkingSessionIds ?? [])
       setError(false)
     } else {
@@ -292,7 +300,7 @@ export function useListsPoll(disabled = false): ListsPollResult {
     }
   }, [poll, disabled])
 
-  return { tabs, recentSessions, archivedSessions, tabSessions, thinkingSessionIds, error, refresh: poll }
+  return { tabs, recentSessions, archivedSessions, tabSessions, statusSections, thinkingSessionIds, error, refresh: poll }
 }
 
 /** On-demand discovery of adoptable external tmux windows. Unlike the other
@@ -456,6 +464,23 @@ export async function setSessionDescription(sessionId: string, description: stri
 
 /** Set the archive flag on a session. Pure UI hint — the session directory
  *  and transcript stay on disk. */
+/** Set a session's parking status. Closes the session's tab, if it has one. */
+export async function setSessionStatus(
+  sessionId: string,
+  status: SessionStatus,
+): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/status`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export async function setSessionArchived(sessionId: string, archived: boolean): Promise<boolean> {
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/archived`, {

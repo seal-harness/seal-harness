@@ -4,6 +4,8 @@ import type { TabInfo, TabStatus } from '../types'
 import { tabIndexToChar, repoNameFromUrl } from '../types'
 import type { SessionActivityState } from '../types/stream'
 import { deriveTabStatusKind, type TabStatusKind } from '../lib/tabStatus'
+import { StatusMenu } from './StatusMenu'
+import type { SessionStatus } from '../types'
 import type { TabLineField } from '../lib/tabLineConfig'
 import { ActivityDot } from './StatusDot'
 import { RowIndexSlot, RowStatusSlot, ROW_SECOND_LINE_INDENT_PX } from './RowLayout'
@@ -247,6 +249,8 @@ export function TabRow({
   onDismiss,
   onAcknowledge,
   onRelease,
+  onSetStatus,
+  sessionStatus,
   activity,
   model,
   ageText,
@@ -268,6 +272,10 @@ export function TabRow({
   onDismiss: () => void
   onAcknowledge: () => void
   onRelease: () => void
+  /** Present on session rows: the status control replaces the ✕. */
+  onSetStatus?: (status: SessionStatus) => void
+  /** The session's current parking status, when known. */
+  sessionStatus?: SessionStatus
   activity?: SessionActivityState
   /** The model id this tab's session was started with (already
    *  shortened for display), or empty string when no model is known. */
@@ -457,21 +465,38 @@ export function TabRow({
               </svg>
             </button>
           )}
-          <button
-            className="session-archive"
-            title="Close tab"
-            aria-label="Close tab"
-            onClick={(e) => { e.stopPropagation(); onClose() }}
-          >
-            <svg
-              width="11" height="11" viewBox="0 0 16 16" fill="none"
-              stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"
-              aria-hidden="true"
+          {/* The status control REPLACES the ✕ on session-backed rows: the
+              ✕ dropped the session into Recent, ordered by recency, which is
+              the "out of my mind" problem this feature exists to fix. Harness
+              rows (no session id) keep the ✕ — they have no status to set.
+
+              `Recent` is the first menu item, so closing to Recent is still
+              one selection away; the extra interaction is the accepted cost of
+              decision 3. */}
+          {onSetStatus ? (
+            <StatusMenu
+              current={sessionStatus}
+              onSetStatus={onSetStatus}
+              label={label}
+              testId={`tab-status-${tab.index}`}
+            />
+          ) : (
+            <button
+              className="session-archive"
+              title="Close tab"
+              aria-label="Close tab"
+              onClick={(e) => { e.stopPropagation(); onClose() }}
             >
-              <path d="M4 4 L12 12" />
-              <path d="M12 4 L4 12" />
-            </svg>
-          </button>
+              <svg
+                width="11" height="11" viewBox="0 0 16 16" fill="none"
+                stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 4 L12 12" />
+                <path d="M12 4 L4 12" />
+              </svg>
+            </button>
+          )}
         </span>
         {ageText && <span className="pill token-count">{ageText}</span>}
       </div>
@@ -527,6 +552,8 @@ export function ActiveTabs({
   onDismiss,
   onAcknowledge,
   onRelease,
+  onSetStatus,
+  statusOf,
 }: {
   tabs: TabInfo[]
   selectedId: string | null
@@ -569,6 +596,10 @@ export function ActiveTabs({
   onDismiss: (index: number) => void
   onAcknowledge: (index: number) => void
   onRelease: (index: number) => void
+  /** Set the backing session's parking status (closes its tab). */
+  onSetStatus?: (id: string, status: SessionStatus) => void
+  /** Resolve a tab to its backing session's parking status, when known. */
+  statusOf?: (tab: TabInfo) => SessionStatus | undefined
 }) {
   return (
     <>
@@ -602,6 +633,10 @@ export function ActiveTabs({
           onSelect={() => onSelectTab(tab.index)}
           onClose={() => onCloseTab(tab.index)}
           onDismiss={() => onDismiss(tab.index)}
+          onSetStatus={tab.session_id && onSetStatus
+            ? (st) => onSetStatus(tab.session_id!, st)
+            : undefined}
+          sessionStatus={statusOf?.(tab)}
           onAcknowledge={() => onAcknowledge(tab.index)}
           onRelease={() => onRelease(tab.index)}
           activity={tab.session_id ? sessionActivity?.[tab.session_id] : undefined}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TabInfo } from '../types'
+import type { SessionStatus, TabInfo } from '../types'
 import type { TabLineField } from '../lib/tabLineConfig'
 import type { SessionActivityState } from '../types/stream'
 import { TabRow } from './ActiveTabs'
@@ -25,6 +25,8 @@ export function RunningHarnesses({
   fields,
   onSelectTab,
   onCloseTab,
+  onSetStatus,
+  statusOf,
   onDismiss,
   onAcknowledge,
   onRelease,
@@ -53,6 +55,8 @@ export function RunningHarnesses({
   fields: TabLineField[]
   onSelectTab: (index: number) => void
   onCloseTab: (index: number) => void
+  onSetStatus?: (id: string, status: SessionStatus) => void
+  statusOf?: (tab: TabInfo) => SessionStatus | undefined
   onDismiss: (index: number) => void
   onAcknowledge: (index: number) => void
   onRelease: (index: number) => void
@@ -93,6 +97,8 @@ export function RunningHarnesses({
             selected={selectedId === `tab:${tab.index}`}
             onSelect={() => onSelectTab(tab.index)}
             onClose={() => onCloseTab(tab.index)}
+            onSetStatus={tab.session_id && onSetStatus ? (st) => onSetStatus(tab.session_id!, st) : undefined}
+            sessionStatus={statusOf?.(tab)}
             onDismiss={() => onDismiss(tab.index)}
             onAcknowledge={() => onAcknowledge(tab.index)}
             onRelease={() => onRelease(tab.index)}

@@ -6,7 +6,7 @@
 // Keeping the two discriminants distinct guards against accidental
 // cross-dispatch during refactors.
 
-import type { HarnessActivity, SessionInfo, TranscriptEntry } from '../types'
+import type { HarnessActivity, SessionInfo, SessionStatus, TranscriptEntry } from '../types'
 
 // ── Server → Client ─────────────────────────────────────────────────────
 
@@ -235,11 +235,21 @@ export type StreamStatus =
   | 'replaying'
   | 'closed'
 
+/** One accordion section of the sidebar: a parking status plus its sessions,
+ *  in `SETTABLE_STATUSES` order with empty groups omitted by the server. */
+export interface StatusSection {
+  status: SessionStatus
+  sessions: SessionInfo[]
+}
+
 export interface ListsSnapshot {
   tabs: unknown[]
   recentSessions: SessionInfo[]
   archivedSessions: SessionInfo[]
   tabSessions: SessionInfo[]
+  /** Non-recent parking groups. Optional so the SPA still works against an
+   *  older server that omits the field. */
+  statusSections?: StatusSection[]
   thinkingSessionIds?: string[]
 }
 

@@ -521,6 +521,19 @@ describe('App — tab name stability', () => {
 // new tab index — NOT keep the stale tab number (which would either jump to a
 // different session or show nothing). These tests pin that behavior.
 
+/** Close a session tab. Session rows no longer have a ✕ — the status
+ *  control replaced it — so "close" means picking `Recent`, which is the
+ *  first item in the status menu and the same destination the ✕ used. */
+async function closeSessionTab(row: Element) {
+  const trigger = row.querySelector('[aria-haspopup="listbox"]') as HTMLElement
+  expect(trigger).toBeTruthy()
+  await act(async () => { fireEvent.click(trigger) })
+  const recent = Array.from(document.querySelectorAll('[role="option"]'))
+    .find((o) => o.textContent === 'Recent') as HTMLElement
+  expect(recent).toBeTruthy()
+  await act(async () => { fireEvent.click(recent) })
+}
+
 describe('App — tab close preserves the focused session', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -558,6 +571,23 @@ describe('App — tab close preserves the focused session', () => {
       else if (url === '/api/harnesses') body = []
       else if (url === '/api/harnesses/discover') body = []
       else if (url.includes('/transcript')) body = []
+      else if (url.startsWith('/api/sessions/') && url.endsWith('/status') && method === 'PUT') {
+        // Setting a status closes the tab server-side; mirror that here so the
+        // compacted list arrives on the next poll. Session rows have no ✕ any
+        // more — the status control replaced it, and `Recent` is the first
+        // menu item (the same destination the ✕ used).
+        const sid = url.slice('/api/sessions/'.length, -'/status'.length)
+        tabs = tabs.filter((t) => t.session_id !== sid)
+          .map((t, i) => ({ ...t, index: i }))
+        body = { ok: true, sessionStatus: 'recent' }
+      }
+      else if (url.startsWith('/api/sessions/') && url.endsWith('/status') && method === 'PUT') {
+        // Setting a status closes the tab server-side; mirror that here.
+        const sid = url.slice('/api/sessions/'.length, -'/status'.length)
+        tabs = tabs.filter((t) => t.session_id !== sid)
+          .map((t, i) => ({ ...t, index: i }))
+        body = { ok: true, sessionStatus: 'recent' }
+      }
       else if (url === '/api/tabs/0/close' && method === 'POST') {
         // Compact: Tab A gone, Tab B slides to index 0.
         tabs = [{ index: 0, kind: 'session:anthropic', label: null, status: 'idle', session_id: 'sess-B', ext_modified: false, stale: false, attach_command: null }]
@@ -577,8 +607,7 @@ describe('App — tab close preserves the focused session', () => {
     await waitFor(() => { expect(window.location.pathname).toBe('/tab/1') })
     // Close Tab A (index 0) via its row's Close button.
     const tabARowEl = screen.getByText('Tab A').closest('.agent-row')
-    const tabAClose = tabARowEl!.querySelector('[aria-label="Close tab"]') as HTMLElement
-    await act(async () => { fireEvent.click(tabAClose) })
+    await closeSessionTab(tabARowEl!)
     // Tick the /api/lists poll so the compacted tab list arrives.
     await act(async () => { vi.advanceTimersByTimeAsync(3000) })
     // After the backend compacts, the focused session (sess-B) re-selects at
@@ -620,6 +649,13 @@ describe('App — tab close preserves the focused session', () => {
       else if (url === '/api/harnesses') body = []
       else if (url === '/api/harnesses/discover') body = []
       else if (url.includes('/transcript')) body = []
+      else if (url.startsWith('/api/sessions/') && url.endsWith('/status') && method === 'PUT') {
+        // Setting a status closes the tab server-side; mirror that here.
+        const sid = url.slice('/api/sessions/'.length, -'/status'.length)
+        tabs = tabs.filter((t) => t.session_id !== sid)
+          .map((t, i) => ({ ...t, index: i }))
+        body = { ok: true, sessionStatus: 'recent' }
+      }
       else if (url === '/api/tabs/1/close' && method === 'POST') {
         // Close Tab B → only Tab A remains at index 0.
         tabs = [{ index: 0, kind: 'session:anthropic', label: null, status: 'idle', session_id: 'sess-A', ext_modified: false, stale: false, attach_command: null }]
@@ -642,8 +678,7 @@ describe('App — tab close preserves the focused session', () => {
     // (both render "Tab B" once the tab is selected).
     const tabBLabel = document.querySelector('.agent-row span[title="Tab B"]') as HTMLElement
     const tabBRowEl = tabBLabel.closest('.agent-row')!
-    const tabBClose = tabBRowEl.querySelector('[aria-label="Close tab"]') as HTMLElement
-    await act(async () => { fireEvent.click(tabBClose) })
+    await closeSessionTab(tabBRowEl!)
     await act(async () => { vi.advanceTimersByTimeAsync(3000) })
     // The focused session survives in Recent Sessions → re-select it as a
     // bare session so its transcript stays on screen.
@@ -679,6 +714,13 @@ describe('App — tab close preserves the focused session', () => {
       else if (url === '/api/harnesses') body = []
       else if (url === '/api/harnesses/discover') body = []
       else if (url.includes('/transcript')) body = []
+      else if (url.startsWith('/api/sessions/') && url.endsWith('/status') && method === 'PUT') {
+        // Setting a status closes the tab server-side; mirror that here.
+        const sid = url.slice('/api/sessions/'.length, -'/status'.length)
+        tabs = tabs.filter((t) => t.session_id !== sid)
+          .map((t, i) => ({ ...t, index: i }))
+        body = { ok: true, sessionStatus: 'recent' }
+      }
       else if (url === '/api/tabs/1/close' && method === 'POST') {
         tabs = [{ index: 0, kind: 'session:anthropic', label: null, status: 'idle', session_id: 'sess-A', ext_modified: false, stale: false, attach_command: null }]
         body = null
@@ -706,8 +748,7 @@ describe('App — tab close preserves the focused session', () => {
     // Close Tab B (the focused tab).
     const tabBLabel = document.querySelector('.agent-row span[title="Tab B"]') as HTMLElement
     const tabBRowEl = tabBLabel.closest('.agent-row')!
-    const tabBClose = tabBRowEl.querySelector('[aria-label="Close tab"]') as HTMLElement
-    await act(async () => { fireEvent.click(tabBClose) })
+    await closeSessionTab(tabBRowEl!)
     await act(async () => { vi.advanceTimersByTimeAsync(3000) })
     // The session survived (now selected as a bare session). The transcript
     // must NOT have been re-fetched — the focused session id never changed.
@@ -748,6 +789,13 @@ describe('App — tab close preserves the focused session', () => {
       else if (url === '/api/harnesses') body = []
       else if (url === '/api/harnesses/discover') body = []
       else if (url.includes('/transcript')) body = []
+      else if (url.startsWith('/api/sessions/') && url.endsWith('/status') && method === 'PUT') {
+        // Setting a status closes the tab server-side; mirror that here.
+        const sid = url.slice('/api/sessions/'.length, -'/status'.length)
+        tabs = tabs.filter((t) => t.session_id !== sid)
+          .map((t, i) => ({ ...t, index: i }))
+        body = { ok: true, sessionStatus: 'recent' }
+      }
       else if (url === '/api/tabs/0/close' && method === 'POST') {
         // Compact: A gone. B → 0, C → 1.
         tabs = [
@@ -770,8 +818,7 @@ describe('App — tab close preserves the focused session', () => {
     await waitFor(() => { expect(window.location.pathname).toBe('/tab/1') })
     // Close tab 0 (Tab A) — the tab above the focused one.
     const tabARowEl = screen.getByText('Tab A').closest('.agent-row')
-    const tabAClose = tabARowEl!.querySelector('[aria-label="Close tab"]') as HTMLElement
-    await act(async () => { fireEvent.click(tabAClose) })
+    await closeSessionTab(tabARowEl!)
     await act(async () => { vi.advanceTimersByTimeAsync(3000) })
     // The focused session (B) slides to index 0 → the URL must follow it to
     // /tab/0. Staying at /tab/1 would show Tab C's contents (the regression).
