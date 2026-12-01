@@ -105,7 +105,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
                     : <StepsRow key={row.key} row={row} />,
                   )
                 )}
-                <div className="row-12" role="separator" aria-label="The fork starts here">
+                <div className="row-12" role="separator" aria-label="The fork starts here" style={{ maxWidth: 720 }}>
                   <span className="t-meta nowrap">The fork starts here, with your next message</span>
                   <span className="divider grow" />
                 </div>
