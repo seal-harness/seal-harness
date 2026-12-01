@@ -5,6 +5,7 @@ it('each route survives a trip to its path and back', () => {
     { page: 'start' },
     { page: 'session', id: '20261130-183333-627' },
     { page: 'session', id: 'a/b c' },
+    { page: 'fork', id: 'a/b c', at: 12 },
     { page: 'automation' },
     { page: 'automation', section: 'channels' },
     { page: 'settings' },
@@ -24,7 +25,7 @@ it("today's paths lead to their new place", () => {
 })
 
 it('unknown or broken paths lead to the start page', () => {
-  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3']) {
+  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/sessions/a/fork/x', '/sessions/a/fork/-1', '/sessions/a/fork/1.5', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3']) {
     expect(parse(p)).toEqual({ page: 'start' })
   }
 })
