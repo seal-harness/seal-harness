@@ -173,15 +173,14 @@ describe('earlier messages', () => {
     expect(keyAt(m, 0.3)).toBe(key)
     showGap('none')
     await frames(1)
-    // The missed-updates line is gone; the reader, halfway down, has the way back to the start.
-    expect(topline()).toBe('Go to start')
+    expect(document.querySelector('.topline')).toBeNull()
   })
 
   it('Go to start takes the reader to the first row, loading earlier messages first', async () => {
     const m = await mountTranscript(makeRows(40), 600, 'more')
     await readAt(m, 0.8)
     const asked = m.olderAsked()
-    document.querySelector<HTMLButtonElement>('.topline button')!.click()
+    document.querySelector<HTMLButtonElement>('.tostart button')!.click()
     await frames(2)
     expect(m.olderAsked()).toBe(asked + 1)
     m.prepend(makeRows(5, 3, 'old'))

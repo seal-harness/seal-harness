@@ -44,6 +44,12 @@ const Cross = () => (
   </svg>
 )
 
+const Up = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <path d="M3 10 L8 5 L13 10" />
+  </svg>
+)
+
 const Warn = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style={{ flexShrink: 0 }}>
     <path d="M8 1.5 L15 14 H1 Z" />
@@ -457,7 +463,7 @@ export function Transcript({
   return (
     <>
       {gap === 'none' ? (
-        <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} onStart={!nearTop && rows.length > 0 ? () => toStart(false) : undefined} />
+        <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
       ) : (
         <GapLine gap={gap} onRetry={transcript.retryGap} />
       )}
@@ -508,6 +514,11 @@ export function Transcript({
           </AuditContext.Provider>
         </section>
         <span id={helpId} style={UNSEEN}>{READING_KEYS_HELP}</span>
+        {!nearTop && rows.length > 0 ? (
+          <div className="tostart">
+            <button type="button" className="btn btn-sm" onClick={() => toStart(false)}><Up />Go to start</button>
+          </div>
+        ) : null}
         {raw ? <RawJsonDialog title={raw.title} text={raw.text} onClose={() => setRaw(null)} /> : null}
         {mode === 'reading' && rows.length > 0 ? (
           <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onFresh={toFirstNew} onJump={jump} />
