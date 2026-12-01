@@ -22,14 +22,18 @@ it('text is shown as written, and a file cut short says so', () => {
   expect(screen.getByText('Only the first 128 kB is shown. Download it for the whole file.')).toBeInTheDocument()
 })
 
-it('Markdown is rendered at first, and Source shows it as written', () => {
-  show(ready('README.md', 'markdown', text('# Title\n\nSome *words*')))
-  expect(screen.getByRole('heading', { name: 'Title' })).toBeInTheDocument()
-  expect(screen.queryByLabelText('Text of README.md')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+it('Markdown is shown as written at first, and Rendered draws it with links as text only', () => {
+  show(ready('README.md', 'markdown', text('# Title\n\nSome *words*, [a link](/api/x/../files/download?path=/a) and [docs](https://example.com/docs)')))
   expect(screen.getByRole('button', { name: 'Source' })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getByLabelText('Text of README.md')).toHaveTextContent('# Title')
   expect(screen.queryByRole('heading', { name: 'Title' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Rendered' }))
+  expect(screen.getByRole('button', { name: 'Rendered' })).toHaveAttribute('aria-pressed', 'true')
+  const rendered = screen.getByRole('document', { name: 'README.md, rendered' })
+  expect(within(rendered).getByRole('heading', { name: 'Title' })).toBeInTheDocument()
+  expect(rendered.querySelector('a')).toBeNull()
+  expect(rendered).toHaveTextContent('docs (https://example.com/docs)')
+  expect(screen.queryByLabelText('Text of README.md')).toBeNull()
 })
 
 it('JSON is laid out when it parses, and shown as written with a note when it does not', () => {

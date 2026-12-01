@@ -45,7 +45,7 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
   if (text.isBinary) return <p className="muted" style={NOTE}>This file isn't text. Download it to open it.</p>
   const cut = text.truncated ? <p className="t-meta" style={NOTE}>Only the first 128 kB is shown. Download it for the whole file.</p> : null
   if (file.kind === 'markdown' && mode === 'rendered') {
-    return <><div className="files-markdown" role="document" aria-label={`${file.name}, rendered`}><Markdown text={text.content} /></div>{cut}</>
+    return <><div className="files-markdown" role="document" aria-label={`${file.name}, rendered`}><Markdown text={text.content} links="inert" /></div>{cut}</>
   }
   if (file.kind === 'json') {
     const json = prettyJson(text.content, text.truncated)
@@ -64,7 +64,7 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
 export function FileView({ file, download, now }: { file: File; download: ChunkedDownload; now: number }) {
   const { slim } = useLayout()
   const d = useStore(download)
-  const [mode, setMode] = useState<'rendered' | 'source'>('rendered')
+  const [mode, setMode] = useState<'rendered' | 'source'>('source')
   const { copy, said } = useCopy(file.path)
   const entry = file.phase === 'link' ? null : file.entry
   const lines = file.phase === 'ready' && file.text && !file.text.isBinary ? `${file.text.linesRead} ${file.text.linesRead === 1 ? 'line' : 'lines'}` : ''
