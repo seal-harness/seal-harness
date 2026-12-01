@@ -116,3 +116,41 @@ test('the health panel lists the checks and the top bar shows the health summary
   await expect(main).toContainText("Checks can't be run from here yet.")
   await expect(main.getByRole('button', { name: /Run all checks|Reload channels/ })).toHaveCount(0)
 })
+
+test('Mark resolved moves the problem to Resolved in every tab; the same failure again is a new problem with a note', async ({ page, context }) => {
+  const { id } = theFailure()
+  const other = await context.newPage()
+  await page.goto('/problems?ui=new')
+  await other.goto('/problems?ui=new')
+  const card = cardOf(page, id)
+  const otherCard = cardOf(other, id)
+  await expect(otherCard).toBeVisible()
+  const before = await unresolved(page)
+
+  await card.getByRole('button', { name: 'Mark resolved' }).click()
+  await expect(card).toHaveCount(0)
+  // The other tab follows without a reload.
+  await expect(otherCard).toHaveCount(0)
+  expect(await unresolved(page)).toBe(before - 1)
+  await other.getByRole('button', { name: /^Resolved/ }).click()
+  await expect(otherCard).toContainText('Marked resolved at')
+  await expect(otherCard.getByRole('button', { name: 'Mark resolved' })).toHaveCount(0)
+  await expect(page.getByRole('main', { name: 'Problems' })).not.toContainText("can't be marked resolved")
+
+  const sent = await page.request.post(`/api/sessions/${id}/send`, { data: { message: `fail: ${PRIVATE} once more` } })
+  expect(sent.ok()).toBe(true)
+  await expect(card).toContainText('Happened again after being resolved at', { timeout: 30_000 })
+  await expect(card.getByRole('button', { name: 'Mark resolved' })).toBeVisible()
+})
+
+test('a later turn that works resolves the problem by itself, and says so', async ({ page }) => {
+  const { id } = theFailure()
+  await page.goto('/problems?ui=new')
+  const card = cardOf(page, id)
+  await expect(card).toBeVisible()
+  const sent = await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'summarise the incident again' } })
+  expect(sent.ok()).toBe(true)
+  await expect(card).toHaveCount(0, { timeout: 30_000 })
+  await page.getByRole('button', { name: /^Resolved/ }).click()
+  await expect(cardOf(page, id).filter({ hasText: 'Resolved: worked again at' })).toBeVisible()
+})
