@@ -14,9 +14,9 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 
 | Scene | Differing pixels | Share | Gate | Screenshot SHA-256 |
 |---|---:|---:|---|---|
-| AutoScheduleHelper.light | 601,324 of 1,296,000 | 46.4% | reported: not approved yet | `a808ca7310a9` |
-| AutoSchedules.dark | 680,819 of 1,296,000 | 52.5% | reported: dark scene, not approved yet | `f4c3c2b10d54` |
-| AutoSchedules.light | 679,726 of 1,296,000 | 52.4% | reported: not approved yet | `f7ba44ccbc70` |
+| AutoScheduleHelper.light | 603,841 of 1,296,000 | 46.6% | reported: not approved yet | `5a697f762c8b` |
+| AutoSchedules.dark | 683,330 of 1,296,000 | 52.7% | reported: dark scene, not approved yet | `58edce8050f5` |
+| AutoSchedules.light | 682,243 of 1,296,000 | 52.6% | reported: not approved yet | `7bfaa2222699` |
 | Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
 | Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
 | Onb2VaultYubiKey.light | 253,361 of 912,000 | 27.8% | reported: not approved yet | `d36df56c7d04` |
@@ -29,21 +29,21 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | OnbDoneCheckFailed.light | 74,682 of 912,000 | 8.2% | reported: not approved yet | `b6fe7d7e6616` |
 | OnbSignIn.dark | 34,001 of 912,000 | 3.7% | reported: dark scene, not approved yet | `98867842506d` |
 | OnbSignIn.light | 33,975 of 912,000 | 3.7% | reported: not approved yet | `6ceec505e24c` |
-| SetNarrowEditor.dark | 289,788 of 540,000 | 53.7% | reported: dark scene, not approved yet | `a5ec36cd74ee` |
-| SetNarrowEditor.light | 289,443 of 540,000 | 53.6% | reported: not approved yet | `df72ee8d733d` |
-| SetNarrowList.dark | 218,033 of 540,000 | 40.4% | reported: dark scene, not approved yet | `bae22364b33f` |
-| SetNarrowList.light | 217,942 of 540,000 | 40.4% | reported: not approved yet | `80125159d97a` |
-| SetSkills.dark | 655,461 of 1,296,000 | 50.6% | reported: dark scene, not approved yet | `86dcc111d09b` |
-| SetSkills.light | 654,048 of 1,296,000 | 50.5% | reported: not approved yet | `95fc5d06f219` |
-| WorkFirstSession.dark | 114,558 of 1,296,000 | 8.8% | reported: dark scene, not approved yet | `c49ce42c931e` |
-| WorkFirstSession.light | 114,361 of 1,296,000 | 8.8% | reported: not approved yet | `8c6fc6fb0341` |
-| WorkFork.light | 96,190 of 1,296,000 | 7.4% | reported: not approved yet | `2be31c7feb1c` |
-| WorkNarrow.dark | 227,682 of 720,000 | 31.6% | reported: dark scene, not approved yet | `ed7bc8d5c7dc` |
-| WorkNarrow.light | 226,351 of 720,000 | 31.4% | reported: not approved yet | `95b2e8b1ccc1` |
+| SetNarrowEditor.dark | 289,728 of 540,000 | 53.7% | reported: dark scene, not approved yet | `b67dd9c6c3db` |
+| SetNarrowEditor.light | 289,383 of 540,000 | 53.6% | reported: not approved yet | `ddf14bcf9368` |
+| SetNarrowList.dark | 217,973 of 540,000 | 40.4% | reported: dark scene, not approved yet | `39ee583a4f0e` |
+| SetNarrowList.light | 217,882 of 540,000 | 40.3% | reported: not approved yet | `9ef2ef496283` |
+| SetSkills.dark | 656,301 of 1,296,000 | 50.6% | reported: dark scene, not approved yet | `bb2cda6a123a` |
+| SetSkills.light | 654,882 of 1,296,000 | 50.5% | reported: not approved yet | `3cdd0608f239` |
+| WorkFirstSession.dark | 115,164 of 1,296,000 | 8.9% | reported: dark scene, not approved yet | `a977e808bf5f` |
+| WorkFirstSession.light | 114,964 of 1,296,000 | 8.9% | reported: not approved yet | `826319a2facb` |
+| WorkFork.light | 96,847 of 1,296,000 | 7.5% | reported: not approved yet | `d5c865e09f16` |
+| WorkNarrow.dark | 227,894 of 720,000 | 31.7% | reported: dark scene, not approved yet | `38626114246b` |
+| WorkNarrow.light | 226,564 of 720,000 | 31.5% | reported: not approved yet | `d49cba327ecd` |
 | WorkNarrowList.light | 181,558 of 720,000 | 25.2% | reported: not approved yet | `ae30fba57335` |
-| WorkSession.dark | 249,242 of 1,296,000 | 19.2% | reported: dark scene, not approved yet | `14947919318a` |
-| WorkSession.light | 233,140 of 1,296,000 | 18.0% | reported: not approved yet | `0181c60455dd` |
-| WorkSessionFailed.light | 315,839 of 1,296,000 | 24.4% | reported: not approved yet | `32d1d0a48bbf` |
+| WorkSession.dark | 249,903 of 1,296,000 | 19.3% | reported: dark scene, not approved yet | `b549b3a0c94e` |
+| WorkSession.light | 233,797 of 1,296,000 | 18.0% | reported: not approved yet | `3a99d88a3622` |
+| WorkSessionFailed.light | 316,496 of 1,296,000 | 24.4% | reported: not approved yet | `693104482262` |
 
 ## How to approve a scene
 
