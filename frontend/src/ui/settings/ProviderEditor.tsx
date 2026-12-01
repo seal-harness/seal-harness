@@ -114,7 +114,7 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
             <span className="hint" id="prModelHint">{listed.length > 0 ? 'Pick one the provider listed, or type the name exactly as the provider writes it.' : 'Type the name exactly as the provider writes it.'}</span>
           </div>
           <ModelTags models={form.models} listed={listed} onChange={(models) => edit({ ...form, models })} />
-          <DefaultToggle provider={p} onMake={() => page.makeDefault(p.name)} onClear={page.clearDefault} />
+          <DefaultToggle provider={p} onMake={() => page.makeDefault(p.name)} />
         </div>
       </div>
       {lockedSave ? null : <SaveFailed state={saving} at={at} />}

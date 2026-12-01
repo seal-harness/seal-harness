@@ -197,15 +197,6 @@ describe('the editor shows the most important current fact', () => {
   })
 })
 
-it('the default can be cleared again, so new sessions have no provider until one is chosen', async () => {
-  const g = gateway([wire('anthropic', { authStatus: 'api-key', isDefault: true })])
-  const page = createProvidersPage(g.ports)
-  await tick()
-  expect((await page.clearDefault()).ok).toBe(true)
-  expect(g.reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/providers/all', 'PUT /api/providers/default', 'GET /api/providers/all'])
-  expect(g.reqs[1]?.body).toEqual({ provider: null })
-})
-
 it('resetting Ollama forgets its saved settings and keeps it open', async () => {
   const g = gateway([wire('ollama', { authStatus: 'keyless', baseUrl: 'http://gpu-box:11434' })])
   const page = createProvidersPage(g.ports)
