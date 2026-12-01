@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { judge, problemsOf, readApprovals } from './approval.ts'
+import { NOTES } from './notes.ts'
 import { sceneNames } from './scene-list.ts'
 import { sameBrowser } from './setup.ts'
 
@@ -60,4 +61,9 @@ test('approved.json names only known scenes, each with a complete entry', () => 
     expect(names, `approved.json: ${scene}`).toContain(scene)
     expect(problemsOf(entry), `approved.json: ${scene}`).toEqual([])
   }
+})
+
+test('the explanations name only known scenes', () => {
+  const names = new Set(sceneNames())
+  for (const section of NOTES) for (const s of section.scenes) expect(names, section.title).toContain(s)
 })

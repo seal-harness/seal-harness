@@ -1,0 +1,121 @@
+/**
+ * What each difference between the app and the design is, and why: the
+ * hand-written half of differences.md (report.ts writes the file and fills
+ * in the scenes and pixel counts from the run). Keep an item only while the
+ * difference is still there; the report images show it.
+ */
+export type NoteSection = {
+  title: string
+  /** The scenes the items apply to. */
+  scenes: string[]
+  intro?: string
+  items: string[]
+  /** Bugs are listed, not numbered with the differences to approve. */
+  numbered?: boolean
+}
+
+const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.dark`])
+const WIDE = both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules')
+const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light']
+
+export const NOTES: NoteSection[] = [
+  {
+    title: 'On every app screen',
+    scenes: [...WIDE, ...NARROW],
+    items: [
+      '**Top bar: "Problems" and its count left out.** The app shows Problems only once the server offers it, and the example data doesn\'t yet.',
+      '**Top bar: "Report a problem" button left out.** Postponed by the owner.',
+    ],
+  },
+  {
+    title: 'The session list',
+    scenes: WITH_LIST,
+    intro: 'Where the list is drawn: the wide screens, and the narrow list opened from the top bar.',
+    items: [
+      '**Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design\'s fixed height, so a blank line remains.',
+      '**The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.',
+      '**The failed nightly check says "Web app", not "Schedule: nightly".** The example session has no channel, and Seal doesn\'t mark sessions a schedule started.',
+      '**No unread dot on "Telegram pairing flow".** The app has unread dots, but the example data has no newest-entry time to compare with, so every row reads as seen.',
+    ],
+  },
+  {
+    title: 'WorkSession (a session waiting for an answer)',
+    scenes: both('WorkSession'),
+    items: [
+      '**The steps summary ("23 steps, 1 failed, 6 min 12 s") left out.** The page shows messages only; tool steps aren\'t drawn yet. Everything below it moves up.',
+      '**Page head: "Started in the web app", not "Started by you".** Same reason as the session list\'s sub-line.',
+      '**Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork isn\'t built.',
+      '**Question card: no "asked 2 min ago", and "Yes, update it" isn\'t drawn as the main button.** The app shows every choice alike.',
+      '**"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.',
+      '**Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren\'t built; a message sent while a turn runs is refused.',
+      '**Status bar (context use, last turn length, "Waiting for you since 14:15") left out.** Seal doesn\'t send context use or turn timing to the page yet. The message box moves down.',
+    ],
+  },
+  {
+    title: 'WorkFirstSession (no sessions yet)',
+    scenes: both('WorkFirstSession'),
+    items: [
+      '**Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server\'s defaults, and the app says so instead of naming them.',
+      '**No "Repository" picker; "Attach files" added.** Choosing a repository to clone at start isn\'t built.',
+      '**The hints say "Agent and model come from setup unless you choose others here." and "Ctrl Enter also starts it." only.** No choice is remembered for the next session, and nothing is cloned.',
+      '**"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.',
+    ],
+  },
+  {
+    title: 'SetSkills',
+    scenes: both('SetSkills'),
+    items: [
+      '**Settings menu: "Standing approvals" and the "System / Setup check" group left out.** Those pages aren\'t built.',
+      '**Skills without a group have no "General" heading, and the other group is shown as "release".** Seal stores groups as lowercase names and has no name for "no group".',
+      '**Group is a read-only field showing "No group", not a menu; no group pill in the editor head.** The gateway can\'t change a skill\'s group, and this skill has none.',
+      '**"Saved 13:40" left out and "Save changes" is disabled until something changes.** The page doesn\'t show when a skill was last saved in an earlier visit.',
+      '**The hint says the name and group can\'t be changed here, instead of "Loaded in 3 sessions this week".** Seal doesn\'t count skill loads.',
+    ],
+  },
+  {
+    title: 'AutoSchedules',
+    scenes: both('AutoSchedules'),
+    items: [
+      '**Times are in the browser\'s time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser\'s time zone."',
+      '**The schedule hint doesn\'t end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.',
+      '**Two hints added: "Up to 4,000 characters. It can\'t start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.',
+      '**"Last run" doesn\'t say "failed".** The failures count is shown beside it instead.',
+      '**"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren\'t built.',
+      '**"Save changes" is disabled until something changes.** As on SetSkills.',
+    ],
+  },
+  {
+    title: 'OnbSignIn',
+    scenes: both('OnbSignIn'),
+    items: [
+      '**"Technical details" disclosure added below the passkey address.** It explains how sign-in works.',
+      '**Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.',
+    ],
+  },
+  {
+    title: 'Narrow windows',
+    scenes: NARROW,
+    items: [
+      '**The narrow session scenes show the waiting session of WorkSession, not the design\'s working one with waiting messages.** The queue isn\'t built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.',
+      '**The top bar\'s second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.',
+      '**Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.',
+      '**The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.',
+    ],
+  },
+  {
+    title: 'Dark theme (*.dark scenes)',
+    scenes: [],
+    intro: 'The same scenes with the system set to dark, against dark references derived from the light screens (not approved as a design yet). Their differences are the light scene\'s, item for item; none is particular to dark. They only report until approved.',
+    items: [],
+  },
+  {
+    title: 'Bugs',
+    scenes: both('AutoSchedules'),
+    intro: 'Differences that look like styling mistakes in the new app rather than intended changes. Reported here only; no product code was changed.',
+    numbered: false,
+    items: [
+      '**Menus (`select`): the chosen value is drawn 1 px lower than in the design.** The box, padding, font and colour are the same in both (seen on the schedule\'s Time zone and Agent menus). Cause not found yet.',
+    ],
+  },
+]
