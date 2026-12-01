@@ -32,6 +32,10 @@ Last full run: Linux, chromium 156.0.8078.4. 19 scenes, 19 not approved yet. Eve
 | AutoScheduleRuns.light | 50,672 of 1,296,000 | 3.9% | reported: not approved yet | `c068d4d3be82` |
 | AutoSchedules.dark | 92,004 of 1,296,000 | 7.1% | reported: dark scene, not approved yet | `b82402b4f980` |
 | AutoSchedules.light | 91,663 of 1,296,000 | 7.1% | reported: not approved yet | `a6c57147028e` |
+| AutoScheduleHelper.light | 98,879 of 1,296,000 | 7.6% | reported: not approved yet | `d098e43660e6` |
+| AutoScheduleRuns.light | 50,052 of 1,296,000 | 3.9% | reported: not approved yet | `92d7c372e333` |
+| AutoSchedules.dark | 91,320 of 1,296,000 | 7.0% | reported: dark scene, not approved yet | `f1ff0ba89543` |
+| AutoSchedules.light | 91,003 of 1,296,000 | 7.0% | reported: not approved yet | `384c01a3b4ff` |
 | OnbSignIn.dark | 34,001 of 912,000 | 3.7% | reported: dark scene, not approved yet | `98867842506d` |
 | OnbSignIn.light | 33,975 of 912,000 | 3.7% | reported: not approved yet | `6ceec505e24c` |
 | SetNarrowEditor.dark | 281,949 of 540,000 | 52.2% | reported: dark scene, not approved yet | `04f7bc7d8bed` |
@@ -146,8 +150,7 @@ Scenes: AutoSchedules.light, AutoSchedules.dark.
 23. **Times are in the browser's time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser's time zone."
 24. **Two hints added: "Up to 4,000 characters. It can't start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.
 25. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
-26. **"Run now" left out.** Running a schedule on demand isn't built.
-27. **"Save changes" is disabled until something changes.** As on SetSkills.
+26. **"Save changes" is disabled until something changes.** As on SetSkills.
 
 ## AutoScheduleHelper
 
@@ -155,26 +158,25 @@ The schedule helper opened on nightly. Behind the dialog the page is AutoSchedul
 
 Scenes: AutoScheduleHelper.light.
 
-28. **The next three runs read 02:00, not 03:00.** They are Seal's times shown in the browser's time zone, as on AutoSchedules.
-29. **The time zone reads "Europe/Berlin", not "Europe/Berlin (this server)".** The page doesn't know the server's own time zone.
+27. **The next three runs read 02:00, not 03:00.** They are Seal's times shown in the browser's time zone, as on AutoSchedules.
+28. **The time zone reads "Europe/Berlin", not "Europe/Berlin (this server)".** The page doesn't know the server's own time zone.
 
 ## AutoScheduleRuns
 
 Scenes: AutoScheduleRuns.light.
 
-30. **Times are in the browser's time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.
-31. **A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown (decision D-30).
-32. **No "Copy report" button.** Reports aren't built.
-33. **"Session" heads the last column, not "Session and report".** For the same reason.
-34. **"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.
-35. **"Run now" left out of the page head.** Running a schedule on demand isn't built.
+29. **Times are in the browser's time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.
+30. **A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown (decision D-30).
+31. **No "Copy report" button.** Reports aren't built.
+32. **"Session" heads the last column, not "Session and report".** For the same reason.
+33. **"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.
 
 ## OnbSignIn
 
 Scenes: OnbSignIn.light, OnbSignIn.dark.
 
-36. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
-37. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
+34. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
+35. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
 
 ## Setup
 
@@ -210,6 +212,10 @@ Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.da
 39. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
 40. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
 41. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+36. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+37. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+38. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+39. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 

@@ -10,6 +10,7 @@ import { useLive } from '../bind/live'
 import { navigate } from '../shell/router'
 import { Check, ChevronLeft, Cross } from '../settings/icons'
 import { inSentence, runTime } from './time'
+import { RunNowButton } from './useRunNow'
 
 const GRID = { display: 'grid', gridTemplateColumns: 'minmax(120px, 176px) minmax(0, 310px) 92px minmax(0, 1fr)', alignItems: 'center', columnGap: 16 }
 const HEAD = { ...GRID, minHeight: 41, padding: '0 16px' }
@@ -68,6 +69,8 @@ export function ScheduleRunsPage({ id }: { id: string }) {
         <Link to={back} className="btn btn-sm btn-quiet" label="Back to the schedules"><ChevronLeft />Schedules</Link>
         <h2 className="t-head">{sc?.name ?? id}</h2>
         {sc ? <span className="t-meta">Runs · {scheduleWords(sc).charAt(0).toLowerCase()}{scheduleWords(sc).slice(1)}, {sc.timezone ?? 'UTC'}</span> : null}
+        <span className="push" />
+        {sc ? <RunNowButton scheduleId={id} className="btn btn-sm" /> : null}
       </div>
       <div className="editor-body">
         {list ? (

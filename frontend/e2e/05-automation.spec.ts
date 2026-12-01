@@ -223,6 +223,21 @@ test("a schedule's runs open from its figures, with none listed before its first
   expect(changes).toEqual([])
 })
 
+test('Run now starts one run per click, listed on the runs page as asked for by a person', async ({ page }) => {
+  const id = await schedule(page, 'e2e-run-now')
+  const changes = writes(page)
+  await page.goto('/automation/schedules?ui=new')
+  await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-run-now/ }).click()
+  await automation(page).getByRole('button', { name: 'Run now' }).dblclick()
+  await expect(automation(page).getByRole('status').filter({ hasText: 'Run started' })).toBeVisible()
+  expect(changes).toEqual([`POST /api/cron/${id}/run`])
+  const listed = (await (await page.request.get(`/api/cron/${id}/runs`)).json()) as { runs: { manual: boolean }[] }
+  expect(listed.runs).toEqual([expect.objectContaining({ manual: true })])
+  await automation(page).getByRole('link', { name: 'See all runs' }).click()
+  await expect(automation(page).getByRole('row')).toHaveCount(2)
+  await expect(automation(page).getByRole('row').nth(1)).toContainText('Run now')
+})
+
 test('the schedule helper writes the schedule from plain choices, and Cancel changes nothing', async ({ page }) => {
   await schedule(page, 'e2e-helper')
   const changes = writes(page)

@@ -148,3 +148,10 @@ const preview: Decoder<SchedulePreview> = (v, at) => {
 export const previewSchedule = (ports: Ports, schedule: string, timezone: string): Promise<Result<SchedulePreview>> =>
   request(ports, { method: 'POST', path: '/api/cron/preview', body: { schedule, ...(timezone ? { timezone } : {}) } }, preview)
 
+
+/** What Run now started, or the run a repeated change id started before. */
+export type RunNowAnswer = { duplicate: boolean; run: ScheduleRun }
+
+/** Start one run now. The same `changeId` again starts nothing new. */
+export const runScheduleNow = (ports: Ports, id: string, changeId: string): Promise<Result<RunNowAnswer>> =>
+  request(ports, { method: 'POST', path: `${path(id)}/run`, body: { changeId } }, obj({ duplicate: bool, run }))
