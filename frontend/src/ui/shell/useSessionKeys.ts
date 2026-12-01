@@ -3,9 +3,14 @@ import { sessionKey, sessionKeyTarget } from '../../core/sessions/navigation'
 import type { Lists } from '../../core/wire/session'
 import { navigate } from './router'
 
-/** Typing here goes to the field: shortcuts stay out of the way. */
+/**
+ * Typing here goes to the field: shortcuts stay out of the way. An empty
+ * message box (marked `data-session-keys`) holds no typing yet, so the keys
+ * still work there: arriving at a session puts the cursor in it.
+ */
 function typingIn(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
+  if (target instanceof HTMLTextAreaElement && target.dataset.sessionKeys !== undefined && target.value === '') return false
   return target.isContentEditable || target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !== null
 }
 

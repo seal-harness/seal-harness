@@ -9,10 +9,11 @@ const entry = (direction: 'request' | 'response', payload: Record<string, unknow
 const ask = (id: string, input: unknown) => entry('response', { content: [{ type: 'text', text: 'One question.' }, { type: 'tool_use', id, name: 'ASK_HUMAN', input }] })
 const asked = (text: string) => entry('request', { messages: [{ role: 'user', content: [{ type: 'text', text }] }] })
 const answered = (id: string) => entry('request', { messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'Blue' }] }] })
-const failure = () => entry('response', { kind: 'turn-failure', failure: { cause: 'interrupted' } })
+const failure = () => entry('request', { failure: { cause: 'interrupted' }, messages: [{ role: 'assistant', content: [{ type: 'text', text: 'A previous turn failed' }] }], op: null, result: null })
+const step = (result: unknown) => entry('request', { op: { name: 'ASK_HUMAN' }, input: { question: 'Which colour?' }, messages: [], result })
 
 it('a question whose turn ended without an answer is still open to a plain message', () => {
-  const entries = [asked('pick a colour'), ask('tu1', { question: 'Which colour?', options: [{ label: 'Blue', description: 'calm' }, { label: 'Red' }] }), failure()]
+  const entries = [asked('pick a colour'), ask('tu1', { question: 'Which colour?', options: [{ label: 'Blue', description: 'calm' }, { label: 'Red' }] }), step(null), failure()]
   expect(orphanedQuestion(entries)).toEqual({
     id: 'orphan:tu1',
     question: 'Which colour?',
@@ -22,6 +23,7 @@ it('a question whose turn ended without an answer is still open to a plain messa
 
 it('an answered question, or one the conversation went past, is not open', () => {
   expect(orphanedQuestion([asked('x'), ask('tu1', { question: 'Which colour?' }), answered('tu1')])).toBeNull()
+  expect(orphanedQuestion([asked('x'), ask('tu1', { question: 'Which colour?' }), step('Blue')])).toBeNull()
   expect(orphanedQuestion([ask('tu1', { question: 'Which colour?' }), failure(), asked('never mind')])).toBeNull()
   expect(orphanedQuestion([asked('x')])).toBeNull()
   expect(orphanedQuestion([])).toBeNull()

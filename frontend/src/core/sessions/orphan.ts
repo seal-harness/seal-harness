@@ -1,3 +1,4 @@
+import { tryParsePayload } from '../transcript/rows'
 import { callsOf } from '../transcript/tools'
 import type { AskOption } from '../wire/stream'
 import type { Store } from '../store'
@@ -17,6 +18,19 @@ function optionsOf(v: unknown): AskOption[] {
 }
 
 /**
+ * Whether a request went past a question: it carries a message from the
+ * person or a tool result, or records the question's answer. A tool step
+ * still waiting (no result) and a turn failure don't.
+ */
+function movedOn(e: WireEntry): boolean {
+  const p = tryParsePayload(e.payload)
+  if (!p) return false
+  if (typeof p.op === 'object' && p.op !== null) return p.result !== null && p.result !== undefined
+  const messages = Array.isArray(p.messages) ? (p.messages as { role?: unknown }[]) : []
+  return messages.some((m) => m?.role === 'user')
+}
+
+/**
  * The agent's last question, when nothing came after it: no answer and no
  * new message. The gateway forgets open questions when it restarts, so such
  * a question can only be answered with a plain message, which starts a new
@@ -25,7 +39,7 @@ function optionsOf(v: unknown): AskOption[] {
 export function orphanedQuestion(entries: readonly WireEntry[]): OrphanedQuestion | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!
-    if (e.direction === 'request' && e.internal !== true) return null
+    if (e.direction === 'request' && e.internal !== true && movedOn(e)) return null
     const call = callsOf(e).filter((c) => c.name === 'ASK_HUMAN').pop()
     if (!call) continue
     const input = typeof call.input === 'object' && call.input !== null ? (call.input as Record<string, unknown>) : {}

@@ -1,12 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { setArchived } from '../../core/api/sessions'
+import { createAction } from '../../core/actions/runner'
+import { getContextWindow, sendMessage, setArchived } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { boxHasDraft, putBack } from '../../core/drafts/sendAgain'
 import { createArchive } from '../../core/sessions/archive'
 import { agentName, providerName } from '../../core/sessions/agentName'
-import { openAsks } from '../../core/sessions/asks'
+import { openAsks, type OpenAsk } from '../../core/sessions/asks'
+import { createCommandOutputs, replyEffect, type SendReply } from '../../core/sessions/commands'
+import { followCurrentTool } from '../../core/sessions/currentTool'
+import { modelCommand } from '../../core/sessions/model'
+import { followOrphan } from '../../core/sessions/orphan'
+import { createResource } from '../../core/resources/resource'
 import { isArchived, markFailed } from '../../core/sessions/list'
-import { sendBlock } from '../../core/sessions/sending'
+import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
@@ -18,9 +24,11 @@ import { navigate } from '../shell/router'
 import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
 import { useTray } from './Attachments'
+import { CommandOutputs } from './CommandOutputs'
 import { Composer } from './Composer'
 import type { SendAgain } from './FailureRow'
 import { FilesPanel } from './FilesPanel'
+import { ModelPicker } from './ModelPicker'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
 import { PageHead } from './PageHead'
 import { StatusBar, WorkingLine } from './StatusBar'
@@ -70,6 +78,55 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   })
   const canFork = useFeature('fork')
   const [fork] = useState(() => (at: number) => navigate({ page: 'fork', id, at }))
+  // What commands answered: shown here only, never saved; a command that started a session opens it.
+  const [outputs] = useState(() => createCommandOutputs())
+  const shownOutputs = useStore(outputs)
+  const [onReply] = useState(() => (sent: string, reply: SendReply) => {
+    const fx = replyEffect(sent, reply)
+    if (fx.output) outputs.add(fx.output)
+    if (fx.open && fx.open !== id) navigate({ page: 'session', id: fx.open })
+  })
+  const [tool] = useState(() => followCurrentTool(live, id))
+  useEffect(() => tool.follow(), [tool])
+  const runningTool = useStore(tool)
+  // A question asked before Seal restarted is gone from the gateway; it is answered with a plain message.
+  const [orphans] = useState(() => followOrphan(transcript))
+  const orphan = useStore(orphans)
+  const [orphanAnswer] = useState(() => createAction(async (text: string) => {
+    const r = await sendMessage(ports, id, text)
+    if (r.ok) onReply(text, r.value)
+    return r
+  }))
+  const orphanState = useStore(orphanAnswer)
+  const provider = providerName(session)
+  const model = session?.model ?? null
+  const [contextWindow, setContextWindow] = useState<{ key: string; window: number | null } | null>(null)
+  const modelKey = provider && model ? `${provider}/${model}` : null
+  useEffect(() => {
+    if (!provider || !model) return
+    const key = `${provider}/${model}`
+    const r = createResource(() => getContextWindow(ports, provider, model))
+    return r.subscribe(() => { const v = r.get(); if (v.phase !== 'loading') setContextWindow({ key, window: v.data ?? null }) })
+  }, [ports, provider, model])
+  const [changeModel] = useState(() => createAction(async (m: { provider: string; model: string }) => {
+    const text = modelCommand(m.provider, m.model)
+    if (text === null) return { ok: true as const, value: null }
+    const r = await sendMessage(ports, id, text)
+    if (r.ok) onReply(text, r.value)
+    return r
+  }))
+  const changing = useStore(changeModel)
+  // Arriving at a session puts the cursor in its message box.
+  useEffect(() => { box.current?.focus({ preventScroll: true }) }, [])
+  const blocked = sendBlock(state, open.length, offlineSince === null)
+  const running = waitsForTurn(state)
+  const showOrphan = orphan !== null && open.length === 0 && state.waiting === 0 && !running && !archived
+  const orphanAsk: OpenAsk | null = orphan && {
+    id: orphan.id, question: orphan.question, options: orphan.options, approval: null,
+    state: orphanState.phase === 'pending' ? { phase: 'sending', answer: '' }
+      : orphanState.phase === 'failed' || orphanState.phase === 'refused' || orphanState.phase === 'unknown' ? { phase: orphanState.phase === 'unknown' ? 'unknown' : 'failed', message: orphanState.error.message }
+      : { phase: 'idle' },
+  }
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -86,15 +143,59 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       <div className="session-split">
         <div className="session-column">
           <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} />
-          {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} />}
-          {(open.length > 0 || offlineSince) && (
+          {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
+          {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">
               {offlineSince && <OfflineNotice since={offlineSince} />}
-              {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} onAnswer={(text) => void asks.answer(a.id, text)} onDecide={(scope) => void asks.decide(a.id, scope)} />)}
+              <CommandOutputs outputs={shownOutputs} onDismiss={outputs.dismiss} />
+              {open.map((a) => (
+                <AskCard
+                  key={a.id}
+                  ask={a}
+                  agent={agent}
+                  onAnswer={(text) => void asks.answer(a.id, text)}
+                  onDecide={(scope) => void asks.decide(a.id, scope)}
+                  onCancel={a.approval ? undefined : () => void asks.cancel(a.id)}
+                />
+              ))}
+              {showOrphan && orphanAsk && (
+                <AskCard
+                  ask={orphanAsk}
+                  agent={agent}
+                  onAnswer={(text) => void orphanAnswer.start(text)}
+                  onDecide={() => {}}
+                  hint="Seal restarted while this question was open. Your answer goes as a message, and the agent goes on from there."
+                />
+              )}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} tray={tray} box={box} label={agent} provider={providerName(session)} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
-          <StatusBar status={state} offlineSince={offlineSince} tokensTotal={session?.tokensTotal ?? null} />
+          <Composer
+            sessionId={id}
+            drafts={drafts}
+            tray={tray}
+            box={box}
+            label={agent}
+            provider={provider}
+            readOnly={archived}
+            blocked={blocked}
+            turnRunning={running}
+            onReply={onReply}
+            extra={!archived && provider && model ? (
+              <ModelPicker
+                current={{ provider, model }}
+                disabled={changing.phase === 'pending' || running || blocked !== null}
+                title={running ? 'The model can be changed once the turn has ended' : 'The model for the next turns of this session'}
+                onPick={(m) => void changeModel.start(m)}
+              />
+            ) : null}
+          />
+          <StatusBar
+            status={state}
+            offlineSince={offlineSince}
+            tokensTotal={session?.tokensTotal ?? null}
+            context={session?.tokensUsed != null ? { used: session.tokensUsed, window: contextWindow?.key === modelKey ? contextWindow.window : null } : null}
+            createdAt={session?.createdAt ?? null}
+          />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
       </div>
