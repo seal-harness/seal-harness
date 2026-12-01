@@ -1,6 +1,6 @@
-import { test, expect, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixtures'
 import { FAKE_MODEL } from './fake-ollama'
-import { authState } from './passkey'
 import { expectAgree, expectSameFacts, openSession, type SessionFacts } from './sameFacts'
 
 /**
@@ -12,7 +12,6 @@ import { expectAgree, expectSameFacts, openSession, type SessionFacts } from './
  * browser tab (see `sameFacts.ts`).
  */
 
-test.use({ storageState: async ({}, use) => use(authState()) })
 
 const stamp = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`
 
