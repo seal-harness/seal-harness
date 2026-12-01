@@ -38,11 +38,11 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | WorkFirstSession.dark | 116,090 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `9c97dcaab399` |
 | WorkFirstSession.light | 115,908 of 1,296,000 | 8.9% | reported: not approved yet | `ad8eda4ddd58` |
 | WorkFork.light | 101,233 of 1,296,000 | 7.8% | reported: not approved yet | `0794e30ab463` |
-| WorkNarrow.dark | 253,503 of 720,000 | 35.2% | reported: dark scene, not approved yet | `95472b9e69d5` |
-| WorkNarrow.light | 251,692 of 720,000 | 35.0% | reported: not approved yet | `cc28ed574cd0` |
-| WorkNarrowList.light | 195,529 of 720,000 | 27.2% | reported: not approved yet | `ebc993c3e856` |
-| WorkSession.dark | 208,380 of 1,296,000 | 16.1% | reported: dark scene, not approved yet | `2a4a679b88e8` |
-| WorkSession.light | 201,951 of 1,296,000 | 15.6% | reported: not approved yet | `53d97e5a8ab3` |
+| WorkNarrow.dark | 258,689 of 720,000 | 35.9% | reported: dark scene, not approved yet | `715e9357bbca` |
+| WorkNarrow.light | 256,884 of 720,000 | 35.7% | reported: not approved yet | `7d2ca2e106c6` |
+| WorkNarrowList.light | 197,390 of 720,000 | 27.4% | reported: not approved yet | `6d192baba9e7` |
+| WorkSession.dark | 213,023 of 1,296,000 | 16.4% | reported: dark scene, not approved yet | `87bb8b44e14d` |
+| WorkSession.light | 209,370 of 1,296,000 | 16.2% | reported: not approved yet | `28cb49c54665` |
 | WorkSessionFailed.light | 254,868 of 1,296,000 | 19.7% | reported: not approved yet | `42925013c674` |
 
 ## How to approve a scene
