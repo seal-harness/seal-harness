@@ -2644,21 +2644,20 @@ handleRepoUpdate deps ridTxt body =
                     Just _ | isDeployKeyCred (srCredential repo') ->
                       pure (errJson status400 "token is only valid for pat/machine_user credentials")
                     Just token -> do
-                      -- Token present + PAT/MachineUser. If the credential
-                      -- kind changed, best-effort delete the old vault key
-                      -- (the old entry is inert without a repo descriptor,
-                      -- but cleaning it up avoids orphan accumulation). Then
-                      -- vhPut the new token under the new vault key BEFORE
-                      -- upserting the descriptor (fail-closed 500 on vault
-                      -- error, mirroring POST).
+                      -- Token present + PAT/MachineUser. The change is made
+                      -- so the repository always has a working sign-in:
+                      -- vhPut the new token under the new vault key first,
+                      -- then upsert the descriptor, and only then remove the
+                      -- old vault key when the credential kind changed (and
+                      -- the key differs). A failed put or upsert leaves the
+                      -- old descriptor and its secret as they were; a failed
+                      -- removal only leaves an unused secret behind.
                       mh <- readIORef (vrHandleRef (adVault deps))
                       case mh of
                         Nothing -> pure vaultLockedJson
                         Just vh -> do
-                          case mOldVaultKey of
-                            Just oldKey -> void (vhDelete vh oldKey)
-                            Nothing     -> pure ()
-                          ePut <- vhPut vh (cVaultKey (srCredential repo')) (TE.encodeUtf8 token)
+                          let newKey = cVaultKey (srCredential repo')
+                          ePut <- vhPut vh newKey (TE.encodeUtf8 token)
                           case ePut of
                             Left ve -> pure (vaultErrJsonWith ve ("vault put failed: " <> T.pack (show ve)))
                             Right _ -> do
@@ -2666,6 +2665,9 @@ handleRepoUpdate deps ridTxt body =
                               case eRes of
                                 Left err -> pure (errJson status500 err)
                                 Right _  -> do
+                                  for_ mOldVaultKey $ \oldKey ->
+                                    when (oldKey /= newKey) $
+                                      void (try @SomeException (vhDelete vh oldKey))
                                   bestEffortCommitRepos deps
                                   broadcastReposChanged (adBroker deps)
                                   pure (jsonOk (repoInfoJson repo'))

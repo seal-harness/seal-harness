@@ -89,7 +89,8 @@ import Seal.Tools.Exec.Types (RemotePath, mkRemotePath)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Exec.WorkdirFs (StubEntry (..), mkInMemWorkdirFs)
-import Seal.Security.Vault (VaultHandle (vhGet))
+import Seal.Security.Vault (VaultHandle (..))
+import Seal.Security.Vault.Age (VaultError (..))
 import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
@@ -5074,6 +5075,75 @@ spec = describe "Seal.Gateway.API" $ do
               Right _ -> expectationFailure "old vault key should have been deleted"
             vhGet vh "seal-machine_user-chg" `shouldReturn` Right "abc"
           Nothing -> expectationFailure "vault handle missing"
+
+    describe "a sign-in change that fails partway" $ do
+      -- The repository starts with a PAT stored under its own key; the
+      -- change moves it to a machine user with a new token under a new key.
+      -- Each write is failed in turn: the repository must keep a sign-in
+      -- whose secret is still in the vault.
+      let changeBody = A.encode (A.object
+            [ "url"      .= ("git@github.com:owner/swap.git" :: T.Text)
+            , "vcs_kind" .= ("git" :: T.Text)
+            , "credential" .= A.object
+                [ "kind"      .= ("machine_user" :: T.Text)
+                , "vault_key" .= ("seal-machine_user-swap" :: T.Text)
+                , "username"  .= ("bot-account" :: T.Text)
+                ]
+            , "token"    .= ("new-token" :: T.Text)
+            ])
+          -- Make the repository, then run the change with the vault handle
+          -- and registry adjusted; answers the status and, for the
+          -- repository's sign-in afterwards, its vault key and that key's secret.
+          change adjustVault adjustRegistry = withSystemTempDirectory "seal-swap" $ \tmp -> do
+            vr <- makeFakeVaultRuntime [("seal-pat-swap", "old-token")]
+            deps <- mkVaultApp vr tmp
+            createReq <- testPost ["api", "repos"] (A.encode (A.object
+              [ "id"       .= ("swap" :: T.Text)
+              , "url"      .= ("git@github.com:owner/swap.git" :: T.Text)
+              , "vcs_kind" .= ("git" :: T.Text)
+              , "credential" .= A.object [ "kind" .= ("pat" :: T.Text), "vault_key" .= ("seal-pat-swap" :: T.Text) ]
+              ]))
+            (createSt, _) <- runAppBody (apiApp deps) createReq
+            createSt `shouldBe` 201
+            vh <- maybe (fail "vault handle missing") pure =<< readIORef (vrHandleRef vr)
+            writeIORef (vrHandleRef vr) (Just (adjustVault vh))
+            putReq <- testPut ["api", "repos", "swap"] changeBody
+            (st, _) <- runAppBody (apiApp deps { adRepoRegistry = adjustRegistry (adRepoRegistry deps) }) putReq
+            (_, stored) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "repos", "swap"])
+            let key = case lookupK "credential" (replyObject stored) of
+                  Just (A.Object c) -> textAt "vault_key" c
+                  _ -> Nothing
+            secret <- maybe (pure (Left (VaultKeyNotFound ""))) (vhGet vh) key
+            pure (st, key, secret)
+          refuse :: Either VaultError a
+          refuse = Left (VaultBackendError "refused for the test")
+
+      it "is listed among the server's features as repo-signin-safe" $
+        gatewayFeatures `shouldContain` ["repo-signin-safe"]
+
+      it "the new secret can't be saved: the old sign-in stays" $ do
+        (st, key, secret) <- change (\vh -> vh { vhPut = \_ _ -> pure refuse }) id
+        st `shouldBe` 500
+        key `shouldBe` Just "seal-pat-swap"
+        secret `shouldBe` Right "old-token"
+
+      it "the list can't be saved: the old sign-in stays" $ do
+        (st, key, secret) <- change id (\h -> h { rrhMutate = \_ -> pure (Left "disk full") })
+        st `shouldBe` 500
+        key `shouldBe` Just "seal-pat-swap"
+        secret `shouldBe` Right "old-token"
+
+      it "the old secret can't be removed: the new sign-in works" $ do
+        (st, key, secret) <- change (\vh -> vh { vhDelete = \_ -> pure refuse }) id
+        st `shouldBe` 200
+        key `shouldBe` Just "seal-machine_user-swap"
+        secret `shouldBe` Right "new-token"
+
+      it "nothing fails: the new sign-in works and the old secret is gone" $ do
+        (st, key, secret) <- change id id
+        st `shouldBe` 200
+        key `shouldBe` Just "seal-machine_user-swap"
+        secret `shouldBe` Right "new-token"
 
     it "PUT /api/repos/:id changing kind WITHOUT token → 400" $
       withSystemTempDirectory "seal-pat" $ \tmp -> do
