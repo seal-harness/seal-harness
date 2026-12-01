@@ -89,6 +89,7 @@ import qualified Seal.Security.SecretsSpec
 import qualified Seal.Security.Vault.AgeSpec
 import qualified Seal.Security.VaultSpec
 import qualified Seal.Security.PolicySpec
+import qualified Seal.Security.ScrubSpec
 import qualified Seal.Security.CommandSpec
 import qualified Seal.Security.EnrollmentGrantSpec
 import qualified Seal.Security.DaemonLockSpec
@@ -341,6 +342,7 @@ specs = do
   Seal.Security.Vault.AgeSpec.spec
   Seal.Security.VaultSpec.spec
   Seal.Security.PolicySpec.spec
+  Seal.Security.ScrubSpec.spec
   Seal.Security.CommandSpec.spec
   Seal.Security.EnrollmentGrantSpec.spec
   Seal.Security.DaemonLockSpec.spec

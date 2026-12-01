@@ -229,6 +229,7 @@ library
          Seal.Security.Path
         Seal.Security.AccessControl
          Seal.Security.Policy
+         Seal.Security.Scrub
          Seal.Security.Secrets
         Seal.Security.WebAuthn
         Seal.Security.TlsCert
@@ -660,6 +661,7 @@ test-suite tests
        Seal.Security.WebAuthnSpecFixture
         Seal.Security.PathSpec
         Seal.Security.PolicySpec
+        Seal.Security.ScrubSpec
         Seal.Security.SecretsSpec
         Seal.Session.AgentMetaCacheSpec
         Seal.Session.ExecCacheSpec
