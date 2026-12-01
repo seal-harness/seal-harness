@@ -913,7 +913,7 @@ dispatchApi deps req respond =
       respond =<< handleAttachmentSettingsGet deps
     (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleAttachmentSettingsPut deps body
+      respond =<< announceSaved deps ChangedAttachments =<< handleAttachmentSettingsPut deps body
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))

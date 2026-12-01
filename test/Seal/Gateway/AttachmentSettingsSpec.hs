@@ -1,4 +1,5 @@
 {-# LANGUAGE TupleSections #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The attachment-limit settings: the pure JSON shape and change check, and
 -- the @GET@ / @PUT /api/settings/attachments@ routes end to end.
@@ -23,7 +24,10 @@ import Test.Hspec
 import Seal.Config.File
 import Seal.Config.Paths (configFilePath)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
+import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.AttachmentSettings
+import Seal.Gateway.StreamBroker (subscribe)
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..))
 import Seal.TestHelpers.ApiTestHarness
 
 field :: Text -> Maybe A.Value -> Maybe A.Value
@@ -97,6 +101,19 @@ spec = describe "Seal.Gateway.AttachmentSettings" $ do
     st2 `shouldBe` 400
     field "code" v2 `shouldBe` Just "bad_request"
     fmap (field "maxUnsentMbPerSession" . snd) (getSettings env) `shouldReturn` Just (A.Number 300)
+
+  describe "a saved change is announced to open pages; a refused one is not" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    seen <- newIORef []
+    let sid = either (error . show) id (mkSessionId "changes")
+    case adBroker (ateDeps env) of
+      Just broker -> void (subscribe broker sid (\case BeChanged a -> modifyIORef' seen (a :); _ -> pure ()) (pure ()))
+      Nothing -> expectationFailure "the test gateway has no broker"
+    (st1, _) <- put env (A.object ["maxUnsentMbPerSession" A..= (5000 :: Int)])
+    st1 `shouldBe` 400
+    readIORef seen `shouldReturn` []
+    (st2, _) <- put env (A.object ["maxFileMb" A..= (5 :: Int)])
+    st2 `shouldBe` 200
+    readIORef seen `shouldReturn` [ChangedAttachments]
 
   describe "PUT from another site is refused" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     used <- newIORef False
