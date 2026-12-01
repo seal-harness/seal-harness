@@ -622,7 +622,7 @@ test('live: attachment limits changed elsewhere reach an open message box withou
     const reloaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/attachments') && r.request().method() === 'GET')
     expect((await page.request.put('/api/settings/attachments', { data: { maxFileMb: 1 } })).ok()).toBe(true)
     await reloaded
-    await page.locator('input[type=file]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
+    await page.locator('input[type=file][multiple]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
     await expect(page.locator('.composer')).toContainText('big.bin is larger than 1 MB, so it was not added.')
   } finally {
     await page.request.put('/api/settings/attachments', { data: { maxFileMb: null } })
@@ -714,7 +714,7 @@ test('attachments: a lower limit set here refuses a larger file in the message b
     const uploads: string[] = []
     page.on('request', (r) => { if (r.url().includes('/api/sessions/') && r.url().includes('/attachments')) uploads.push(r.url()) })
     await page.goto(`/sessions/${id}?ui=new`)
-    await page.locator('input[type=file]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
+    await page.locator('input[type=file][multiple]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
     await expect(page.locator('.composer')).toContainText('big.bin is larger than 1 MB, so it was not added.')
     expect(uploads).toEqual([])
 

@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { expect, test as base, type Browser } from '@playwright/test'
+import { expect, test as base, type Browser, type Page } from '@playwright/test'
 import { startGateway, type Gateway } from './gateway'
 import { addVirtualPasskey, enrollmentToken } from './passkey'
 
@@ -20,7 +20,13 @@ type WorkerFixtures = {
 
 const BASE_PORT = Number(process.env.SEAL_E2E_PORT ?? 18080)
 
-export const test = base.extend<{}, WorkerFixtures>({
+export const test = base.extend<{ forgetChoices: void }, WorkerFixtures>({
+  // The new-session page brings back the model and repository last started with; each test starts without them.
+  forgetChoices: [async ({ gateway, request }, use) => {
+    if (gateway.authFile) await request.put('/api/ui/state', { data: { kind: 'provider' } })
+    await use()
+  }, { auto: true }],
+
   setUpGateway: [true, { scope: 'worker', option: true }],
 
   gateway: [async ({ browser, setUpGateway }, use, workerInfo) => {
@@ -45,6 +51,14 @@ export const test = base.extend<{}, WorkerFixtures>({
 })
 
 export { expect }
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Choose a model on the new-session page by typing its name, then picking it with its provider from the list. */
+export async function chooseModel(page: Page, provider: string, model: string): Promise<void> {
+  await page.getByRole('combobox', { name: 'Model' }).fill(model)
+  await page.getByRole('option', { name: new RegExp(`^${escape(`${model} · ${provider}`)}( default)?$`) }).click()
+}
 
 /**
  * First-run setup through the app, as a person does it (01-setup.spec.ts

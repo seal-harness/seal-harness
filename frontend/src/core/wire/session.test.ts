@@ -47,3 +47,10 @@ it('an older server sends no tabs, and a damaged tab is left out', () => {
   expect(lists(listsWire).tabs).toEqual([])
   expect(lists({ ...listsWire, tabs: [{ index: 'x' }, { index: 2, kind: 'harness', label: null, status: 'exited', session_id: null }] }).tabs?.map((t) => t.index)).toEqual([2])
 })
+
+it("reads whether Seal adds its guidance; only an explicit false turns it off", () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  expect(sessionInfo({ ...base, sealFrontMatter: false }, 'session').sealFrontMatter).toBe(false)
+  expect(sessionInfo({ ...base, sealFrontMatter: true }, 'session').sealFrontMatter).toBe(true)
+  expect(sessionInfo(base, 'session').sealFrontMatter).toBe(true)
+})

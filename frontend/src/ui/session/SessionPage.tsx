@@ -31,6 +31,7 @@ import { FilesPanel } from './FilesPanel'
 import { ModelPicker } from './ModelPicker'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
 import { PageHead } from './PageHead'
+import { SessionSetupPanel } from './SessionSetupPanel'
 import { StatusBar, WorkingLine } from './StatusBar'
 import { Transcript } from './Transcript'
 
@@ -127,6 +128,11 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       : orphanState.phase === 'failed' || orphanState.phase === 'refused' || orphanState.phase === 'unknown' ? { phase: orphanState.phase === 'unknown' ? 'unknown' : 'failed', message: orphanState.error.message }
       : { phase: 'idle' },
   }
+  // A session with no messages can still be set up, until a turn starts. The list says when it has some,
+  // so a transcript that is still loading never shows the setup for a moment.
+  const idle = state.state.s !== 'working' && state.state.s !== 'stopping'
+  const noMessages = session !== undefined && !session.firstMessageSnippet && !session.lastEntryId
+  const setup = !archived && session && noMessages && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -142,7 +148,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} empty={setup} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">

@@ -1,5 +1,5 @@
 import type { HttpRequest, Ports } from '../ports'
-import { getRepoHistory, setupRepo, SETUP_REPO_DEADLINE_MS } from './sessionSetup'
+import { addTypedModel, clearSessionAgent, getRepoHistory, getUiState, listSessionAgents, putLastOptions, setupRepo, SETUP_REPO_DEADLINE_MS } from './sessionSetup'
 
 function portsAnswering(status: number, body: unknown) {
   const reqs: HttpRequest[] = []
@@ -31,4 +31,34 @@ it("passes on Seal's reason when the clone fails", async () => {
 it('reads the addresses used before', async () => {
   expect(await getRepoHistory(portsAnswering(200, { last_options: null, custom_models: [], repo_history: ['git@h:a/b'] }).ports)).toEqual({ ok: true, value: ['git@h:a/b'] })
   expect(await getRepoHistory(portsAnswering(200, { last_options: null }).ports)).toEqual({ ok: true, value: [] })
+})
+
+it('reads the remembered choices, the typed models and the addresses in one go', async () => {
+  const body = { last_options: { kind: 'provider', provider: 'ollama', model: 'qwen3', useCustomModel: true, repo: 'git@h:a/b' }, custom_models: ['qwen3'], repo_history: ['git@h:a/b'] }
+  expect(await getUiState(portsAnswering(200, body).ports)).toEqual({
+    ok: true, value: { last: { provider: 'ollama', model: 'qwen3', repo: 'git@h:a/b' }, typedModels: ['qwen3'], repoHistory: ['git@h:a/b'] },
+  })
+  expect(await getUiState(portsAnswering(200, { last_options: null }).ports)).toEqual({ ok: true, value: { last: null, typedModels: [], repoHistory: [] } })
+})
+
+it('remembers the last choices in the shape the old app reads too, and a typed model', async () => {
+  const p = portsAnswering(200, { ok: true })
+  await putLastOptions(p.ports, { provider: 'ollama', model: 'qwen3', typed: true, repo: '' })
+  await addTypedModel(p.ports, ' qwen3 ')
+  expect(p.reqs.map((r) => [r.method, r.path, r.body])).toEqual([
+    ['PUT', '/api/ui/state', { kind: 'provider', provider: 'ollama', model: 'qwen3', useCustomModel: true, repo: '' }],
+    ['POST', '/api/ui/custom-models', { model: 'qwen3' }],
+  ])
+})
+
+it('lists the agents a session can use, its own repository agents included', async () => {
+  const p = portsAnswering(200, [{ id: 'r--agents-md', name: 'r--agents-md', displayName: 'Repo', isDefault: true, provider: null, model: null, system: null, tools: 'all', group: null }])
+  expect(await listSessionAgents(p.ports, 's 1')).toMatchObject({ ok: true, value: [{ id: 'r--agents-md', displayName: 'Repo', isDefault: true }] })
+  expect(p.reqs[0]?.path).toBe('/api/sessions/s%201/agents')
+})
+
+it('clears the agent with an empty name', async () => {
+  const p = portsAnswering(200, { ok: true })
+  await clearSessionAgent(p.ports, 's1')
+  expect(p.reqs[0]).toMatchObject({ method: 'PUT', path: '/api/sessions/s1/agent', body: { agent: '' } })
 })

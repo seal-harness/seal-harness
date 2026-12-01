@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { chooseModel, test, expect } from './fixtures'
 import { closedAddress, GOOD_KEY, RAW_ERROR_MARKER, STREAM_OPTIONS_KEY, type SeenRequest } from './fake-openai'
 
 /**
@@ -177,7 +177,8 @@ test('a provider added with a default model can be chosen on the start page', as
   const name = unique('mock-pick')
   await addThroughForm(page, name, GOOD_KEY)
   await page.goto('/?ui=new')
-  await expect(page.getByRole('combobox', { name: 'Model' }).locator(`option[value="${name}/${MODEL}"]`)).toHaveCount(1)
+  await page.getByRole('combobox', { name: 'Model' }).focus()
+  await expect(page.getByRole('option', { name: `${MODEL} · ${name} default`, exact: true })).toHaveCount(1)
 })
 
 // ── Sessions on an OpenAI-compatible provider ───────────────────────────
@@ -203,7 +204,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
   async function startSession(page: Page, providerName: string, text: string): Promise<string> {
     const before = (await seenSince(page)).length
     await page.goto('/?ui=new')
-    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${providerName}/${MODEL}`)
+    await chooseModel(page, providerName, MODEL)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(text)
     await page.getByRole('button', { name: 'Start session' }).click()
     await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
@@ -346,7 +347,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
       await route.continue()
     })
     await page.goto('/?ui=new')
-    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/${MODEL}`)
+    await chooseModel(page, name, MODEL)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`ask: Which tag should I use? | v1 | v2 ${Date.now()}`)
     await page.getByRole('button', { name: 'Start session' }).click()
     await expect(page.getByRole('region', { name: 'Question' })).toContainText('Which tag should I use?', { timeout: 15_000 })
@@ -435,7 +436,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     const text = `Summarise the notes ${Date.now()}`
     const before = (await seenSince(page)).length
     await page.goto('/?ui=new')
-    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/${MODEL}`)
+    await chooseModel(page, name, MODEL)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(text)
     await page.locator('input[type=file][multiple]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('three notes') })
     await page.getByRole('button', { name: 'Start session' }).click()
