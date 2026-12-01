@@ -1,7 +1,7 @@
 import type { Repo } from '../api/repos'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
-import { createReposPage, newRepoBody, newRepoProblem, repoChangeBody, splitAddress } from './repos'
+import { createReposPage, formOfRepo, newRepoBody, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, splitAddress } from './repos'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -72,4 +72,35 @@ it('a token is sent once and never written to the tab; a failed removal keeps th
   const before = page.list.get()
   expect((await page.remove('tools')).ok).toBe(false)
   expect(page.list.get()).toBe(before)
+})
+
+it('an open repository follows a reload until it is edited, then keeps the form', () => {
+  const base = repo('docs')
+  const moved = repo('docs', { url: 'git@github.com:elsewhere/docs.git' })
+  expect(repoOnReload(base, formOfRepo(base), moved)).toEqual({ base: moved, form: formOfRepo(moved) })
+  const typed = { ...formOfRepo(base), owner: 'mine' }
+  expect(repoOnReload(base, typed, moved)).toEqual({ base, form: typed })
+})
+
+it('a repository changed elsewhere while its form is edited is a conflict, unless nothing is edited or both agree', () => {
+  const base = repo('docs')
+  const moved = repo('docs', { url: 'git@github.com:elsewhere/docs.git' })
+  const typed = { ...formOfRepo(base), owner: 'mine' }
+  expect(repoDrift(base, formOfRepo(base), moved)).toBe('none')
+  expect(repoDrift(base, typed, repo('docs', { publicKey: 'ssh-ed25519 NEW' }))).toBe('none')
+  expect(repoDrift(base, typed, moved)).toBe('changed')
+  expect(repoDrift(base, { ...formOfRepo(base), owner: 'elsewhere' }, moved)).toBe('none')
+  const pat = repo('docs', { signIn: 'pat', url: 'https://github.com/acme/docs.git' })
+  expect(repoDrift(pat, { ...formOfRepo(pat), token: 'ghp_new' }, { ...pat, url: 'https://github.com/other/docs.git' })).toBe('changed')
+})
+
+it('save refuses a form whose repository changed elsewhere since it started', async () => {
+  const fake = createFakePorts()
+  fake.ports.http = (req: HttpRequest) => { fake.requests.push(req); return Promise.resolve({ status: 200, body: [wire('docs', 'deploy_key', 'git@github.com:elsewhere/docs.git')] }) }
+  const page = createReposPage(fake.ports)
+  await tick()
+  const base = repo('docs', { publicKey: 'ssh-ed25519 AAAA' })
+  const r = await page.save('docs', { ...formOfRepo(base), owner: 'mine' }, base)
+  expect(r).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(fake.requests.map((q) => q.method)).toEqual(['GET'])
 })

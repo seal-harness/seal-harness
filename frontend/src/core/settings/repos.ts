@@ -1,6 +1,7 @@
 import type { Result } from '../api/client'
 import { createRepo, deleteRepo, listRepos, updateRepo, type Repo, type RepoBody, type RepoSignIn } from '../api/repos'
 import type { Ports } from '../ports'
+import type { Drift } from './drafts'
 import { createItemList } from './list'
 import { createSelection } from './selection'
 
@@ -114,6 +115,30 @@ export function repoChangeBody(r: Repo, f: RepoForm): RepoBody {
   }
 }
 
+/** The parts of a repository a save sends back: the rest (its deploy key) a save never replaces. */
+const sameStored = (a: Repo, b: Repo) =>
+  a.url === b.url && a.vcsKind === b.vcsKind && a.signIn === b.signIn && a.vaultKey === b.vaultKey && a.username === b.username
+
+/**
+ * The open repository after the list loaded again: an unedited form follows
+ * the newer version; an edited one is kept, still counted from where it started.
+ */
+export function repoOnReload(base: Repo, form: RepoForm, now: Repo): { base: Repo; form: RepoForm } {
+  return repoChanged(base, form) ? { base, form } : { base: now, form: formOfRepo(now) }
+}
+
+/**
+ * Whether the repository changed elsewhere since its form was edited from
+ * `base`. A stored token is never shown, so a token changed elsewhere can't
+ * be seen; only the address and sign-in can.
+ */
+export function repoDrift(base: Repo, form: RepoForm, now: Repo): Drift {
+  if (!repoChanged(base, form) || sameStored(base, now)) return 'none'
+  const a = splitAddress(now.url)
+  const agrees = now.signIn === base.signIn && a !== null && a.owner === form.owner.trim() && a.name === form.name.trim() && form.token.trim() === ''
+  return agrees ? 'none' : 'changed'
+}
+
 /** A deploy-key settings page on GitHub for a repository, or null for another host. */
 export function deployKeysPage(r: Repo): string | null {
   const a = splitAddress(r.url)
@@ -138,9 +163,11 @@ export function createReposPage(ports: Ports) {
       if (r.ok) selection.choose({ kind: 'item', id: r.value.id })
       return r
     },
-    async save(id: string, f: RepoForm): Promise<Result<Repo>> {
+    /** Save the form. With `base`, the version the form started from, a change made elsewhere since is refused. */
+    async save(id: string, f: RepoForm, base?: Repo): Promise<Result<Repo>> {
       const cur = find(id)
       if (!cur) return refused('This repository is no longer in the list.')
+      if (base && repoDrift(base, f, cur) === 'changed') return refused('This repository was changed elsewhere. Choose a version before saving.')
       const problem = repoChangeProblem(cur, f)
       if (problem) return refused(problem)
       const r = await updateRepo(ports, id, repoChangeBody(cur, f))

@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Repo } from '../../core/api/repos'
-import { formOfRepo, HOSTS, repoChanged, repoChangeProblem, SIGN_IN, splitAddress, type RepoForm, type ReposPage } from '../../core/settings/repos'
+import { formOfRepo, HOSTS, repoChanged, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, splitAddress, type RepoForm, type ReposPage } from '../../core/settings/repos'
 import { usePorts, useStore } from '../bind/core'
+import { ChangedElsewhere, ChooseVersion } from './ChangedElsewhere'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PublicKeyCard } from './PublicKeyCard'
 import { SaveFailed, SaveStatus } from './results'
@@ -13,13 +14,23 @@ import { BackToList } from './steps'
 export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page: ReposPage; onTyped: (typed: boolean) => void }) {
   const ports = usePorts()
   const [form, setForm] = useState<RepoForm>(() => formOfRepo(r))
+  // The version the form started from, and the last version seen in the list.
+  const [base, setBase] = useState(r)
+  const [seen, setSeen] = useState(r)
+  if (seen !== r) {
+    const next = repoOnReload(base, form, r)
+    setSeen(r)
+    setBase(next.base)
+    setForm(next.form)
+  }
+  const drift = repoDrift(base, form, r)
   const [at, setAt] = useState(0)
   const [asking, setAsking] = useState(false)
   const edit = (f: RepoForm) => { setForm(f); onTyped(repoChanged(r, f)) }
-  const [save] = useState(() => createAction(async (f: RepoForm) => {
-    const res = await page.save(r.id, f)
+  const [save] = useState(() => createAction(async ({ f, from }: { f: RepoForm; from: Repo }) => {
+    const res = await page.save(r.id, f, from)
     setAt(ports.clock.now())
-    if (res.ok) { setForm(formOfRepo(res.value)); onTyped(false) }
+    if (res.ok) { setForm(formOfRepo(res.value)); setBase(res.value); onTyped(false) }
     return res
   }))
   const [remove] = useState(() => createAction(async () => {
@@ -72,15 +83,17 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
           ) : <PublicKeyCard repo={r} />}
         </div>
       </div>
+      {drift === 'changed' ? <ChangedElsewhere what="repository" onKeepMine={() => setBase(r)} onTakeTheirs={() => { setBase(r); edit(formOfRepo(r)) }} /> : null}
       <SaveFailed state={saving} at={at} />
       <SaveFailed state={removing} at={at} title="The repository was not removed" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {saving.phase === 'pending' || saving.phase === 'unknown' || (saving.phase === 'done' && !changed)
+          {drift === 'changed' ? <ChooseVersion />
+            : saving.phase === 'pending' || saving.phase === 'unknown' || (saving.phase === 'done' && !changed)
             ? <SaveStatus state={saving} at={at} what="the change" />
             : <span className="hint">{problem ?? (changed ? 'Nothing is stored until you press Save changes.' : '')}</span>}
         </div>
-        <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => void save.start(form)}>Save changes</button>
+        <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || drift === 'changed' || saving.phase === 'pending'} onClick={() => void save.start({ f: form, from: base })}>Save changes</button>
         {changed ? <button type="button" className="btn" onClick={() => edit(formOfRepo(r))}>Revert</button> : null}
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove repository</button>
       </div>

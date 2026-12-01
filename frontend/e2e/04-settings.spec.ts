@@ -566,3 +566,18 @@ test('live: a skill changed elsewhere while edited keeps the draft and asks whic
   await expect(page.getByLabel('Instructions')).toHaveValue('Theirs again')
   await expect(notice).toHaveCount(0)
 })
+
+test('live: a repository whose address changed elsewhere while edited asks which version to go on with', async ({ page }) => {
+  await page.request.post('/api/repos', { data: { id: 'e2e-clash', url: 'https://github.com/acme/e2e-clash.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-clash' }, token: 'ghp_clash-example' } })
+  await page.goto('/settings/repositories?ui=new')
+  await settings(page).getByRole('button', { name: /e2e-clash/ }).click()
+  await page.getByLabel('Owner').fill('mine')
+  await page.request.put('/api/repos/e2e-clash', { data: { url: 'https://github.com/theirs/e2e-clash.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-clash' } } })
+  const notice = settings(page).getByRole('alert')
+  await expect(notice).toContainText('This repository was changed elsewhere while you were editing')
+  await expect(page.getByLabel('Owner')).toHaveValue('mine')
+  await expect(settings(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  await notice.getByRole('button', { name: 'Load the newer version' }).click()
+  await expect(page.getByLabel('Owner')).toHaveValue('theirs')
+  await expect(notice).toHaveCount(0)
+})
