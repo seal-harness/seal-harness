@@ -270,8 +270,7 @@ test('after an answer: the same live, after a reload and in a second tab', async
   })
 })
 
-test.fixme('after an answer: every view records what was asked and what was chosen', async ({ page }) => {
-  // Once the card closes, no view shows the question or the choice: only the asking message and the reply quoting it remain.
+test('after an answer: every view records what was asked and what was chosen', async ({ page }) => {
   const id = await answered(page)
   await expectSameFacts(page, id, {
     expected: (f) => {
