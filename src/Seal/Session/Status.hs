@@ -34,8 +34,6 @@ data SessionStatus
   -- Sessions.
   | StBacklog
   -- ^ Parked — the operator intends to work on it.
-  | StIcebox
-  -- ^ Parked indefinitely — not being worked on.
   | StFinished
   -- ^ Done.
   | StCanceled
@@ -54,7 +52,6 @@ sessionStatusWire :: SessionStatus -> Text
 sessionStatusWire s = case s of
   StRecent   -> "recent"
   StBacklog  -> "backlog"
-  StIcebox   -> "icebox"
   StFinished -> "finished"
   StCanceled -> "canceled"
   StArchived -> "archived"
@@ -66,7 +63,6 @@ parseSessionStatus :: Text -> Maybe SessionStatus
 parseSessionStatus t = case t of
   "recent"   -> Just StRecent
   "backlog"  -> Just StBacklog
-  "icebox"   -> Just StIcebox
   "finished" -> Just StFinished
   "canceled" -> Just StCanceled
   "archived" -> Just StArchived
@@ -93,10 +89,10 @@ isDecidedStatus = (/= StRecent)
 
 -- | Whether a session in this status should get a tab automatically.
 --
--- @backlog@ and @icebox@ are the two statuses whose entire purpose is to get
--- work OUT of the active tab strip, so a background turn (a cron job, a
--- delegation worker, a channel message) must not drag the session back in —
--- that would make those statuses impossible to hold.
+-- @backlog@ is the status whose entire purpose is to get work OUT of the
+-- active tab strip, so a background turn (a cron job, a delegation worker, a
+-- channel message) must not drag the session back in — that would make the
+-- status impossible to hold.
 --
 -- Everything else tabs normally. @finished@ / @canceled@ / @archived@ record
 -- an END state rather than suppressing the tab, and @archived@ already hides
@@ -108,7 +104,6 @@ isDecidedStatus = (/= StRecent)
 shouldTabForStatus :: SessionStatus -> Bool
 shouldTabForStatus s = case s of
   StBacklog -> False
-  StIcebox  -> False
   _         -> True
 
 -- | Every status the operator can CHOOSE, in the order the sidebar menu
@@ -127,4 +122,4 @@ shouldTabForStatus s = case s of
 -- membership and the order are product decisions.
 settableStatuses :: [SessionStatus]
 settableStatuses =
-  [ StBacklog, StIcebox, StFinished, StCanceled, StArchived ]
+  [ StBacklog, StFinished, StCanceled, StArchived ]

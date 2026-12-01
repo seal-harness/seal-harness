@@ -11,6 +11,15 @@
 > CONSTRAINT CORRECTION, not a blocker. A finding that would change
 > user-facing behaviour is a NEW REQUIREMENT and defaults to decline.
 
+### Amendments applied after the review gates
+
+**A2 (operator, 2026-12-01): `icebox` removed; `recent` demoted to the default.**
+`icebox` duplicated `backlog`\'s purpose, and `recent` was never a choice — it is
+the absence of a decision. The settable menu is now Backlog, Finished, Canceled,
+Archived, and Recent Sessions is the union of finished + canceled + undecided,
+with an end-state icon per row. Sections are at most four, so the height budget
+below is revised from 5 × 36px to 4 × 36px.
+
 ### Round 3 triage summary
 
 Architecture **APPROVED** (4/4 items verified with file:line). Security
@@ -27,7 +36,7 @@ PM and Designer: 5 blockers, all IN SCOPE, all verified against code.
 
 Also folded in: §8 said `handleTabRemove`/`handleTabDestroy` were "switched to
 `removeTabForSession`" — the exact defect #23 fixed; corrected to
-`removeTabAt`. Height arithmetic written out (5 × 36px = 180px, and why five
+`removeTabAt`. Height arithmetic written out (4 × 36px = 144px, and why four
 not six). Security's three suggestions: rule-3 wording now covers *reads*,
 `API.hs:526-530` citation, and a `sessionIdCapture` haddock obligation.
 
@@ -113,7 +122,6 @@ after:   sections = f(hasTab, status)          -- 1 derived + 1 stored
 data SessionStatus
   = StRecent     -- ^ the default; no explicit choice made
   | StBacklog
-  | StIcebox
   | StFinished
   | StCanceled
   | StArchived
@@ -121,7 +129,7 @@ data SessionStatus
 ```
 
 Wire vocabulary (stable, part of the public API): `recent`, `backlog`,
-`icebox`, `finished`, `canceled`, `archived`.
+`finished`, `canceled`, `archived`.
 
 ```haskell
 sessionStatusWire  :: SessionStatus -> Text
@@ -129,9 +137,9 @@ parseSessionStatus :: Text -> Maybe SessionStatus   -- exact, lowercase
 settableStatuses   :: [SessionStatus]               -- display order
 ```
 
-`settableStatuses = [StRecent, StBacklog, StIcebox, StFinished, StCanceled, StArchived]`
-— the menu order the requirements fix. `StRecent` is settable: it is how a
-session returns to the ordinary recent list.
+`settableStatuses` is the menu order the requirements fix: `StBacklog`,
+`StFinished`, `StCanceled`, `StArchived`. `StRecent` is deliberately absent —
+it is the default "no decision yet" value, not a choice (amendment A2).
 
 ### 2.2 A send brings a parked session back into Active Tabs
 
@@ -346,7 +354,6 @@ listArchivedSessions paths = [ m | (s, m) <- grouped, s ==  StArchived ]
 
 That keeps the ISA session opcode (`ISA/Ops/Session.hs:363,399`) and
 `Seal.Session.Search` (`:89,:199`) unchanged, and makes requirement 8 true by
-construction: **only `StArchived` is filtered out**, so backlog / icebox /
 finished / canceled sessions stay searchable and listable. The ripgrep search
 tier over-collects and then narrows through these two functions, so it inherits
 the same rule for free.
@@ -417,7 +424,6 @@ Iteration 1 claimed the change was additive while simultaneously narrowing
 `recentSessions` to `StRecent`. It cannot be both: narrowing it means a client
 that ignores `statusSections` — an already-open browser tab running pre-upgrade
 JS across a `seal serve` restart, which is one of the scenarios requirement 7
-names — loses every backlog/icebox/finished/canceled session. That is the
 constraint "no session is ever lost from the sidebar".
 
 So the partition change lands in **two steps**, both with the whole build green:
@@ -756,15 +762,16 @@ useful absent state), so `RunningHarnesses.tsx` and
 (bottom of the sidebar, above `TabLineConfigBar`).
 
 - One header per non-empty section: `Backlog (3)` — `sessionStatusLabel` plus
-  `sessions.length`. **Five** sections, not six: `SETTABLE_STATUSES` has six
-  entries but `recent` renders as the existing "Recent Sessions" header rather
-  than an accordion section, which is what the height budget below assumes. Header styling is today's `ArchivedSection` header, so
-  Archived looks unchanged and stays last (it is last in `SETTABLE_STATUSES`).
+  `sessions.length`. **Four** sections at most: `SETTABLE_STATUSES` holds the
+  four settable statuses, and `recent` renders as the existing "Recent Sessions"
+  header rather than an accordion section, which is what the height budget below
+  assumes. Header styling is today's `ArchivedSection` header, so Archived looks
+  unchanged and stays last (it is last in `SETTABLE_STATUSES`).
 - **Accordion**, `openStatus: SessionStatus | null`, initially `null` (all
   collapsed, Archived's current default). Opening one closes the other.
 - **Bounded as a whole, not per section** *(blocker #7)*. A single wrapper with
   `maxHeight: 50%` and `overflow-y: auto`, with `position: sticky` headers, so
-  five collapsed headers (**5 × 36px = 180px**, not the 28px
+  four collapsed headers (**4 × 36px = 144px**, not the 28px
   iteration 1 guessed) plus an open section cannot overflow the sidebar and
   collapse the `flex-1 min-h-0` scroll region that holds Active Tabs and Recent.
 - **`openStatus` invalidation:** reset to `null` when its group disappears from
@@ -776,7 +783,7 @@ useful absent state), so `RunningHarnesses.tsx` and
   shown". `handleSelectSession` does not create a tab, so without this there is
   no way to park a Recent session except by sending it a message first — the
   exact trap the feature exists to remove.
-- **Duplicate affordances removed.** With `Archived` one of the six choices, the
+- **Duplicate affordances removed.** With `Archived` one of the menu choices, the
   existing `ArchiveButton` (Recent rows) and `UnarchiveButton` (Archived rows)
   are deleted. Keeping them would re-create the "two ways to do it, one of them
   a surprise" problem the ✕ replacement targets.
@@ -987,7 +994,6 @@ had **no** named test in iteration 1; those rows are marked **NEW**.
 | 9 legacy `session.json` / marker | `StatusSpec`/`StoreSpec`: no file → Recent; marker only → Archived |
 | 10 unrecognised → Recent, renders | `StatusSpec` (pure): `parseSessionStatus` rejects garbage/`"Backlog"`/`""`; `StoreSpec` (IO): the stored mapping yields `StRecent`; `StatusSections` renders |
 | 11 archive endpoint round-trips | **NEW** `ApiSpec`: `archived:true` → under Archived; `archived:false` → **in Recent** |
-| 12 send brings a parked session to Active, close re-parks it | **NEW** `SendSpec` (part 1: auto-tab for backlog/icebox/finished/canceled/archived); **NEW** `ApiSpec` (part 2: send → in `tabSessions` with `sessionStatus` unchanged; close its tab → back in its group, `sessionStatus` still unchanged) |
 | 13 `/bg` never enters Active Tabs | **NEW** `SendSpec`: a `/bg` session does not auto-tab, whatever its status |
 
 **Pure, property-based** (`Seal.Session.Status`)
@@ -1021,7 +1027,6 @@ had **no** named test in iteration 1; those rows are marked **NEW**.
   creates no directory and no file**.
 - A corrupt `session.json` is skipped by `listSessionsWithStatus` (existing
   `StoreSpec` behaviour preserved).
-- `listSessions` includes finished/canceled/backlog/icebox, excludes only
   archived; `listArchivedSessions` returns only archived; ordering is
   `lastActive` desc across the grouped lister.
 
@@ -1088,7 +1093,6 @@ marker on *every* write (including non-recent ones):
   downgrade intact.
 - A session archived **after** the upgrade has only a `status` file, so a
   downgrade shows it as **Recent** — not Archived.
-- A session parked at `finished`/`backlog`/`icebox`/`canceled` likewise shows as
   Recent. That is the correct degradation: it is visible, not hidden.
 
 So the marker path is one-way, and the archived-ness of anything archived after
@@ -1108,7 +1112,7 @@ superset on the wire rather than a loss.
 
 | Risk | Mitigation |
 |---|---|
-| Five collapsed headers (180px) plus an open section squeeze the scroll region | One bounded wrapper with `maxHeight: 50%` + inner scroll + sticky headers (§6.5), not a per-section cap. |
+| Four collapsed headers (144px) plus an open section squeeze the scroll region | One bounded wrapper with `maxHeight: 50%` + inner scroll + sticky headers (§6.5), not a per-section cap. |
 | `createPortal` menu desyncs from a scrolling row | Reposition on scroll/resize; close when the trigger leaves the viewport (§6.3). |
 | Parked and active overlap while a turn runs | Amendment A1 makes this the intended behaviour: a send moves the session into Active Tabs and leaves its status alone, so closing the tab re-parks it. Only `/bg` is exempt. |
 | `StatusMenu` is the only close affordance for session tabs | Tab removal happens **first and unconditionally** (§5.2); keyboard-operable (§6.3). |

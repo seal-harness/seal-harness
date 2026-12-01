@@ -902,7 +902,7 @@ export default function App() {
   /** Select a session row.
    *
    *  If the session has no open tab, this also OPENS one — which is what makes
-   *  the parking statuses usable: Backlog and Icebox hold sessions out of
+   *  the parking statuses usable: Backlog holds sessions out of
    *  Active Tabs, so "click it to work on it again" has to actually bring it
    *  back rather than merely rendering its transcript beside a sidebar that
    *  still shows it parked. The stored status is untouched, so closing that tab

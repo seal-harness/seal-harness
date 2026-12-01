@@ -1051,7 +1051,7 @@ export interface NewTabResponse {
 export interface CreateTabBody {
   kind: string                  // "provider" | "harness" | "branch" | "attach" | "resume"
   /** `kind: "resume"` only: the session to open a tab for. Used to continue a
-   *  session parked in Backlog / Icebox / Archived, or one sitting in Recent
+   *  session parked in Backlog / Archived, or one sitting in Recent
    *  Sessions with no tab. */
   session_id?: string
   provider?: string

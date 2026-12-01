@@ -43,7 +43,6 @@ older server (WU6).
    from the design's §8, and the human checkpoint (after WU7).
 3. **Draft PR immediately.** Per CONTRIBUTING: never `--fill`, always
    `--body-file .github/pull_request_template.md`. Write the **User impact**
-   section first — a person can now park a session in Backlog/Icebox/Finished/
    Canceled from a dropdown where the ✕ used to be, and see it under its own
    collapsible section instead of sinking down the Recent list.
 4. **Confirm the baseline is green.** `make check` on a clean
@@ -77,7 +76,6 @@ hotspots, so rebase before opening the PR):
 - `settableStatuses` covers every constructor exactly once, head is
   `StRecent`, last is `StArchived`.
 - `sessionStatusWire` produces the exact six words the requirements fix
-  (`recent`, `backlog`, `icebox`, `finished`, `canceled`, `archived`).
 
 **GREEN.** `src/Seal/Session/Status.hs` — `SessionStatus` ADT (`Eq, Ord, Show,
 Enum, Bounded`), `sessionStatusWire`, `parseSessionStatus`, `settableStatuses`.
@@ -114,7 +112,6 @@ No `Show`-based serialisation (house rule); no partial functions.
   creates no directory and no file** (the check-before-mkdir ordering).
 - `listSessionsWithStatus` skips a corrupt `session.json` (existing `StoreSpec`
   behaviour preserved).
-- `listSessions` includes backlog/icebox/finished/canceled, excludes only
   archived; `listArchivedSessions` returns only archived; ordering is
   `lastActive` desc.
 

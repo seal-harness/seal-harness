@@ -41,7 +41,6 @@ export interface HarnessInfo {
 export type SessionStatus =
   | 'recent'
   | 'backlog'
-  | 'icebox'
   | 'finished'
   | 'canceled'
   | 'archived'
@@ -54,7 +53,6 @@ export type SessionStatus =
  *  "Recent" menu item would have nothing to mean. */
 export const SETTABLE_STATUSES: SessionStatus[] = [
   'backlog',
-  'icebox',
   'finished',
   'canceled',
   'archived',
@@ -74,7 +72,6 @@ export function isRecentListStatus(s: SessionStatus | undefined): boolean {
 export const sessionStatusLabel: Record<SessionStatus, string> = {
   recent: 'Recent',
   backlog: 'Backlog',
-  icebox: 'Icebox',
   finished: 'Finished',
   canceled: 'Canceled',
   archived: 'Archived',

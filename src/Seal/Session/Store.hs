@@ -204,7 +204,7 @@ listSessionsWithStatus paths = do
       pure (sortOn (Down . smLastActive . snd) (catMaybes pairs))
 
 -- | All non-archived sessions, newest 'smLastActive' first. Only status
--- @archived@ is filtered out — backlog / icebox / finished / canceled sessions
+-- @archived@ is filtered out — backlog / finished / canceled sessions
 -- remain listable (requirement: only @archived@ hides a session).
 listSessions :: SealPaths -> IO [SessionMeta]
 listSessions paths = do

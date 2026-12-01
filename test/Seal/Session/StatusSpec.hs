@@ -49,7 +49,7 @@ wireSpec = do
   describe "sessionStatusWire" $ do
     it "produces the exact wire vocabulary the requirements fix" $
       map sessionStatusWire [minBound .. maxBound]
-        `shouldBe` [ "recent", "backlog", "icebox", "finished", "canceled"
+        `shouldBe` [ "recent", "backlog", "finished", "canceled"
                    , "archived" ]
 
     it "is lowercase-only (the vocabulary is exact, not case-folded)" $
@@ -65,7 +65,7 @@ wireSpec = do
 
     it "rejects capitalised variants (no case folding)" $
       mapM_ (\w -> parseSessionStatus w `shouldBe` Nothing)
-        [ "Recent", "Backlog", "RECENT", "Icebox", "Finished", "Canceled"
+        [ "Recent", "Backlog", "RECENT", "Finished", "Canceled"
         , "Archived" ]
 
     it "rejects surrounding whitespace" $
@@ -82,7 +82,7 @@ wireSpec = do
   describe "settableStatuses" $ do
     it "is the exact ordered list the menu renders" $
       settableStatuses `shouldBe`
-        [ StBacklog, StIcebox, StFinished, StCanceled, StArchived ]
+        [ StBacklog, StFinished, StCanceled, StArchived ]
 
     it "covers every constructor EXCEPT Recent exactly once" $
       -- Recent is the default "no decision yet" value, not a choice: Recent
@@ -110,21 +110,21 @@ wireSpec = do
 
     it "is the complement of the parked statuses" $
       [ s | s <- [minBound .. maxBound], not (isRecentListStatus s) ]
-        `shouldMatchList` [StBacklog, StIcebox, StArchived]
+        `shouldMatchList` [StBacklog, StArchived]
 
   describe "isDecidedStatus" $ do
     it "is everything except the default" $
       [ s | s <- [minBound .. maxBound], isDecidedStatus s ]
-        `shouldMatchList` [StBacklog, StIcebox, StFinished, StCanceled, StArchived]
+        `shouldMatchList` [StBacklog, StFinished, StCanceled, StArchived]
 
     it "is false only for Recent" $
       filter (not . isDecidedStatus) [minBound .. maxBound]
         `shouldBe` [StRecent]
 
   describe "shouldTabForStatus" $ do
-    it "suppresses automatic tabbing for exactly backlog and icebox" $
+    it "suppresses automatic tabbing for exactly backlog" $
       [ s | s <- [minBound .. maxBound], not (shouldTabForStatus s) ]
-        `shouldBe` [StBacklog, StIcebox]
+        `shouldBe` [StBacklog]
 
     it "tabs the decided end states and the default" $
       map shouldTabForStatus [StRecent, StFinished, StCanceled, StArchived]
@@ -260,7 +260,7 @@ storageSpec = describe "session status storage" $ do
       let p = sessionStatusPath paths sid
       writeFile p "backlog\n"
       setFileMode p 0o644
-      _ <- updateSessionStatus paths sid StIcebox
+      _ <- updateSessionStatus paths sid StCanceled
       modeOf p `shouldReturn` 0o600
 
   it "returns False for a session with no session.json and writes nothing" $
@@ -287,7 +287,7 @@ storageSpec = describe "session status storage" $ do
         saveSessionMeta paths (metaFor sid)
         void (updateSessionStatus paths sid s)
       -- archived is the only status filtered out of listSessions.
-      (length <$> listSessions paths) `shouldReturn` 5
+      (length <$> listSessions paths) `shouldReturn` 4
       (length <$> listArchivedSessions paths) `shouldReturn` 1
 
   it "orders grouped sessions by lastActive descending" $

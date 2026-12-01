@@ -138,13 +138,13 @@ spec = do
             [ (StFinished, mkMeta "f")
             , (StBacklog, mkMeta "b1")
             , (StBacklog, mkMeta "b2")
-            , (StIcebox, mkMeta "c")
+            , (StCanceled, mkMeta "c")
             ]
           order = map fst (psByStatus ps)
-      order `shouldBe` [StBacklog, StIcebox]
-      map (length . snd) (psByStatus ps) `shouldBe` [2, 1]
-      -- finished lands in Recent, not a section of its own.
-      map fst (psRecentSessions ps) `shouldBe` [StFinished]
+      order `shouldBe` [StBacklog]
+      map (length . snd) (psByStatus ps) `shouldBe` [2]
+      -- finished and canceled land in Recent, not a section of their own.
+      map fst (psRecentSessions ps) `shouldMatchList` [StFinished, StCanceled]
 
     it "property: mutual exclusion — no session in two buckets" $
       property $ \(ArbInput pairs) ->

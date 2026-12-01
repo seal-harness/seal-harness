@@ -54,9 +54,9 @@ const two = (status: SessionStatus, ids: string[]): StatusSection => ({
 
 describe('StatusSections', () => {
   it('shows one header per non-empty section, with its name and count', () => {
-    renderSections([two('backlog', ['a', 'b']), two('icebox', ['c'])])
+    renderSections([two('backlog', ['a', 'b']), two('finished', ['c'])])
     expect(screen.getByTestId('status-header-backlog').textContent).toContain('Backlog (2)')
-    expect(screen.getByTestId('status-header-icebox').textContent).toContain('Icebox (1)')
+    expect(screen.getByTestId('status-header-finished').textContent).toContain('Finished (1)')
   })
 
   it('renders no header for an empty section', () => {
@@ -82,10 +82,10 @@ describe('StatusSections', () => {
   })
 
   it('opening one section collapses the other (accordion)', () => {
-    renderSections([two('backlog', ['a']), two('icebox', ['b'])])
+    renderSections([two('backlog', ['a']), two('archived', ['b'])])
     fireEvent.click(screen.getByTestId('status-header-backlog'))
     expect(screen.getByText('a')).toBeTruthy()
-    fireEvent.click(screen.getByTestId('status-header-icebox'))
+    fireEvent.click(screen.getByTestId('status-header-archived'))
     expect(screen.queryByText('a')).toBeNull()
     expect(screen.getByText('b')).toBeTruthy()
   })

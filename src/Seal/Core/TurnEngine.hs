@@ -681,7 +681,7 @@ runSessionTurn td adapter meta mSrc t = do
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
       --
-      -- Also gated on the session's PARKING status: `backlog` and `icebox`
+      -- Also gated on the session's PARKING status: `backlog`
       -- mean "get this out of my active tabs", so a background turn (a cron
       -- job, a delegation worker, a channel message) must not drag it back
       -- in. `recent` and `finished`/`canceled`/`archived` are not gated —

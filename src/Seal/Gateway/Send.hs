@@ -719,7 +719,7 @@ handleSend deps sid mSrc rawText = do
           _ -> do
             -- A user-initiated send is an EXPLICIT "I want to work on this",
             -- so it tabs the session whatever its parking status — including
-            -- `backlog` and `icebox`, which a background turn must NOT drag
+            -- `backlog`, which a background turn must NOT drag
             -- into Active Tabs. This is the whole resumption story: browse
             -- the backlog, open a session, send, and it is active again.
             when (shouldAutoTab meta) $ do

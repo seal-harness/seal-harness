@@ -545,7 +545,7 @@ describe('App — selecting a parked session resumes it', () => {
   })
 
   it('opens a tab via the resume kind when the selected session has none', async () => {
-    // This is the resumption story for Backlog / Icebox: those statuses hold a
+    // This is the resumption story for Backlog: that status holds a
     // session OUT of Active Tabs, so clicking one has to actually bring it
     // back, not merely render its transcript next to a sidebar that still
     // shows it parked.

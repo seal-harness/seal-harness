@@ -21,9 +21,9 @@ human sign-off, not review fixes.
    not as a field in `session.json` — setting a status must never race the turn
    engine's metadata writes. Today's `archived` marker is read as a legacy
    alias for status `archived`.
-2. **Six statuses**: `recent`, `backlog`, `icebox`, `finished`, `canceled`,
-   `archived`. `active` remains derived from having an open tab and is never
-   settable.
+2. **Five statuses**: `recent`, `backlog`, `finished`, `canceled`, `archived`.
+   `active` remains derived from having an open tab and is never settable.
+   *(Amended by A2: `icebox` removed; `recent` demoted to the default value.)*
 3. **The X control is replaced by a status dropdown**, with `Recent` as the
    first item. Consequence accepted: moving a tab to Recent costs two clicks
    where it used to cost one.
@@ -36,9 +36,9 @@ human sign-off, not review fixes.
    close / dismiss / release controls unchanged.
 7. **A new endpoint sets the status**; the existing archive endpoint keeps
    working as a legacy alias, because it is in the published OpenAPI document.
-8. **Only `archived` hides a session.** Backlog, icebox, finished, and
-   canceled sessions remain visible to session search and to the
-   session-listing opcode.
+8. **Only `archived` hides a session.** Backlog, finished, and canceled
+   sessions remain visible to session search and to the session-listing
+   opcode.
 9. **Setting a status closes the session's tab**, if one is open — a statused
    session is not in the active area.
 
@@ -51,11 +51,24 @@ is a session created with `/bg`, which is one-shot fire-and-forget.*
 Why this is an amendment and not a review fix: decision 9 means a parked
 session has no tab, and the original text left open whether a later send
 restores one. It is user-facing behaviour, so it needed sign-off rather than a
-designer's judgement. Consequence accepted: a Backlog/Icebox/Finished/Canceled
-session that receives a message becomes Active, and its stored status is
-untouched — closing that tab returns it to its parked section. A session
-therefore shows in exactly one place at a time, and parking is not destroyed by
-being worked on.
+designer's judgement. Consequence accepted: a Backlog/Finished/Canceled session
+that receives a message becomes Active, and its stored status is untouched —
+closing that tab returns it to its parked section. A session therefore shows in
+exactly one place at a time, and parking is not destroyed by being worked on.
+
+**A2 — 2026-12-01, operator-approved.** *`icebox` is removed. `recent` stops
+being a status the user picks: it becomes the default "no decision yet" value,
+and Recent Sessions is the union of finished + canceled + undecided. Rows there
+show a finished/canceled icon so the two end states are distinguishable.*
+
+Why: `icebox` earned nothing that `backlog` did not already do — two flavours of
+"parked" is a distinction the operator did not want to maintain. And `recent`
+never carried meaning of its own: it was the absence of a decision, so offering
+it as a menu choice was offering nothing. Consequence accepted: a session marked
+finished or canceled stays in Recent Sessions (it does not move to a section of
+its own), which also means a decided session can never be lost between
+statuses. The settable menu is therefore Backlog, Finished, Canceled,
+Archived.
 
 ---
 
@@ -79,7 +92,6 @@ A session is in exactly one of six statuses:
 | Active | Has an open tab. Derived — not settable. |
 | Recent | The default. No explicit status chosen. |
 | Backlog | I intend to work on this. |
-| Icebox | Parked indefinitely. I am not working on this. |
 | Finished | Done. |
 | Canceled | Deliberately abandoned. |
 | Archived | Hidden. |
@@ -90,7 +102,7 @@ the same action.
 ### Working on a parked session
 
 Sending a message to a session brings it into Active Tabs immediately, whatever
-its status — Backlog, Icebox, Finished, Canceled, or Archived. Its stored status
+its status — Backlog, Finished, Canceled, or Archived. Its stored status
 is not changed by the send. Closing the tab returns it to the section it was
 parked in.
 
@@ -104,7 +116,7 @@ succeeds.
 
 The ✕ at the right edge of each Active tab row is replaced by a status control
 with the same visual weight. Activating it opens a menu listing the six
-settable statuses, in the order Recent, Backlog, Icebox, Finished, Canceled,
+settable statuses, in the order Recent, Backlog, Finished, Canceled,
 Archived.
 
 Choosing a status closes the tab and moves the session to that status's
@@ -122,7 +134,7 @@ something they want back in the ordinary recent list.
 ### Looking at what is parked
 
 Below Recent Sessions the sidebar shows one header per status that has at
-least one session: `Backlog (3)`, `Icebox (1)`, `Finished (12)`,
+least one session: `Backlog (3)`, `Finished (12)`,
 `Canceled (2)`, `Archived (5)`. Each shows its count. A status with no
 sessions shows no header.
 
@@ -159,7 +171,6 @@ The menu, opened from row 1:
       ┌──────────────────┐
       │  Recent          │
       │  Backlog         │
-      │  Icebox          │
       │  Finished        │
       │  Canceled        │
       │  Archived        │
@@ -174,7 +185,6 @@ The sidebar bottom after parking two sessions:
   ○  Investigate flaky CI                 [repo · cli]  1h
 
   Backlog (2)                                                        ▸
-  Icebox (1)                                                         ▸
   Archived (5)                                                       ▾
 ```
 
@@ -236,7 +246,7 @@ Explicitly not this feature. Each is a real gap; none is *this* gap.
    gone.
 2. Choosing any of the six statuses from that control closes the tab and moves
    the session to the chosen section.
-3. A session in Backlog, Icebox, Finished, Canceled, or Archived offers the
+3. A session in Backlog, Finished, Canceled, or Archived offers the
    same six-choice control on its row, and choosing Recent returns it to the
    Recent Sessions list.
 4. Each non-empty status has one header showing its name and count; empty
@@ -252,7 +262,7 @@ Explicitly not this feature. Each is a real gap; none is *this* gap.
     the sidebar renders.
 11. The existing archive endpoint still archives and unarchives, and unarchive
     lands the session in Recent.
-12. Sending a message to a Backlog, Icebox, Finished, Canceled, or Archived
+12. Sending a message to a Backlog, Finished, Canceled, or Archived
     session puts it in Active Tabs straight away, and closing that tab returns
     it to the section it was parked in.
 13. Sending a message to a `/bg` session does not put it in Active Tabs.
