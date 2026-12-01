@@ -141,3 +141,14 @@ it('a loopback address is told apart from one other devices can reach', () => {
   expect(isLoopback(null)).toBe(false)
   expect(isLoopback('not a url')).toBe(false)
 })
+
+it('a link that is showing can be replaced at once with a new one', async () => {
+  let n = 0
+  const { page, reqs } = setup((req) => (req.path === '/api/auth/enroll/verify'
+    ? { status: 200, body: { grant_token: `t${++n}`, grant_expires_at: null, enroll_url: `https://seal.example/#enroll=t${n}` } }
+    : undefined))
+  await page.makeLink()
+  await page.makeLink(true)
+  expect(page.link.get()).toMatchObject({ phase: 'ready', url: 'https://seal.example/#enroll=t2' })
+  expect(reqs.filter((r) => r.path === '/api/auth/enroll/verify').map((r) => (r.body as { force: boolean }).force)).toEqual([false, true])
+})

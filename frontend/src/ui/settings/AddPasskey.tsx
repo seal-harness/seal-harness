@@ -48,6 +48,7 @@ function LinkPart({ page }: { page: AccessPage }) {
             <span className="strong">{link.expiresAt === null ? 'One use' : `Valid until ${clockTime(link.expiresAt)}, one use`}</span>
           </div>
           <span className="hint">Anyone who opens the link in time can add a passkey. Send it only to yourself. Leaving this page forgets the link here; it keeps working until it is used or runs out.</span>
+          <div><button type="button" className="btn btn-sm" onClick={() => make(true)}>Make a new link instead</button> <span className="hint">The link above then stops working.</span></div>
           <span className="hint">Open the address exactly as written: another scheme, port or spelling of the host makes a passkey that can't sign in here. Clipboard managers and clipboard sync can read a copied link.</span>
           {isLoopback(origin) ? <span className="warn" role="note">Seal is only reachable at <span className="mono">{origin}</span>, so this link only opens in a browser on this computer. To add a phone, put Seal behind an HTTPS address and make a new link.</span> : null}
         </div>
