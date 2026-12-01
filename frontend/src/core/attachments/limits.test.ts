@@ -75,3 +75,14 @@ it('loads again after a reconnect once they were needed', async () => {
   expect(s.loads()).toBe(2)
   stop()
 })
+
+it('ready resolves once the limits are known, or once their load failed', async () => {
+  const s = source([{ ok: false, error: { kind: 'failed', message: 'x' } }, { ok: true, value: settings(3) }])
+  const l = createAttachmentLimits(s.load)
+  await l.ready()
+  expect(l.limits()).toBeNull()
+  await l.ready()
+  expect(l.limits()?.maxFileMb).toBe(3)
+  await l.ready()
+  expect(s.loads()).toBe(2)
+})

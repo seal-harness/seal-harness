@@ -26,6 +26,7 @@ export function useTray(sessionId: string | null): Tray {
     upload: (sid, file, uploadId, onProgress) => uploadAttachment(ports, sid, file, uploadId, onProgress),
     newId: ports.ids.next,
     limits: limits.limits,
+    limitsReady: limits.ready,
   }, sessionId))
   useEffect(() => { limits.need(); return limits.follow(live) }, [limits, live])
   return tray

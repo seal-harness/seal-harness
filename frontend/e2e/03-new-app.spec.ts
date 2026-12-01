@@ -1233,7 +1233,7 @@ test.describe('attaching files to a message', () => {
   test('a file over the limit is refused before any upload, and the box says why', async ({ page }) => {
     const id = await emptySession(page)
     const uploads: string[] = []
-    page.on('request', (r) => { if (r.url().includes('/attachments')) uploads.push(r.url()) })
+    page.on('request', (r) => { if (r.url().includes('/api/sessions/') && r.url().includes('/attachments')) uploads.push(r.url()) })
     await page.goto(`/sessions/${id}?ui=new`)
     await drop(page, [{ name: 'huge.bin', type: 'application/octet-stream', size: 20 * 1024 * 1024 + 1 }])
     await expect(box(page)).toContainText('huge.bin is larger than 20 MB, so it was not added.')

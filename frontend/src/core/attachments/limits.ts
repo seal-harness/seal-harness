@@ -1,7 +1,7 @@
 import { getAttachmentSettings, type AttachmentLimits, type AttachmentSettings } from '../api/attachments'
 import type { Result } from '../api/client'
 import type { Ports } from '../ports'
-import type { ChangeFeed } from '../settings/live'
+import { followReconnects, type ChangeFeed } from '../settings/live'
 import { createStore, type Store } from '../store'
 
 export type AttachmentLimitsSource = Store<AttachmentSettings | null> & {
@@ -9,6 +9,8 @@ export type AttachmentLimitsSource = Store<AttachmentSettings | null> & {
   limits(): AttachmentLimits | null
   /** Load them if they aren't known yet (and no load is running). */
   need(): void
+  /** Resolves once they are known, or once the load for them ended without them. */
+  ready(): Promise<void>
   /** Load them again; during a load, exactly one more load follows it. */
   refresh(): void
   /** Show what a save answered. */
@@ -28,6 +30,7 @@ export function createAttachmentLimits(load: () => Promise<Result<AttachmentSett
   let again = false
   let wanted = false
   let changes = 0
+  let waiting: (() => void)[] = []
   const run = () => {
     if (busy) { again = true; return }
     busy = true
@@ -35,7 +38,10 @@ export function createAttachmentLimits(load: () => Promise<Result<AttachmentSett
     void load().then((r) => {
       busy = false
       if (r.ok && changes === changesAtStart) store.set(r.value)
-      if (again) { again = false; run() }
+      if (again) { again = false; run(); return }
+      const done = waiting
+      waiting = []
+      done.forEach((fn) => fn())
     })
   }
   return {
@@ -46,6 +52,13 @@ export function createAttachmentLimits(load: () => Promise<Result<AttachmentSett
       wanted = true
       if (store.get() === null && !busy) run()
     },
+    ready() {
+      if (store.get() !== null && !busy) return Promise.resolve()
+      const p = new Promise<void>((resolve) => waiting.push(resolve))
+      if (!busy) run()
+      wanted = true
+      return p
+    },
     refresh() {
       wanted = true
       run()
@@ -54,14 +67,7 @@ export function createAttachmentLimits(load: () => Promise<Result<AttachmentSett
       changes++
       store.set(s)
     },
-    follow(live) {
-      let wasLive = live.state.get().s === 'live'
-      return live.state.subscribe(() => {
-        const isLive = live.state.get().s === 'live'
-        if (isLive && !wasLive && wanted) run()
-        wasLive = isLive
-      })
-    },
+    follow: (live) => followReconnects(live, () => { if (wanted) run() }),
   }
 }
 

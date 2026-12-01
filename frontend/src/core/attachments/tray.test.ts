@@ -226,3 +226,18 @@ describe('limits set in Settings', () => {
       .toEqual({ s: 'failed', why: 'This session already holds the most unsent files allowed (200 MB). Send or remove some first.' })
   })
 })
+
+it('files added before the limits are known wait for them, then are checked against them', async () => {
+  const { deps, calls } = fakeDeps()
+  let now: { maxFileMb: number; maxFilesPerMessage: number; maxUnsentMbPerSession: number } | null = null
+  let known!: () => void
+  const ready = new Promise<void>((r) => { known = r })
+  const tray = createTray({ ...deps, limits: () => now, limitsReady: () => ready }, 's1')
+  tray.add([file('big.bin', 2 * 1024 * 1024)])
+  expect(tray.get().chips).toEqual([])
+  now = { maxFileMb: 1, maxFilesPerMessage: 10, maxUnsentMbPerSession: 200 }
+  known()
+  await flush()
+  expect(tray.get().refused).toEqual(['big.bin is larger than 1 MB, so it was not added.'])
+  expect(calls).toEqual([])
+})

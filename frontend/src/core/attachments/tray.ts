@@ -106,6 +106,8 @@ export type TrayDeps = {
   newId(): string
   /** The limits in effect, or null while they aren't known (the built-in ones are used then). */
   limits?: () => AttachmentLimits | null
+  /** Resolves once the limits are known (or couldn't be loaded); files added before then wait for it. */
+  limitsReady?: () => Promise<void>
 }
 
 export type Tray = Store<TrayState> & {
@@ -180,34 +182,42 @@ export function createTray(deps: TrayDeps, sessionId: string | null = null): Tra
     settleIdle()
   }
 
+  function addNow(incoming: LocalFile[]) {
+    const tooLarge: string[] = []
+    const noRoom: string[] = []
+    const added: Chip[] = []
+    let count = store.get().chips.length
+    const l = limits()
+    for (const f of incoming) {
+      if (f.size > bytesOf(l.maxFileMb)) { tooLarge.push(f.name); continue }
+      if (count >= l.maxFilesPerMessage) { noRoom.push(f.name); continue }
+      count++
+      const key = `f${++keys}`
+      files.set(key, f)
+      const kind = guessKind(f)
+      const bigImage = kind === 'file' && IMAGE_TYPES.includes(f.type)
+      added.push({
+        key, name: f.name, size: f.size, kind, uploadId: deps.newId(), state: { s: 'queued' },
+        note: bigImage ? 'Over 5 MB, so it goes as a file, not as an image.' : null,
+      })
+    }
+    const refused = [
+      ...(tooLarge.length ? [`${list(tooLarge)} ${tooLarge.length === 1 ? 'is' : 'are'} larger than ${l.maxFileMb} MB, so ${tooLarge.length === 1 ? 'it was' : 'they were'} not added.`] : []),
+      ...(noRoom.length ? [`A message can carry at most ${l.maxFilesPerMessage} files, so ${list(noRoom)} ${noRoom.length === 1 ? 'was' : 'were'} not added.`] : []),
+    ]
+    store.update((t) => ({ chips: [...t.chips, ...added], refused }))
+    pump()
+  }
+
   return {
     get: store.get,
     subscribe: store.subscribe,
     add(incoming) {
-      const tooLarge: string[] = []
-      const noRoom: string[] = []
-      const added: Chip[] = []
-      let count = store.get().chips.length
-      const l = limits()
-      for (const f of incoming) {
-        if (f.size > bytesOf(l.maxFileMb)) { tooLarge.push(f.name); continue }
-        if (count >= l.maxFilesPerMessage) { noRoom.push(f.name); continue }
-        count++
-        const key = `f${++keys}`
-        files.set(key, f)
-        const kind = guessKind(f)
-        const bigImage = kind === 'file' && IMAGE_TYPES.includes(f.type)
-        added.push({
-          key, name: f.name, size: f.size, kind, uploadId: deps.newId(), state: { s: 'queued' },
-          note: bigImage ? 'Over 5 MB, so it goes as a file, not as an image.' : null,
-        })
+      if (deps.limitsReady && deps.limits?.() === null) {
+        void deps.limitsReady().then(() => addNow(incoming))
+        return
       }
-      const refused = [
-        ...(tooLarge.length ? [`${list(tooLarge)} ${tooLarge.length === 1 ? 'is' : 'are'} larger than ${l.maxFileMb} MB, so ${tooLarge.length === 1 ? 'it was' : 'they were'} not added.`] : []),
-        ...(noRoom.length ? [`A message can carry at most ${l.maxFilesPerMessage} files, so ${list(noRoom)} ${noRoom.length === 1 ? 'was' : 'were'} not added.`] : []),
-      ]
-      store.update((t) => ({ chips: [...t.chips, ...added], refused }))
-      pump()
+      addNow(incoming)
     },
     remove(key) {
       files.delete(key)
