@@ -91,12 +91,31 @@ it('a new skill that would replace an existing one is refused before anything is
   const g = gateway(() => ({ status: 200, body: [wire('user/notes', 'd', 'b'), wire('user/release/notes', 'd', 'b')] }))
   const page = createSkillsPage(g.ports)
   await tick()
-  page.editNew({ name: 'notes', description: 'x', body: 'y' })
+  page.editNew({ name: 'notes', group: '', description: 'x', body: 'y' })
   expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'refused' } })
   expect(g.requests.map((r) => r.method)).toEqual(['GET'])
-  expect(newSkillProblem({ name: 'notes', description: 'x', body: 'y' }, page.list.get().data!.slice(1))).toBeNull()
-  expect(newSkillProblem({ name: 'a b', description: 'x', body: 'y' }, [])).toMatch(/letters, digits/)
-  expect(newSkillProblem({ name: 'ok', description: ' ', body: 'y' }, [])).toMatch(/Add a name/)
+  expect(newSkillProblem({ name: 'notes', group: '', description: 'x', body: 'y' }, page.list.get().data!.slice(1))).toBeNull()
+  expect(newSkillProblem({ name: 'a b', group: '', description: 'x', body: 'y' }, [])).toMatch(/letters, digits/)
+  expect(newSkillProblem({ name: 'ok', group: '', description: ' ', body: 'y' }, [])).toMatch(/Add a name/)
+  const both = page.list.get().data!
+  expect(newSkillProblem({ name: 'notes', group: 'release', description: 'x', body: 'y' }, both)).toMatch(/in release is already called notes/)
+  expect(newSkillProblem({ name: 'notes', group: 'docs', description: 'x', body: 'y' }, both)).toBeNull()
+  expect(newSkillProblem({ name: 'n', group: '../x', description: 'x', body: 'y' }, [])).toMatch(/A group uses only/)
+})
+
+it('create sends the group and opens the skill in it', async () => {
+  let listed: unknown[] = []
+  const g = gateway((req) => {
+    if (req.method === 'GET') return { status: 200, body: listed }
+    listed = [{ id: 'user/release/fresh', description: 'x', group: 'release', body: 'y', updated_at: null }]
+    return { status: 201, body: { id: 'fresh', description: 'x', group: 'release', body: 'y', updated_at: null } }
+  })
+  const page = createSkillsPage(g.ports)
+  await tick()
+  page.editNew({ name: 'fresh', group: 'release', description: 'x', body: 'y' })
+  expect((await page.create()).ok).toBe(true)
+  expect(g.requests[1]).toMatchObject({ method: 'POST', path: '/api/skills', body: { id: 'fresh', group: 'release', description: 'x', body: 'y' } })
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'user/release/fresh' })
 })
 
 it('create sends the name, description and instructions, then opens the new skill', async () => {
@@ -109,7 +128,7 @@ it('create sends the name, description and instructions, then opens the new skil
   const page = createSkillsPage(g.ports)
   await tick()
   page.selection.choose({ kind: 'new' })
-  page.editNew({ name: 'fresh', description: 'x', body: 'y' })
+  page.editNew({ name: 'fresh', group: '', description: 'x', body: 'y' })
   expect((await page.create()).ok).toBe(true)
   expect(g.requests[1]).toMatchObject({ method: 'POST', path: '/api/skills', body: { id: 'fresh', description: 'x', body: 'y' } })
   expect(page.selection.get()).toEqual({ kind: 'item', id: 'user/fresh' })

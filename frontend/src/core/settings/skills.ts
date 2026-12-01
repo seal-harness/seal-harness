@@ -42,25 +42,32 @@ export const fieldsOf = (s: Skill): SkillFields => ({ description: s.description
 
 const same = (a: SkillFields, b: SkillFields) => a.description === b.description && a.body === b.body
 
-/** The form for a new skill. */
-export type NewSkillFields = { name: string; description: string; body: string }
+/** The form for a new skill. An empty group means none. */
+export type NewSkillFields = { name: string; group: string; description: string; body: string }
 
-const newSkillFields = obj<NewSkillFields>({ name: str, description: str, body: str })
+// A form kept by an older page has no group.
+const newSkillFields = obj<NewSkillFields>({ name: str, group: (v) => (typeof v === 'string' ? v : ''), description: str, body: str })
 
-const EMPTY_NEW: NewSkillFields = { name: '', description: '', body: '' }
+const EMPTY_NEW: NewSkillFields = { name: '', group: '', description: '', body: '' }
+
+const NAME = /^[A-Za-z0-9_-]+$/
 
 const lastPart = (id: string) => id.slice(id.lastIndexOf('/') + 1)
 
 /**
- * Why a new skill can't be created yet, or null. A new skill has no group,
- * so a name already used by a skill without a group is refused: the
- * gateway would replace that skill.
+ * Why a new skill can't be created yet, or null. A name already used in
+ * the same group (or by a skill without a group, when none is given) is
+ * refused: the gateway would replace that skill.
  */
 export function newSkillProblem(f: NewSkillFields, skills: readonly Skill[]): string | null {
   const name = f.name.trim()
+  const group = f.group.trim()
   if (!name || !f.description.trim() || !f.body.trim()) return 'Add a name, description and instructions.'
-  if (!/^[A-Za-z0-9_-]+$/.test(name)) return 'A name uses only letters, digits, dashes and underscores.'
-  if (skills.some((s) => s.id === `user/${name}`)) return `Another skill is already called ${name}. Pick a different name.`
+  if (!NAME.test(name)) return 'A name uses only letters, digits, dashes and underscores.'
+  if (group && !NAME.test(group)) return 'A group uses only letters, digits, dashes and underscores.'
+  if (skills.some((s) => s.id === (group ? `user/${group}/${name}` : `user/${name}`))) {
+    return `Another skill ${group ? `in ${group} ` : ''}is already called ${name}. Pick a different name.`
+  }
   return null
 }
 
@@ -118,7 +125,7 @@ export function createSkillsPage(ports: Ports) {
     newDrafts,
     newForm,
     editNew(f: NewSkillFields) {
-      newDrafts.set('form', f.name || f.description || f.body ? f : null)
+      newDrafts.set('form', f.name || f.group || f.description || f.body ? f : null)
     },
     /** Leave the new-skill form; what was typed in it is dropped. */
     cancelNew() {
@@ -131,10 +138,11 @@ export function createSkillsPage(ports: Ports) {
       const problem = newSkillProblem(f, list.get().data ?? [])
       if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
       const name = f.name.trim()
-      const r = await createSkill(ports, { id: name, description: f.description, body: f.body })
+      const group = f.group.trim() || null
+      const r = await createSkill(ports, { id: name, ...(group ? { group } : {}), description: f.description, body: f.body })
       if (r.ok || r.error.kind === 'unknown') {
         await list.reload()
-        const made = (list.get().data ?? []).find((s) => s.group === null && lastPart(s.id) === name)
+        const made = (list.get().data ?? []).find((s) => (s.group?.trim() || null) === group && lastPart(s.id) === name)
         if (made) {
           newDrafts.set('form', null)
           selection.choose({ kind: 'item', id: made.id })

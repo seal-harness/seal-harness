@@ -28,9 +28,13 @@ const path = (id: string) => `/api/skills/${encodeURIComponent(id)}`
 export const updateSkill = (ports: Ports, id: string, fields: { description: string; body: string }, ifVersion?: string): Promise<Result<Skill>> =>
   request(ports, { method: 'PUT', path: path(id), body: { description: fields.description, body: fields.body, ...(ifVersion ? { if_version: ifVersion } : {}) } }, skill)
 
-/** Create a skill without a group. The gateway replaces a skill with the same id, so callers check first. */
-export const createSkill = (ports: Ports, fields: { id: string; description: string; body: string }): Promise<Result<Skill>> =>
-  request(ports, { method: 'POST', path: '/api/skills', body: { id: fields.id, description: fields.description, body: fields.body } }, skill)
+/** Create a skill, in a group when one is given. The gateway replaces a skill with the same id, so callers check first. */
+export const createSkill = (ports: Ports, fields: { id: string; group?: string; description: string; body: string }): Promise<Result<Skill>> =>
+  request(ports, {
+    method: 'POST',
+    path: '/api/skills',
+    body: { id: fields.id, ...(fields.group ? { group: fields.group } : {}), description: fields.description, body: fields.body },
+  }, skill)
 
 export const deleteSkill = (ports: Ports, id: string): Promise<Result<null>> =>
   request(ports, { method: 'DELETE', path: path(id) }, () => null)

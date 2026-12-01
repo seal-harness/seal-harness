@@ -27,10 +27,17 @@ export function NewSkillEditor({ page }: { page: SkillsPage }) {
       </div>
       <div className="editor-body">
         <div className="editor-form">
-          <div className="field">
-            <label htmlFor="nName">Name</label>
-            <input id="nName" className="input" type="text" autoComplete="off" value={f.name} onChange={(e) => page.editNew({ ...f, name: e.target.value })} aria-describedby="nNameHint" />
-            <span className="hint" id="nNameHint">Letters, digits, dashes and underscores. New skills have no group, and the name can't be changed later.</span>
+          <div className="row-16">
+            <div className="field grow">
+              <label htmlFor="nName">Name</label>
+              <input id="nName" className="input" type="text" autoComplete="off" value={f.name} onChange={(e) => page.editNew({ ...f, name: e.target.value })} aria-describedby="nNameHint" />
+              <span className="hint" id="nNameHint">Letters, digits, dashes and underscores. The name can't be changed later.</span>
+            </div>
+            <div className="field grow">
+              <label htmlFor="nGroup">Group</label>
+              <input id="nGroup" className="input" type="text" autoComplete="off" value={f.group} onChange={(e) => page.editNew({ ...f, group: e.target.value })} aria-describedby="nGroupHint" />
+              <span className="hint" id="nGroupHint">Optional. Skills of one group are listed together. It can't be changed later.</span>
+            </div>
           </div>
           <div className="field">
             <label htmlFor="nDesc">Description</label>

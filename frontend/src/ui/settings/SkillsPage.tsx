@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react'
 import { shown } from '../../core/settings/selection'
 import { createSkillsPage, groupSkills, shortName } from '../../core/settings/skills'
 import { usePorts, useStore } from '../bind/core'
+import { GroupHeading, useFolded } from './GroupHeading'
 import { Plus } from './icons'
 import { ItemRow } from './ItemRow'
 import { NewSkillEditor } from './NewSkillEditor'
@@ -9,8 +10,6 @@ import { SkillEditor } from './SkillEditor'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
 import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
-
-const GROUP = { padding: '12px 16px 4px' }
 
 export function SkillsPage() {
   const ports = usePorts()
@@ -25,6 +24,7 @@ export function SkillsPage() {
   const sel = shown(chosen, skills.map((s) => s.id))
   const open = sel.kind === 'item' ? skills.find((s) => s.id === sel.id) : undefined
   const startNew = () => page.selection.choose({ kind: 'new' })
+  const groups = useFolded()
   const make = <button type="button" className="btn btn-sm push" onClick={startNew}><Plus />New skill</button>
   return (
     <>
@@ -38,8 +38,8 @@ export function SkillsPage() {
           </ListEmpty>
         ) : groupSkills(skills).map((g) => (
           <Fragment key={g.label ?? ''}>
-            {g.label ? <div className="subnav-group" style={GROUP}>{g.label}</div> : null}
-            {g.skills.map((s) => (
+            {g.label ? <GroupHeading label={g.label} count={g.skills.length} open={!groups.folded(g.label)} onToggle={() => groups.toggle(g.label ?? '')} /> : null}
+            {g.label && groups.folded(g.label) ? null : g.skills.map((s) => (
               <ItemRow key={s.id} title={shortName(s)} meta={s.description} active={s === open} onOpen={() => page.selection.choose({ kind: 'item', id: s.id })}>
                 {drafts.items[s.id] ? <span className="unsaved push">Unsaved</span> : null}
               </ItemRow>
