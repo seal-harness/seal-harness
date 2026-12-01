@@ -257,6 +257,10 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     (st, _) <- sendWith env sid "what is this" [aid]
     st `shouldBe` 200
     assertTranscriptContains env sid "images-not-supported"
+    -- The stored reference keeps the image's size.
+    sId <- either (fail . T.unpack) pure (mkSessionId sid)
+    conv <- BS.readFile (sessionConversationPath (atePaths env) sId)
+    conv `shouldSatisfy` BS.isInfixOf "\"width\":2"
 
   describe "attachments are refused for another session, in bulk, or with a command" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     sidA <- newSession env

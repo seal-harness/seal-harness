@@ -268,6 +268,7 @@ handleUpload (AttachmentStore tv) limits uio sid req readBody =
             , _attachmentRef_mediaType = mediaType
             , _attachmentRef_size = BS.length bytes
             , _attachmentRef_sha256 = digest
+            , _attachmentRef_pixels = imageSizeOf (_uploadRequest_declaredType req) bytes
             })
 
 -- | Mark the given attachments as sent with a message to @sid@ and return

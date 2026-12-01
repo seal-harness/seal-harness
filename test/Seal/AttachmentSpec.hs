@@ -162,7 +162,7 @@ spec = describe "Seal.Attachment" $ do
       snd (classifyUpload "Application/PDF; charset=x" "x") `shouldBe` "application/pdf"
       snd (classifyUpload "<script>" "x") `shouldBe` "application/octet-stream"
 
-  describe "AttachmentRef" $
+  describe "AttachmentRef" $ do
     it "round-trips through JSON" $ do
       let ref = AttachmentRef
             { _attachmentRef_id = "att_1"
@@ -172,8 +172,21 @@ spec = describe "Seal.Attachment" $ do
             , _attachmentRef_mediaType = "image/png"
             , _attachmentRef_size = 42
             , _attachmentRef_sha256 = hexDigest
+            , _attachmentRef_pixels = Just (ImageSize 640 480)
             }
       A.decode (A.encode ref) `shouldBe` Just ref
+      A.decode (A.encode ref { _attachmentRef_pixels = Nothing }) `shouldBe` Just ref { _attachmentRef_pixels = Nothing }
+    it "reads a reference recorded before sizes were kept" $
+      fmap _attachmentRef_pixels (A.decode
+        "{\"attachmentId\":\"a\",\"name\":\"n\",\"path\":\"uploads/abc-n.png\",\"kind\":\"image\",\"mediaType\":\"image/png\",\"size\":1,\"sha256\":\"x\"}")
+        `shouldBe` Just Nothing
+
+  describe "imageSizeOf" $ do
+    it "reads an image's size from its header" $
+      imageSizeOf "" (pngHeader 640 480) `shouldBe` Just (ImageSize 640 480)
+    it "has no size for a plain file or an image kept as a file" $ do
+      imageSizeOf "" "hello" `shouldBe` Nothing
+      imageSizeOf "" (pngHeader 9000 10) `shouldBe` Nothing
   where
     isLeft = either (const True) (const False)
     toEnumFormat :: Bool -> ImageFormat

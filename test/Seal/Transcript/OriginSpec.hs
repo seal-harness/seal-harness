@@ -70,7 +70,7 @@ spec = describe "Seal.Transcript.Origin" $ do
   describe "annotateOrigins" $ do
     it "names the sender of a message that holds only attachments" $ do
       let ref = AttachmentRef "att_1" "a.pdf"
-            (either (error . show) id (mkUploadName "abc-a.pdf")) KindFile "application/pdf" 1 "abc"
+            (either (error . show) id (mkUploadName "abc-a.pdf")) KindFile "application/pdf" 1 "abc" Nothing
           msg = originOf "web" (Message User [CbAttachment ref noImageData])
       annotateOrigins [msg]
         `shouldBe` [originOf "web" (Message User [CbAttachment ref noImageData, CbText "[web]"])]

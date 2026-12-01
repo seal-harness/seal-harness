@@ -39,7 +39,7 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Images (ImageCache, ImageLoader (..), loadImages, newImageCache)
 import Seal.Attachment (AttachmentRef)
 import Seal.Agent.ContextTruncation
-  ( estimateTokenCount, truncateMessages, defaultTruncationConfig )
+  ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
   ( MessageSource (..), conversationIdText, userIdText )
@@ -360,13 +360,14 @@ runTurnWithAttachments env userText attachments = do
       let tools = registryToolDefs' (aeOnDemandSchemas env) (aeRegistry env)
           ModelId modelText = aeModel env
           contextWindow = modelContextWindow modelText
-          totalEstimate = estimateTokenCount (aeSystem env) msgs tools
+          imageCost = imageCostModelFor (aeProviderLabel env) modelText
+          totalEstimate = estimateTokenCount imageCost (aeSystem env) msgs tools
           needsTruncation = contextWindow > 0
             && totalEstimate > contextWindow - defaultMaxTokens
           sendMsgs = if needsTruncation
-                       then truncateMessages defaultTruncationConfig
+                       then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
                               (contextWindow - defaultMaxTokens
-                                 - estimateTokenCount (aeSystem env) [] tools)
+                                 - estimateTokenCount imageCost (aeSystem env) [] tools)
                               msgs
                        else msgs
       -- Render each user message's origin into the text the model reads. The

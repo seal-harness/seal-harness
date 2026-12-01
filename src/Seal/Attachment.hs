@@ -28,6 +28,8 @@ module Seal.Attachment
   , ImageFormat (..)
   , imageFormatMediaType
   , sniffImage
+  , ImageSize (..)
+  , imageSizeOf
   , AttachmentKind (..)
   , attachmentKindText
   , classifyUpload
@@ -188,6 +190,19 @@ sniffImage bs
           len <- be16 (i + 2)
           if len < 2 then Nothing else jpeg (i + 2 + len) (steps + 1)
     isSof m = m `elem` ([0xC0 .. 0xC3] <> [0xC5 .. 0xC7] <> [0xC9 .. 0xCB] <> [0xCD .. 0xCF])
+
+-- | The width and height of an image in pixels.
+data ImageSize = ImageSize
+  { _imageSize_width :: !Int
+  , _imageSize_height :: !Int
+  } deriving stock (Eq, Show)
+
+-- | The size of an upload that 'classifyUpload' makes an image, read from
+-- its header; 'Nothing' for anything else.
+imageSizeOf :: Text -> ByteString -> Maybe ImageSize
+imageSizeOf declared bytes = case (classifyUpload declared bytes, sniffImage bytes) of
+  ((KindImage, _), Just (_, w, h)) -> Just ImageSize { _imageSize_width = w, _imageSize_height = h }
+  _ -> Nothing
 
 -- | Whether an attachment goes to the model as an image or is only named.
 data AttachmentKind = KindImage | KindFile
@@ -360,10 +375,13 @@ data AttachmentRef = AttachmentRef
   , _attachmentRef_mediaType :: !Text
   , _attachmentRef_size :: !Int
   , _attachmentRef_sha256 :: !Text
+  , _attachmentRef_pixels :: !(Maybe ImageSize)
+    -- ^ an image's size; 'Nothing' for a file and for references recorded
+    -- before sizes were kept
   } deriving stock (Eq, Show)
 
 instance ToJSON AttachmentRef where
-  toJSON r = object
+  toJSON r = object $
     [ "attachmentId" .= _attachmentRef_id r
     , "name" .= _attachmentRef_name r
     , "path" .= uploadRelPath (_attachmentRef_file r)
@@ -372,6 +390,7 @@ instance ToJSON AttachmentRef where
     , "size" .= _attachmentRef_size r
     , "sha256" .= _attachmentRef_sha256 r
     ]
+    <> foldMap (\sz -> [ "width" .= _imageSize_width sz, "height" .= _imageSize_height sz ]) (_attachmentRef_pixels r)
 
 instance FromJSON AttachmentRef where
   parseJSON = withObject "AttachmentRef" $ \o -> do
@@ -385,6 +404,7 @@ instance FromJSON AttachmentRef where
       <*> o .: "mediaType"
       <*> o .: "size"
       <*> o .: "sha256"
+      <*> ((\mw mh -> ImageSize <$> mw <*> mh) <$> o .:? "width" <*> o .:? "height")
 
 -- | The note the model reads for an attached file.
 attachmentNote :: AttachmentRef -> Text

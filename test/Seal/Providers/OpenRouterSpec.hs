@@ -123,9 +123,9 @@ decodeFromJson endpoint v =
 -- | An attached image and an attached file, as the transcript records them.
 imageRef, fileRef :: AttachmentRef
 imageRef = AttachmentRef "att_img" "cat.png"
-  (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc"
+  (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
 fileRef = AttachmentRef "att_file" "notes.pdf"
-  (either (error . T.unpack) id (mkUploadName "abc-notes.pdf")) KindFile "application/pdf" 9 "abc"
+  (either (error . T.unpack) id (mkUploadName "abc-notes.pdf")) KindFile "application/pdf" 9 "abc" Nothing
 
 spec :: Spec
 spec = describe "Seal.Providers.OpenRouter — WU-C" $ do

@@ -30,7 +30,7 @@ spec :: Spec
 spec = describe "Seal.Providers.Class" $ do
   it "stores an attachment's reference but never its bytes" $ do
     let ref = AttachmentRef "att_1" "cat.png"
-          (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc"
+          (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
         block = CbAttachment ref (ImageData (Just "SECRETBYTES"))
         json = encode block
     T.isInfixOf "SECRETBYTES" (T.pack (show json)) `shouldBe` False

@@ -21,7 +21,7 @@ imageBytes = "PNGBYTES"
 ref :: AttachmentKind -> ByteString -> AttachmentRef
 ref kind bytes = AttachmentRef "att_1" "cat.png"
   (either (error . T.unpack) id (mkUploadName "abc-cat.png")) kind "image/png" 8
-  (TE.decodeLatin1 (sha256Hash bytes))
+  (TE.decodeLatin1 (sha256Hash bytes)) Nothing
 
 request :: AttachmentRef -> CompletionRequest
 request r = CompletionRequest (ModelId "m") Nothing
