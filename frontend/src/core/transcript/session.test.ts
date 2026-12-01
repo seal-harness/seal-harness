@@ -37,7 +37,7 @@ const quiet = (ports: Parameters<typeof openTranscript>[0], id: string) => openT
 
 function texts(t: ReturnType<typeof openTranscript>): string[] {
   const v = t.get()
-  return v.phase === 'ready' ? v.rows.map((r) => r.text) : []
+  return v.phase === 'ready' ? v.rows.map((r) => (r.kind === 'message' ? r.text : r.kind)) : []
 }
 
 beforeEach(() => resetRenderersForTests())
@@ -101,7 +101,7 @@ describe('live', () => {
   }
   const rows = (t: ReturnType<typeof openTranscript>) => {
     const v = t.get()
-    return v.phase === 'ready' ? v.rows.map((r) => [r.key, r.text, r.streaming]) : v.phase
+    return v.phase === 'ready' ? v.rows.map((r) => [r.key, r.kind === 'message' ? r.text : r.kind, r.streaming]) : v.phase
   }
 
   it('streams the session after its first load, replaying from the newest loaded entry', async () => {

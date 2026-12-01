@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
 import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
-import type { MessageRow as Row } from '../../core/transcript/messages'
+import type { TranscriptRow as Row } from '../../core/transcript/messages'
 import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/keys'
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { GapState } from '../../core/stream/reduce'
@@ -13,6 +13,7 @@ import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowTop, s
 import { useSlim } from '../shell/useNarrow'
 import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
+import { DecisionRow } from './DecisionRow'
 import { MessageRow } from './MessageRow'
 
 const SPIN = { width: 12, height: 12 }
@@ -331,7 +332,7 @@ export function Transcript({
         break
       }
       case 'mine':
-        go([...rows].reverse().find((r) => r.from === 'you')?.key)
+        go([...rows].reverse().find((r) => r.kind === 'message' && r.from === 'you')?.key)
         break
     }
     e.preventDefault()
@@ -384,7 +385,11 @@ export function Transcript({
               rows.slice(start, end).map((row) => (
               <Fragment key={row.key}>
                 {row.key === newSince ? <NewSince /> : null}
-                <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />
+                {row.kind === 'message' ? (
+                  <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />
+                ) : (
+                  <DecisionRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />
+                )}
               </Fragment>
             ))
             )}

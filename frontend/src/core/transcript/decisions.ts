@@ -1,0 +1,65 @@
+/**
+ * Decisions in a session: a question its agent asked and the answer given,
+ * or an approval decided. Each says only what the transcript records:
+ * what was asked or approved, the outcome, and when.
+ */
+
+import type { WireEntry } from '../wire/entry'
+import { tryParsePayload } from './rows'
+import { inputLine, oneLine, type Call, type Result } from './tools'
+
+/** A question that was answered, or an approval that was decided. */
+export type DecisionRow = {
+  kind: 'decision'
+  key: string
+  entry: string
+  /** When it was decided. */
+  at: string
+  streaming: false
+  /** "Answered", "Not answered", "Allowed once", "Allowed for this session", "Always allowed", "Rejected". */
+  outcome: string
+  ok: boolean
+  /** The question asked; null on an approval, or when the question is not loaded. */
+  question: string | null
+  /** The answer given; null when there was none. */
+  answer: string | null
+  /** The tool an approval was for; null on a question. */
+  tool: string | null
+  /** One short line of what the tool was to do; empty when there is nothing safe to say. */
+  input: string
+}
+
+const SCOPES: Record<string, [string, boolean]> = {
+  once: ['Allowed once', true],
+  for_session: ['Allowed for this session', true],
+  always: ['Always allowed', true],
+  rejected: ['Rejected', false],
+}
+
+/** The decision an approval entry records; null for any other entry. */
+export function approvalOf(e: WireEntry): DecisionRow | null {
+  if (e.direction !== 'request' || e.internal === true) return null
+  const p = tryParsePayload(e.payload)
+  const approval = p?.approval as { scope?: unknown } | undefined
+  if (typeof approval !== 'object' || approval === null) return null
+  const scope = typeof approval.scope === 'string' ? approval.scope : ''
+  const [outcome, ok] = SCOPES[scope] ?? [scope ? `Decided: ${oneLine(scope)}` : 'Decided', true]
+  const op = p?.op as { name?: unknown } | undefined
+  const tool = typeof op?.name === 'string' && op.name ? op.name : 'a tool'
+  return {
+    kind: 'decision', key: `${e.id}-approval`, entry: e.id, at: e.timestamp, streaming: false,
+    outcome, ok, question: null, answer: null, tool, input: inputLine(tool, p?.input),
+  }
+}
+
+/** An answered question: what was asked, and the answer, or that there was none. */
+export function answerRow(call: Call | undefined, result: Result, key: string): DecisionRow {
+  const q = (call?.input as { question?: unknown } | undefined)?.question
+  return {
+    kind: 'decision', key, entry: result.entry, at: result.at, streaming: false,
+    outcome: result.failed ? 'Not answered' : 'Answered', ok: !result.failed,
+    question: typeof q === 'string' && q.trim() ? q : null,
+    answer: result.failed ? null : result.text,
+    tool: null, input: '',
+  }
+}

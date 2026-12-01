@@ -55,7 +55,7 @@ function openPage(fake: ReturnType<typeof createFakePorts>) {
   const view = () => {
     const t = transcript.get()
     return {
-      rows: t.phase === 'ready' ? t.rows.map((r) => ({ key: r.key, text: r.text, streaming: r.streaming })) : t.phase,
+      rows: t.phase === 'ready' ? t.rows.map((r) => ({ key: r.key, text: 'text' in r ? r.text : r.kind, streaming: r.streaming })) : t.phase,
       gap: t.phase === 'ready' ? t.gap : null,
       state: status.get().state,
       questions: asks.get().map((a) => a.id),

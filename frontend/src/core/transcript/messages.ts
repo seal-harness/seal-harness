@@ -1,12 +1,17 @@
 /**
- * The messages a session page lists: who wrote each one, when, and its
- * text. Built on the transcript renderer; a row object stays the same while
- * its entry is unchanged, so React redraws only what changed.
+ * The rows a session page lists: the messages (who wrote each one, when,
+ * and its text), and the questions answered and approvals decided. Built on the transcript renderer;
+ * a row object stays the same while what it shows is unchanged, so React
+ * redraws only what changed.
  */
 
 import { attachmentUrl } from '../api/attachments'
 import type { WireEntry } from '../wire/entry'
+import { answerRow, approvalOf, type DecisionRow } from './decisions'
 import { rendererFor, type Message } from './rows'
+import { callsOf, resultsOf, type Call, type Result } from './tools'
+
+export type { DecisionRow } from './decisions'
 
 /** A file attached to a message, with where to show it from and where to save it from. */
 export type RowAttachment = {
@@ -23,6 +28,7 @@ export type RowAttachment = {
 export const IMAGES_NOT_SUPPORTED = 'This model does not accept images.'
 
 export type MessageRow = {
+  kind: 'message'
   /** Stable while the message is the same message. */
   key: string
   /** The entry it was made from; null for the reply being written. */
@@ -41,9 +47,15 @@ export type MessageRow = {
   streaming: boolean
 }
 
-// A row depends only on its own entry, and entries never change once
-// stored, so rows are kept per entry object.
-const rowsOf = new WeakMap<WireEntry, MessageRow[]>()
+/** Any row of the transcript. */
+export type TranscriptRow = MessageRow | DecisionRow
+
+/** What one entry adds, in order: rows, tool uses and tool results. */
+type Piece = { row: MessageRow | DecisionRow } | { call: Call } | { result: Result }
+
+// What an entry adds depends only on the entry, and entries never change
+// once stored, so it is kept per entry object.
+const piecesOf = new WeakMap<WireEntry, Piece[]>()
 
 /** The failure's cause word, straight from the entry. */
 function failureCause(e: WireEntry): string | null {
@@ -83,26 +95,74 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
     const attachments = attachmentsOf(m, sessionId)
     if (!text && attachments.length === 0) return null
     const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
-    return { key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}) }
+    return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}) }
   }
   if (!text) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {
-    return { key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false }
+    return { kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false }
   }
-  return { key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false }
+  return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false }
 }
 
-/** The message rows for a session's entries, oldest first. */
-export function messageRows(sessionId: string, entries: readonly WireEntry[]): MessageRow[] {
-  if (entries.some((e) => !rowsOf.has(e))) {
+function piecesFor(e: WireEntry, messages: readonly Message[], sessionId: string): Piece[] {
+  const approval = approvalOf(e)
+  if (approval) return [{ row: approval }]
+  const rows = messages.flatMap((m) => toRow(m, e, sessionId) ?? []).map((row) => ({ row }))
+  // A request's tool results come before its text; a response's tool uses after its text.
+  if (e.direction === 'request') return [...resultsOf(e).map((result) => ({ result })), ...rows]
+  return [...rows, ...callsOf(e).map((call) => ({ call }))]
+}
+
+// Rows made from tool uses are kept by what they were made from, so an
+// unchanged row stays the same object.
+const answerCache = new WeakMap<Result, { call: Call | undefined; row: DecisionRow }>()
+
+function cachedAnswer(call: Call | undefined, result: Result): DecisionRow {
+  const had = answerCache.get(result)
+  if (had && had.call === call) return had.row
+  const row = answerRow(call, result, call ? `${call.entry}-ask-${call.id}` : `${result.entry}-ask-${result.id}`)
+  answerCache.set(result, { call, row })
+  return row
+}
+
+const ASK = 'ASK_HUMAN'
+
+/** The rows for a session's entries, oldest first. */
+export function messageRows(sessionId: string, entries: readonly WireEntry[]): TranscriptRow[] {
+  if (entries.some((e) => !piecesOf.has(e))) {
     const renderer = rendererFor(sessionId)
     renderer.update([...entries], sessionId)
     for (const e of entries) {
-      if (rowsOf.has(e)) continue
-      rowsOf.set(e, renderer.messagesFor(e.id).flatMap((m) => toRow(m, e, sessionId) ?? []))
+      if (!piecesOf.has(e)) piecesOf.set(e, piecesFor(e, renderer.messagesFor(e.id), sessionId))
     }
   }
-  return entries.flatMap((e) => rowsOf.get(e) ?? [])
+  // Each result belongs to the newest tool use before it with its id (ids repeat across responses).
+  const latest = new Map<string, Call>()
+  const resultOf = new Map<Call, Result>()
+  const callOf = new Map<Result, Call>()
+  for (const e of entries) {
+    for (const p of piecesOf.get(e) ?? []) {
+      if ('call' in p) latest.set(p.call.id, p.call)
+      else if ('result' in p) {
+        const call = latest.get(p.result.id)
+        if (call && !resultOf.has(call)) {
+          resultOf.set(call, p.result)
+          callOf.set(p.result, call)
+        }
+      }
+    }
+  }
+  const rows: TranscriptRow[] = []
+  for (const e of entries) {
+    for (const p of piecesOf.get(e) ?? []) {
+      if ('row' in p) rows.push(p.row)
+      else if ('result' in p) {
+        const call = callOf.get(p.result)
+        if (call?.name === ASK) rows.push(cachedAnswer(call, p.result))
+      }
+    }
+  }
+  return rows
 }
 
 /** "30 tokens", "18.4k tokens". */

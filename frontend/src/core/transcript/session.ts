@@ -40,7 +40,7 @@ import { emptySession } from '../stream/reduce'
 import type { WireEntry } from '../wire/entry'
 import { createStore } from '../store'
 import { FIRST_LOAD, getTranscript, getWholeTranscript } from './load'
-import { messageRows, type MessageRow } from './messages'
+import { messageRows, type MessageRow, type TranscriptRow } from './messages'
 
 /** Whether there are messages before the first one loaded. */
 export type OlderState = 'more' | 'loading' | 'failed' | 'start'
@@ -49,7 +49,7 @@ export type TranscriptView =
   | { phase: 'loading' }
   | { phase: 'failed'; message: string }
   /** `gap`: updates the stream missed are loading, or failed to load. */
-  | { phase: 'ready'; rows: readonly MessageRow[]; older: OlderState; gap: GapState }
+  | { phase: 'ready'; rows: readonly TranscriptRow[]; older: OlderState; gap: GapState }
 
 export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void; retryGap(): void }
 
@@ -60,10 +60,10 @@ const LOADING: TranscriptView = { phase: 'loading' }
 
 function liveRow(live: LiveReply): MessageRow {
   const e = live.entry
-  return { key: live.key, entry: null, from: 'agent', sender: e.harness, at: e.timestamp, model: e.model, tokens: null, text: live.text, streaming: true }
+  return { kind: 'message', key: live.key, entry: null, from: 'agent', sender: e.harness, at: e.timestamp, model: e.model, tokens: null, text: live.text, streaming: true }
 }
 
-function sameRows(a: readonly MessageRow[], b: readonly MessageRow[]): boolean {
+function sameRows(a: readonly TranscriptRow[], b: readonly TranscriptRow[]): boolean {
   return a.length === b.length && a.every((row, i) => row === b[i])
 }
 

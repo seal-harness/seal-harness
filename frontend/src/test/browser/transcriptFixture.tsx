@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { render } from 'vitest-browser-react'
 import type { PlaceKeeper } from '../../core/scroll/position'
 import { createStore, type WritableStore } from '../../core/store'
-import type { MessageRow } from '../../core/transcript/messages'
+import type { MessageRow, TranscriptRow } from '../../core/transcript/messages'
 import type { OlderState, TranscriptView } from '../../core/transcript/session'
 import { scrollerOf } from '../../ui/platform/scrollDom'
 import { Transcript, type SeenRecord } from '../../ui/session/Transcript'
@@ -43,6 +43,7 @@ export function makeRows(count: number, seed = 1, prefix = 'm'): MessageRow[] {
     const paragraphs = r() < 0.7 ? 1 : 1 + Math.floor(r() * 4)
     const text = Array.from({ length: paragraphs }, () => words(r, 5 + Math.floor(r() * 60))).join('\n\n')
     rows.push({
+      kind: 'message',
       key: `${prefix}${i}`,
       entry: `${prefix}${i}`,
       from: i % 2 === 0 ? 'you' : 'agent',
@@ -63,12 +64,12 @@ export type Mounted = {
   olderAsked(): number
   setOlder(older: OlderState): void
   /** Puts `rows` before the first row, as a finished load of earlier messages does. */
-  prepend(rows: readonly MessageRow[]): void
+  prepend(rows: readonly TranscriptRow[]): void
   readonly scroller: HTMLElement
   /** Leaves the page and opens it again, like switching to another session and back. */
   remount(): Promise<void>
-  rows(): readonly MessageRow[]
-  setRows(rows: readonly MessageRow[]): void
+  rows(): readonly TranscriptRow[]
+  setRows(rows: readonly TranscriptRow[]): void
   /** The reply being written grows by `n` words; starts one when there is none. */
   grow(n: number): void
   /** A finished message arrives at the end. */
@@ -76,7 +77,7 @@ export type Mounted = {
 }
 
 export async function mountTranscript(
-  rows: readonly MessageRow[],
+  rows: readonly TranscriptRow[],
   height = 600,
   older: OlderState = 'start',
   place?: PlaceKeeper,
@@ -121,7 +122,7 @@ export async function mountTranscript(
     const v = source.get()
     return v.phase === 'ready' ? v.older : 'start'
   }
-  const setRows = (next: readonly MessageRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow(), gap: 'none' })
+  const setRows = (next: readonly TranscriptRow[]) => source.set({ phase: 'ready', rows: next, older: olderNow(), gap: 'none' })
   return {
     source,
     get scroller() {
@@ -142,13 +143,13 @@ export async function mountTranscript(
     grow(n) {
       const all = current()
       const last = all[all.length - 1]
-      if (last?.streaming) setRows([...all.slice(0, -1), { ...last, text: `${last.text} ${words(r, n)}` }])
-      else setRows([...all, { key: `live-${all.length}`, entry: null, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
+      if (last?.kind === 'message' && last.streaming) setRows([...all.slice(0, -1), { ...last, text: `${last.text} ${words(r, n)}` }])
+      else setRows([...all, { kind: 'message', key: `live-${all.length}`, entry: null, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
     },
     append(text) {
       const all = current()
       appended++
-      setRows([...all, { key: `new-${appended}`, entry: `new-${appended}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: text ?? words(r, 20), streaming: false }])
+      setRows([...all, { kind: 'message', key: `new-${appended}`, entry: `new-${appended}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: text ?? words(r, 20), streaming: false }])
     },
   }
 }

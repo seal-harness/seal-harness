@@ -1,0 +1,51 @@
+import { memo } from 'react'
+import { clockTime, type DecisionRow as Row } from '../../core/transcript/messages'
+import { Check, Cross } from '../kit/icons'
+
+const MARK = { display: 'flex' }
+const WRAP = { minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', padding: '6px 0' } as const
+
+function Mark({ ok }: { ok: boolean }) {
+  return ok
+    ? <span className="ok" role="img" aria-label="Done" style={MARK}><Check /></span>
+    : <span className="bad" role="img" aria-label="Not done" style={MARK}><Cross /></span>
+}
+
+function Time({ at, prefix }: { at: string; prefix: string }) {
+  const time = clockTime(at)
+  return time ? <time dateTime={at} title={new Date(at).toLocaleString()}>{prefix}{time}</time> : null
+}
+
+/**
+ * A question answered, or an approval decided, where it happened in the
+ * session. Everything shown is text, never formatted.
+ */
+export const DecisionRow = memo(function DecisionRow({ row, tabIndex = -1 }: { row: Row; tabIndex?: number }) {
+  if (row.tool !== null) {
+    return (
+      <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Approval: ${row.outcome}`}>
+        <div className="step">
+          <Mark ok={row.ok} />
+          <span className="strong nowrap">{row.outcome}</span>
+          <span className="muted nowrap"><Time at={row.at} prefix="at " /></span>
+          <span className="mono nowrap">{row.tool}</span>
+          {row.input ? <span className="mono muted clip" title={row.input}>{row.input}</span> : null}
+        </div>
+      </article>
+    )
+  }
+  return (
+    <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Question: ${row.outcome}`}>
+      <div className="msg-meta">
+        <span className="strong" style={{ color: 'var(--text)' }}>Question</span>
+        <Time at={row.at} prefix="" />
+      </div>
+      {row.question !== null ? <div className="msg-body" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.question}</div> : null}
+      <div className="step">
+        <Mark ok={row.ok} />
+        <span className="strong nowrap">{row.outcome}</span>
+        {row.answer !== null ? <span style={WRAP}>{row.answer}</span> : null}
+      </div>
+    </article>
+  )
+})

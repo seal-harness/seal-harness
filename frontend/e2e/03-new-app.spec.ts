@@ -209,6 +209,29 @@ test('a choice answers the question: the card closes and the turn continues with
   await expect(reply).not.toContainText('Blue')
 })
 
+test('an answered question stays in the transcript with the answer chosen, live and after a reload', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Which colour should the badge be? | Blue | Green')
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Question' })
+  await card.getByRole('button', { name: 'Green' }).click()
+  await expect(card).toHaveCount(0)
+  const messages = page.getByRole('region', { name: 'Messages' })
+  const decision = messages.getByRole('article', { name: 'Question: Answered' })
+  await expect(decision).toContainText('Which colour should the badge be?')
+  await expect(decision).toContainText('Green')
+  await expect(decision).not.toContainText('Blue')
+  await expect(decision.locator('time')).toHaveCount(1)
+  // After the question, before the reply that used the answer.
+  const order = async () => messages.getByRole('article').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
+  await expect(messages.getByRole('article').filter({ hasText: 'Answer received:' })).toBeVisible()
+  const live = await order()
+  expect(live.indexOf('Question: Answered')).toBe(live.length - 2)
+  await page.reload()
+  await expect(decision).toContainText('Which colour should the badge be?')
+  await expect(decision).toContainText('Green')
+  expect(await order()).toEqual(live)
+})
+
 test('a question answered elsewhere first says it is no longer open', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
   // Pass the live stream through, but hold back the frame that would close the card,

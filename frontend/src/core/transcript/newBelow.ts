@@ -4,11 +4,12 @@
  * as seen while it grows; once finished it counts as one new message.
  */
 
-import type { MessageRow } from './messages'
+/** What is read of a row here. */
+type Row = { key: string; streaming: boolean }
 
 export type SeenMark = { lastFinished: string | null; live: string | null }
 
-export function markSeen(rows: readonly MessageRow[]): SeenMark {
+export function markSeen(rows: readonly Row[]): SeenMark {
   let lastFinished: string | null = null
   for (let i = rows.length - 1; i >= 0; i--) {
     if (!rows[i]!.streaming) {
@@ -21,14 +22,14 @@ export function markSeen(rows: readonly MessageRow[]): SeenMark {
 }
 
 /** The first of the new messages, or null when there are none. */
-export function firstNew(rows: readonly MessageRow[], mark: SeenMark): string | null {
+export function firstNew(rows: readonly Row[], mark: SeenMark): string | null {
   const from = mark.lastFinished === null ? 0 : rows.findIndex((r) => r.key === mark.lastFinished) + 1
   if (from <= 0 && mark.lastFinished !== null) return null
   for (let i = from; i < rows.length; i++) if (rows[i]!.key !== mark.live) return rows[i]!.key
   return null
 }
 
-export function countNew(rows: readonly MessageRow[], mark: SeenMark): number {
+export function countNew(rows: readonly Row[], mark: SeenMark): number {
   let from = 0
   if (mark.lastFinished !== null) {
     const at = rows.findIndex((r) => r.key === mark.lastFinished)

@@ -87,7 +87,7 @@ describe('with transcripts', () => {
     const again = cache.open('a')
     expect(again).toBe(a)
     const v = again.get()
-    expect(v.phase === 'ready' && v.rows.map((r) => r.text)).toEqual(['hello a'])
+    expect(v.phase === 'ready' && v.rows.map((r) => ('text' in r ? r.text : r.kind))).toEqual(['hello a'])
     expect(asked.filter((p) => p === '/api/sessions/a/transcript')).toHaveLength(1)
     expect(focusedOn()).toMatchObject({ sessionId: 'a', since: '1' })
   })
