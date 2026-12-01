@@ -3,15 +3,17 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Server } from 'node:http'
 import { FAKE_MODEL, startFakeOllama } from './fake-ollama'
-import { ownGateway, type OwnGateway } from './lifecycleGateway'
+import { freePort, ownGateway, type OwnGateway } from './lifecycleGateway'
 import { addVirtualPasskey } from './passkey'
 import { allRows, expectSameFacts, openSession, settled } from './sameFacts'
 
 /**
  * The gateway's life while a page is open: a restart (sign-in lost, or kept),
  * a crash in the middle of a turn, and a reconnect that missed more than the
- * stream replays. Each runs against a gateway of this spec's own (ports
- * 20382–20389), which it stops and starts; the shared gateway stays untouched.
+ * stream replays. Each runs against a gateway of this spec's own (on a free
+ * port), which it stops and starts; the workers' gateways stay untouched.
+ * The tests of a group share their gateway and page, so a group runs in one
+ * worker, in order.
  */
 
 test.setTimeout(180_000)
@@ -76,9 +78,10 @@ async function sessionWithReply(page: Page, title: string): Promise<string> {
 const box = (page: Page) => page.getByRole('textbox', { name: /Message to/ })
 
 test.describe('with passkeys: a restart loses the sign-in', () => {
+  test.describe.configure({ mode: 'default' })
   let gw: OwnGateway
   test.beforeAll(async () => {
-    gw = await ownGateway(20382, { access: 'passkey', ollama: ollama.url })
+    gw = await ownGateway(await freePort(), { access: 'passkey', ollama: ollama.url })
     await gw.start()
   })
   test.afterAll(async () => { await gw?.dispose() })
@@ -107,11 +110,12 @@ test.describe('with passkeys: a restart loses the sign-in', () => {
 })
 
 test.describe('without passkeys: the sign-in survives a restart', () => {
+  test.describe.configure({ mode: 'default' })
   let gw: OwnGateway
   let context: BrowserContext
   let page: Page
   test.beforeAll(async ({ browser }) => {
-    gw = await ownGateway(20383, { access: 'none', ollama: ollama.url })
+    gw = await ownGateway(await freePort(), { access: 'none', ollama: ollama.url })
     await gw.start()
     ;({ context, page } = await signedIn(browser, gw))
   })
