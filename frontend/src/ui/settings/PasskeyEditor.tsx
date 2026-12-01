@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { Passkey } from '../../core/api/access'
 import type { AuthStatus } from '../../core/api/auth'
-import { labelProblem, type AccessPage } from '../../core/settings/access'
+import { addedViaText, isLastUsable, labelProblem, type AccessPage } from '../../core/settings/access'
 import { usePorts, useStore } from '../bind/core'
 import { CopyCommand } from '../setup/parts'
+import { ActionFailed } from '../automation/ActionFailed'
+import { ConfirmDialog } from './ConfirmDialog'
 import { clockTime, SaveFailed, SaveStatus } from './results'
 import { StatePill } from './StatePill'
 import { BackToList } from './steps'
@@ -41,15 +43,18 @@ export function SwitchOffHelp({ status }: { status: AuthStatus | null }) {
   )
 }
 
-/** One passkey: its name can change; signing out ends this browser's sign-in. */
-export function PasskeyEditor({ passkey: p, page, onTyped }: { passkey: Passkey; page: AccessPage; onTyped: (typed: boolean) => void }) {
+/** One passkey: its name can change, it can be removed; signing out ends this browser's sign-in. */
+export function PasskeyEditor({ passkey: p, all, page, onTyped }: { passkey: Passkey; all: readonly Passkey[]; page: AccessPage; onTyped: (typed: boolean) => void }) {
   const ports = usePorts()
   const status = useStore(page.status)
   const [label, setLabel] = useState(p.label)
   const [at, setAt] = useState(0)
   const renaming = useStore(page.rename)
   const leaving = useStore(page.signOut)
-  useEffect(() => page.rename.reset(), [page])
+  const removing = useStore(page.remove)
+  const [asking, setAsking] = useState(false)
+  const last = isLastUsable(all, p)
+  useEffect(() => { page.rename.reset(); page.remove.reset() }, [page])
   const changed = label.trim() !== p.label
   const problem = changed ? labelProblem(label) : null
   const edit = (v: string) => { setLabel(v); onTyped(v.trim() !== p.label) }
@@ -57,6 +62,12 @@ export function PasskeyEditor({ passkey: p, page, onTyped }: { passkey: Passkey;
     const s = await page.rename.start({ id: p.id, label })
     setAt(ports.clock.now())
     if (s.phase === 'done') { setLabel(label.trim()); onTyped(false) }
+  }
+  const remove = async () => {
+    const s = await page.remove.start(p.id)
+    setAt(ports.clock.now())
+    setAsking(false)
+    if (s.phase === 'done') onTyped(false)
   }
   const out = async () => {
     const s = await page.signOut.start(undefined)
@@ -77,10 +88,13 @@ export function PasskeyEditor({ passkey: p, page, onTyped }: { passkey: Passkey;
             <input id="pkName" className="input" type="text" autoComplete="off" value={label} onChange={(e) => edit(e.target.value)} aria-describedby="pkNameHint" />
             <span className="hint" id="pkNameHint">Only a label for you. Renaming does not change how you sign in.</span>
           </div>
+          <span className="hint"><span className="mono">seal access-control status</span> lists passkeys by the first eight characters of the id.</span>
           <div className="kv">
-            <span>Added</span><span>{shortDate(p.createdAt)}</span>
+            <span>Id</span><span className="mono" style={{ wordBreak: 'break-all' }}>{p.id}</span>
+            <span>Added</span><span>{shortDate(p.createdAt)} · {addedViaText(p.addedVia)}</span>
             <span>Registered for</span><span className="mono">{p.rpId}</span>
             <span>Works here</span><span>{p.current ? 'Yes' : 'No, it was registered for another address'}</span>
+            <span>Sign-ins</span><span>{p.signCount}</span>
           </div>
         </div>
         <div className="card" style={NARROW}>
@@ -98,15 +112,26 @@ export function PasskeyEditor({ passkey: p, page, onTyped }: { passkey: Passkey;
         <SwitchOffHelp status={status} />
       </div>
       <SaveFailed state={renaming} at={at} title="The name was not saved" />
+      <ActionFailed state={removing} at={at} title="The passkey was not removed" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {renaming.phase === 'pending' || renaming.phase === 'unknown' || (renaming.phase === 'done' && !changed)
             ? <SaveStatus state={renaming} at={at} what="the name" />
+            : removing.phase === 'unknown' ? <span className="warn">No answer from Seal, so it is not known whether the passkey was removed.</span>
+            : last ? <span className="hint" id="pkLastWhy">This is the last passkey that signs in here. Add another before removing it.</span>
             : <span className="hint">{problem ?? (changed ? 'Nothing is stored until you press Save name.' : '')}</span>}
         </div>
         <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || renaming.phase === 'pending'} onClick={() => void save()}>Save name</button>
         {changed ? <button type="button" className="btn" onClick={() => edit(p.label)}>Revert</button> : null}
+        <button type="button" className="btn btn-danger push" disabled={last} aria-describedby={last ? 'pkLastWhy' : undefined} onClick={() => setAsking(true)}>Remove passkey</button>
       </div>
+      {asking ? (
+        <ConfirmDialog title={<>Remove {p.label}?</>} confirm="Remove passkey" busy={removing.phase === 'pending'} onConfirm={() => void remove()} onCancel={() => setAsking(false)}>
+          <p className="muted">A device that holds only this passkey can no longer sign in here. This cannot be undone.</p>
+          {p.current ? null : <p className="muted">It was registered for another address and can't sign you in here anyway.</p>}
+          {changed ? <p className="muted">The name you typed is dropped too.</p> : null}
+        </ConfirmDialog>
+      ) : null}
     </div>
   )
 }
