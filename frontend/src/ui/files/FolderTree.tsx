@@ -2,6 +2,7 @@ import { treeNodes, type FolderTree as Tree, type TreeNode } from '../../core/fi
 import { useStore } from '../bind/core'
 import { ChevronRight } from '../kit/icons'
 import { FileIcon, FolderIcon, LinkIcon } from './icons'
+import { filesLink } from './link'
 
 const NOTE = { margin: 0, padding: '4px 12px' } as const
 const indent = (depth: number) => ({ paddingLeft: 8 + depth * 14 })
@@ -20,12 +21,12 @@ function Node({ node, depth, tree, onOpen }: { node: TreeNode; depth: number; tr
         // A link could lead anywhere, so it is listed but never opened.
         <div className="files-tree-row" style={indent(depth)} title="Links aren't followed, so they can't be opened here.">{body}</div>
       ) : (
-        <button type="button" className={`files-tree-row${node.selected ? ' is-active' : ''}`} style={indent(depth)}
+        <a className={`files-tree-row${node.selected ? ' is-active' : ''}`} style={indent(depth)}
           aria-expanded={node.kind === 'folder' ? node.expanded : undefined} aria-current={node.selected ? 'true' : undefined}
           title={node.path}
-          onClick={() => { if (node.kind === 'folder') tree.toggle(node.path); onOpen(node.path) }}>
+          {...filesLink(node.path, () => { if (node.kind === 'folder') tree.toggle(node.path); onOpen(node.path) })}>
           {body}
-        </button>
+        </a>
       )}
       {node.expanded && node.status === 'loading' ? <p className="t-meta" style={{ ...NOTE, ...indent(depth + 2) }}>Loading…</p> : null}
       {node.expanded && node.status === 'failed' ? (
