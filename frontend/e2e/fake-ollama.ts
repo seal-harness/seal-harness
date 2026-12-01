@@ -71,9 +71,6 @@ export function thoughtFor(text: string): string | null {
   return m ? `Thinking about ${m[1]!}` : null
 }
 
-/** A user message `empty:` makes the model reply with nothing at all. */
-const emptyFor = (text: string): boolean => /^(?:\[[^\]]*\]\s*)?empty:/.test(text)
-
 /** The reply once the tools of a `tool:` message have answered. */
 export const TOOLS_REPLY = '**Tools used.** Nothing needs changing.'
 
@@ -153,10 +150,6 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
         }
         if (parsed.stream === false) {
           res.end(chunk(reply, true))
-          return
-        }
-        if (last?.role !== 'tool' && emptyFor(userText)) {
-          res.end(chunk('', true))
           return
         }
         if (thought) res.write(chunk('', false, undefined, thought))

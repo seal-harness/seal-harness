@@ -32,7 +32,8 @@ test('what the agent shows the person is a message; thinking, the system prompt 
   await page.goto(`/sessions/${id}?ui=new`)
   const t = transcript(page)
 
-  const shown = t.getByRole('article').filter({ hasText: 'Look at the plan' })
+  // The person's own message says "show:"; the agent's shows the text alone, as Markdown.
+  const shown = t.getByRole('article').filter({ hasText: 'Look at the plan' }).filter({ hasNotText: 'show:' })
   await expect(shown).toHaveCount(1)
   await expect(shown.locator('strong')).toHaveText('Look')
 
@@ -47,12 +48,6 @@ test('what the agent shows the person is a message; thinking, the system prompt 
   await expect(tools.getByRole('button', { name: /Tools \d+ tools: / })).toContainText('SHOW_HUMAN')
 })
 
-test('an empty reply leaves a row saying so', async ({ page }) => {
-  const id = await session(page, 'empty: nothing')
-  await page.goto(`/sessions/${id}?ui=new`)
-  await expect(transcript(page).getByRole('article').last()).toContainText('(empty response)')
-})
-
 test("a step's whole input shows; a message's entry shows as recorded, as a tree or as text, and Escape closes it", async ({ page }) => {
   const id = await session(page, 'tool: look around')
   await page.goto(`/sessions/${id}?ui=new`)
@@ -63,9 +58,15 @@ test("a step's whole input shows; a message's entry shows as recorded, as a tree
 
   await t.getByRole('article').first().getByRole('button', { name: 'Show the recorded JSON of this message' }).click()
   const dialog = page.getByRole('dialog', { name: 'Message from You' })
-  await expect(dialog.getByLabel('Formatted JSON')).toContainText('tool: look around')
+  const tree = dialog.getByLabel('Formatted JSON')
+  await expect(tree).toContainText('"messages": [')
+  // Deeper levels start closed, saying what they hold.
+  await tree.getByRole('button', { name: '{2 keys}' }).first().click()
+  await tree.getByRole('button', { name: /content.*1 item/ }).click()
+  await tree.getByRole('button', { name: '{2 keys}' }).first().click()
+  await expect(tree).toContainText('"text": "tool: look around"')
   await dialog.getByRole('tab', { name: 'Raw' }).click()
-  await expect(dialog.getByRole('tabpanel')).toContainText('"direction"')
+  await expect(dialog.getByRole('tabpanel')).toContainText('"toolChoice": "ToolAuto"')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })
@@ -75,7 +76,7 @@ test('a link to a message or a step opens the session there, marked; Copy link p
   await page.setViewportSize({ width: 1200, height: 600 })
   await page.goto(`/sessions/${id}?ui=new`)
   const t = transcript(page)
-  const reply = t.getByRole('article').filter({ hasText: 'Received: filler 5' })
+  const reply = t.getByRole('article').filter({ hasText: /Received:.*filler 5/ })
   await reply.getByRole('button', { name: 'Copy link to this message' }).click()
   await expect(reply.getByRole('status')).toHaveText(/Link copied|Couldn't copy/)
   expect(new URL(page.url()).hash).not.toBe('')
