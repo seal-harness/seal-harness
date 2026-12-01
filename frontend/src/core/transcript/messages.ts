@@ -196,7 +196,7 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[], vi
       .reduce((a, b) => ((order.get(b) ?? -1) > (order.get(a) ?? -1) ? b : a))
     const had = stepsCache.get(group[0]!)
     const same = had && had.entry === newest && had.steps.length === steps.length && had.steps.every((s, i) => s === steps[i])
-    const row = same ? had : stepsRow(group, steps, results, newest)
+    const row = same ? had : stepsRow(sessionId, group, steps, results, newest)
     stepsCache.set(group[0]!, row)
     rows.push(row)
     group = []

@@ -1,5 +1,5 @@
 import { request, type Result } from '../api/client'
-import { DecodeError } from '../decode'
+import { DecodeError, nullable, num, obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { decodeEntryList, type WireEntry } from '../wire/entry'
 
@@ -15,6 +15,9 @@ function entryList(v: unknown): WireEntry[] {
 /** How many bytes of a long tool-result part a page asks for at first. */
 export const PREVIEW_BYTES = 16_384
 
+/** The most one part of a tool result asked for may hold. */
+export const PART_BYTES = 262_144
+
 /** Asks for long tool results shortened; only for a server that offers it. */
 const PREVIEW_QUERY = `preview_bytes=${PREVIEW_BYTES}`
 
@@ -29,3 +32,19 @@ export const getTranscript = (ports: Ports, sessionId: string, previews = false)
  */
 export const getWholeTranscript = (ports: Ports, sessionId: string, previews = false): Promise<Result<WireEntry[]>> =>
   request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript${previews ? `?${PREVIEW_QUERY}` : ''}` }, entryList)
+
+/** Where a shortened tool-result part is: its entry, its tool result there, and the part. */
+export type PartRef = { entryId: string; block: number; part: number }
+
+/** One part of a tool result's text, by UTF-8 byte offset; `nextOffset` is null at the end. */
+export type ResultSlice = { text: string; offset: number; nextOffset: number | null; totalBytes: number }
+
+const resultSlice = obj<ResultSlice>({ text: str, offset: num, nextOffset: nullable(num), totalBytes: num })
+
+/** The part of a shortened tool result from `offset`, at most PART_BYTES. */
+export function getResultSlice(ports: Ports, sessionId: string, ref: PartRef, offset: number): Promise<Result<ResultSlice>> {
+  const q = new URLSearchParams({
+    entry: ref.entryId, block: String(ref.block), part: String(ref.part), offset: String(offset), limit: String(PART_BYTES),
+  })
+  return request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript/tool-result?${q}` }, resultSlice)
+}

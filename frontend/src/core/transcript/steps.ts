@@ -4,7 +4,8 @@
  * line of its input and result.
  */
 
-import { inputLine, resultLine, type Call, type Result } from './tools'
+import type { ResultPart } from './fullResult'
+import { HIDDEN, inputLine, resultLine, type Call, type Result } from './tools'
 
 /** One tool use and, once it is back, its result. */
 export type Step = {
@@ -14,6 +15,8 @@ export type Step = {
   input: string
   /** The first line of the result; null until the result is back or when it is not shown. */
   result: string | null
+  /** The whole result as sent, to show when opened; null when there is none to show. */
+  parts: readonly ResultPart[] | null
   /** The result is back. */
   done: boolean
   failed: boolean
@@ -23,6 +26,8 @@ export type Step = {
 export type StepsRow = {
   kind: 'steps'
   key: string
+  /** The session the steps ran in. */
+  sessionId: string
   /** The newest entry the steps came from. */
   entry: string
   /** When the first step began. */
@@ -54,19 +59,20 @@ export function stepOf(call: Call, result: Result | undefined): Step {
     name: call.name,
     input: inputLine(call.name, call.input),
     result: result ? resultLine(call.name, result.text) : null,
+    parts: result && !HIDDEN.has(call.name) ? result.parts : null,
     done: result !== undefined,
     failed: result?.failed ?? false,
   }
 }
 
 /** Tool uses in a row as one steps row, from the first use to the newest result. */
-export function stepsRow(calls: readonly Call[], steps: readonly Step[], results: readonly (Result | undefined)[], newestEntry: string): StepsRow {
+export function stepsRow(sessionId: string, calls: readonly Call[], steps: readonly Step[], results: readonly (Result | undefined)[], newestEntry: string): StepsRow {
   const first = calls[0]!
   const start = Date.parse(first.at)
   const ends = results.flatMap((r) => (r ? [Date.parse(r.at)] : [])).filter((t) => !Number.isNaN(t))
   const ms = ends.length > 0 && !Number.isNaN(start) ? Math.max(...ends) - start : null
   return {
-    kind: 'steps', key: `steps-${first.entry}-${first.id}`, entry: newestEntry, at: first.at, streaming: false,
+    kind: 'steps', key: `steps-${first.entry}-${first.id}`, sessionId, entry: newestEntry, at: first.at, streaming: false,
     steps, failed: steps.filter((s) => s.failed).length, ms,
   }
 }

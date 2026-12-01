@@ -9,10 +9,12 @@
  */
 
 import type { WireEntry } from '../wire/entry'
+import type { ResultPart } from './fullResult'
+import type { PartRef } from './load'
 import { tryParsePayload } from './rows'
 
 /** Tools whose input and results are never shown. */
-const HIDDEN = new Set(['SECRET_MANAGE'])
+export const HIDDEN: ReadonlySet<string> = new Set(['SECRET_MANAGE'])
 
 /** The input fields that say what a tool did, most telling first. */
 const TELLING = ['command', 'cmd', 'file_path', 'path', 'pattern', 'query', 'url', 'question', 'action', 'name', 'id']
@@ -49,7 +51,7 @@ export function resultLine(name: string, text: string): string | null {
 /** A tool use, as the response that asked for it records it. */
 export type Call = { id: string; name: string; input: unknown; entry: string; at: string }
 /** A tool result, as the next request records it. */
-export type Result = { id: string; text: string; failed: boolean; entry: string; at: string }
+export type Result = { id: string; text: string; parts: ResultPart[]; failed: boolean; entry: string; at: string }
 
 type Block = { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown }
 
@@ -57,11 +59,23 @@ function blocks(v: unknown): Block[] {
   return Array.isArray(v) ? (v.filter((b) => typeof b === 'object' && b !== null) as Block[]) : []
 }
 
-function resultText(content: unknown): string {
-  if (typeof content === 'string') return content
-  return blocks(content)
-    .flatMap((b) => (b.type === 'text' && typeof (b as { text?: unknown }).text === 'string' ? [(b as { text: string }).text] : []))
-    .join('\n')
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+
+function refOf(v: unknown): PartRef | null {
+  if (typeof v !== 'object' || v === null) return null
+  const { entryId, block, part } = v as Record<string, unknown>
+  return typeof entryId === 'string' && entryId && isCount(block) && isCount(part) ? { entryId, block, part } : null
+}
+
+/** A result's text parts; a part the server shortened says where the rest is. */
+function resultParts(content: unknown): ResultPart[] {
+  if (typeof content === 'string') return [{ text: content, more: null }]
+  return blocks(content).flatMap((b) => {
+    const p = b as { type?: unknown; text?: unknown; truncated?: unknown; totalBytes?: unknown; ref?: unknown }
+    if (p.type !== 'text' || typeof p.text !== 'string') return []
+    const ref = p.truncated === true ? refOf(p.ref) : null
+    return [{ text: p.text, more: ref && isCount(p.totalBytes) ? { ref, totalBytes: p.totalBytes } : null }]
+  })
 }
 
 function exitCode(text: string): number | null {
@@ -90,8 +104,9 @@ export function resultsOf(e: WireEntry): Result[] {
     .flatMap((m) => blocks(m.content))
     .flatMap((b) => {
       if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') return []
-      const text = resultText(b.content)
+      const parts = resultParts(b.content)
+      const text = parts.map((p) => p.text).join('\n')
       const code = exitCode(text)
-      return [{ id: b.tool_use_id, text, failed: b.is_error === true || (code !== null && code !== 0), entry: e.id, at: e.timestamp }]
+      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true || (code !== null && code !== 0), entry: e.id, at: e.timestamp }]
     })
 }

@@ -27,10 +27,13 @@ it('tool uses between two messages are one steps row, with each step, its result
   const rows = messageRows('s1', turn)
   expect(shape(rows)).toEqual(['you: tool: look around', 'steps', 'agent: **Tools used for:** look around'])
   expect(rows[1]).toEqual({
-    kind: 'steps', key: 'steps-1-call_0', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003,
+    kind: 'steps', key: 'steps-1-call_0', sessionId: 's1', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003,
     steps: [
-      { key: '1-call_0', name: 'HARNESS_LIST', input: '', result: '[]', done: true, failed: false },
-      { key: '1-call_1', name: 'NO_SUCH_TOOL', input: 'nothing', result: 'OpNotFound (OpName "NO_SUCH_TOOL")', done: true, failed: true },
+      { key: '1-call_0', name: 'HARNESS_LIST', input: '', result: '[]', parts: [{ text: '[]', more: null }], done: true, failed: false },
+      {
+        key: '1-call_1', name: 'NO_SUCH_TOOL', input: 'nothing', result: 'OpNotFound (OpName "NO_SUCH_TOOL")',
+        parts: [{ text: 'OpNotFound (OpName "NO_SUCH_TOOL")', more: null }], done: true, failed: true,
+      },
     ],
   })
 })
@@ -75,7 +78,14 @@ it('a tool that handles secrets shows neither its input nor its result', () => {
   const secret = response('1', '2026-12-01T06:57:42Z', [use('call_0', 'SECRET_MANAGE', { action: 'get', name: 'GITHUB_TOKEN' })])
   const secretBack = results('2', '2026-12-01T06:57:43Z', [result('call_0', 'ghp_secret')])
   const [row] = stepsIn(messageRows('s1', [secret, secretBack]))
-  expect(row!.steps[0]).toMatchObject({ name: 'SECRET_MANAGE', input: '', result: null, done: true })
+  expect(row!.steps[0]).toMatchObject({ name: 'SECRET_MANAGE', input: '', result: null, parts: null, done: true })
+})
+
+it('a result the server shortened keeps where the rest of it is', () => {
+  const ref = { entryId: '2', block: 0, part: 0 }
+  const short = { type: 'tool_result', tool_use_id: 'call_0', is_error: false, content: [{ type: 'text', text: 'line one\nline', truncated: true, totalBytes: 50_000_000, ref }] }
+  const [row] = stepsIn(messageRows('s1', [used, results('2', '2026-12-01T06:57:44Z', [short])]))
+  expect(row!.steps[0]).toMatchObject({ result: 'line one …', parts: [{ text: 'line one\nline', more: { ref, totalBytes: 50_000_000 } }] })
 })
 
 it('input and result lines are one short line of plain text', () => {
