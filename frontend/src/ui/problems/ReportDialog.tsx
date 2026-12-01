@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { getVersion, type BuildInfo, type ProblemItem } from '../../core/api/problems'
-import { problemReport } from '../../core/problems/report'
+import { getVersion, type BuildInfo } from '../../core/api/problems'
+import type { Report } from '../../core/problems/report'
 import { usePorts } from '../bind/core'
 import { copyText } from '../platform/clipboard'
 import { Check } from './icons'
@@ -12,7 +12,7 @@ type Copy = 'idle' | 'copied' | 'refused'
  * left out, and when the browser refuses the clipboard it shows the text
  * selected so it can be copied by hand.
  */
-export function ReportDialog({ item, onClose }: { item: ProblemItem; onClose: () => void }) {
+export function ReportDialog({ make, onClose }: { make: (build: BuildInfo | null) => Report; onClose: () => void }) {
   const ports = usePorts()
   const id = useId()
   const [build, setBuild] = useState<BuildInfo | null | undefined>(undefined)
@@ -24,7 +24,7 @@ export function ReportDialog({ item, onClose }: { item: ProblemItem; onClose: ()
     return () => { gone = true }
   }, [ports])
   useEffect(() => { if (copy === 'refused') manual.current?.select() }, [copy])
-  const report = build === undefined ? null : problemReport(item, build)
+  const report = build === undefined ? null : make(build)
   const doCopy = async () => {
     if (!report) return
     setCopy((await copyText(report.text)) ? 'copied' : 'refused')

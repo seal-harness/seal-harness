@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import type { ProblemItem } from '../../core/api/problems'
 import { createFakePorts } from '../../core/connection/fakePorts'
 import { PortsProvider } from '../bind/core'
+import { problemReport } from '../../core/problems/report'
 import { ReportDialog } from './ReportDialog'
 
 const item: ProblemItem = {
@@ -23,7 +24,7 @@ function show(writeText: (t: string) => Promise<void>) {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   const fake = createFakePorts()
   fake.ports.http = async () => ({ status: 200, body: { version: '0.9.2', commit: 'a1b2c3d', system: 'linux-x86_64' } })
-  render(<PortsProvider ports={fake.ports}><ReportDialog item={item} onClose={() => {}} /></PortsProvider>)
+  render(<PortsProvider ports={fake.ports}><ReportDialog make={(build) => problemReport(item, build)} onClose={() => {}} /></PortsProvider>)
 }
 
 it('copies exactly the text it shows, and says so', async () => {

@@ -27,14 +27,14 @@ const STATUS: Record<string, number> = { 'provider-rate-limited': 429 }
 
 const two = (n: number) => String(n).padStart(2, '0')
 
-function utc(iso: string): string | null {
+export function utc(iso: string): string | null {
   const ms = Date.parse(iso)
   if (Number.isNaN(ms)) return null
   const d = new Date(ms)
   return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())} UTC`
 }
 
-function versionText(b: BuildInfo | null): string | null {
+export function versionText(b: BuildInfo | null): string | null {
   if (!b || !VERSION.test(b.version)) return null
   const commit = COMMIT.test(b.commit) ? ` (${b.commit.slice(0, 7)})` : ''
   const system = SYSTEM.test(b.system) ? `, ${b.system}` : ''

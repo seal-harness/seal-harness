@@ -11,6 +11,7 @@ import { navigate } from '../shell/router'
 import { badgeCount } from './context'
 import { Cross } from './icons'
 import { ProblemCard } from './ProblemCard'
+import { problemReport } from '../../core/problems/report'
 import { ReportDialog } from './ReportDialog'
 import { clockText } from './time'
 
@@ -151,7 +152,7 @@ export function ProblemsPage({ lists }: { lists?: Lists }) {
           {v.phase === 'ready' && <span className="muted">Problems can't be marked resolved yet. The count goes down only when a problem is marked resolved.</span>}
         </div>
       </div>
-      {reporting && <ReportDialog item={reporting} onClose={() => setReporting(null)} />}
+      {reporting && <ReportDialog make={(build) => problemReport(reporting, build)} onClose={() => setReporting(null)} />}
     </main>
   )
 }
