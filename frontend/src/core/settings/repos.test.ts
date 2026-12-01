@@ -1,7 +1,9 @@
 import type { Repo } from '../api/repos'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
-import { createReposPage, formOfRepo, newRepoBody, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeProblem, splitAddress } from './repos'
+import {
+  createReposPage, emptyNewRepo, formOfRepo, idTaken, newRepoBody, newRepoId, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeBody, signInChangeProblem, splitAddress,
+} from './repos'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -21,20 +23,59 @@ it('splits a stored or pasted address into host, owner and name', () => {
 })
 
 it('a new repository whose id is taken is refused, because Seal would replace the old one and its key', () => {
-  const f = { host: 'github.com', owner: 'other', name: 'tools', signIn: 'pat' as const, username: '', token: 'ghp_x' }
+  const f = { host: 'github.com', owner: 'other', name: 'tools', signIn: 'pat' as const, username: '', token: 'ghp_x', id: 'tools', secret: '' }
   expect(newRepoProblem(f, [repo('tools')])).toMatch(/already set up/)
-  expect(newRepoProblem({ ...f, token: '  ' }, [])).toBe('Add the access token.')
+  expect(newRepoProblem({ ...f, token: '  ' }, [])).toBe('Add the access token, or choose a stored secret.')
   expect(newRepoProblem({ ...f, signIn: 'machine_user' }, [])).toMatch(/user name/)
   expect(newRepoProblem(f, [])).toBeNull()
+  expect(newRepoProblem({ ...f, id: 'has space' }, [])).toMatch(/letters, digits/)
+})
+
+it('a second repository with the same name under another owner gets its own name in Seal, which can be changed', () => {
+  const f = { ...emptyNewRepo(), owner: 'other', name: 'tools', signIn: 'pat' as const, token: 'ghp_x' }
+  expect(newRepoId(f, [])).toBe('tools')
+  expect(idTaken(f, [])).toBe(false)
+  expect(newRepoId(f, [repo('tools')])).toBe('other-tools')
+  expect(idTaken(f, [repo('tools')])).toBe(true)
+  expect(newRepoProblem(f, [repo('tools')])).toBeNull()
+  expect(newRepoBody(f, [repo('tools')])).toMatchObject({ id: 'other-tools', credential: { vault_key: 'seal-pat-other-tools' } })
+  expect(newRepoId({ ...f, id: ' tools-fork ' }, [repo('tools')])).toBe('tools-fork')
+  expect(newRepoProblem({ ...f, id: 'tools' }, [repo('tools')])).toMatch(/already set up/)
+})
+
+it('a token already in the vault can be used instead of pasting it again', () => {
+  const f = { ...emptyNewRepo(), owner: 'acme', name: 'tools', signIn: 'pat' as const, secret: 'GH_PAT' }
+  expect(newRepoProblem(f, [])).toBeNull()
+  expect(newRepoBody(f, [])).toEqual({
+    id: 'tools', url: 'https://github.com/acme/tools.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'GH_PAT' },
+  })
+  expect(newRepoBody({ ...f, signIn: 'machine_user', username: 'bot', token: 'ignored' }, [])).toEqual({
+    id: 'tools', url: 'https://github.com/acme/tools.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'GH_PAT', username: 'bot' },
+  })
+  expect(newRepoBody({ ...f, signIn: 'deploy_key' }, [])).toMatchObject({ credential: { vault_key: 'seal-deploy_key-tools' }, generate_key: true })
+})
+
+it('the page reads the names of stored secrets once, for the stored-secret choice', async () => {
+  const fake = createFakePorts()
+  fake.ports.http = (req: HttpRequest) => {
+    fake.requests.push(req)
+    return Promise.resolve({ status: 200, body: req.path === '/api/secrets' ? ['GH_PAT', 'OTHER'] : [] })
+  }
+  const page = createReposPage(fake.ports)
+  page.loadSecretNames()
+  page.loadSecretNames()
+  await tick()
+  expect(page.secretNames.get()).toEqual(['GH_PAT', 'OTHER'])
+  expect(fake.requests.filter((q) => q.path === '/api/secrets')).toHaveLength(1)
 })
 
 it('a deploy key signs in over SSH and is made by Seal; a token signs in over HTTPS', () => {
-  const base = { host: 'github.com', owner: 'acme', name: 'docs.site', username: '', token: '' }
-  expect(newRepoBody({ ...base, signIn: 'deploy_key' })).toEqual({
+  const base = { host: 'github.com', owner: 'acme', name: 'docs.site', username: '', token: '', id: null, secret: '' }
+  expect(newRepoBody({ ...base, signIn: 'deploy_key' }, [])).toEqual({
     id: 'docs-site', url: 'git@github.com:acme/docs.site.git', vcs_kind: 'github',
     credential: { kind: 'deploy_key', vault_key: 'seal-deploy_key-docs-site' }, generate_key: true,
   })
-  expect(newRepoBody({ ...base, signIn: 'machine_user', username: 'acme-bot', token: ' ghp_x ' })).toEqual({
+  expect(newRepoBody({ ...base, signIn: 'machine_user', username: 'acme-bot', token: ' ghp_x ' }, [])).toEqual({
     id: 'docs-site', url: 'https://github.com/acme/docs.site.git', vcs_kind: 'github',
     credential: { kind: 'machine_user', vault_key: 'seal-machine_user-docs-site', username: 'acme-bot' }, token: 'ghp_x',
   })
@@ -64,7 +105,7 @@ it('a token is sent once and never written to the tab; a failed removal keeps th
   }
   const page = createReposPage(fake.ports)
   await tick()
-  const made = await page.create({ host: 'github.com', owner: 'acme', name: 'docs', signIn: 'pat', username: '', token: 'ghp_secret_value' })
+  const made = await page.create({ host: 'github.com', owner: 'acme', name: 'docs', signIn: 'pat', username: '', token: 'ghp_secret_value', id: null, secret: '' })
   expect(made.ok).toBe(true)
   expect(reqs.filter((r) => JSON.stringify(r.body ?? '').includes('ghp_secret_value'))).toHaveLength(1)
   expect(stored.join('\n')).not.toContain('ghp_secret_value')
@@ -152,6 +193,16 @@ it('a sign-in change that fails on the server is reported as not done, and the l
   await tick()
   expect(await page.changeSignIn('docs', toBot)).toMatchObject({ ok: false, error: { kind: 'failed' } })
   expect(page.list.get().data![0]).toMatchObject({ signIn: 'pat', vaultKey: 'seal-pat-docs' })
+})
+
+it('a bot account can be changed to another bot account, with its token', () => {
+  const bot = repo('docs', { signIn: 'machine_user', username: 'old-bot', url: 'https://github.com/acme/docs.git', vaultKey: 'seal-machine_user-docs' })
+  expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'old-bot', token: 'x' })).toMatch(/new bot account/)
+  expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'new-bot', token: ' ' })).toMatch(/access token/)
+  expect(signInChangeProblem(bot, { kind: 'machine_user', username: 'new-bot', token: 'x' })).toBeNull()
+  expect(signInChangeBody(bot, { kind: 'machine_user', username: ' new-bot ', token: ' x ' })).toEqual({
+    url: 'https://github.com/acme/docs.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'seal-machine_user-docs', username: 'new-bot' }, token: 'x',
+  })
 })
 
 it('a sign-in change needs the other sign-in, a bot name for a bot account, and a token', () => {

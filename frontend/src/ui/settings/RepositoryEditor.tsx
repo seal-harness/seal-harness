@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Repo } from '../../core/api/repos'
 import {
-  formOfRepo, HOSTS, repoChanged, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, signInChangeProblem, splitAddress,
+  formOfRepo, HOSTS, repoChanged, vaultKeyFor, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, signInChangeProblem, splitAddress,
   type RepoForm, type ReposPage, type SignInChange,
 } from '../../core/settings/repos'
 import { usePorts, useStore } from '../bind/core'
@@ -16,7 +16,8 @@ import { BackToList } from './steps'
 const TOKEN_KINDS = ['pat', 'machine_user'] as const
 
 /**
- * Asks before switching a token repository to the other token sign-in, then
+ * Asks before switching a token repository to the other token sign-in, or a
+ * bot account to another bot account, then
  * makes the change in one step. Seal stores the new token before it
  * switches, so a failure on the way keeps the current sign-in.
  */
@@ -41,10 +42,10 @@ function ChangeSignIn({ repo: r, page, onClose }: { repo: Repo; page: ReposPage;
       onConfirm={() => void change.start(c)}
       onCancel={onClose}
     >
-      <p className="muted">Seal stores the new token first, then switches the repository to it, and only then removes the old token. If a step fails, the repository keeps signing in as it does now.</p>
+      <p className="muted">Seal stores the new token first, then switches the repository to it, and only then removes the old token, unless it is a stored secret you chose, which stays. If a step fails, the repository keeps signing in as it does now.</p>
       <SignInOptions id="rpNewSign" value={c.kind} kinds={TOKEN_KINDS} onChange={(k) => { if (k !== 'deploy_key') setC({ ...c, kind: k }) }} />
       {c.kind === 'machine_user' ? (
-        <div className="field"><label htmlFor="rpNewUser">Bot account</label><input id="rpNewUser" className="input" type="text" autoComplete="off" spellCheck={false} value={c.username} onChange={(e) => setC({ ...c, username: e.target.value })} /></div>
+        <div className="field"><label htmlFor="rpNewUser">Bot account</label><input id="rpNewUser" className="input" type="text" autoComplete="off" spellCheck={false} value={c.username} placeholder={c.kind === r.signIn ? r.username ?? '' : ''} onChange={(e) => setC({ ...c, username: e.target.value })} /></div>
       ) : null}
       <div className="field">
         <label htmlFor="rpNewToken">Access token for the new sign-in</label>
@@ -52,7 +53,7 @@ function ChangeSignIn({ repo: r, page, onClose }: { repo: Repo; page: ReposPage;
       </div>
       <span className="hint">{problem ?? ''}</span>
       {changing.phase === 'unknown' ? <p className="warn">No answer from Seal, so it is not known whether the sign-in changed. The list was loaded again and shows what Seal has.</p> : null}
-      <SaveFailed state={changing} at={at} title="The sign-in was not changed" />
+      <SaveFailed state={changing} at={at} title="The sign-in was not changed" revert={false} />
     </ConfirmDialog>
   )
 }
@@ -124,7 +125,7 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
             id="rpSign"
             value={r.signIn}
             note={offer !== 'offered' ? undefined
-              : token ? 'To switch between an access token and a bot account, use Change sign-in. The current sign-in keeps working until the new one is stored.'
+              : token ? `To switch between an access token and a bot account${r.signIn === 'machine_user' ? ', or to another bot account' : ''}, use Change sign-in. The current sign-in keeps working until the new one is stored.`
               : "A deploy key can't be switched here. To switch, remove this repository and add it again with the new sign-in."}
           />
           {offer === 'offered' && token ? (
@@ -137,14 +138,14 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
             <div className="field">
               <label htmlFor="rpToken">New access token</label>
               <input id="rpToken" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.token} onChange={(e) => edit({ ...form, token: e.target.value })} aria-describedby="rpTokenHint" />
-              <span className="hint" id="rpTokenHint">The stored token is never shown. Typing a new one replaces it in the vault as <span className="mono">{r.vaultKey}</span>.</span>
+              <span className="hint" id="rpTokenHint">The stored token is never shown. Typing a new one replaces it in the vault as <span className="mono">{r.vaultKey}</span>.{r.vaultKey !== vaultKeyFor(r.id, r.signIn) ? ' Anything else that uses this stored secret gets the new token too.' : ''}</span>
             </div>
           ) : <PublicKeyCard repo={r} />}
         </div>
       </div>
       {drift === 'changed' ? <ChangedElsewhere what="repository" onKeepMine={() => setBase(r)} onTakeTheirs={() => { setBase(r); edit(formOfRepo(r)) }} /> : null}
       <SaveFailed state={saving} at={at} />
-      <SaveFailed state={removing} at={at} title="The repository was not removed" />
+      <SaveFailed state={removing} at={at} title="The repository was not removed" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {drift === 'changed' ? <ChooseVersion />

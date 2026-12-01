@@ -2,7 +2,7 @@ import type { Provider } from '../api/providers'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  addModel, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
+  addModel, addressProblem, addressWarning, changeOf, changeProblem, formOf, hasAddress, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
   editorStatus, modelSuggestions, testStillHolds,
 } from './providers'
 
@@ -50,7 +50,7 @@ it('lists set-up providers with the default first, and the rest as not set up', 
   expect(notSetUp.map((p) => p.name)).toEqual(['openai', 'openai-compatible'])
 })
 
-it('the Add form refuses an empty or space-only key, a taken name and a plain-http remote address', () => {
+it('the Add form refuses an empty or space-only key, a taken name and an address that is not http(s)', () => {
   const all = [prov('openai'), prov('anthropic', { auth: 'api-key' }), prov('team-llm', { type: 'openai-compatible' })]
   expect(offerable(all)).toEqual(['openai', 'openai-compatible'])
   expect(newProviderProblem({ type: 'openai', name: '', address: '', key: '   ', model: '' }, all)).toBe('Add the API key.')
@@ -58,12 +58,25 @@ it('the Add form refuses an empty or space-only key, a taken name and a plain-ht
   const custom = { type: 'openai-compatible', name: 'team-llm', address: 'https://llm.example.com/v1', key: '', model: 'm' }
   expect(newProviderProblem(custom, all)).toMatch(/already exists/)
   expect(newProviderProblem({ ...custom, name: 'default' }, all)).toMatch(/Seal uses itself/)
-  expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'http://llm.example.com' }, all)).toMatch(/https/)
+  expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'ftp://llm.example.com' }, all)).toMatch(/http/)
+  expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'llm.example.com' }, all)).toMatch(/http/)
+  expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'http://192.168.1.50:8000/v1' }, all)).toBeNull()
   expect(newProviderProblem({ ...custom, name: 'new-llm', address: 'http://localhost:8000/v1' }, all)).toBeNull()
 })
 
+it('plain http to another machine is allowed with a warning, as before', () => {
+  expect(addressProblem('http://gpu-box.lan:11434')).toBeNull()
+  expect(addressWarning('http://gpu-box.lan:11434')).toMatch(/unencrypted/)
+  expect(addressWarning('http://192.168.1.50:8000/v1')).toMatch(/unencrypted/)
+  expect(addressWarning('http://localhost:11434')).toBeNull()
+  expect(addressWarning('http://127.0.0.1:8000/v1')).toBeNull()
+  expect(addressWarning('https://llm.example.com/v1')).toBeNull()
+  expect(addressWarning('')).toBeNull()
+  expect(addressProblem('http://')).not.toBeNull()
+})
+
 it('a save sends only what changed, and a key only when one was typed', () => {
-  const p = prov('anthropic', { auth: 'api-key', defaultModel: 'a', models: ['a'] })
+  const p = prov('openai', { auth: 'api-key', defaultModel: 'a', models: ['a'] })
   expect(changeOf(p, { key: '', address: '', defaultModel: 'a', models: ['a'] })).toEqual({})
   expect(changeOf(p, { key: '  sk-new  ', address: 'https://x', defaultModel: 'b', models: ['a', 'b'] }))
     .toEqual({ api_key: 'sk-new', default_model: 'b', models: ['a', 'b'] })
@@ -182,4 +195,36 @@ describe('the editor shows the most important current fact', () => {
     expect(testStillHolds({ api_key: 'k' })).toBe(false)
     expect(testStillHolds({ base_url: 'http://127.0.0.1:9' })).toBe(false)
   })
+})
+
+it('the default can be cleared again, so new sessions have no provider until one is chosen', async () => {
+  const g = gateway([wire('anthropic', { authStatus: 'api-key', isDefault: true })])
+  const page = createProvidersPage(g.ports)
+  await tick()
+  expect((await page.clearDefault()).ok).toBe(true)
+  expect(g.reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/providers/all', 'PUT /api/providers/default', 'GET /api/providers/all'])
+  expect(g.reqs[1]?.body).toEqual({ provider: null })
+})
+
+it('resetting Ollama forgets its saved settings and keeps it open', async () => {
+  const g = gateway([wire('ollama', { authStatus: 'keyless', baseUrl: 'http://gpu-box:11434' })])
+  const page = createProvidersPage(g.ports)
+  await tick()
+  page.selection.choose({ kind: 'item', id: 'ollama' })
+  expect((await page.reset('ollama')).ok).toBe(true)
+  expect(g.reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/providers/all', 'DELETE /api/providers/ollama', 'GET /api/providers/all'])
+  expect(page.selection.get()).toEqual({ kind: 'item', id: 'ollama' })
+})
+
+it("Anthropic's address can be set and cleared in Settings; a custom provider's can't be cleared", () => {
+  const ant = prov('anthropic', { auth: 'api-key', baseUrl: 'https://proxy.example.com' })
+  expect(hasAddress(ant)).toBe(true)
+  expect(changeOf(ant, { ...formOf(ant), address: '' })).toEqual({ base_url: '' })
+  expect(changeProblem(ant, { ...formOf(ant), address: '' })).toBeNull()
+  expect(changeOf(ant, { ...formOf(ant), address: 'https://other.example.com' })).toEqual({ base_url: 'https://other.example.com' })
+  const plain = prov('anthropic', { auth: 'api-key' })
+  expect(changeOf(plain, formOf(plain))).toEqual({})
+  const custom = prov('team-llm', { type: 'openai-compatible', requiresBaseUrl: true, baseUrl: 'http://localhost:8000/v1' })
+  expect(changeOf(custom, { ...formOf(custom), address: '' })).toEqual({})
+  expect(hasAddress(prov('openai'))).toBe(false)
 })

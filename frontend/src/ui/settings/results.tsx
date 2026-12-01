@@ -16,8 +16,8 @@ const SAVE_STEP = {
   'fix-settings-file': 'Fix the settings file on the machine Seal runs on, then save again.',
 } as const
 
-/** The failure card between the form and the action bar when a save was refused or failed. */
-export function SaveFailed({ state, at, title = 'Your changes were not saved' }: { state: ActionState; at: number; title?: string }) {
+/** The failure card between the form and the action bar when a save was refused or failed. `revert` false: the form has no Revert to point at. */
+export function SaveFailed({ state, at, title = 'Your changes were not saved', revert = true }: { state: ActionState; at: number; title?: string; revert?: boolean }) {
   if (state.phase !== 'refused' && state.phase !== 'failed') return null
   return (
     <div className="editor-result" role="alert">
@@ -32,7 +32,7 @@ export function SaveFailed({ state, at, title = 'Your changes were not saved' }:
           <p className="t-label">What to try</p>
           <ol>
             <li>{SAVE_STEP[nextStep(state) ?? 'again']}</li>
-            <li>Or press Revert to go back to the saved version.</li>
+            {revert ? <li>Or press Revert to go back to the saved version.</li> : null}
           </ol>
         </div>
       </div>

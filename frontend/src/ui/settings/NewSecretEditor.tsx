@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
-import { secretNameProblem, type SecretsPage } from '../../core/settings/secrets'
+import { secretNameProblem, secretValueProblem, type SecretsPage } from '../../core/settings/secrets'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Warn } from './icons'
@@ -24,7 +24,7 @@ export function NewSecretEditor({ page, onTyped, onCancel }: { page: SecretsPage
   }))
   const adding = useStore(add)
   const n = name.trim()
-  const problem = secretNameProblem(n) ?? (value ? null : 'Add a name and a value.')
+  const problem = secretNameProblem(n) ?? secretValueProblem(value)
   const taken = problem === null && page.exists(n)
   const typed = (nm: string, v: string) => { setName(nm); setValue(v); onTyped(nm !== '' || v !== '') }
   const save = () => (taken ? setAsking(true) : void add.start({ name: n, value, confirmed: false }))
@@ -52,7 +52,7 @@ export function NewSecretEditor({ page, onTyped, onCancel }: { page: SecretsPage
           <p className="t-meta">Values are encrypted in the vault on this machine.</p>
         </div>
       </div>
-      <SaveFailed state={adding} at={at} title="The secret was not saved" />
+      <SaveFailed state={adding} at={at} title="The secret was not saved" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {adding.phase === 'pending' || adding.phase === 'unknown' ? <SaveStatus state={adding} at={at} what="the secret" />

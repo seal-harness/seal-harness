@@ -19,7 +19,8 @@ export const saveProvider = (ports: Ports, p: NewProvider): Promise<Result<unkno
   request(ports, { method: 'POST', path: '/api/providers', body: p }, anything)
 
 /** Make a provider the one new sessions use. */
-export const setDefaultProvider = (ports: Ports, name: string): Promise<Result<unknown>> =>
+/** Make `name` the provider for new sessions; null clears it, so new sessions have none until one is chosen. */
+export const setDefaultProvider = (ports: Ports, name: string | null): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: '/api/providers/default', body: { provider: name } }, anything)
 
 /**

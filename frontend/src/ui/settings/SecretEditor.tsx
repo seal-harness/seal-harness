@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
-import type { SecretsPage } from '../../core/settings/secrets'
+import { secretValueProblem, type SecretsPage } from '../../core/settings/secrets'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from './ConfirmDialog'
 import { SaveFailed, SaveStatus } from './results'
@@ -49,15 +49,15 @@ export function SecretEditor({ name, page, onTyped }: { name: string; page: Secr
           <p className="t-meta">Values are encrypted in the vault on this machine.</p>
         </div>
       </div>
-      <SaveFailed state={replacing} at={at} title="The value was not replaced" />
-      <SaveFailed state={removing} at={at} title="The secret was not deleted" />
+      <SaveFailed state={replacing} at={at} title="The value was not replaced" revert={false} />
+      <SaveFailed state={removing} at={at} title="The secret was not deleted" revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {replacing.phase === 'pending' || replacing.phase === 'unknown' || (replacing.phase === 'done' && !value)
             ? <SaveStatus state={replacing} at={at} what="the value" />
-            : <span className="hint">{value ? 'Nothing is stored until you press Replace value. The typed value is lost if you leave.' : 'Type a new value to replace the stored one.'}</span>}
+            : <span className="hint">{value && !value.trim() ? secretValueProblem(value) : value ? 'Nothing is stored until you press Replace value. The typed value is lost if you leave.' : 'Type a new value to replace the stored one.'}</span>}
         </div>
-        <button type="button" className="btn btn-primary" disabled={!value || replacing.phase === 'pending'} onClick={() => void replace.start(value)}>Replace value</button>
+        <button type="button" className="btn btn-primary" disabled={secretValueProblem(value) !== null || replacing.phase === 'pending'} onClick={() => void replace.start(value)}>Replace value</button>
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete secret</button>
       </div>
       {asking ? (

@@ -369,7 +369,7 @@ test('providers: choosing the provider for new sessions is its own action', asyn
   await list.getByRole('button', { name: /OpenAI/ }).first().click()
   await page.getByLabel('Use this provider for new sessions').click()
   await expect(list.getByRole('button', { name: /OpenAI/ }).first()).toContainText('Default')
-  await expect(page.getByLabel('Use this provider for new sessions')).toBeDisabled()
+  await expect(page.getByLabel('Use this provider for new sessions')).toBeChecked()
   expect(changes).toEqual(['PUT /api/providers/default {"provider":"openai"}'])
 
   // Put things back for the specs after this one.
@@ -455,10 +455,12 @@ test('repositories: add one with an access token, which is sent once and never s
   expect(changes.filter((c) => c.includes('ghp_example-token'))).toHaveLength(1)
   expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).not.toContain('example-token')
 
-  // The same name again is refused before anything is sent.
+  // The same name under another owner gets its own name in Seal; a name in use is refused before anything is sent.
   await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
   await page.getByLabel('Owner').fill('other')
   await page.getByLabel('Repository', { exact: true }).fill('e2e-tools')
+  await expect(page.getByLabel('Name in Seal')).toHaveValue('other-e2e-tools')
+  await page.getByLabel('Name in Seal').fill('e2e-tools')
   await expect(settings(page).getByRole('status')).toContainText('already set up')
   await expect(create).toBeDisabled()
   expect(changes.filter((c) => c.startsWith('POST'))).toHaveLength(1)

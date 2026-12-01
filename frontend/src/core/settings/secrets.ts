@@ -15,6 +15,15 @@ export function secretNameProblem(name: string): string | null {
   return null
 }
 
+/** Why a value can't be stored, or null. A value of only spaces is refused; any other is stored exactly as typed. */
+export function secretValueProblem(value: string): string | null {
+  if (!value) return 'Add a name and a value.'
+  if (!value.trim()) return 'The value is only spaces.'
+  return null
+}
+
+const refused = (message: string): Result<null> => ({ ok: false, error: { kind: 'refused', message } })
+
 /**
  * The Secrets page. Values pass through `add` and `replace` once and are
  * never stored, drafted or kept by the page.
@@ -35,13 +44,17 @@ export function createSecretsPage(ports: Ports) {
     list,
     selection,
     exists,
-    replace: async (name: string, value: string) => afterWrite(name, await replaceSecret(ports, name, value)),
+    async replace(name: string, value: string): Promise<Result<null>> {
+      const problem = secretValueProblem(value)
+      if (problem) return refused(problem)
+      return afterWrite(name, await replaceSecret(ports, name, value))
+    },
     /** Add a secret. A name that exists is replaced only when `replaceConfirmed`. */
     async add(name: string, value: string, replaceConfirmed = false): Promise<Result<null>> {
       const n = name.trim()
-      const problem = secretNameProblem(n) ?? (value ? null : 'Add a name and a value.')
-      if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
-      if (exists(n) && !replaceConfirmed) return { ok: false, error: { kind: 'refused', message: `A secret called ${n} already exists.` } }
+      const problem = secretNameProblem(n) ?? secretValueProblem(value)
+      if (problem) return refused(problem)
+      if (exists(n) && !replaceConfirmed) return refused(`A secret called ${n} already exists.`)
       return afterWrite(n, await (exists(n) ? replaceSecret(ports, n, value) : addSecret(ports, n, value)))
     },
     /** Reopen a locked vault, then load the names again. */

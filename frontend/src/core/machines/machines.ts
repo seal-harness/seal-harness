@@ -65,13 +65,23 @@ export function sortMachines(ms: readonly Machine[]): Machine[] {
 }
 
 /**
+ * The machines with the one new sessions use marked. With no default
+ * stored, Seal runs new sessions on `local` (and stores a choice of
+ * `local` as none), so `local` is shown as the default then.
+ */
+export function withLocalDefault(ms: readonly Machine[], defaultName: string | null): Machine[] {
+  if (defaultName !== null || ms.some((m) => m.isDefault)) return [...ms]
+  return ms.map((m) => (m.isLocal && m.selectable ? { ...m, isDefault: true } : m))
+}
+
+/**
  * The Machines page: the list, the chosen machine, and the changes to them.
  * After a change, or a change with no answer, the list is loaded again.
  */
 export function createMachinesPage(ports: Ports) {
   const list = createItemList(async () => {
     const r = await listMachines(ports)
-    return r.ok ? { ok: true as const, value: sortMachines(r.value.machines) } : r
+    return r.ok ? { ok: true as const, value: sortMachines(withLocalDefault(r.value.machines, r.value.defaultName)) } : r
   }, (m: Machine) => m.name)
   const selection = createSelection(ports.tabStore, 'machines')
   const names = () => (list.get().data ?? []).map((m) => m.name)

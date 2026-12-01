@@ -96,11 +96,16 @@ const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const RESERVED = new Set(['all', 'default', ...Object.keys(NAMES)])
 const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/
 
-/** Why an address can't be used, or null. */
+/** Why an address can't be used, or null. Any http or https address with a host is accepted, as Seal does. */
 export function addressProblem(address: string): string | null {
+  return /^https?:\/\/[^\s/]+/.test(address.trim()) ? null : 'Use an address that starts with https:// or http://.'
+}
+
+/** A warning for plain http to another machine: the key and every prompt cross the network unencrypted. */
+export function addressWarning(address: string): string | null {
   const a = address.trim()
-  if (/^https:\/\/[^\s/]+/.test(a) || LOCAL.test(a)) return null
-  return 'Use an https address, or http only for a server on this machine.'
+  if (!/^http:\/\/[^\s/]+/.test(a) || LOCAL.test(a)) return null
+  return 'This address is plain http on another machine, so the key and everything sent to the model cross the network unencrypted. Use it only on a network you trust.'
 }
 
 export type NewProviderForm = { type: string; name: string; address: string; key: string; model: string }
@@ -133,8 +138,11 @@ export type ProviderForm = { key: string; address: string; defaultModel: string;
 
 export const formOf = (p: Provider): ProviderForm => ({ key: '', address: p.baseUrl ?? '', defaultModel: p.defaultModel ?? '', models: [...p.models] })
 
-/** Whether this provider has an address to edit: the generic kind, and Ollama, which may run elsewhere. */
-export const hasAddress = (p: Provider): boolean => p.requiresBaseUrl || p.name === 'ollama'
+/** Whether this provider has an address to edit: the generic kind, Ollama, which may run elsewhere, and Anthropic, which may go through a proxy. */
+export const hasAddress = (p: Provider): boolean => p.requiresBaseUrl || p.name === 'ollama' || p.name === 'anthropic'
+
+/** A built-in's address can be emptied, which sends it back to its default; the generic kind always needs one. */
+const addressCleared = (p: Provider, f: ProviderForm): boolean => hasAddress(p) && !p.requiresBaseUrl && !f.address.trim() && (p.baseUrl ?? '') !== ''
 
 /** Only what changed; a key only when one was typed. */
 export function changeOf(p: Provider, f: ProviderForm): ProviderChange {
@@ -142,6 +150,7 @@ export function changeOf(p: Provider, f: ProviderForm): ProviderChange {
   const key = f.key.trim()
   if (key) c.api_key = key
   if (hasAddress(p) && f.address.trim() && f.address.trim() !== (p.baseUrl ?? '')) c.base_url = f.address.trim()
+  else if (addressCleared(p, f)) c.base_url = ''
   if (f.defaultModel.trim() && f.defaultModel.trim() !== (p.defaultModel ?? '')) c.default_model = f.defaultModel.trim()
   if (f.models.join('\n') !== p.models.join('\n')) c.models = f.models
   return c
@@ -219,6 +228,17 @@ export function createProvidersPage(ports: Ports) {
     test: (name: string): Promise<Result<ProviderTest>> => testProvider(ports, name),
     async makeDefault(name: string): Promise<Result<unknown>> {
       const r = await setDefaultProvider(ports, name)
+      await reloadUnlessRefused(r)
+      return r
+    },
+    async clearDefault(): Promise<Result<unknown>> {
+      const r = await setDefaultProvider(ports, null)
+      await reloadUnlessRefused(r)
+      return r
+    },
+    /** Ollama is always there: removing it forgets its saved address and models, and it stays open. */
+    async reset(name: string): Promise<Result<null>> {
+      const r = await removeProvider(ports, name)
       await reloadUnlessRefused(r)
       return r
     },

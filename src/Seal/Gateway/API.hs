@@ -3236,8 +3236,11 @@ handleRepoUpdate deps ridTxt body =
                               case eRes of
                                 Left err -> pure (errJson status500 err)
                                 Right _  -> do
+                                  -- Only a secret Seal named for this
+                                  -- repository is removed; a stored secret the
+                                  -- person chose may be used elsewhere.
                                   for_ mOldVaultKey $ \oldKey ->
-                                    when (oldKey /= newKey) $
+                                    when (oldKey /= newKey && Just oldKey == fmap ownVaultKey mOld) $
                                       void (try @SomeException (vhDelete vh oldKey))
                                   bestEffortCommitRepos deps
                                   broadcastReposChanged (adBroker deps)
@@ -3266,6 +3269,11 @@ handleRepoUpdate deps ridTxt body =
                             bestEffortCommitRepos deps
                             broadcastReposChanged (adBroker deps)
                             pure (jsonOk (repoInfoJson repo'))
+
+-- | The secret name Seal gives a repository's own token or key:
+-- @seal-\<kind\>-\<id\>@.
+ownVaultKey :: SourceRepo -> Text
+ownVaultKey r = "seal-" <> repoCredentialKindText (srCredential r) <> "-" <> repoIdText (srId r)
 
 -- | Handle DELETE /api/repos/:id. Idempotent: 204 whether or not the repo
 -- existed. 400 on a malformed id. Best-effort @gitCommitAll@ + broadcast
@@ -4649,6 +4657,10 @@ handleProviderUpdate deps name body = do
                 updateCfg cfg =
                   let cfg1 = case mBaseUrl of
                         Just u | not (T.null u) -> upsertProvider lbl (\p -> p { pcBaseUrl = Just u }) cfg
+                        -- An empty address clears a built-in's own address, so
+                        -- it goes back to its default. A custom provider has
+                        -- no default, so it keeps the one it has.
+                        Just _ | isJust (parseProvider name) -> upsertProvider lbl (\p -> p { pcBaseUrl = Nothing }) cfg
                         _ -> cfg
                       cfg2 = case mDefaultModel of
                         Just dm | not (T.null dm) -> upsertProvider lbl (\p -> p { pcDefaultModel = Just dm }) cfg1
@@ -4671,7 +4683,8 @@ handleProviderUpdate deps name body = do
 -- | Handle DELETE /api/providers/:name — remove all vault credentials for
 -- the provider (its API key, and for Anthropic also the OAuth sign-in) and clear
 -- @default_provider@ / @default_model@ if set to this provider. A custom
--- OpenAI-compatible instance also has its config section removed. Returns 204
+-- OpenAI-compatible instance also has its config section removed, and so does
+-- Ollama (which resets its address and models to the defaults). Returns 204
 -- (idempotent — missing keys are not an error). 500 when the vault is not
 -- configured or locked, or a key can't be removed; the configuration is then
 -- left unchanged.
@@ -4688,11 +4701,15 @@ handleProviderDelete deps name = do
           -- The OAuth sign-in belongs to Anthropic alone.
           let keys = vKey : [ anthropicOAuthKey | parseProvider name == Just AnthropicProvider ]
           removed <- removeVaultKeys vh keys
+          -- A custom instance goes with its section. Ollama is always there
+          -- and needs no key, so removing it resets its saved address and
+          -- models to the defaults.
           let isCustom = isNothing (parseProvider name)
-              removeSection c = if isCustom then deleteProvider lbl c else c
+              resetsSection = isCustom || parseProvider name == Just OllamaProvider
+              removeSection c = if resetsSection then deleteProvider lbl c else c
           case removed of
            Left ve -> pure (vaultErrJsonWith ve "the provider's key could not be removed from the vault; nothing was changed")
-           Right () -> if isCustom || rcDefaultProvider cfg0 == Just lbl
+           Right () -> if resetsSection || rcDefaultProvider cfg0 == Just lbl
             then do
               eSaved <- updateRuntimeConfig cfgPath $ \c ->
                 let c1 = removeSection c
