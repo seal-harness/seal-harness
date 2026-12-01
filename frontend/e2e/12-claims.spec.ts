@@ -25,7 +25,7 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * | "Vault is locked" (top bar)                     | the vault opens (no way to lock it from a test)   | ui: HealthButton.test.tsx                |
  * | "Saved HH:MM" (settings editor)                 | the item is edited again                          | here                                     |
  * | "Connected" provider test result (settings)     | the provider is saved with an address that fails  | here                                     |
- * | "Running" provider pill (settings)              | the address is changed and saved on the page      | here (fixme)                             |
+ * | "Running" provider pill (settings)              | the address is changed and saved on the page      | here                                     |
  * | "Running" provider pill (settings)              | the address is changed from another tab           | here (fixme)                             |
  * | "Vault locked" provider pill (settings)         | the vault is reopened                             | here                                     |
  * | "On" schedule pill (automation)                 | the schedule is switched off on the page          | 05-automation: Enabled switches ...      |
@@ -236,8 +236,7 @@ test.describe('settings', () => {
     }
   })
 
-  // Found: after Save with a dead address, the list row still says Running until a reload.
-  test.fixme('"Running" goes once the provider is saved with an address nothing answers on', async ({ page }) => {
+  test('"Running" goes once the provider is saved with an address nothing answers on', async ({ page }) => {
     const address = await openOllama(page)
     await expect(ollamaRow(page)).toContainText('Running')
     try {
