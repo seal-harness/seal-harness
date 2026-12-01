@@ -177,8 +177,8 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
   // A loaded skill is its own row: its name, and the skill itself in a part that opens.
   const skill = m.id === `${e.id}-skillload` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
   if (skill) return skillRow(m, e, skill)
-  // A model change is a small note from Seal, not a reply: no fork starts there.
-  if (m.kind === 'model-change') return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: 'Seal', at, model: null, tokens: null, text, note: true, streaming: false }
+  // A note about a command (a model change, a stop) is small and not a reply: no fork starts there.
+  if (m.kind === 'note') return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: 'Seal', at, model: null, tokens: null, text, note: true, streaming: false }
   // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
   const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
   if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false }

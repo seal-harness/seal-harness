@@ -200,9 +200,10 @@ export interface Message {
   slashBubbleLabel?: string
   /** Discriminant for rows that are not ordinary conversation. Currently only
    *  'turn-failure': a turn that died before producing a reply;
-   *  'model-change': a note that the session's model was changed. Absent on
+   *  'note': a short note from Seal about a command (the model was
+   *  changed, a stop). Absent on
    *  every other row, so existing consumers are unaffected. */
-  kind?: 'turn-failure' | 'model-change'
+  kind?: 'turn-failure' | 'note'
   /** Present iff `kind === 'turn-failure'`. `cause` is a closed kebab-case
    *  vocabulary from the backend (already mapped to user-facing text by the
    *  renderer), and `ref` joins this row to the full detail in seal.log. */
@@ -408,6 +409,21 @@ interface ProcessContext {
   preambleId: string | undefined
 }
 
+/** The note a command left: a model change or a stop; null for any other entry. */
+function commandNote(parsed: Record<string, unknown>): { what: 'model' | 'stop'; text: string } | null {
+  const change = parsed.modelChange as { provider?: unknown; model?: unknown } | null | undefined
+  if (change && typeof change === 'object' && typeof change.model === 'string') {
+    const provider = typeof change.provider === 'string' && change.provider ? ` (${change.provider})` : ''
+    return { what: 'model', text: `Model changed to ${change.model}${provider}` }
+  }
+  const stop = parsed.stopNote as { cancelledRuns?: unknown } | null | undefined
+  if (stop && typeof stop === 'object') {
+    const n = typeof stop.cancelledRuns === 'number' ? stop.cancelledRuns : 0
+    return { what: 'stop', text: n === 0 ? 'Stopped. Nothing was running.' : `Stopped ${n} delegated ${n === 1 ? 'run' : 'runs'}.` }
+  }
+  return null
+}
+
 /** Process a single transcript entry into `Message[]`, using the shared
  *  tool-result index and dedup sets from the processing context. This is
  *  the per-entry function extracted from `transcriptToMessages` — it's
@@ -462,18 +478,18 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
         })
         return messages
       }
-      // A model change (`/model use`, the model picker): a note naming the new model.
-      const change = parsed.modelChange as { provider?: unknown; model?: unknown } | null | undefined
-      if (change && typeof change === 'object' && typeof change.model === 'string') {
-        const provider = typeof change.provider === 'string' && change.provider ? ` (${change.provider})` : ''
+      // A note about a command: a model change (`/model use`, the model
+      // picker) names the new model; a stop says what it stopped.
+      const note = commandNote(parsed)
+      if (note) {
         messages.push({
-          id: e.id + '-model',
+          id: `${e.id}-${note.what}`,
           entryId: e.id,
           agentName: 'Seal',
           agentStatus: 'idle',
           timestamp: ts,
-          kind: 'model-change',
-          blocks: [{ id: 'model-' + e.id, text: `Model changed to ${change.model}${provider}` }],
+          kind: 'note',
+          blocks: [{ id: `${note.what}-${e.id}`, text: note.text }],
           rawJson,
         })
         return messages

@@ -41,6 +41,21 @@ test('a model change is a small note after the failed turn, not an empty reply, 
   await expect(t).not.toContainText('(empty response)')
 })
 
+test('a stop with nothing running is a small note, kept after a reload, and changes no reply', async ({ page }) => {
+  const id = await sessionWithTurn(page, `Stop note ${Date.now()}`)
+  await page.goto(`/sessions/${id}?ui=new`)
+  const t = transcript(page)
+  await expect(t.getByRole('button', { name: 'Fork the session at this reply' })).toHaveCount(1)
+  await box(page).fill('/stop')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  const note = t.getByRole('article', { name: 'Stopped. Nothing was running.' })
+  await expect(note).toBeVisible()
+  await page.reload()
+  await expect(note).toBeVisible()
+  await expect(t).not.toContainText('(empty response)')
+  await expect(t.getByRole('button', { name: 'Fork the session at this reply' })).toHaveCount(1)
+})
+
 test('a loaded skill is its own row, named, and opens to the skill', async ({ page }) => {
   const skill = `e2e-notes-${Date.now()}`
   expect((await page.request.post('/api/skills', { data: { id: skill, group: null, description: 'Notes for the test', body: '# Notes\n\nWrite tidy notes.' } })).ok()).toBe(true)

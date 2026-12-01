@@ -485,7 +485,7 @@ function expectedRows(turns: number, stopsPerTurn: number): string[] {
   const out: string[] = []
   for (let k = 0; k <= turns; k++) {
     out.push(`Catch-up ${k}`, `reply to Catch-up ${k}`)
-    if (k > 0) for (let i = 0; i < stopsPerTurn; i++) out.push('(stopped)')
+    if (k > 0) for (let i = 0; i < stopsPerTurn; i++) out.push('Stopped. Nothing was running.')
   }
   return out
 }
@@ -520,7 +520,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
 
   // More is written than the stream's catch-up replays (the newest 50
   // entries) while the page can't hear it. A /stop with nothing running
-  // writes one notice without a model call, so most entries are those.
+  // writes one note without a model call, so most entries are those.
   refuse = true
   await current!.close()
   await expect(status).toHaveText('Reconnecting')
@@ -543,7 +543,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   // The catch-up replay couldn't reach back far enough, and said so.
   await expect.poll(() => replayEnds.some((f) => f.includes('"resync":true'))).toBe(true)
   await expect(page.locator('.topline')).toHaveCount(0)
-  await expect(page.locator('section.transcript article').last()).toContainText('(')
+  await expect(page.locator('section.transcript article').last()).toContainText('Stopped. Nothing was running.')
   const caughtUp = await shownRows(page)
   // The page shows exactly what a freshly opened page shows.
   const fresh = await page.context().newPage()

@@ -163,6 +163,19 @@ it('a model change is a small note from Seal, with no fork', () => {
   })
 })
 
+it('a stop with nothing running is a small note from Seal saying what it stopped', () => {
+  const stop = (id: string, cancelledRuns: number): WireEntry => ({
+    ...base, id, timestamp: '2026-11-30T14:06:00Z', direction: 'request',
+    payload: { messages: [], harness: 'stop', stopNote: { cancelledRuns } },
+  })
+  const rows = talk(messageRows('s1', [asked('0', 'hi'), stop('s1', 0), stop('s2', 1), stop('s3', 2)]))
+  expect(rows.slice(1).map((r) => r.kind === 'message' && [r.text, r.note, r.forkAt])).toEqual([
+    ['Stopped. Nothing was running.', true, undefined],
+    ['Stopped 1 delegated run.', true, undefined],
+    ['Stopped 2 delegated runs.', true, undefined],
+  ])
+})
+
 it('a loaded skill is its own row, named, with the skill in a part that opens', () => {
   const load: WireEntry = {
     ...base, id: 'k1', timestamp: '2026-11-30T14:04:00Z', direction: 'request', channel: 'web',
