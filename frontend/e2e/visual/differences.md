@@ -8,7 +8,7 @@ references, with its likely cause. **The owner approves or rejects them scene
 by scene;** a scene with no approval in `approved.json` only reports. Once
 approved, a scene fails as soon as its screenshot changes at all.
 
-Last full run: Linux, chromium 156.0.8078.4. 18 scenes, 18 not approved yet. Every pixel counts; nothing is masked and there is no tolerance.
+Last full run: Linux, chromium 156.0.8078.4. 19 scenes, 19 not approved yet. Every pixel counts; nothing is masked and there is no tolerance.
 
 ## Scenes
 
@@ -49,7 +49,7 @@ In `frontend/`, inside the Nix shell:
 
 ## On every app screen
 
-Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkSessionFailed.light, WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
+Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkSessionFailed.light, WorkFork.light, WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
 1. **Top bar: "Problems" and its count left out.** The app shows Problems only once the server offers it, and the example data doesn't yet.
 2. **Top bar: "Report a problem" button left out.** Postponed by the owner.
@@ -58,7 +58,7 @@ Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSe
 
 Where the list is drawn: the wide screens, and the narrow list opened from the top bar.
 
-Scenes: WorkSession.light, WorkSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkNarrowList.light, WorkSessionFailed.light.
+Scenes: WorkSession.light, WorkSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkNarrowList.light, WorkSessionFailed.light, WorkFork.light.
 
 3. **Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design's fixed height, so a blank line remains.
 4. **The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.
@@ -85,51 +85,60 @@ Scenes: WorkSessionFailed.light.
 15. **"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. The report is copied from Problems.
 16. **The person's message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps.
 
+## WorkFork (a fork not started yet)
+
+Scenes: WorkFork.light.
+
+17. **Page head: the "Draft, not started" pill has no icon, and the agent is shown without the repository ("seal-coder", not "seal-coder · seal-harness").**
+18. **The copied messages have no "copied, read-only" mark; the reply shows its token count, and the steps row ("23 steps") is left out.** Message rows are drawn as on the session page, and the example data has no tool steps; the whole reply is shown, so the divider sits lower.
+19. **Message box: no agent and model pickers.** A fork keeps the original session's agent and model.
+20. **Status bar: no copied context size.** Seal doesn't send context use to the page yet; only the number of copied messages is shown.
+
 ## WorkFirstSession (no sessions yet)
 
 Scenes: WorkFirstSession.light, WorkFirstSession.dark.
 
-17. **Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server's defaults, and the app says so instead of naming them.
-18. **No "Repository" picker; "Attach files" added.** Choosing a repository to clone at start isn't built.
-19. **The hints say "Agent and model come from setup unless you choose others here." and "Ctrl Enter also starts it." only.** No choice is remembered for the next session, and nothing is cloned.
-20. **"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.
+21. **Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server's defaults, and the app says so instead of naming them.
+22. **No "Repository" picker; "Attach files" added.** Choosing a repository to clone at start isn't built.
+23. **The hints say "Agent and model come from setup unless you choose others here." and "Ctrl Enter also starts it." only.** No choice is remembered for the next session, and nothing is cloned.
+24. **"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.
 
 ## SetSkills
 
 Scenes: SetSkills.light, SetSkills.dark.
 
-21. **Settings menu: "Standing approvals" and the "System / Setup check" group left out.** Those pages aren't built.
-22. **Skills without a group have no "General" heading, and the other group is shown as "release".** Seal stores groups as lowercase names and has no name for "no group".
-23. **Group is a read-only field showing "No group", not a menu; no group pill in the editor head.** The gateway can't change a skill's group, and this skill has none.
-24. **"Saved 13:40" left out and "Save changes" is disabled until something changes.** The page doesn't show when a skill was last saved in an earlier visit.
-25. **The hint says the name and group can't be changed here, instead of "Loaded in 3 sessions this week".** Seal doesn't count skill loads.
+25. **Settings menu: "Standing approvals" and the "System / Setup check" group left out.** Those pages aren't built.
+26. **Skills without a group have no "General" heading, and the other group is shown as "release".** Seal stores groups as lowercase names and has no name for "no group".
+27. **Group is a read-only field showing "No group", not a menu; no group pill in the editor head.** The gateway can't change a skill's group, and this skill has none.
+28. **"Saved 13:40" left out and "Save changes" is disabled until something changes.** The page doesn't show when a skill was last saved in an earlier visit.
+29. **The hint says the name and group can't be changed here, instead of "Loaded in 3 sessions this week".** Seal doesn't count skill loads.
 
 ## AutoSchedules
 
 Scenes: AutoSchedules.light, AutoSchedules.dark.
 
-26. **Times are in the browser's time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser's time zone."
-27. **The schedule hint doesn't end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.
-28. **Two hints added: "Up to 4,000 characters. It can't start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.
-29. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
-30. **"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren't built.
-31. **"Save changes" is disabled until something changes.** As on SetSkills.
+30. **Times are in the browser's time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser's time zone."
+31. **The schedule hint doesn't end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.
+32. **Two hints added: "Up to 4,000 characters. It can't start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.
+33. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
+34. **"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren't built.
+35. **"Save changes" is disabled until something changes.** As on SetSkills.
 
 ## OnbSignIn
 
 Scenes: OnbSignIn.light, OnbSignIn.dark.
 
-32. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
-33. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
+36. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
+37. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
 
 ## Narrow windows
 
 Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
-34. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
-35. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
-36. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
-37. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+38. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+39. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+40. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+41. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 
