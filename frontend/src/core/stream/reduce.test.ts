@@ -91,6 +91,19 @@ it("a loaded list puts a new entry before one it already has that comes after it
   expect(s.entries.map((e) => e.id)).toEqual(['0', 'h-7f', '2'])
 })
 
+it("a load from before a turn's failure was written puts its message before that failure", () => {
+  // The failure arrived live; a load that started before it was written ends
+  // after, holding the message but not the failure. Their ids can't be
+  // compared; their places in the conversation can.
+  const at = (e: WireEntry, convLen: number): WireEntry => ({ ...e, convLen })
+  let s = addEntries(emptySession('s1'), [at(entry('h-7f', 'request', 'Turn failed'), 2)])
+  s = addEntries(s, [at(entry('0', 'request', 'Check the build'), 1)])
+  expect(s.entries.map((e) => e.id)).toEqual(['0', 'h-7f'])
+  // A later message still lands after the failure.
+  s = addEntries(s, [at(entry('2', 'request', 'Again'), 3)])
+  expect(s.entries.map((e) => e.id)).toEqual(['0', 'h-7f', '2'])
+})
+
 it('merging older history keeps the live reply; a newer finished response ends it', () => {
   let s = run(emptySession('s1'), [done('20', 'request', 'go'), update('Writing')])
   const live = s.live

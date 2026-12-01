@@ -69,19 +69,25 @@ function position(id: string): number | null {
 }
 
 /**
- * Puts `e` after the last entry that comes before it. Ids that are
- * positions are kept in order; an entry with another kind of id, and any
- * entry after one, keeps the order it arrived in.
+ * Whether `held` comes after `e` in the transcript: by their ids when both
+ * are positions, else by the conversation length after each (a turn's
+ * failure has a saved id, but its place in the conversation). False when
+ * neither says.
+ */
+function comesAfter(held: WireEntry, e: WireEntry): boolean {
+  const a = position(held.id)
+  const b = position(e.id)
+  if (a !== null && b !== null) return a > b
+  return held.convLen !== null && e.convLen !== null && held.convLen > e.convLen
+}
+
+/**
+ * Puts `e` after the last entry that doesn't come after it: an entry that
+ * can't be placed against the one before it keeps the order it arrived in.
  */
 function insertInOrder(entries: WireEntry[], e: WireEntry): void {
-  const at = position(e.id)
   let i = entries.length
-  if (at !== null) {
-    for (; i > 0; i--) {
-      const before = position(entries[i - 1]!.id)
-      if (before === null || before < at) break
-    }
-  }
+  while (i > 0 && comesAfter(entries[i - 1]!, e)) i--
   entries.splice(i, 0, e)
 }
 
