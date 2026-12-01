@@ -88,6 +88,10 @@ data SessionMeta = SessionMeta
     -- Recorded so a later clone can repeat the same checkout: an
     -- @AGENT_MANAGE action=handoff@ session inherits both the repo and
     -- this branch from the session that handed off.
+  , smBranchedFrom :: Maybe SessionId
+    -- ^ The session this one was forked from: it started with a copy of
+    -- that session's first messages. 'Nothing' for a session that was not
+    -- forked. Only a link back; the original is never changed.
   , smCreatedAt  :: UTCTime
   , smLastActive :: UTCTime
   } deriving stock (Eq, Show)
@@ -106,6 +110,7 @@ instance ToJSON SessionMeta where
     , "seal_front_matter" .= smSealFrontMatter m
     , "repo_url"    .= smRepoUrl m
     , "repo_branch" .= smRepoBranch m
+    , "branched_from" .= smBranchedFrom m
     , "created_at"  .= smCreatedAt m
     , "last_active" .= smLastActive m
     ]
@@ -124,5 +129,6 @@ instance FromJSON SessionMeta where
     <*> o .:? "seal_front_matter" .!= True
     <*> o .:? "repo_url"
     <*> o .:? "repo_branch"
+    <*> o .:? "branched_from"
     <*> o .:  "created_at"
     <*> o .:  "last_active"

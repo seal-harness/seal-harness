@@ -328,6 +328,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               , smSealFrontMatter = True
               , smRepoUrl = Nothing
               , smRepoBranch = Nothing
+              , smBranchedFrom = Nothing
               , smCreatedAt = now, smLastActive = now }
         saveSessionMeta paths parentMeta
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
@@ -674,6 +675,7 @@ sampleMetaWithRepo mRepo = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl = mRepo
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing
   , smCreatedAt = t
   , smLastActive = t
   }

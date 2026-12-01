@@ -23,6 +23,7 @@ sampleMeta =
        , smSealFrontMatter = True
        , smRepoUrl = Nothing
        , smRepoBranch = Nothing
+       , smBranchedFrom = Nothing
        , smCreatedAt = sampleTime, smLastActive = sampleTime }
 
 spec :: Spec
@@ -122,6 +123,18 @@ spec = describe "Seal.Session.Meta" $ do
               , "created_at" .= sampleTime
               , "last_active" .= sampleTime ]
     fmap smRepoBranch (decode (encode j)) `shouldBe` Just Nothing
+
+  it "keeps the session a fork came from, and reads an older file as no fork" $ do
+    let parent = fromRight (error "bad id") (mkSessionId "20260630-090000-001")
+        m = sampleMeta { smBranchedFrom = Just parent }
+    fmap smBranchedFrom (decode (encode m)) `shouldBe` Just (Just parent)
+    let j = object
+              [ "id" .= ("20260701-120000-042" :: String)
+              , "provider" .= ("anthropic" :: String)
+              , "model" .= ("claude-opus-4-8" :: String)
+              , "created_at" .= sampleTime
+              , "last_active" .= sampleTime ]
+    fmap smBranchedFrom (decode (encode j)) `shouldBe` Just Nothing
 
   it "round-trips smSealFrontMatter = False" $ do
     let m = sampleMeta { smSealFrontMatter = False }

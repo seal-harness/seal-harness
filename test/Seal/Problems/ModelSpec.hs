@@ -94,7 +94,7 @@ spec = describe "Seal.Problems.Model" $ do
 
   it "records a scheduled turn's failure against its schedule, and no entry when none was saved" $ do
     let meta = SessionMeta (sidOf "s1") "ollama" "m" "cron" Nothing Nothing Nothing
-                 Nothing Nothing True Nothing Nothing t0 t0
+                 Nothing Nothing True Nothing Nothing Nothing t0 t0
         notice saved = TurnFailureNotice
           { _turnFailureNotice_meta = meta, _turnFailureNotice_source = Nothing
           , _turnFailureNotice_entryId = "e1", _turnFailureNotice_at = t0
@@ -110,7 +110,7 @@ spec = describe "Seal.Problems.Model" $ do
 
   it "keeps a reported failure's cleaned detail on its occurrence and problem" $ do
     let meta = SessionMeta (sidOf "s1") "openai" "m" "web" Nothing Nothing Nothing
-                 Nothing Nothing True Nothing Nothing t0 t0
+                 Nothing Nothing True Nothing Nothing Nothing t0 t0
         detail = scrubDetail (Just ["KEY-123456"]) "HTTP 400: unknown field stream_options (KEY-123456)"
         notice at d = TurnFailureNotice
           { _turnFailureNotice_meta = meta, _turnFailureNotice_source = Nothing

@@ -120,6 +120,7 @@ spec = describe "Seal.Command.New" $ do
         , smSealFrontMatter = True
         , smRepoUrl = Nothing
         , smRepoBranch = Nothing
+        , smBranchedFrom = Nothing
         , smCreatedAt = error "unused"
         , smLastActive = error "unused"
         }

@@ -46,6 +46,7 @@ metaWith frontMatter =
        , smSealFrontMatter = frontMatter
        , smRepoUrl = Nothing
        , smRepoBranch = Nothing
+       , smBranchedFrom = Nothing
        , smCreatedAt = sampleTime, smLastActive = sampleTime }
 
 -- | An agent def whose system prompt is a distinctive marker, so the test

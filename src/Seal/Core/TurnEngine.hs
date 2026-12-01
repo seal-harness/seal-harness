@@ -1570,6 +1570,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       , smSealFrontMatter = True
       , smRepoUrl = Nothing
       , smRepoBranch = Nothing
+      , smBranchedFrom = Nothing
       , smCreatedAt = tnow, smLastActive = tnow }
 
 -- | Build a narrowed child registry (issue #154 §3.2/§3.3): the def's

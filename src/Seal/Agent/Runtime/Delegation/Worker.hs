@@ -474,6 +474,7 @@ writeChildMeta deps childSid = do
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing
     , smCreatedAt = now
     , smLastActive = now
     }
@@ -598,6 +599,7 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
     , smSealFrontMatter = True
     , smRepoUrl = rsUrl <$> repo
     , smRepoBranch = repo >>= rsBranch
+    , smBranchedFrom = Nothing
     , smCreatedAt = now
     , smLastActive = now
     }

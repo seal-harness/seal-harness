@@ -38,6 +38,7 @@ mkMeta s =
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing
     , smCreatedAt = sampleTime
     , smLastActive = sampleTime
     }

@@ -723,6 +723,7 @@ spec = do
                 , smSealFrontMatter = True
                 , smRepoUrl = Nothing
                 , smRepoBranch = Nothing
+                , smBranchedFrom = Nothing
                 , smCreatedAt = aTime, smLastActive = aTime }
           saveSessionMeta paths meta
           pure meta
@@ -769,6 +770,7 @@ spec = do
             , smSealFrontMatter = True
             , smRepoUrl = Nothing
             , smRepoBranch = Nothing
+            , smBranchedFrom = Nothing
             , smCreatedAt = aTime, smLastActive = aTime }
       saveSessionMeta paths meta
       fs <- mkFs tmp

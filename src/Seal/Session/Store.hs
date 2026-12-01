@@ -97,6 +97,7 @@ newSessionMeta _paths provider model channel mAgent = do
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing
     , smCreatedAt = now, smLastActive = now }
 
 -- | Create a fresh session directory + session.json for the given selection.

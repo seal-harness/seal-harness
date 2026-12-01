@@ -46,6 +46,7 @@ stubMeta = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing
   , smCreatedAt = UTCTime (fromGregorian 2026 1 1) 0
   , smLastActive = UTCTime (fromGregorian 2026 1 1) 0
   }
@@ -391,6 +392,7 @@ metaWithDescription sid mDesc = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing
   , smCreatedAt = testTime, smLastActive = testTime
   }
   where

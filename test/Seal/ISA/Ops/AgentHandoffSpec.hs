@@ -281,6 +281,7 @@ callerMetaWithRepo mRepo = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl = mRepo
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing
   , smCreatedAt = t
   , smLastActive = t
   }
