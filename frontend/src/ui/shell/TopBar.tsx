@@ -38,7 +38,7 @@ const OPEN_WARNING = 'Anyone who can reach this address has full control of ever
 function AccessOff() {
   const to: Route = { page: 'settings', section: 'access' }
   return (
-    <a href={format(to)} className="health is-warn access-off" title={OPEN_WARNING} aria-label={`Access control is off. ${OPEN_WARNING}`}
+    <a href={format(to)} className="access-off" title={OPEN_WARNING} aria-label={`Access control is off. ${OPEN_WARNING}`}
       onClick={(e) => { e.preventDefault(); navigate(to) }}>
       <WarnTriangle /><span className="clip">Access control is off</span>
     </a>

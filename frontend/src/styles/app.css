@@ -123,7 +123,9 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* Shell: the access warning and Sign out in the top bar. */
 .seal .topbar-line > .push { gap: 8px; }
 .seal .topbar-line .access-off { flex-shrink: 1; min-width: 0; }
-.seal .access-off { text-decoration: none; }
+.seal .access-off { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 14px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; text-decoration: none; }
+.seal .access-off:hover { background: var(--raised); }
 /* Shell: the session list's footer (archived sessions, what each row shows) and a row's unread count. */
 .seal .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
 .seal .row-fields { position: relative; }
