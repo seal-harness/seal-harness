@@ -8,7 +8,7 @@ references, with its likely cause. **The owner approves or rejects them scene
 by scene;** a scene with no approval in `approved.json` only reports. Once
 approved, a scene fails as soon as its screenshot changes at all.
 
-Last full run: Linux, chromium 156.0.8078.4. 19 scenes, 19 not approved yet. Every pixel counts; nothing is masked and there is no tolerance.
+Last full run: Linux, chromium 156.0.8078.4. 29 scenes, 29 not approved yet. Every pixel counts; nothing is masked and there is no tolerance.
 
 ## Scenes
 
@@ -147,24 +147,24 @@ Each failure scene is caused by the gateway's answer to the person's own click, 
 
 Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
 
-31. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
-32. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
-33. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
-34. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
-35. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
-36. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
-37. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
-38. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
-39. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
+38. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
+39. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
+40. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
+41. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
+42. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
+43. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
+44. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
+45. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
+46. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
 
 ## Narrow windows
 
 Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
-38. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
-39. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
-40. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
-41. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+47. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+48. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+49. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+50. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 
