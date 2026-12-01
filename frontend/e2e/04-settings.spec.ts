@@ -44,7 +44,7 @@ test('the agents list shows each agent and a failed load never looks empty', asy
   expect(changes).toEqual([])
 })
 
-test('an agent opens read only, and opening it writes nothing', async ({ page }) => {
+test('an agent opens with its fields, and opening it writes nothing', async ({ page }) => {
   await page.request.post('/api/agents', { data: { id: 'e2e-notes', provider: 'ollama', model: 'gemma4:12b', system: 'You write release notes.', tools: ['FILE_READ', 'SKILL_LOAD'] } })
   const changes = writes(page)
   await page.goto('/settings/agents?ui=new')
@@ -52,12 +52,12 @@ test('an agent opens read only, and opening it writes nothing', async ({ page })
   const head = settings(page).getByRole('heading', { name: 'e2e-notes' })
   await expect(head).toBeVisible()
   await expect(page.getByLabel('Instructions')).toHaveValue('You write release notes.')
-  await expect(page.getByLabel('Instructions')).not.toBeEditable()
-  await expect(page.getByRole('list', { name: 'Allowed tools' }).getByRole('listitem')).toHaveText(['FILE_READ', 'SKILL_LOAD'])
+  await expect(page.getByRole('checkbox', { name: 'FILE_READ' })).toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'SKILL_LOAD' })).toBeChecked()
   // SKILL_LOAD is an old name Seal no longer offers; FILE_READ is on Seal's own list.
   await expect(settings(page)).toContainText("Not in Seal's list of tools: SKILL_LOAD.")
   expect(((await (await page.request.get('/api/tools')).json()) as { name: string }[]).map((t) => t.name)).toContain('FILE_READ')
-  await expect(settings(page).getByRole('button', { name: /Save|Delete/ })).toHaveCount(0)
+  await expect(settings(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
   await page.reload()
   await expect(head).toBeVisible()
   expect(changes).toEqual([])
