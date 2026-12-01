@@ -30,6 +30,7 @@ import Seal.Gateway.Transcript
   (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..))
 import Seal.Handles.Tab (TabKind (..), tabIndexToInt)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Status (SessionStatus, sessionStatusWire)
 import Seal.Tabs.Types (Tab (..), TabRef (..), TabStatus (..))
 
 import Control.Applicative ((<|>))
@@ -84,8 +85,9 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe MachineName -> Maybe Text -> Maybe Text -> Maybe Int -> SessionMeta -> Value
-sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed m = object
+sessionInfoJson :: Maybe MachineName -> Maybe Text -> Maybe Text -> Maybe Int
+                -> SessionStatus -> SessionMeta -> Value
+sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed mStatus m = object
   -- The machine is NEVER null (design §5.6): a legacy session that recorded
   -- none reports the machine it RESOLVES to. 'smMachine' is the raw record;
   -- when it is absent the caller-supplied fallback (the registry's default,
@@ -113,6 +115,10 @@ sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed m = object
   -- must never be derived from a client's loaded chunk window.
   , "tokensUsed" .= mTokensUsed
   , "sealFrontMatter" .= smSealFrontMatter m
+  -- The parking status, distinct from the tab's own "status" (harness
+  -- liveness). Different key on purpose: this JSON document carries both, and
+  -- a comment cannot travel with a payload.
+  , "sessionStatus" .= sessionStatusWire mStatus
   ]
 
 -- | Build the 'SessionInfo' JSON for a session, reading the first user
@@ -124,13 +130,15 @@ sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed m = object
 -- The timestamp and token usage come from a SINGLE parse of @entries.jsonl@
 -- ('sessionEntryFactsFast'), so adding the token count does not add a read of
 -- that file to this per-session hot path.
-sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionMeta -> IO Value
-sessionInfoJsonWithSnippet mFallback paths m = do
+sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths
+                           -> SessionStatus -> SessionMeta -> IO Value
+sessionInfoJsonWithSnippet mFallback paths mStatus m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
   pure (sessionInfoJson mFallback mSnippet
           (sefLastUserMessageAt facts)
           (sefTokensUsed facts)
+          mStatus
           m)
 
 -- | The machine a session that recorded none resolves to: the registry's

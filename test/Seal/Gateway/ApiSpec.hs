@@ -2296,6 +2296,101 @@ spec = describe "Seal.Gateway.API" $ do
       tl <- snapshotTabs (adTabsHandle deps)
       tlTabs tl `shouldBe` []
 
+  -- ── GET /api/lists: statusSections + sessionStatus (WU4) ─────────────
+
+  it "GET /api/lists carries statusSections and per-session sessionStatus" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      forM_ (zip [1 :: Int ..] [StRecent, StBacklog, StFinished, StArchived])
+        $ \(n, st) -> do
+          let sidTxt = "20260701-130000-3" <> T.pack (show n)
+              sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+          createDirectoryIfMissing True (sessionDir paths sid)
+          saveSessionMeta paths (mkStatusTestMeta sid)
+          void (updateSessionStatus paths sid st)
+      (code, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      code `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          -- statusSections: the three non-recent groups, in settable order.
+          case lookupK "statusSections" o of
+            Just (A.Array secs) -> do
+              let statusOf v = case v of
+                    A.Object so -> lookupK "status" so
+                    _ -> Nothing
+              map statusOf (V.toList secs)
+                `shouldBe` [ Just (A.String "backlog")
+                           , Just (A.String "finished")
+                           , Just (A.String "archived") ]
+            other -> expectationFailure ("unexpected statusSections: " ++ show other)
+          -- Every row carries its own sessionStatus, whichever list it came
+          -- from. NOTE (Step A, design §4.4): recentSessions deliberately also
+          -- carries parked sessions, so a row here saying "backlog" is correct
+          -- right now — what matters is that the field is present and agrees
+          -- with the session's own stored status.
+          case lookupK "recentSessions" o of
+            Just (A.Array xs) -> forM_ (V.toList xs) $ \case
+              A.Object so -> case lookupK "sessionStatus" so of
+                Just (A.String _) -> pure ()
+                otherStatus -> expectationFailure
+                  ("row missing sessionStatus: " ++ show otherStatus)
+              _ -> expectationFailure "non-object row"
+            other -> expectationFailure ("unexpected recentSessions: " ++ show other)
+        other -> expectationFailure ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists Step A: a parked session is in BOTH recentSessions and its group" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      -- Design §4.4 Step A, deliberate: a client that predates statusSections
+      -- must not lose a parked session. Removed in WU7.
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-130000-401"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      saveSessionMeta paths (mkStatusTestMeta sid)
+      _ <- updateSessionStatus paths sid StBacklog
+      deps <- mkDepsFor paths
+      (code, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      code `shouldBe` 200
+      let sidsIn key = case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> case lookupK key o of
+              Just (A.Array xs) -> [ lookupK "id" so
+                                   | A.Object so <- V.toList xs ]
+              _ -> []
+            _ -> []
+          groupSids = case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> case lookupK "statusSections" o of
+              Just (A.Array secs) ->
+                [ lookupK "id" so
+                | A.Object sec <- V.toList secs
+                , Just (A.Array xs) <- [lookupK "sessions" sec]
+                , A.Object so <- V.toList xs ]
+              _ -> []
+            _ -> []
+      sidsIn "recentSessions" `shouldBe` [Just (A.String sidTxt)]
+      groupSids `shouldBe` [Just (A.String sidTxt)]
+
+  it "GET /api/lists: an ARCHIVED session is NOT in recentSessions (decision 8)" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      -- The case the first design draft got wrong: stepARecent must exclude
+      -- StArchived, or "only archived hides" is violated for old clients.
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-130000-402"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+      createDirectoryIfMissing True (sessionDir paths sid)
+      saveSessionMeta paths (mkStatusTestMeta sid)
+      _ <- updateSessionStatus paths sid StArchived
+      deps <- mkDepsFor paths
+      (code, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      code `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          lookupK "recentSessions" o `shouldBe` Just (A.Array mempty)
+          case lookupK "archivedSessions" o of
+            Just (A.Array xs) -> length xs `shouldBe` 1
+            other -> expectationFailure ("unexpected archivedSessions: " ++ show other)
+        other -> expectationFailure ("unexpected lists body: " ++ show other)
+
   it "PUT /api/sessions/<sid>/archived returns 200 {ok:true} and moves the session to /archived" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }

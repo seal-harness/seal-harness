@@ -1,10 +1,10 @@
--- | The pure partition step: given the current tab list and the on-disk
--- session lists (non-archived + archived), produce three mutually-exclusive
--- lists. The backend's source of truth for the sidebar's three sections.
+-- | The pure partition step: given the current tab list and every session
+-- paired with its parking status, produce the sidebar's mutually-exclusive
+-- lists. The backend's source of truth for which section each session is in.
 --
--- Haddock note: Haskell record fields use the @ps@ prefix; the wire keys
--- (in 'Seal.Gateway.ListsSnapshot') drop the prefix
--- (@tabSessions@\/@recentSessions@\/@archivedSessions@).
+-- Haddock note: Haskell record fields use the @ps@ prefix; the wire keys (in
+-- 'Seal.Gateway.ListsSnapshot') drop the prefix
+-- (@tabSessions@\/@recentSessions@\/@statusSections@).
 module Seal.Tabs.Partition
   ( PartitionedSessions (..)
   , partitionSessions
@@ -14,42 +14,58 @@ import Data.List (partition)
 import Data.Set qualified as Set
 
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Status (SessionStatus (..), settableStatuses)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..))
 
--- | The three mutually-exclusive session lists backing the sidebar sections.
+-- | The mutually-exclusive session lists backing the sidebar sections.
+--
+-- Every bucket carries the status alongside the meta: 'Seal.Gateway.SessionJson'
+-- is pure and cannot read a status file, and a tab-bound session has an
+-- ARBITRARY status, so dropping it here would make the wire's @sessionStatus@
+-- unconstructible for exactly the active rows.
 data PartitionedSessions = PartitionedSessions
-  { psTabSessions      :: [SessionMeta]
-    -- ^ wire key: @tabSessions@ — sessions with an open tab.
-  , psRecentSessions   :: [SessionMeta]
-    -- ^ wire key: @recentSessions@ — non-archived, no open tab.
-  , psArchivedSessions :: [SessionMeta]
-    -- ^ wire key: @archivedSessions@ — archived, no open tab.
+  { psTabSessions    :: [(SessionStatus, SessionMeta)]
+    -- ^ wire key: @tabSessions@ — has an open tab.
+  , psRecentSessions :: [(SessionStatus, SessionMeta)]
+    -- ^ wire key: @recentSessions@ — no tab, status @recent@.
+  , psByStatus       :: [(SessionStatus, [SessionMeta])]
+    -- ^ wire key: @statusSections@ — no tab, status /= @recent@, in
+    -- 'settableStatuses' order, empty groups omitted.
   } deriving stock (Eq, Show)
 
--- | Partition the session space into three mutually-exclusive lists.
+-- | Partition the session space into the sidebar's sections.
 --
--- A session @s@ goes into 'psTabSessions' iff some tab's 'tRef' is
--- @BoundSession (smId s)@; else into 'psRecentSessions' iff not archived;
--- else into 'psArchivedSessions'.
+-- Rules:
 --
--- Harness tabs (@'BoundHarness'@) carry no session and pull nothing into
--- 'psTabSessions', so a harness's backing session (if it exists on disk)
--- stays in 'psRecentSessions' — the intentional harness dual-listing is
--- preserved.
---
--- An archived + tab-bound session goes into 'psTabSessions' (the tab wins;
--- the archive flag stays on disk and resurfaces when the tab closes). Both
--- the recent and archived lists are filtered by @tabSids@, and the
--- tab-bound entries from both are merged into 'psTabSessions'.
-partitionSessions :: TabList -> [SessionMeta] -> [SessionMeta] -> PartitionedSessions
-partitionSessions tl recent archived =
+-- * /Tab wins./ A session with a 'BoundSession' tab goes into 'psTabSessions'
+--   whatever its status — the pre-existing archived+tab-bound rule,
+--   generalised. It keeps its status, so the row still renders correctly.
+-- * /Mutual exclusion/ holds by construction: one traversal, three-way case.
+-- * /Completeness/ holds: every input lands in exactly one bucket.
+-- * Harness tabs ('BoundHarness') pull nothing in, so a harness's backing
+--   session (if one exists on disk) stays in 'psRecentSessions' — the
+--   intentional harness dual-listing.
+-- * 'psByStatus' omits empty groups, so the wire carries no empty sections and
+--   the frontend has nothing to filter. Order follows 'settableStatuses';
+--   within each group the incoming order (newest @smLastActive@ first) is
+--   preserved.
+partitionSessions
+  :: TabList
+  -> [(SessionStatus, SessionMeta)]
+  -> PartitionedSessions
+partitionSessions tl all_ =
   let tabSids = Set.fromList [ sid | t <- tlTabs tl, BoundSession sid <- [tRef t] ]
-      (tabbedFromRecent, recent') = partition (`belongsInTabs` tabSids) recent
-      (tabbedFromArchived, archived') = partition (`belongsInTabs` tabSids) archived
+      (tabbed, rest) = partition (\(_, m) -> smId m `Set.member` tabSids) all_
+      (recent, parked) = partition (\(s, _) -> s == StRecent) rest
+      -- 'settableStatuses' order (Recent excluded — it is its own bucket), so
+      -- the wire order is a product decision rather than a Set accident.
+      groups =
+        [ (s, [ m | (s', m) <- parked, s' == s ])
+        | s <- settableStatuses, s /= StRecent
+        , any (\(s', _) -> s' == s) parked
+        ]
   in PartitionedSessions
-       { psTabSessions = tabbedFromRecent <> tabbedFromArchived
-       , psRecentSessions = recent'
-       , psArchivedSessions = archived'
+       { psTabSessions = tabbed
+       , psRecentSessions = recent
+       , psByStatus = groups
        }
-  where
-    belongsInTabs s tabSids = smId s `Set.member` tabSids

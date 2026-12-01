@@ -166,8 +166,8 @@ import Seal.Security.Crypto (sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (branchSession)
 import Seal.Session.Store
-  ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
-  , listSessions, newSession, newSessionMeta, resolveDefaultAgent
+  ( SessionRuntime (..), defaultSessionSelection, listSessionsWithStatus
+  , newSession, newSessionMeta, resolveDefaultAgent
   , saveSessionMeta, updateSessionAgent
   , updateSessionStatus, updateSessionSystemOverride
   , updateSessionDescription
@@ -388,17 +388,19 @@ dispatchApi deps req respond =
     -- @/api/sessions/archived@.
     (m', ["api", "sessions"]) | m' == methodGet -> do
       let paths = srPaths (adSessionRuntime deps)
-      metas <- listSessions paths
+      -- The grouped lister, so every row carries its own sessionStatus (not
+      -- only the /api/lists snapshot). Only archived is filtered out.
+      pairs <- filter (\(st, _) -> st /= StArchived) <$> listSessionsWithStatus paths
       machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
+      infos <- mapM (uncurry (sessionInfoJsonWithSnippet machineFallback paths)) pairs
       respond (jsonLBS status200 (A.encode infos))
     -- GET /api/sessions/archived -> the archived sessions (those carrying an
     -- @archived@ marker file). Same shape as /api/sessions.
     (m', ["api", "sessions", "archived"]) | m' == methodGet -> do
       let paths = srPaths (adSessionRuntime deps)
-      metas <- listArchivedSessions paths
+      pairs <- filter (\(st, _) -> st == StArchived) <$> listSessionsWithStatus paths
       machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
+      infos <- mapM (uncurry (sessionInfoJsonWithSnippet machineFallback paths)) pairs
       respond (jsonLBS status200 (A.encode infos))
     -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
     -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are
