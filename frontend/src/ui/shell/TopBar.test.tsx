@@ -40,3 +40,8 @@ it('offers Sign out when signed in with a passkey, and says when it did not work
   expect(await screen.findByRole('button', { name: 'Sign out failed, try again' })).toBeEnabled()
   expect(signOut).toHaveBeenCalledTimes(1)
 })
+
+it('names the version beside the brand', () => {
+  show({ page: 'start' })
+  expect(screen.getByText('v0.1.0')).toBeInTheDocument()
+})

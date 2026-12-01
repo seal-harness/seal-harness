@@ -29,6 +29,9 @@ function SessionListButton() {
   )
 }
 
+/** The app's version, as the package names it. */
+const VERSION = 'v0.1.0'
+
 const OPEN_WARNING = 'Anyone who can reach this address has full control of every session. Add a passkey in Settings, Access to turn protection on.'
 
 /** On every page while passkey protection is off; opens the Access settings. */
@@ -66,7 +69,9 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
   // Sessions leads back to the session open last, as long as this page lives.
   const sessions = useRef<Route>({ page: 'start' })
   sessions.current = sessionsReturn(sessions.current, route)
-  const brand = <div className="brand"><Logo theme={theme} />Seal Harness</div>
+  const brand = (
+    <div className="brand"><Logo theme={theme} />Seal Harness{narrow ? null : <span className="t-meta brand-version">{VERSION}</span>}</div>
+  )
   const signOut = access.signOut ? <SignOut signOut={access.signOut} /> : null
   return (
     <header className="topbar">
