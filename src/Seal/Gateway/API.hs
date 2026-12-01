@@ -129,6 +129,7 @@ import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMess
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Attachment
   ( AttachmentKind (..), AttachmentRef (..), attachmentBytesCeiling, maxImageBytes, uploadNameText )
+import Seal.Gateway.AttachmentSettings (applyAttachmentSettings, attachmentSettingsJson)
 import Seal.Gateway.Attachments
   ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
   , loadAttachmentLimits
@@ -905,6 +906,13 @@ dispatchApi deps req respond =
     -- the custom-model id history. The frontend loads this on mount so the
     -- form opens with the last-used selection; the custom-model combobox
     -- is populated from the history list.
+    -- GET /api/settings/attachments -> the attachment limits, their
+    -- defaults and bounds. PUT changes them (checked; written atomically).
+    (m', ["api", "settings", "attachments"]) | m' == methodGet ->
+      respond =<< handleAttachmentSettingsGet deps
+    (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< handleAttachmentSettingsPut deps body
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))
@@ -3968,6 +3976,31 @@ handleProviderDelete deps name = do
                             ("the credentials were removed, but the provider config could not be updated: " <> e))
                 Right () -> pure noContent
             else pure noContent
+
+-- | Handle GET /api/settings/attachments: the limits in effect, the
+-- defaults and the bounds ('attachmentSettingsJson').
+handleAttachmentSettingsGet :: ApiDeps -> IO Response
+handleAttachmentSettingsGet deps =
+  withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
+    pure (jsonOk (attachmentSettingsJson cfg))
+
+-- | Handle PUT /api/settings/attachments: change any of the limits (or
+-- @null@ to go back to the default). 400 when a value is out of range or
+-- not a whole number, or a key is unknown; nothing is written then.
+handleAttachmentSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
+handleAttachmentSettingsPut deps body = case A.decode body of
+  Nothing -> pure (errJson status400 "invalid JSON body")
+  Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyAttachmentSettings v cfg0 of
+    Left e -> pure (errJson status400 e)
+    Right _ -> do
+      -- Re-apply inside the write, so a concurrent change to another
+      -- setting is kept.
+      eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyAttachmentSettings v c))
+      case eRes of
+        Left e -> pure (errJson status500 e)
+        Right () -> withReadableConfig cfgPath (pure . jsonOk . attachmentSettingsJson)
+  where
+    cfgPath = srConfigPath (adSessionRuntime deps)
 
 -- | Load the settings file and run the handler with it. When the file
 -- exists but can't be read, answer 503 before anything else happens: acting
