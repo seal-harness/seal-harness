@@ -1391,6 +1391,20 @@ spec = describe "Seal.Gateway.API" $ do
                          , "machine" .= ("tokyo" :: T.Text) ])
         m `shouldBe` Just "tokyo"
 
+    it "a fork through POST /api/sessions/new stays on the parent's machine" $
+      withMachineSessionEnv $ \deps paths -> do
+        let app = apiApp deps
+        parent <- postSessionNewIn app (A.object [ "machine" .= ("tokyo" :: T.Text) ])
+        BS.writeFile (sessionConversationPath paths parent) (userConvLine "one")
+        -- Session ids are minted to the millisecond.
+        threadDelay 20000
+        m <- machineOfNewSession deps paths
+               (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (1 :: Int) ])
+        m `shouldBe` Just "tokyo"
+
+    it "the server lists machines among its features" $
+      gatewayFeatures `shouldContain` ["machines"]
+
     it "POST /api/sessions/new records nothing when machine is omitted" $
       withMachineSessionEnv $ \deps paths -> do
         m <- machineOfNewSession deps paths (A.object [ "channel" .= ("telegram" :: T.Text) ])

@@ -558,7 +558,7 @@ clampLimit = min 200 . max 1 . fromMaybe 50
 -- | What the server can do, for a client to decide what to show. The same
 -- list is in the @hello@ frame and @GET /api/health@.
 gatewayFeatures :: [Text]
-gatewayFeatures = ["seq", "response-ids", "state", "previews", "fork", "versions", "repo-signin-safe", "tools"]
+gatewayFeatures = ["seq", "response-ids", "state", "previews", "fork", "versions", "repo-signin-safe", "tools", "machines"]
 
 -- | The preview size a @focus@ op asks for (@previewBytes@), clamped;
 -- 'Nothing' when it asks for none, so tool results go whole.
