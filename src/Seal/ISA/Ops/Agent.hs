@@ -48,6 +48,7 @@ module Seal.ISA.Ops.Agent
   , authorizeStart
   , encodeForegroundResults
   , encodeSpawnInfos
+  , toJSONChildResult
   , encodeHandoffSpawnInfos
   , completionMessage
   , killSwitchMsg
@@ -79,6 +80,8 @@ import Seal.Agent.Runtime.Delegation
   , AgentCompletionCallback
   , SpawnCallback
   , ChildResult (..)
+  , ChildProviderInfo (..)
+  , renderChildProviderInfo
   , ChildExitReason (..)
   , ChildTask (..)
   , RepoSpec (..)
@@ -1434,7 +1437,13 @@ encodeForegroundResults results = T.intercalate "\n\n" (map renderOne results)
             Nothing -> case crError r of
               Just e  -> "\nerror: " <> e
               Nothing -> ""
-      in header <> sessionLine <> summaryLine
+          -- #371: name what the child actually ran, on success and failure
+          -- alike, so the parent never has to guess which provider erred.
+          providerLine = case crProvider r of
+            Just cpi | not (T.null (renderChildProviderInfo cpi)) ->
+              " " <> renderChildProviderInfo cpi
+            _ -> ""
+      in header <> providerLine <> sessionLine <> summaryLine
 
 -- | Encode a 'ChildResult' as JSON for the 'orRecorded' payload.
 toJSONChildResult :: ChildResult -> Value
@@ -1445,6 +1454,11 @@ toJSONChildResult r = object
   , "summary"       .= crSummary r
   , "child_session" .= fmap sessionIdText (crChildSession r)
   , "duration_seconds" .= crDurationSeconds r
+    -- #371: name what the child actually ran. Secret-free by construction
+    -- (label, model, endpoint host only) — see 'ChildProviderInfo'.
+  , "provider"      .= (cpiLabel <$> crProvider r)
+  , "model"         .= (cpiModel =<< crProvider r)
+  , "endpoint_host" .= (cpiHost =<< crProvider r)
   ]
 
 -- | Build the user-role harness message appended to the parent's
@@ -1469,5 +1483,13 @@ completionMessage r =
         Nothing -> case crError r of
           Just e  -> "\nerror: " <> e
           Nothing -> ""
-  in header <> sessionLine <> summaryLine
+      -- #371: identify the provider/model on BOTH paths. Without it a parent
+      -- receiving "provider error: stream timed out" has no idea WHICH
+      -- provider said so — in the incident behind #371 it assumed "Ollama"
+      -- meant a local daemon and started one on the operator's machine.
+      providerLine = case crProvider r of
+        Just cpi | not (T.null (renderChildProviderInfo cpi)) ->
+          " " <> renderChildProviderInfo cpi
+        _ -> ""
+  in header <> providerLine <> sessionLine <> summaryLine
      <> "\n\nIf you have already sent your final answer, reply with NO_REPLY."

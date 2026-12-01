@@ -710,6 +710,8 @@ test-suite tests
         Seal.Providers.Anthropic.OAuthSpec
         Seal.Providers.ClassSpec
         Seal.Providers.OllamaSpec
+        Seal.Providers.OllamaCopySpec
+        Seal.Agent.Runtime.Delegation.ProviderIdentitySpec
         Seal.Providers.OllamaReadinessSpec
         Seal.Providers.OllamaReadinessProbeSpec
         Seal.Command.ServeWiringSpec
