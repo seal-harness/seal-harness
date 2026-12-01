@@ -15,9 +15,9 @@ export type NoteSection = {
 }
 
 const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.dark`])
-const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleRuns.light', 'AutoScheduleHelper.light']
+const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleHelper.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleRuns.light', 'AutoScheduleHelper.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleHelper.light']
 
 export const NOTES: NoteSection[] = [
   {
@@ -100,6 +100,8 @@ export const NOTES: NoteSection[] = [
       '**Two hints added: "Up to 4,000 characters. It can\'t start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.',
       '**"Last run" doesn\'t say "failed".** The failures count is shown beside it instead.',
       '**"Save changes" is disabled until something changes.** As on SetSkills.',
+      '**"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren\'t built.',
+      '**The schedule hint doesn\'t end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.',
     ],
   },
   {
@@ -107,19 +109,8 @@ export const NOTES: NoteSection[] = [
     scenes: ['AutoScheduleHelper.light'],
     intro: 'The schedule helper opened on nightly. Behind the dialog the page is AutoSchedules, with its differences.',
     items: [
-      '**The next three runs read 02:00, not 03:00.** They are Seal\'s times shown in the browser\'s time zone, as on AutoSchedules.',
+      '**No "Next three runs".** The next run is shown in the figures box only.',
       '**The time zone reads "Europe/Berlin", not "Europe/Berlin (this server)".** The page doesn\'t know the server\'s own time zone.',
-    ],
-  },
-  {
-    title: 'AutoScheduleRuns',
-    scenes: ['AutoScheduleRuns.light'],
-    items: [
-      '**Times are in the browser\'s time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.',
-      '**A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown.',
-      '**No "Copy report" button.** Reports aren\'t built.',
-      '**"Session" heads the last column, not "Session and report".** For the same reason.',
-      '**"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.',
     ],
   },
   {

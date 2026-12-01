@@ -37,7 +37,6 @@ export function NewScheduleEditor({ page }: { page: SchedulesPage }) {
             f={f}
             problems={shown}
             agents={agents.map((a) => a.id)}
-            on={f.enabled}
             canBeBlank={{ timezone: true, agentId: true }}
             onChange={(patch) => page.editNew({ ...f, ...patch })}
           />

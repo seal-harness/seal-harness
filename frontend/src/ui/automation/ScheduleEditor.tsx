@@ -13,7 +13,6 @@ import { ActionFailed } from './ActionFailed'
 import { ScheduleFigures } from './ScheduleFigures'
 import { ScheduleFormFields } from './ScheduleFormFields'
 import { ScheduleStatePill } from './ScheduleStatePill'
-import { RunNowButton } from './useRunNow'
 
 /** One schedule, with unsaved edits kept in this tab. */
 export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: SchedulesPage }) {
@@ -64,7 +63,6 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
             f={f}
             problems={problems}
             agents={agents.map((a) => a.id)}
-            on={schedule.enabled}
             canBeBlank={{ timezone: !schedule.timezone, agentId: !schedule.agentId }}
             onChange={edit}
           />
@@ -107,7 +105,6 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
         </div>
         <button type="button" className="btn btn-primary" disabled={!draft || blocked || conflicted || saving.phase === 'pending'} aria-describedby={draft && blocked ? 'scSaveWhy' : undefined} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(schedule.id)}>Revert</button> : null}
-        <RunNowButton scheduleId={schedule.id} />
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete schedule</button>
       </div>
       {asking ? (

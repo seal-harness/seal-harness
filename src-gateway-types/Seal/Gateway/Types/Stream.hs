@@ -62,7 +62,6 @@ data ChangedArea
   | ChangedAttachments
   | ChangedSchedules
   | ChangedAccess
-  | ChangedScheduleRuns
     -- ^ A schedule's run started or ended. Which schedule is not said.
   deriving stock (Eq, Show, Enum, Bounded)
 
@@ -71,7 +70,6 @@ data ChangedArea
 changedFrameType :: ChangedArea -> Text
 changedFrameType = \case
   ChangedAccess -> "access-changed"
-  ChangedScheduleRuns -> "schedule-runs-changed"
   ChangedSchedules -> "schedules-changed"
   ChangedAttachments -> "attachments-changed"
   ChangedChannels -> "channels-changed"

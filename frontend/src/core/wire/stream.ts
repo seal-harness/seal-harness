@@ -76,7 +76,7 @@ export type Frame =
       totalCount: number | null
       requestBefore: string | null
     }
-  | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' | 'access' | 'schedules' | 'schedule-runs' | 'attachments' | 'channels' | 'secrets' | 'providers' }
+  | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' | 'access' | 'schedules' | 'attachments' | 'channels' | 'secrets' | 'providers' }
   | { type: 'overflow' }
   | HealthFrame
   | { type: 'error'; code: string | null; message: string }
@@ -151,8 +151,6 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
       return ok({ type: 'changed', what: 'attachments' })
     case 'schedules-changed':
       return ok({ type: 'changed', what: 'schedules' })
-    case 'schedule-runs-changed':
-      return ok({ type: 'changed', what: 'schedule-runs' })
     case 'access-changed':
       return ok({ type: 'changed', what: 'access' })
     case 'lists':

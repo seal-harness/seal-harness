@@ -55,7 +55,6 @@ it('decodes the frames the gateway sends today', () => {
   expect(decodeFrame('{"type":"skills-changed"}')).toEqual({ type: 'changed', what: 'skills' })
   expect(decodeFrame('{"type":"access-changed"}')).toEqual({ type: 'changed', what: 'access' })
   expect(decodeFrame('{"type":"schedules-changed"}')).toEqual({ type: 'changed', what: 'schedules' })
-  expect(decodeFrame('{"type":"schedule-runs-changed"}')).toEqual({ type: 'changed', what: 'schedule-runs' })
   expect(decodeFrame('{"type":"attachments-changed"}')).toEqual({ type: 'changed', what: 'attachments' })
   expect(decodeFrame('{"type":"channels-changed"}')).toEqual({ type: 'changed', what: 'channels' })
   expect(decodeFrame('{"type":"secrets-changed"}')).toEqual({ type: 'changed', what: 'secrets' })

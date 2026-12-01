@@ -4,8 +4,7 @@ export type Route =
   | { page: 'session'; id: string }
   /** A fork of session `id` not started yet: its first `at` conversation lines, and a message box. */
   | { page: 'fork'; id: string; at: number }
-  /** `runsOf`: the runs page of that schedule. */
-  | { page: 'automation'; section?: 'schedules' | 'channels'; runsOf?: string }
+  | { page: 'automation'; section?: 'schedules' | 'channels' }
   | { page: 'settings'; section?: SettingsSection }
   /** Whether the parts of Seal are working now. */
   | { page: 'health' }
@@ -43,10 +42,6 @@ export function parse(path: string): Route {
     const id = decode(second)
     return id ? { page: 'fork', id, at: Number(rest[1]) } : { page: 'start' }
   }
-  if (first === 'automation' && second === 'schedules' && rest.length === 2 && rest[1] === 'runs') {
-    const id = decode(rest[0]!)
-    return id ? { page: 'automation', section: 'schedules', runsOf: id } : { page: 'start' }
-  }
   if (first === 'automation' && rest.length === 0) {
     if (!second) return { page: 'automation' }
     if (second === 'schedules' || second === 'channels') return { page: 'automation', section: second }
@@ -66,9 +61,7 @@ export function format(route: Route): string {
     case 'start': return '/'
     case 'session': return `/sessions/${encodeURIComponent(route.id)}`
     case 'fork': return `/sessions/${encodeURIComponent(route.id)}/fork/${route.at}`
-    case 'automation':
-      if (route.runsOf !== undefined) return `/automation/schedules/${encodeURIComponent(route.runsOf)}/runs`
-      return route.section ? `/automation/${route.section}` : '/automation'
+    case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'
   }

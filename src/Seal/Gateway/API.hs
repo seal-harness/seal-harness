@@ -142,7 +142,6 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
-import Seal.Gateway.Schedules (RunNow, ScheduleReply, schedulePreview, scheduleRunNow, scheduleRuns)
 import Seal.Gateway.Health (HealthDeps (..), healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
@@ -280,8 +279,6 @@ data ApiDeps = ApiDeps
   , adPartCache :: Maybe PartCache
     -- ^ The tool-result part last sliced, so a large result loaded in parts
     -- reads the transcript once. 'Nothing' reads it for every slice.
-  , adRunNow :: Maybe RunNow
-    -- ^ Starts a schedule's run at once ('Seal.Cron.Scheduler.newRunNow').
     -- 'Nothing' in tests that don't use it: its route then answers 501.
   }
 
@@ -1014,24 +1011,6 @@ dispatchApi deps req respond =
     (m', ["api", "cron"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSchedules =<< handleCronCreate deps body
-    -- POST /api/cron/preview -> check a schedule and give its next runs; saves nothing.
-    (m', ["api", "cron", "preview"]) | m' == methodPost -> do
-      body <- collectBody req
-      now <- getCurrentTime
-      respond =<< case A.decode body of
-        Nothing -> pure (errJson status400 "invalid JSON body")
-        Just v -> scheduleResponse <$> schedulePreview now v
-    -- POST /api/cron/:id/run -> start one run now, once per changeId.
-    (m', ["api", "cron", jid, "run"]) | m' == methodPost -> case adRunNow deps of
-      Nothing -> respond (errJson status501 "running a schedule now is not available")
-      Just runNow -> do
-        body <- collectBody req
-        respond =<< case A.decode body of
-          Nothing -> pure (errJson status400 "invalid JSON body")
-          Just v -> announceSaved deps ChangedSchedules . scheduleResponse =<< scheduleRunNow runNow (adCronStore deps) jid v
-    -- GET /api/cron/:id/runs -> the schedule's runs ('Seal.Gateway.Schedules').
-    (m', ["api", "cron", jid, "runs"]) | m' == methodGet ->
-      respond . scheduleResponse =<< scheduleRuns (adCronStore deps) jid
     -- GET /api/cron/:id -> read a single cron job (full fields + next_fire).
     (m', ["api", "cron", jid]) | m' == methodGet ->
       respond =<< handleCronGet deps jid
@@ -1047,10 +1026,6 @@ dispatchApi deps req respond =
     (_m', _) | requestMethod req == methodOptions ->
       respond (responseLBS status204 [] "")
     _ -> respond (responseLBS status404 [("Content-Type", "application/json")] "{\"error\":\"not found\"}")
-
--- | A schedule route's answer as a response.
-scheduleResponse :: ScheduleReply -> Response
-scheduleResponse = either (\(st, code, msg) -> errJsonCode st code msg) jsonOk
 
 -- | Pass a save's response on, first telling every open page that @area@
 -- changed when the save succeeded (a 2xx). A refused or failed save

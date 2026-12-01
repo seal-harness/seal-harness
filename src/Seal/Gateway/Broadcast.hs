@@ -27,7 +27,6 @@ module Seal.Gateway.Broadcast
   , announceSkillWrites
   , announceAgentDefWrites
   , announceCronWrites
-  , announceRunWrites
   , announceAudited
   , broadcastToolCall
   , wrapCapsForAskStatus
@@ -248,16 +247,6 @@ announceCronWrites mBroker cs = cs
   , csDelete = \x -> csDelete cs x >> announce
   }
   where announce = broadcastChanged mBroker ChangedSchedules
-
--- | Announce @schedule-runs-changed@ after each saved change to a run
--- row: a run starting, getting its session, or ending. Wraps the
--- scheduler's store, which every run row is written through.
-announceRunWrites :: Maybe StreamBroker -> CronStore -> CronStore
-announceRunWrites mBroker cs = cs
-  { csRecordRun = \j r -> csRecordRun cs j r >> announce
-  , csUpdateRun = \j f -> csUpdateRun cs j f >> announce
-  }
-  where announce = broadcastChanged mBroker ChangedScheduleRuns
 
 -- | Announce the area an audited agent write changed. The vault is shared by
 -- reference, not handed to turns as a store, so SECRET_MANAGE is seen here,

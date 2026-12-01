@@ -1,17 +1,12 @@
 import { useId, useState } from 'react'
 import { buildSchedule, DEFAULT_CHOICE, describeSchedule, readChoice, timeProblem, type HelperChoice } from '../../core/automation/cron'
-import { REFUSED } from '../../core/automation/preview'
-import { Check, Cross } from '../settings/icons'
+import { Check } from '../settings/icons'
 import { FieldError } from './FieldError'
 import { Chevron } from './icons'
-import { dateTime } from './time'
-import { useSchedulePreview } from './useSchedulePreview'
 import { withCurrent } from './zones'
 
 const FIXED = { position: 'fixed', zIndex: 10 } as const
 const WIDE = { width: 640 }
-const NEXT = { gridTemplateColumns: '120px 1fr' }
-const TIMES = { display: 'flex', flexDirection: 'column' } as const
 const OFTEN: { often: HelperChoice['often']; label: string }[] = [
   { often: 'day', label: 'Every day' },
   { often: 'weekdays', label: 'Weekdays' },
@@ -24,9 +19,8 @@ const DAYS = Array.from({ length: 31 }, (_, i) => i + 1)
 const HOURS = [1, 2, 3, 4, 6, 8, 12]
 
 /**
- * Builds the schedule text from plain choices. It shows what the text means,
- * and Seal's next three runs and its verdict on the time zone when this
- * server can say; nothing about either is worked out here.
+ * Builds the schedule text from plain choices. It shows what the text means
+ * but not the next runs: only Seal can work those out.
  */
 export function ScheduleHelperDialog({ schedule, timezone, zones, zoneCanBeBlank, onUse, onCancel }: {
   schedule: string
@@ -44,8 +38,6 @@ export function ScheduleHelperDialog({ schedule, timezone, zones, zoneCanBeBlank
   const built = buildSchedule(c)
   const badTime = timeProblem(c.time)
   const words = built ? describeSchedule(built) : null
-  const preview = useSchedulePreview(built ?? '', zone)
-  const refused = preview?.phase === 'refused' ? (preview.code === 'unknown_time_zone' ? REFUSED.timezone : REFUSED.schedule) : null
   return (
     <div className="scrim" style={FIXED}>
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}t`} style={WIDE} onKeyDown={(e) => { if (e.key === 'Escape') onCancel() }}>
@@ -87,26 +79,9 @@ export function ScheduleHelperDialog({ schedule, timezone, zones, zoneCanBeBlank
               </select>
             </div>
           </div>
-          {built && words && refused ? (
-            <div className="card" role="alert">
-              <div className="card-row"><span className="mark mark-bad" role="img" aria-label="Not usable"><Cross size={10} /></span><span className="t-head">{refused}</span></div>
-            </div>
-          ) : built && words ? (
+          {built && words ? (
             <div className="card">
               <div className="card-row"><span className="mark mark-ok" role="img" aria-label="Valid"><Check /></span><span className="t-head">Runs {words.charAt(0).toLowerCase()}{words.slice(1)}, {zone || 'UTC'}</span></div>
-              {preview ? (
-                <div className="card-row">
-                  <div className="kv" style={NEXT}>
-                    <span className="muted">Next three runs</span>
-                    <span role="status" style={TIMES}>
-                      {preview.phase === 'ok' && preview.nextRuns.length > 0 ? preview.nextRuns.map((t) => <span key={t}>{dateTime(t) ?? t}</span>)
-                        : preview.phase === 'ok' ? <span>None. Seal finds no date it runs on in the next year.</span>
-                        : preview.phase === 'failed' ? <span className="muted">Not known. Seal didn't answer.</span>
-                        : <span className="muted">Asking Seal…</span>}
-                    </span>
-                  </div>
-                </div>
-              ) : null}
               <button type="button" className="details in-card" aria-expanded={details} onClick={() => setDetails(!details)}>
                 <Chevron open={details} />
                 <span className="strong nowrap">Technical details</span><span className="muted wrap">The same schedule in the short text form, for copying</span>
@@ -118,7 +93,7 @@ export function ScheduleHelperDialog({ schedule, timezone, zones, zoneCanBeBlank
         <div className="dialog-actions">
           <span className="hint" style={{ marginRight: 'auto' }}>Nothing changes until you save the schedule.</span>
           <button type="button" className="btn" onClick={onCancel}>Cancel</button>
-          <button type="button" className="btn btn-primary" disabled={!built || refused !== null} onClick={() => built && onUse(built, zone)}>Use this schedule</button>
+          <button type="button" className="btn btn-primary" disabled={!built} onClick={() => built && onUse(built, zone)}>Use this schedule</button>
         </div>
       </div>
     </div>

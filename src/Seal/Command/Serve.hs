@@ -7,7 +7,6 @@ module Seal.Command.Serve
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (newMVar)
 import Control.Exception (SomeException, catch, try)
 import Control.Monad (when, filterM, void, forever)
 import Data.Foldable (for_, forM_)
@@ -105,7 +104,7 @@ import Seal.Providers.OllamaReadinessProbe
   ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
-import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceRunWrites, restoreFailedLastTurns)
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, restoreFailedLastTurns)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
 import Seal.Audit.Log (AuditSink (..), fileAuditSinkWithGit, setAuditLogger)
@@ -145,7 +144,7 @@ import Seal.Vault.Backend (parseUnlockMode, resolveEncryptor)
 import Seal.Vault.Provision (defaultProvisionDeps)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
-import Seal.Cron.Scheduler (CronScheduler (..), newRunNow, startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
+import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
 import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Transcript.InFlight (repairInterruptedTurns)
@@ -383,10 +382,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- audited agent write changed what they show.
   setAuditLogger ((fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
     { asOnWrite = announceAudited (Just broker) })
-  -- The scheduler's view of the schedule store. The API and the agent's
-  -- schedule operation use the plain store. Every run row it writes tells
-  -- open pages that the schedule's runs changed.
-  let schedulerStore = announceRunWrites (Just broker) (bCronStore backends0)
   -- The last real provider call's outcome, from finished turns, for the
   -- health check. Nothing calls a provider to fill it.
   providerOutcomeVar <- newTVarIO Nothing
@@ -488,11 +483,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- in-flight forever — the bug this all exists to fix.
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
-              csUpdateRun schedulerStore (cjId job)
+              csUpdateRun (bCronStore backends0) (cjId job)
                 (applyRunOutcome now outcome)
               case outcome of
                 Left _ ->
-                  checkAutoDisable schedulerStore (\_ -> pure ()) now job
+                  checkAutoDisable (bCronStore backends0) (\_ -> pure ()) now job
                 Right _ -> pure ()
               unregisterCronHandler (sessionIdText sid)
             void (forkIO (void (handleSend sendDeps sid Nothing (cjPrompt job))))
@@ -531,7 +526,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                  (ls ("failed sessions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   _ <- (do
           now <- getCurrentTime
-          n <- reconcileStaleRuns schedulerStore now
+          n <- reconcileStaleRuns (bCronStore backends0) now
           when (n > 0) $
             logIO logger InfoS (ls ("cron: reconciled " <> T.pack (show n)
                                     <> " stale run row(s) at startup"))
@@ -543,9 +538,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                     pure 0)
   -- Start the cron scheduler (background thread).
   cronStopSignal <- newTVarIO False
-  cronStartLock <- newMVar ()
   let cronScheduler = CronScheduler
-        { csStore = schedulerStore
+        { csStore = bCronStore backends0
         , csFireDelegate = cronFireDelegate
         , csClock = do
             -- Read once per tick, so it also tells the health check the
@@ -557,11 +551,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , csStopSignal = cronStopSignal
         , csMaxConcurrent = defaultMaxConcurrent
         , csNotifyHuman = \_msg -> pure ()
-        , csStartLock = cronStartLock
         }
   void (forkIO (startCronScheduler cronScheduler))
-  -- "Run now" from the web: the scheduler's own start, one run per change id.
-  runScheduleNow <- newRunNow cronScheduler
   wakeMutex <- newSessionWakeMutex
   -- W4: the source-control repo registry handle (closes over
   -- repos.toml). Built once at startup and threaded into ApiDeps for
@@ -830,7 +821,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adMediaPreviewBytes   = mediaPreviewBytes
         , adHttpManager = Just mgr
         , adIconCache = Just iconCache
-        , adRunNow = Just runScheduleNow
         , adHealth = Just HealthDeps
             { _healthDeps_sources = healthSources
             , _healthDeps_changed = healthChanged

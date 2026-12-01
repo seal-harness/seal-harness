@@ -288,7 +288,6 @@ mkVaultDeps vr tmp = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-        , adRunNow = Nothing
         , adSecurityConfig   = defaultSecurityConfig
         , adMkSessionExec    = Nothing
         }

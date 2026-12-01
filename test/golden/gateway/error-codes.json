@@ -18,9 +18,5 @@
   "vault_unreadable",
   "config_write_failed",
   "vault_not_open",
-  "stale_version",
-  "invalid_schedule",
-  "unknown_time_zone",
-  "run_in_progress",
-  "person_required"
+  "stale_version"
 ]

@@ -6,13 +6,13 @@
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import {
-  AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_PREVIEW, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream,
-  scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS, vaultFails,
+  AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream,
+  SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS, vaultFails,
 } from './fixtures.ts'
 import type { Scene } from './scene.ts'
 
 const schedulesApi = {
-  ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS, 'POST /api/cron/preview': NIGHTLY_PREVIEW,
+  ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS,
 }
 
 const heading = (name: string) => async (page: import('@playwright/test').Page) =>
@@ -68,29 +68,22 @@ export const scenes: Scene[] = [
     name: 'AutoSchedules.light',
     path: '/automation/schedules?ui=new',
     api: schedulesApi,
-    stream: scheduleStream,
+    stream: quietStream,
     ready: async (page) => {
       await expect(page.getByText('Check the dependencies of seal-harness')).toBeVisible()
-      await expect(page.getByText(/Next run: tomorrow/)).toBeVisible()
+      await expect(page.getByText(/^Tomorrow \d\d:\d\d$/)).toBeVisible()
     },
   },
   {
     name: 'AutoScheduleHelper.light',
     path: '/automation/schedules?ui=new',
     api: schedulesApi,
-    stream: scheduleStream,
+    stream: quietStream,
     act: async (page) => {
       await expect(page.getByText('Check the dependencies of seal-harness')).toBeVisible()
       await page.getByRole('button', { name: 'Help me set it up' }).click()
     },
-    ready: async (page) => { await expect(page.getByRole('dialog').getByRole('status')).toContainText('Thu 3 Dec, 02:00') },
-  },
-  {
-    name: 'AutoScheduleRuns.light',
-    path: '/automation/schedules/n1/runs?ui=new',
-    api: { ...appApi(), 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/cron/n1/runs': NIGHTLY_RUNS },
-    stream: scheduleStream,
-    ready: async (page) => { await expect(page.getByRole('row')).toHaveCount(7) },
+    ready: async (page) => { await expect(page.getByRole('dialog')).toContainText('Runs every day at 03:00') },
   },
   {
     name: 'OnbSignIn.light',

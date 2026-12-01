@@ -619,7 +619,6 @@ harnessAppWith config paths ref calls = do
 , adIconCache = Nothing
 , adHealth = Just stubHealthDeps
 , adPartCache = Nothing
-        , adRunNow = Nothing
         }
   pure (apiApp deps)
 

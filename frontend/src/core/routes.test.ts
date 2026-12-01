@@ -8,8 +8,6 @@ it('each route survives a trip to its path and back', () => {
     { page: 'fork', id: 'a/b c', at: 12 },
     { page: 'automation' },
     { page: 'automation', section: 'channels' },
-    { page: 'automation', section: 'schedules', runsOf: 'nightly' },
-    { page: 'automation', section: 'schedules', runsOf: 'a/b c' },
     { page: 'settings' },
     { page: 'settings', section: 'repositories' },
     { page: 'settings', section: 'appearance' },

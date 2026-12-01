@@ -17,7 +17,6 @@ module Seal.Cron.Types
   , CronRunStatus (..)
   , slugify
   , computeNextFire
-  , nextFires
   ) where
 
 import Data.Aeson
@@ -282,10 +281,6 @@ data CronRun = CronRun
   , crEndedAt   :: !(Maybe UTCTime)
   , crStatus    :: !CronRunStatus
   , crError     :: !(Maybe Text)
-  , crChangeId  :: !(Maybe Text)
-    -- ^ The id a person's "run now" request carried; 'Nothing' for a
-    -- scheduled run. Kept on the row so a repeated request is recognised,
-    -- also after a restart.
   } deriving stock (Eq, Show, Generic)
 
 instance ToJSON CronRun where
@@ -296,7 +291,6 @@ instance ToJSON CronRun where
     , "ended_at" .= crEndedAt r
     , "status" .= crStatus r
     , "error" .= crError r
-    , "change_id" .= crChangeId r
     ]
 
 instance FromJSON CronRun where
@@ -308,7 +302,6 @@ instance FromJSON CronRun where
     mEnded <- o .:? "ended_at"
     status <- o .: "status"
     mErr <- o .:? "error"
-    mChange <- o .:? "change_id"
     pure CronRun
       { crJobId = jid
       , crSessionId = sid
@@ -316,7 +309,6 @@ instance FromJSON CronRun where
       , crEndedAt = mEnded
       , crStatus = status
       , crError = mErr
-      , crChangeId = mChange
       }
 
 -- ---------------------------------------------------------------------------
@@ -354,16 +346,6 @@ computeNextFire expr mTz refTime =
   case mTz of
     Nothing -> pure (nextFireUTC (ceSchedule expr) refTime)
     Just tz -> nextFireTZ (ceSchedule expr) tz refTime
-
--- | The next @n@ fire times after @from@, each worked out from the one
--- before it, as the scheduler does after each fire. Fewer when the
--- schedule stops matching within a year.
-nextFires :: Int -> CronExpr -> Maybe CronTimeZone -> UTCTime -> IO [UTCTime]
-nextFires n expr mTz from
-  | n <= 0 = pure []
-  | otherwise = computeNextFire expr mTz from >>= \case
-      Nothing -> pure []
-      Just t -> (t :) <$> nextFires (n - 1) expr mTz t
 
 -- | Compute next fire in UTC (no timezone). Searches minute by minute
 -- from the reference time forward, up to a reasonable limit (366 days).

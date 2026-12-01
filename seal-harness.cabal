@@ -283,7 +283,6 @@ library
          Seal.Gateway.Server
          Seal.Gateway.OpenApi
          Seal.Gateway.Health
-         Seal.Gateway.Schedules
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
          Seal.Gateway.ToolResultPreview
@@ -570,7 +569,6 @@ test-suite tests
        Seal.Cron.OperationsSpec
         Seal.ISA.Ops.CronSpec
         Seal.Cron.SchedulerSpec
-        Seal.Gateway.SchedulesSpec
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
         Seal.VersionSpec

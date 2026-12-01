@@ -18,15 +18,3 @@ export function runTime(iso: string | null | undefined, nowMs: number): string |
   const date = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
   return `${date}, ${clock}`
 }
-
-/** A run time in the middle of a sentence: "today 03:00". */
-export const inSentence = (t: string): string => t.replace(/^(Today|Tomorrow|Yesterday)/, (w) => w.toLowerCase())
-
-/** A date and time in this browser's time zone, always with the date: "Tue 1 Dec, 03:00". Null for an unreadable time. */
-export function dateTime(iso: string): string | null {
-  const ms = Date.parse(iso)
-  if (Number.isNaN(ms)) return null
-  const d = new Date(ms)
-  const date = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
-  return `${date}, ${two(d.getHours())}:${two(d.getMinutes())}`
-}

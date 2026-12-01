@@ -1,4 +1,4 @@
-import { arr, bool, DecodeError, nullable, num, obj, str, type Decoder } from '../decode'
+import { arr, bool, nullable, num, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { request, type Result } from './client'
 
@@ -109,49 +109,3 @@ export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Sch
 
 export const deleteSchedule = (ports: Ports, id: string): Promise<Result<null>> =>
   request(ports, { method: 'DELETE', path: path(id) }, () => null)
-
-/** How a run stands. A failed run says only that; Seal sends no reason. */
-export type RunStatus = 'pending' | 'running' | 'completed' | 'failed'
-
-/** One run of a schedule. `sessionId` is null until the run has a session. */
-export type ScheduleRun = { startedAt: string; endedAt: string | null; status: RunStatus; sessionId: string | null; manual: boolean }
-
-const runStatus: Decoder<RunStatus> = (v, at) => {
-  const s = str(v, at)
-  if (s === 'pending' || s === 'running' || s === 'completed' || s === 'failed') return s
-  throw new DecodeError(`${at ?? 'status'}: unknown run status`)
-}
-
-const run: Decoder<ScheduleRun> = (v, at) => {
-  const r = obj({ startedAt: str, endedAt: nullable(str), status: runStatus, sessionId: nullable(str), manual: nullable(bool) })(v, at)
-  return { ...r, manual: r.manual ?? false }
-}
-
-/** A schedule's runs, newest first; only runs since the schedule was made. */
-export const listScheduleRuns = (ports: Ports, id: string): Promise<Result<ScheduleRun[]>> =>
-  request(ports, { method: 'GET', path: `${path(id)}/runs` }, (v, at) => obj({ runs: arr(run) })(v, at).runs)
-
-/**
- * Seal's verdict on a schedule and time zone: the next three runs when they
- * can be used, else the code of what is wrong (`invalid_schedule`,
- * `unknown_time_zone`). An empty list: the schedule never matches a real date.
- */
-export type SchedulePreview = { valid: true; nextRuns: string[] } | { valid: false; code: string }
-
-const preview: Decoder<SchedulePreview> = (v, at) => {
-  const p = obj({ valid: bool })(v, at)
-  if (p.valid) return { valid: true, nextRuns: obj({ nextRuns: arr(str) })(v, at).nextRuns }
-  return { valid: false, code: obj({ code: str })(v, at).code }
-}
-
-/** Ask Seal about a schedule and time zone. Nothing is saved. An empty zone is UTC. */
-export const previewSchedule = (ports: Ports, schedule: string, timezone: string): Promise<Result<SchedulePreview>> =>
-  request(ports, { method: 'POST', path: '/api/cron/preview', body: { schedule, ...(timezone ? { timezone } : {}) } }, preview)
-
-
-/** What Run now started, or the run a repeated change id started before. */
-export type RunNowAnswer = { duplicate: boolean; run: ScheduleRun }
-
-/** Start one run now. The same `changeId` again starts nothing new. */
-export const runScheduleNow = (ports: Ports, id: string, changeId: string): Promise<Result<RunNowAnswer>> =>
-  request(ports, { method: 'POST', path: `${path(id)}/run`, body: { changeId } }, obj({ duplicate: bool, run }))
