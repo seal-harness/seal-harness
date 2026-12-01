@@ -27,12 +27,17 @@ export type LiveReply = {
  */
 export type GapState = 'none' | 'loading' | 'failed'
 
+/** A line Seal said in the session that is not stored; `after` is the newest entry held when it came. */
+export type Notice = { id: string; text: string; after: string | null }
+
 export type SessionStream = {
   sessionId: string
   /** Finished entries, oldest first. An entry never changes once added. */
   entries: readonly WireEntry[]
   live: LiveReply | null
   asks: readonly Ask[]
+  /** Lines Seal said that are not stored; they last while the page holds the session. */
+  notices: readonly Notice[]
   /** Counts live replies so far, for their keys. */
   liveCount: number
   /** Finished response entry id to the key of the live reply it took the place of. */
@@ -41,7 +46,7 @@ export type SessionStream = {
 }
 
 export function emptySession(sessionId: string): SessionStream {
-  return { sessionId, entries: [], live: null, asks: [], liveCount: 0, replaced: new Map(), gap: 'none' }
+  return { sessionId, entries: [], live: null, asks: [], notices: [], liveCount: 0, replaced: new Map(), gap: 'none' }
 }
 
 /** The text of a response payload's text blocks. */
@@ -145,6 +150,9 @@ export function reduce(s: SessionStream, f: Frame): SessionStream {
       const liveCount = s.liveCount + 1
       return { ...s, liveCount, live: { key: `live-${liveCount}`, entry: f.entry, text, turnText: f.turnText } }
     }
+    case 'notice':
+      if (s.notices.some((n) => n.id === f.id)) return s
+      return { ...s, notices: [...s.notices, { id: f.id, text: f.text, after: s.entries[s.entries.length - 1]?.id ?? null }] }
     case 'ask':
       return { ...s, asks: [...s.asks.filter((a) => a.id !== f.ask.id), f.ask] }
     case 'activity': {

@@ -156,3 +156,12 @@ it('keeps which sessions need a person in a lists frame', () => {
   const old = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [] }))
   expect(old).toMatchObject({ type: 'lists', needsYouSessionIds: [] })
 })
+
+it("reads an entry with only id, role and content as Seal's notice, not as damage", () => {
+  const adoption = { id: 'adoption-builder', role: 'assistant', content: 'pinned host key for machine "builder".' }
+  expect(decodeFrame(j({ type: 'entry', sessionId: 's1', entry: adoption }))).toEqual({ type: 'notice', sessionId: 's1', id: 'adoption-builder', text: 'pinned host key for machine "builder".' })
+  expect(decodeFrame(j({ type: 'entry', sessionId: 's1', seq: 7, entry: adoption }))).toMatchObject({ type: 'notice', seq: 7 })
+  for (const damaged of [{ ...adoption, content: 3 }, { ...adoption, role: 'user' }, { ...adoption, id: '' }, { ...adoption, direction: 'response' }]) {
+    expect(decodeFrame(j({ type: 'entry', sessionId: 's1', entry: damaged }))).toBeNull()
+  }
+})

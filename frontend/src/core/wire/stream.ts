@@ -59,6 +59,12 @@ export type Frame =
   /** The live reply so far. `turnText` is every reply of the turn, when sent. */
   | ({ type: 'entry-update'; sessionId: string; entry: WireEntry; turnText: string | null } & Seq)
   | ({ type: 'ask'; sessionId: string; ask: Ask } & Seq)
+  /**
+   * A line Seal says in the session that is not part of its transcript,
+   * e.g. that it pinned a machine's host key. It arrives as an entry with
+   * only `id`, `role` and `content`, and is not stored.
+   */
+  | ({ type: 'notice'; sessionId: string; id: string; text: string } & Seq)
   | ({ type: 'ask_resolved'; sessionId: string; askId: string; resolution: string } & Seq)
   /** `resync`: the replay may have left entries out, so the session must be reloaded. */
   | { type: 'replay-end'; sessionId: string; lastReplayedEntryId: string | null; resync: boolean }
@@ -173,6 +179,7 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
     case 'activity':
     case 'entry':
     case 'entry-update':
+    case 'notice':
     case 'ask':
     case 'ask_resolved':
       return ok({ ...r.value, seq: v.seq })
@@ -189,7 +196,13 @@ function decodeSessionFrame(v: Obj, sessionId: string): Decoded<Frame> {
     }
     case 'entry': {
       const e = decodeEntry(v.entry)
-      return e.ok ? ok({ type, sessionId, entry: e.value }) : e
+      if (e.ok) return ok({ type, sessionId, entry: e.value })
+      const n = v.entry
+      // A notice has no direction; an entry with a damaged one stays damaged.
+      if (isObj(n) && n.direction === undefined && isNonEmptyString(n.id) && n.role === 'assistant' && isNonEmptyString(n.content)) {
+        return ok({ type: 'notice', sessionId, id: n.id, text: n.content })
+      }
+      return e
     }
     case 'entry-update': {
       const e = decodeEntry(v.entry)

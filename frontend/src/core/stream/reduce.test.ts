@@ -129,3 +129,10 @@ it('a turn that ends, however it ends, ends the live reply', () => {
   const running = reduce(s, { type: 'activity', sessionId: 's1', activity: { kind: 'turn', turnId: 't1', state: 'running', outcome: null } })
   expect(running).toBe(s)
 })
+
+it("keeps Seal's notices once each, after the newest entry held when they came", () => {
+  const notice = (id: string, text: string): Frame => ({ type: 'notice', sessionId: 's1', id, text })
+  const s = run(emptySession('s1'), [notice('adoption-a', 'pinned a'), done('1', 'request', 'hi'), notice('adoption-b', 'pinned b'), notice('adoption-b', 'pinned b')])
+  expect(s.notices).toEqual([{ id: 'adoption-a', text: 'pinned a', after: null }, { id: 'adoption-b', text: 'pinned b', after: '1' }])
+  expect(s.entries.map((e) => e.id)).toEqual(['1'])
+})

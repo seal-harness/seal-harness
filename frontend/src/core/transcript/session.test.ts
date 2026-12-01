@@ -210,3 +210,17 @@ it('shows that missed updates are loading, then the missed messages in order', a
   expect(t.get()).toMatchObject({ gap: 'none' })
   expect(texts(t)).toEqual(['first', 'second', 'third', 'fourth'])
 })
+
+it("shows Seal's notice where it came, between the messages, as Seal's", async () => {
+  const { ports, answer, settle, lastSocket } = heldPorts()
+  const t = quiet(ports, 'a')
+  answer('/api/sessions/a/transcript', [said('0', 'first')])
+  await settle()
+  lastSocket().open()
+  lastSocket().push({ type: 'entry', sessionId: 'a', entry: { id: 'adoption-builder', role: 'assistant', content: 'pinned host key for machine "builder".' } })
+  lastSocket().push({ type: 'entry', sessionId: 'a', entry: said('1', 'second') })
+  await settle()
+  expect(texts(t)).toEqual(['first', 'pinned host key for machine "builder".', 'second'])
+  const v = t.get()
+  expect(v.phase === 'ready' && v.rows[1]).toMatchObject({ kind: 'message', from: 'seal', sender: 'Seal', key: 'notice-adoption-builder' })
+})

@@ -41,6 +41,7 @@ import type { WireEntry } from '../wire/entry'
 import { createStore } from '../store'
 import { FIRST_LOAD, getTranscript, getWholeTranscript } from './load'
 import { messageRows, type MessageRow, type TranscriptRow } from './messages'
+import { withNotices } from './notices'
 
 /** Whether there are messages before the first one loaded. */
 export type OlderState = 'more' | 'loading' | 'failed' | 'start'
@@ -128,7 +129,8 @@ export function openTranscript(
   let view: TranscriptView = LOADING
 
   const viewOf = (r: Resource<WireEntry[]>, s: SessionStream, o: Older): TranscriptView => {
-    const rows = messageRows(sessionId, o.entries.length > 0 ? [...o.entries, ...s.entries] : s.entries)
+    const entries = o.entries.length > 0 ? [...o.entries, ...s.entries] : s.entries
+    const rows = withNotices(messageRows(sessionId, entries), entries, s.notices)
     if (s.live !== null) {
       if (s.live !== liveSeen) {
         liveSeen = s.live
