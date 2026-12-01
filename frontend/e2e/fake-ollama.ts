@@ -73,6 +73,19 @@ export function failFor(text: string): boolean {
   return /^(?:\[[^\]]*\]\s*)?fail:/.test(text)
 }
 
+/**
+ * A user message `prompt-has: <text> | <text>` makes the model say, for each
+ * text, whether its system prompt contains it, so a test can see what the
+ * agent was told without reading the whole prompt.
+ */
+export function promptHasReply(text: string, messages: ChatMessage[]): string | null {
+  const m = /^(?:\[[^\]]*\]\s*)?prompt-has:\s*(.*)$/s.exec(text)
+  if (!m) return null
+  const system = messages.filter((x) => x.role === 'system').map((x) => x.content ?? '').join('\n')
+  const needles = m[1]!.split('|').map((n) => n.trim()).filter(Boolean)
+  return `**Prompt has:** ${needles.map((n) => `${n}=${system.includes(n) ? 'yes' : 'no'}`).join('; ')}`
+}
+
 /** The reply once the human has answered: it quotes the answer. */
 export function replyToAnswer(answer: string): string {
   return `**Answer received:** ${answer}`
@@ -101,7 +114,7 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
         const userText = lastUserText(parsed.messages)
         const tools = last?.role === 'tool' ? null : toolsFor(userText)
         const ask = last?.role === 'tool' ? null : askFor(userText)
-        const reply = last?.role !== 'tool' ? replyTo(userText)
+        const reply = last?.role !== 'tool' ? (promptHasReply(userText, parsed.messages) ?? replyTo(userText))
           : afterTools(parsed.messages) ? TOOLS_REPLY
           : replyToAnswer(last.content ?? '')
         res.setHeader('content-type', 'application/x-ndjson')
