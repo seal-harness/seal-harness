@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { getSchedule, type Schedule } from '../../core/api/schedules'
 import { createResource } from '../../core/resources/resource'
+import { format, type Route } from '../../core/routes'
 import { usePorts, useStore } from '../bind/core'
+import { useFeature } from '../bind/live'
+import { navigate } from '../shell/router'
 import { runTime } from './time'
 
 const KV = { gridTemplateColumns: '120px 1fr 120px 1fr' }
@@ -23,6 +26,8 @@ export function ScheduleFigures({ schedule }: { schedule: Schedule }) {
     detail.reload()
   }, [detail, schedule])
   const now = ports.clock.now()
+  const runsListed = useFeature('schedule-runs')
+  const runs: Route = { page: 'automation', section: 'schedules', runsOf: schedule.id }
   const next = d.data?.nextRun
   return (
     <div className="card">
@@ -35,7 +40,10 @@ export function ScheduleFigures({ schedule }: { schedule: Schedule }) {
           <span>Failures in a row</span><span className={schedule.failuresInARow > 0 ? 'bad strong' : undefined}>{schedule.failuresInARow}</span>
         </div>
       </div>
-      <div className="card-row"><span className="muted">Each run opens its own session. Times are in this browser's time zone.</span></div>
+      <div className="card-row">
+        <span className="muted">Each run opens its own session. Times are in this browser's time zone.</span>
+        {runsListed ? <a href={format(runs)} className="btn btn-sm push" onClick={(e) => { e.preventDefault(); navigate(runs) }}>See all runs</a> : null}
+      </div>
     </div>
   )
 }

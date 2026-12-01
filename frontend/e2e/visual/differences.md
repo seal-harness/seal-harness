@@ -9,6 +9,7 @@ by scene;** a scene with no approval in `approved.json` only reports. Once
 approved, a scene fails as soon as its screenshot changes at all.
 
 Last full run: Linux, chromium 156.0.8078.4. 29 scenes, 29 not approved yet. Every pixel counts; nothing is masked and there is no tolerance.
+Last full run: Linux, chromium 156.0.8078.4. 18 scenes, 18 not approved yet. Every pixel counts; nothing is masked and there is no tolerance.
 
 ## Scenes
 
@@ -26,6 +27,9 @@ Last full run: Linux, chromium 156.0.8078.4. 29 scenes, 29 not approved yet. Eve
 | Onb4Unreachable.light | 28,861 of 912,000 | 3.2% | reported: not approved yet | `324bce629142` |
 | Onb4VaultLocked.light | 19,492 of 912,000 | 2.1% | reported: not approved yet | `7d1adf5b332b` |
 | OnbDoneCheckFailed.light | 74,682 of 912,000 | 8.2% | reported: not approved yet | `b6fe7d7e6616` |
+| AutoScheduleRuns.light | 50,672 of 1,296,000 | 3.9% | reported: not approved yet | `c068d4d3be82` |
+| AutoSchedules.dark | 93,037 of 1,296,000 | 7.2% | reported: dark scene, not approved yet | `d049c86a2cb6` |
+| AutoSchedules.light | 92,694 of 1,296,000 | 7.2% | reported: not approved yet | `df6b59d2931b` |
 | OnbSignIn.dark | 34,001 of 912,000 | 3.7% | reported: dark scene, not approved yet | `98867842506d` |
 | OnbSignIn.light | 33,975 of 912,000 | 3.7% | reported: not approved yet | `6ceec505e24c` |
 | SetNarrowEditor.dark | 281,949 of 540,000 | 52.2% | reported: dark scene, not approved yet | `04f7bc7d8bed` |
@@ -60,6 +64,7 @@ In `frontend/`, inside the Nix shell:
 ## On every app screen
 
 Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkSessionFailed.light, WorkFork.light, WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
+Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, AutoScheduleRuns.light, WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
 1. **Top bar: "Problems" and its count left out.** The app shows Problems only once the server offers it, and the example data doesn't yet.
 2. **Top bar: "Report a problem" button left out.** Postponed by the owner.
@@ -69,6 +74,7 @@ Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSe
 Where the list is drawn: the wide screens, and the narrow list opened from the top bar.
 
 Scenes: WorkSession.light, WorkSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkNarrowList.light, WorkSessionFailed.light, WorkFork.light.
+Scenes: WorkSession.light, WorkSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, AutoScheduleRuns.light, WorkNarrowList.light.
 
 3. **Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design's fixed height, so a blank line remains.
 4. **The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.
@@ -133,6 +139,23 @@ Scenes: AutoSchedules.light, AutoSchedules.dark.
 33. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
 34. **"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren't built.
 35. **"Save changes" is disabled until something changes.** As on SetSkills.
+23. **Times are in the browser's time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser's time zone."
+24. **The schedule hint doesn't end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.
+25. **Two hints added: "Up to 4,000 characters. It can't start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.
+26. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
+27. **"Run now" left out.** Running a schedule on demand isn't built.
+28. **"Save changes" is disabled until something changes.** As on SetSkills.
+
+## AutoScheduleRuns
+
+Scenes: AutoScheduleRuns.light.
+
+29. **Times are in the browser's time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.
+30. **A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown (decision D-30).
+31. **No "Copy report" button.** Reports aren't built.
+32. **"Session" heads the last column, not "Session and report".** For the same reason.
+33. **"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.
+34. **"Run now" left out of the page head.** Running a schedule on demand isn't built.
 
 ## OnbSignIn
 
@@ -156,6 +179,8 @@ Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.lig
 44. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
 45. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
 46. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
+35. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
+36. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
 
 ## Narrow windows
 
@@ -165,6 +190,10 @@ Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.da
 48. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
 49. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
 50. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+37. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+38. **The top bar's second line holds the menu and "Jump to" only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+39. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+40. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 

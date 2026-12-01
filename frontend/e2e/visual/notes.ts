@@ -18,6 +18,9 @@ const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.d
 const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
 const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light']
+const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light']
+const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light', 'WorkNarrowList.light']
 
 export const NOTES: NoteSection[] = [
   {
@@ -100,8 +103,20 @@ export const NOTES: NoteSection[] = [
       '**The schedule hint doesn\'t end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.',
       '**Two hints added: "Up to 4,000 characters. It can\'t start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.',
       '**"Last run" doesn\'t say "failed".** The failures count is shown beside it instead.',
-      '**"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren\'t built.',
+      '**"Run now" left out.** Running a schedule on demand isn\'t built.',
       '**"Save changes" is disabled until something changes.** As on SetSkills.',
+    ],
+  },
+  {
+    title: 'AutoScheduleRuns',
+    scenes: ['AutoScheduleRuns.light'],
+    items: [
+      '**Times are in the browser\'s time zone.** As on AutoSchedules: the rows and the next run read 02:00 where the design reads 03:00.',
+      '**A failed run says "Failed" only, not "Failed: provider rate limit".** Seal sends no reason for a failed run, so none is shown (decision D-30).',
+      '**No "Copy report" button.** Reports aren\'t built.',
+      '**"Session" heads the last column, not "Session and report".** For the same reason.',
+      '**"Showing the 6 newest of 41 runs" says Seal keeps the newest 100, and there is no "Show older runs".** Seal sends every run it keeps at once.',
+      '**"Run now" left out of the page head.** Running a schedule on demand isn\'t built.',
     ],
   },
   {

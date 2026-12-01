@@ -194,6 +194,26 @@ export const SCHEDULES = [
 
 export const NIGHTLY_WITH_NEXT = { ...NIGHTLY, next_fire: '2026-12-01T02:00:00Z' }
 
+/** The stream of a server that offers the schedule routes. */
+export const scheduleStream: Stream = { open: [{ ...HELLO, features: ['schedule-runs', 'schedule-preview', 'schedule-run'] }] }
+
+const nightlyRun = (day: string, took: number, status: 'completed' | 'failed', sessionId: string) => {
+  const startedAt = `${day}T02:00:00Z`
+  return { startedAt, endedAt: new Date(Date.parse(startedAt) + took * 1000).toISOString(), status, sessionId, manual: false }
+}
+
+/** The design's six newest runs of nightly; the two newest failed. */
+export const NIGHTLY_RUNS = {
+  runs: [
+    nightlyRun('2026-11-30', 108, 'failed', 's-nightly-6'),
+    nightlyRun('2026-11-29', 5, 'failed', 's-nightly-5'),
+    nightlyRun('2026-11-28', 372, 'completed', 's-nightly-4'),
+    nightlyRun('2026-11-27', 288, 'completed', 's-nightly-3'),
+    nightlyRun('2026-11-26', 423, 'completed', 's-nightly-2'),
+    nightlyRun('2026-11-25', 331, 'completed', 's-nightly-1'),
+  ],
+}
+
 // ---------- setup: sign in ----------
 
 export const SIGN_IN_NEEDED = {

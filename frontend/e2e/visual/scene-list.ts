@@ -8,6 +8,7 @@ import type { Page } from '@playwright/test'
 import {
   AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
   vaultFails,
+  AGENTS, appApi, cacheSession, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
 } from './fixtures.ts'
 import type { Scene } from './scene.ts'
 
@@ -64,8 +65,15 @@ export const scenes: Scene[] = [
     name: 'AutoSchedules.light',
     path: '/automation/schedules?ui=new',
     api: { ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS },
-    stream: quietStream,
+    stream: scheduleStream,
     ready: async (page) => { await expect(page.getByText('Check the dependencies of seal-harness')).toBeVisible() },
+  },
+  {
+    name: 'AutoScheduleRuns.light',
+    path: '/automation/schedules/n1/runs?ui=new',
+    api: { ...appApi(), 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/cron/n1/runs': NIGHTLY_RUNS },
+    stream: scheduleStream,
+    ready: async (page) => { await expect(page.getByRole('row')).toHaveCount(7) },
   },
   {
     name: 'OnbSignIn.light',

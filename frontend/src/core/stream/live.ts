@@ -10,6 +10,7 @@
  *   live.onCatchUp(fn)              told when a session's missed updates start loading
  *   live.onFrame(fn)                every usable frame (lists, activity, changes...) for other parts
  *   live.previews()                 whether to ask for shortened tool results
+ *   live.features                   Store<string[] | null>: what the server offers, from its latest hello
  *   live.reconnectNow(); live.close()
  *
  * Only one session streams at a time: `openSession` moves the focus. On each
@@ -70,6 +71,8 @@ export interface LiveConnection {
   onFrame(fn: (f: Frame) => void): () => void
   /** Whether the server offers shortened tool results, as it last said. */
   previews(): boolean
+  /** What the server offers, from its latest `hello`; null until one came. */
+  features: Store<readonly string[] | null>
   reconnectNow(): void
   close(): void
 }
@@ -98,6 +101,7 @@ export function createLiveConnection(
   const sessions = new Map<string, SessionStore>()
   const catchingUp = createStore(false)
   const features = createStore<readonly string[]>([])
+  const features = createStore<readonly string[] | null>(null)
   // The newest entry held before each session's last gap: its reload loads from there.
   const gapFrom = new Map<string, string | undefined>()
   const catchUpFns = new Set<(sessionId: string) => void>()
@@ -264,6 +268,7 @@ export function createLiveConnection(
     state: socket.state,
     features,
     catchingUp,
+    features,
     openSession(id, since) {
       const store = storeFor(id)
       // Event numbers seen for another session say nothing about this one.

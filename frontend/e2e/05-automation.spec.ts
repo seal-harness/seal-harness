@@ -206,6 +206,22 @@ test('Delete asks first, Cancel sends nothing, and only the chosen schedule goes
   expect(changes).toEqual([`DELETE /api/cron/${doomed}`])
 })
 
+test("a schedule's runs open from its figures, with none listed before its first run", async ({ page }) => {
+  const id = await schedule(page, 'e2e-runs', { timezone: 'Europe/Berlin' })
+  const changes = writes(page)
+  await page.goto('/automation/schedules?ui=new')
+  await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-runs/ }).click()
+  await automation(page).getByRole('link', { name: 'See all runs' }).click()
+  await expect(page).toHaveURL(new RegExp(`/automation/schedules/${id}/runs`))
+  await expect(automation(page).getByRole('heading', { name: 'e2e-runs' })).toBeVisible()
+  await expect(automation(page)).toContainText('Runs · every day at 03:00, Europe/Berlin')
+  await expect(automation(page)).toContainText('0 runs')
+  await expect(automation(page)).toContainText('No runs yet.')
+  await automation(page).getByRole('link', { name: 'Back to the schedules' }).click()
+  await expect(page).toHaveURL(/\/automation\/schedules$/)
+  expect(changes).toEqual([])
+})
+
 test('the schedule helper writes the schedule from plain choices, and Cancel changes nothing', async ({ page }) => {
   await schedule(page, 'e2e-helper')
   const changes = writes(page)

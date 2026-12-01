@@ -8,6 +8,8 @@ it('each route survives a trip to its path and back', () => {
     { page: 'fork', id: 'a/b c', at: 12 },
     { page: 'automation' },
     { page: 'automation', section: 'channels' },
+    { page: 'automation', section: 'schedules', runsOf: 'nightly' },
+    { page: 'automation', section: 'schedules', runsOf: 'a/b c' },
     { page: 'settings' },
     { page: 'settings', section: 'repositories' },
     { page: 'problems' },
@@ -26,6 +28,7 @@ it("today's paths lead to their new place", () => {
 
 it('unknown or broken paths lead to the start page', () => {
   for (const p of ['/nope', '/sessions', '/sessions/a/b', '/sessions/a/fork/x', '/sessions/a/fork/-1', '/sessions/a/fork/1.5', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3']) {
+  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3', '/automation/schedules/x', '/automation/channels/x/runs']) {
     expect(parse(p)).toEqual({ page: 'start' })
   }
 })

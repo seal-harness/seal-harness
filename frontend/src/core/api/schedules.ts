@@ -1,4 +1,4 @@
-import { arr, bool, nullable, num, obj, str, type Decoder } from '../decode'
+import { arr, bool, DecodeError, nullable, num, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { request, type Result } from './client'
 
@@ -109,3 +109,24 @@ export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Sch
 
 export const deleteSchedule = (ports: Ports, id: string): Promise<Result<null>> =>
   request(ports, { method: 'DELETE', path: path(id) }, () => null)
+
+/** How a run stands. A failed run says only that; Seal sends no reason. */
+export type RunStatus = 'pending' | 'running' | 'completed' | 'failed'
+
+/** One run of a schedule. `sessionId` is null until the run has a session. */
+export type ScheduleRun = { startedAt: string; endedAt: string | null; status: RunStatus; sessionId: string | null; manual: boolean }
+
+const runStatus: Decoder<RunStatus> = (v, at) => {
+  const s = str(v, at)
+  if (s === 'pending' || s === 'running' || s === 'completed' || s === 'failed') return s
+  throw new DecodeError(`${at ?? 'status'}: unknown run status`)
+}
+
+const run: Decoder<ScheduleRun> = (v, at) => {
+  const r = obj({ startedAt: str, endedAt: nullable(str), status: runStatus, sessionId: nullable(str), manual: nullable(bool) })(v, at)
+  return { ...r, manual: r.manual ?? false }
+}
+
+/** A schedule's runs, newest first; only runs since the schedule was made. */
+export const listScheduleRuns = (ports: Ports, id: string): Promise<Result<ScheduleRun[]>> =>
+  request(ports, { method: 'GET', path: `${path(id)}/runs` }, (v, at) => obj({ runs: arr(run) })(v, at).runs)
