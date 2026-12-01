@@ -48,7 +48,7 @@ export type FilesBrowser = Store<BrowserState> & {
 const HIDDEN_KEY = 'seal.files.showHidden'
 
 /** Folders first, then by name; names that would lead out of the folder are dropped. */
-function tidy(folder: string, entries: FileEntry[]): FileEntry[] {
+export function tidy(folder: string, entries: FileEntry[]): FileEntry[] {
   return entries
     .filter((e) => childPath('/', folder, e.name) !== null)
     .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
