@@ -3,7 +3,9 @@ import { createAction } from '../../core/actions/runner'
 import type { Skill } from '../../core/api/skills'
 import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
 import { usePorts, useStore } from '../bind/core'
+import { ChangedElsewhere, ChooseVersion } from './ChangedElsewhere'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Warn } from './icons'
 import { SaveFailed, SaveStatus } from './results'
 import { BackToList } from './steps'
 
@@ -27,6 +29,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
     return r
   }))
   const removing = useStore(remove)
+  const drift = page.drift(skill)
   const quiet = saving.phase === 'idle' || (saving.phase === 'done' && draft !== undefined)
   return (
     <div className="editor">
@@ -53,16 +56,19 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
           <span className="t-meta">Loaded by an agent when it asks for it. The name and group can't be changed here.</span>
         </div>
       </div>
+      {drift === 'changed' ? <ChangedElsewhere what="skill" onKeepMine={() => page.keepMine(skill)} onTakeTheirs={() => page.revert(skill.id)} /> : null}
       {draft ? <SaveFailed state={saving} at={at} /> : null}
       <SaveFailed state={removing} at={at} title="The skill was not deleted" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {!quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the skill" />
+          {drift === 'changed' ? <ChooseVersion />
+            : !quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the skill" />
+            : drift === 'unknown' ? <span className="row warn"><Warn /><span>Seal can't tell whether this skill was changed elsewhere since you started editing. Saving replaces what is stored.</span></span>
             : draft ? (
               <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
             ) : null}
         </div>
-        <button type="button" className="btn btn-primary" disabled={!draft || saving.phase === 'pending'} onClick={() => void save.start(undefined)}>Save changes</button>
+        <button type="button" className="btn btn-primary" disabled={!draft || drift === 'changed' || saving.phase === 'pending'} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(skill.id)}>Revert</button> : null}
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete skill</button>
       </div>

@@ -541,3 +541,28 @@ test('live: a change made elsewhere shows on the open lists without a reload', a
   await page.request.put('/api/repos/e2e-live-repo', { data: { url: 'https://github.com/elsewhere/e2e-live-repo.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-live-repo' } } })
   await expect(row).toContainText('github.com/elsewhere/e2e-live-repo')
 })
+
+test('live: a skill changed elsewhere while edited keeps the draft and asks which version to go on with', async ({ page }) => {
+  await skill(page, 'e2e-conflict', null, 'Conflict me', 'Original')
+  const put = (body: string) => page.request.put('/api/skills/' + encodeURIComponent('user/e2e-conflict'), { data: { description: 'Conflict me', body } })
+  await page.goto('/settings/skills?ui=new')
+  await settings(page).getByRole('button', { name: /e2e-conflict/ }).click()
+  await page.getByLabel('Instructions').fill('Mine')
+  await put('Theirs')
+  const notice = settings(page).getByRole('alert')
+  await expect(notice).toContainText('This skill was changed elsewhere while you were editing')
+  await expect(page.getByLabel('Instructions')).toHaveValue('Mine')
+  await expect(settings(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
+
+  await notice.getByRole('button', { name: 'Keep my version' }).click()
+  await expect(notice).toHaveCount(0)
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  await expect(settings(page).getByRole('status')).toHaveText(/^Saved/)
+  expect(await (await page.request.get('/api/skills/' + encodeURIComponent('user/e2e-conflict'))).json()).toMatchObject({ body: 'Mine' })
+
+  await page.getByLabel('Instructions').fill('Mine again')
+  await put('Theirs again')
+  await notice.getByRole('button', { name: 'Load the newer version' }).click()
+  await expect(page.getByLabel('Instructions')).toHaveValue('Theirs again')
+  await expect(notice).toHaveCount(0)
+})

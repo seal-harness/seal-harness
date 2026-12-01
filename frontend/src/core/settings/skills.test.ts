@@ -130,3 +130,56 @@ it('delete sends the full id and the list then shows what Seal still has', async
   expect(page.list.get().data!.map((s) => s.id)).toEqual(['user/docs/notes', 'user/core/x'])
   expect(await page.remove('user/core/x')).toMatchObject({ ok: false, error: { kind: 'failed' } })
 })
+
+it('a skill changed elsewhere while edited keeps the draft and says so; keep mine or take theirs ends it', async () => {
+  let body = 'b'
+  const g = gateway((req) => (req.method === 'GET'
+    ? { status: 200, body: [{ id: 'user/a', description: 'd', group: null, body, updated_at: null }] }
+    : { status: 200, body: {} }))
+  const page = createSkillsPage(g.ports)
+  await tick()
+  const now = () => page.list.get().data![0]!
+  page.edit(now(), { description: 'd', body: 'mine' })
+  expect(page.drift(now())).toBe('none')
+  body = 'theirs'
+  page.list.refresh()
+  await tick()
+  expect(now().body).toBe('theirs')
+  expect(page.drift(now())).toBe('changed')
+  expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'mine' })
+  const refused = await page.save('user/a')
+  expect(refused).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(g.requests.filter((r) => r.method === 'PUT')).toEqual([])
+
+  page.keepMine(now())
+  expect(page.drift(now())).toBe('none')
+  expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'mine' })
+
+  body = 'theirs again'
+  page.list.refresh()
+  await tick()
+  expect(page.drift(now())).toBe('changed')
+  page.revert('user/a')
+  expect(page.drift(now())).toBe('none')
+  expect(page.drafts.get().items).toEqual({})
+})
+
+it('an edit typed while its own save runs is not taken for a change elsewhere', async () => {
+  let body = 'b'
+  const g = gateway((req) => {
+    if (req.method === 'PUT') { body = (req.body as { body: string }).body; return { status: 200, body: { id: 'user/a', description: 'd', group: null, body, updated_at: null } } }
+    return { status: 200, body: [{ id: 'user/a', description: 'd', group: null, body, updated_at: null }] }
+  })
+  const page = createSkillsPage(g.ports)
+  await tick()
+  const now = () => page.list.get().data![0]!
+  page.edit(now(), { description: 'd', body: 'one' })
+  const saving = page.save('user/a')
+  page.edit(now(), { description: 'd', body: 'one two' })
+  await saving
+  page.list.refresh()
+  await tick()
+  expect(now().body).toBe('one')
+  expect(page.drift(now())).toBe('none')
+  expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'one two' })
+})

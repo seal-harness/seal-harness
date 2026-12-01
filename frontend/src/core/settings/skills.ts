@@ -2,7 +2,7 @@ import type { Result } from '../api/client'
 import { createSkill, deleteSkill, listSkills, updateSkill, type Skill } from '../api/skills'
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
-import { createSettingsDrafts } from './drafts'
+import { createSettingsDrafts, driftOf, type Drift } from './drafts'
 import { createItemList } from './list'
 import { createSelection } from './selection'
 
@@ -77,13 +77,21 @@ export function createSkillsPage(ports: Ports) {
     drafts,
     /** Keep edited fields as a draft; edits that match the saved skill are no draft. */
     edit(skill: Skill, fields: SkillFields) {
-      drafts.set(skill.id, same(fields, fieldsOf(skill)) ? null : fields)
+      drafts.set(skill.id, same(fields, fieldsOf(skill)) ? null : fields, fieldsOf(skill))
     },
     revert: (id: string) => drafts.set(id, null),
+    /** Whether `skill`, as now stored, changed elsewhere since its draft started. */
+    drift(skill: Skill): Drift {
+      const { items, bases } = drafts.get()
+      return driftOf(items[skill.id], bases[skill.id], fieldsOf(skill), same)
+    },
+    /** Go on with the draft over the newer stored version; saving then replaces that version. */
+    keepMine: (skill: Skill) => drafts.rebase(skill.id, fieldsOf(skill)),
     /**
      * Send the draft of one skill. On success the list shows the skill as
      * the gateway read it back, and the draft goes unless it changed while
      * saving. Otherwise the draft stays; with no answer the list reloads.
+     * A draft whose skill changed elsewhere is not sent until a version is chosen.
      */
     newDrafts,
     newForm,
@@ -133,11 +141,17 @@ export function createSkillsPage(ports: Ports) {
     async save(id: string): Promise<Result<Skill>> {
       const sent = drafts.get().items[id]
       if (!sent) return { ok: false, error: { kind: 'refused', message: 'There is nothing to save.' } }
+      const stored = (list.get().data ?? []).find((s) => s.id === id)
+      if (stored && driftOf(sent, drafts.get().bases[id], fieldsOf(stored), same) === 'changed') {
+        return { ok: false, error: { kind: 'refused', message: 'This skill was changed elsewhere. Choose a version before saving.' } }
+      }
       const r = await updateSkill(ports, id, sent)
       if (r.ok) {
         list.put(r.value)
         const now = drafts.get().items[id]
         if (now && same(now, sent)) drafts.set(id, null)
+        // Typed on while saving: the draft now starts from what was saved.
+        else if (now) drafts.rebase(id, fieldsOf(r.value))
       } else if (r.error.kind === 'unknown') {
         void list.reload()
       }
