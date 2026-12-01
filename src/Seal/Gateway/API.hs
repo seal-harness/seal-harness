@@ -2732,6 +2732,7 @@ handleAgentCreate deps body =
     Nothing -> pure (errJson status400 "invalid JSON body")
     Just v  -> case parseAgentIdField v of
       Left e -> pure (errJson status400 ("invalid or missing 'id': " <> e))
+      Right _ | badGroupField v -> pure (errJson status400 badGroupMsg)
       Right aid -> do
         d <- stampAgentDef deps aid v Nothing
         adbUpdate (adAgentDefs deps) d
@@ -2756,15 +2757,23 @@ handleAgentUpdate deps aidTxt body =
         Nothing -> pure (errJson status404 "agent not found")
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
+          Just v | badGroupField v -> pure (errJson status400 badGroupMsg)
           Just v  -> case parseRenameId v of
             Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
             Just (Right newId) | newId /= aid -> do
-              d <- stampAgentDef deps newId v (Just existing)
-              adbUpdate (adAgentDefs deps) d
-              adbDelete (adAgentDefs deps) aid
-              broadcastAgentDefsChanged (adBroker deps)
-              mDef <- adDefaultAgent deps
-              pure (jsonOk (agentInfoJson mDef d))
+              taken <- adbRead (adAgentDefs deps) newId
+              case taken of
+                Just _ -> pure (errJson status409 ("another agent is already called " <> agentDefIdText newId))
+                Nothing -> do
+                  d <- stampAgentDef deps newId v (Just existing)
+                  adbUpdate (adAgentDefs deps) d
+                  adbDelete (adAgentDefs deps) aid
+                  moved <- moveDefaultAgent deps aid (Just newId)
+                  broadcastAgentDefsChanged (adBroker deps)
+                  mDef <- adDefaultAgent deps
+                  pure $ case moved of
+                    Left e  -> errJson status500 ("the agent was renamed, but the default agent could not be moved to it: " <> e)
+                    Right () -> jsonOk (agentInfoJson mDef d)
             _ -> do
               d <- stampAgentDef deps aid v (Just existing)
               adbUpdate (adAgentDefs deps) d
@@ -2794,7 +2803,38 @@ handleAgentDelete deps aidTxt =
     Left e  -> pure (errJson status400 ("invalid agent id: " <> e))
     Right aid -> do
       adbDelete (adAgentDefs deps) aid
-      pure noContent
+      cleared <- moveDefaultAgent deps aid Nothing
+      broadcastAgentDefsChanged (adBroker deps)
+      pure $ case cleared of
+        Left e  -> errJson status500 ("the agent was deleted, but it is still the default agent: " <> e)
+        Right () -> noContent
+
+-- | When the configured default agent is @old@, point it at @new@ (or
+-- clear it with 'Nothing'), so it never names an agent that is gone. Any
+-- other default is left alone.
+moveDefaultAgent :: ApiDeps -> AgentDefId -> Maybe AgentDefId -> IO (Either Text ())
+moveDefaultAgent deps old new = do
+  mDef <- adDefaultAgent deps
+  if mDef /= Just (agentDefIdText old)
+    then pure (Right ())
+    else do
+      let cfgPath = srConfigPath (adSessionRuntime deps)
+      r <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = agentDefIdText <$> new })
+      pure (void r)
+
+-- | A @group@ field that isn't a plain name: it holds a path separator or
+-- starts with a dot. A group becomes a directory name on disk, so such a
+-- value could place the file outside the store.
+badGroupField :: A.Value -> Bool
+badGroupField (A.Object o) = case KeyMap.lookup (Key.fromText "group") o of
+  Just (A.String t) ->
+    let g = T.strip t
+    in not (T.null g) && (T.any (`elem` ("/\\" :: String)) g || "." `T.isPrefixOf` g)
+  _ -> False
+badGroupField _ = False
+
+badGroupMsg :: Text
+badGroupMsg = "invalid group: it can't contain / or \\ or start with a dot"
 
 -- | Handle GET /api/agents/default. Returns 200 + {"agent": "<id>"} or
 -- {"agent": null} when no default is configured.
@@ -2833,7 +2873,9 @@ handleAgentSetDefault deps body =
               eRes <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = Just val })
               case eRes of
                 Left e  -> pure (errJson status500 ("config write failed: " <> e))
-                Right _ -> pure (jsonOk (A.object [ "agent" .= val ]))
+                Right _ -> do
+                  broadcastAgentDefsChanged (adBroker deps)
+                  pure (jsonOk (A.object [ "agent" .= val ]))
       DefaultInvalid -> pure (errJson status400 "expected 'agent' to be a string or null")
 
 -- | Parse the @agent@ field from a PUT /api/agents/default body.
@@ -2944,6 +2986,7 @@ handleSkillCreate deps body =
     Nothing -> pure (errJson status400 "invalid JSON body")
     Just v  -> case parseSkillIdField v of
       Left e -> pure (errJson status400 ("invalid or missing 'id': " <> e))
+      Right _ | badGroupField v -> pure (errJson status400 badGroupMsg)
       Right sid -> do
         s <- stampSkill sid v Nothing
         sbCreate (adSkills deps) s
@@ -2966,6 +3009,7 @@ handleSkillUpdate deps sidTxt body =
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
           Just v
+            | badGroupField v -> pure (errJson status400 badGroupMsg)
             | staleFor (skillFieldsJson existing) v -> pure (staleVersionJson (skillInfoJson existing))
             | otherwise -> case parseSkillRenameId v of
                 Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))

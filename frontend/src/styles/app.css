@@ -185,3 +185,10 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* Setup: a finished step in the rail opens that step again. */
 .seal .onb-step-link { display: block; padding: 0; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
 .seal .onb-step-link:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* Settings › Agents and Skills: foldable group headings in the list, and the tool ticks of the agent form. */
+.seal button.list-group { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 16px 4px; border: 0;
+  background: none; font: inherit; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--faint); text-align: left; cursor: pointer; }
+.seal button.list-group:hover { color: var(--text); }
+.seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
+  overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }

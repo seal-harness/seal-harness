@@ -203,7 +203,10 @@ scenes.push(
 )
 
 // The narrow layouts: under 1,100 px the session list opens from the top bar; under 800 px list and editor are two steps.
-const agentsApi = { ...appApi(), 'GET /api/agents': AGENTS }
+const agentsApi = {
+  ...appApi(), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS,
+  'GET /api/tools': [{ name: 'FILE_READ' }, { name: 'SHELL_EXEC' }],
+}
 scenes.push(
   { ...scenes[0]!, name: 'WorkNarrow.light' },
   {
