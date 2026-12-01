@@ -1,120 +1,122 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { createWriteStream, existsSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { createWriteStream } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { expect } from '@playwright/test'
+import { dirname, join } from 'node:path'
+import { startFakeOllama } from './fake-ollama'
+import { startFakeOpenAI } from './fake-openai'
 
 /**
- * A `seal serve` gateway of a spec's own, on its own port and temporary
- * home, that the spec can stop, kill and start again (the shared gateway
- * from global-setup must stay up for the other specs).
- *
- * The binary is SEAL_BIN when set (CI passes the one it built), otherwise
- * the one `cabal list-bin` names; it is built beforehand with
- * `cabal build exe:seal`. Started directly, not through `cabal run`, so a
- * restart takes a moment, not a build check.
+ * One real `seal serve` gateway for one Playwright worker: its own port,
+ * its own temporary SEAL_HOME, its own scripted Ollama stand-in and its own
+ * OpenAI-compatible mock. The binary is SEAL_BIN (global-setup builds it
+ * once when it isn't given).
  */
-
-const WORKSPACE = process.env.SEAL_E2E_WORKSPACE ?? join(process.cwd(), '..')
-const STATIC_DIR = join(WORKSPACE, 'frontend', 'dist')
-
-let resolvedBin: string | null = null
-
-/** The seal binary to run. */
-export function sealBin(): string {
-  if (process.env.SEAL_BIN) return process.env.SEAL_BIN
-  if (resolvedBin) return resolvedBin
-  const direct = spawnSync('cabal', ['list-bin', 'exe:seal'], { cwd: WORKSPACE, encoding: 'utf8' })
-  const out = direct.status === 0
-    ? direct
-    : spawnSync('nix', ['develop', '--command', 'cabal', 'list-bin', 'exe:seal'], { cwd: WORKSPACE, encoding: 'utf8' })
-  const path = out.stdout?.trim().split('\n').pop() ?? ''
-  if (out.status !== 0 || !existsSync(path)) {
-    throw new Error(`no seal binary: set SEAL_BIN or run \`cabal build exe:seal\` first (${out.stderr ?? ''})`)
-  }
-  resolvedBin = path
-  return path
-}
-
-export type OwnGateway = {
+export type Gateway = {
   url: string
   port: number
   home: string
-  /** Starts the gateway and waits until it answers. */
-  start(): Promise<void>
-  /** Stops it the way a person would (SIGTERM) and waits until it is gone. */
-  stop(): Promise<void>
-  /** Kills it at once (SIGKILL), as a crash or power loss would, and waits until it is gone. */
-  kill(): Promise<void>
-  running(): boolean
-  /** Stops it and removes its home. */
-  dispose(): Promise<void>
+  /** The OpenAI mock's address, ending in /v1. */
+  openaiUrl: string
+  stop: () => Promise<void>
 }
 
-/**
- * A gateway on `port` with a fresh home. `access: 'passkey'` protects it with
- * passkeys (the default for a new home); `'none'` turns protection off, so a
- * restart keeps every browser signed in. `ollama` is the Ollama stand-in's address.
- */
-export async function ownGateway(port: number, opts: { access: 'passkey' | 'none'; ollama: string }): Promise<OwnGateway> {
-  const home = await mkdtemp(join(tmpdir(), 'seal-e2e-own-'))
-  const url = `http://localhost:${port}`
+const START_TIMEOUT_MS = Number(process.env.SEAL_E2E_HEALTH_TIMEOUT ?? 60_000)
+
+/** The gateway prints its address once it has its listener settings; it binds right after. */
+const URL_LINE = /URL:\s+https?:\/\//
+
+export async function startGateway(opts: { port: number; staticDir: string; log: string }): Promise<Gateway> {
+  const bin = process.env.SEAL_BIN
+  if (!bin) throw new Error('SEAL_BIN is not set; run through `playwright test`, whose global setup finds or builds it')
+  const { port, staticDir } = opts
+  const home = await mkdtemp(join(tmpdir(), 'seal-e2e-'))
+  const ollama = await startFakeOllama()
+  const openai = await startFakeOpenAI()
   await mkdir(join(home, 'config'), { recursive: true })
+
+  // The bind address is a security setting: it lives in security.toml, not
+  // config.toml, so no run depends on the gateway migrating the old place.
   await writeFile(join(home, 'security.toml'), [
     '[gateway]',
     `port = ${port}`,
     'host = "127.0.0.1"',
-    `static_dir = "${STATIC_DIR}"`,
-    `allowed_origins = ["${url}"]`,
+    `static_dir = "${staticDir}"`,
+    `allowed_origins = ["http://localhost:${port}"]`,
     '',
-    ...(opts.access === 'none' ? ['[access_control]', 'mode = "none"', ''] : []),
   ].join('\n'), { mode: 0o600 })
-  await writeFile(join(home, 'config', 'config.toml'), `[providers.ollama]\nbase_url = "${opts.ollama}"\n`)
-  const bin = sealBin()
-  const log = createWriteStream(join(home, 'gateway.log'), { flags: 'a' })
+  // Point the Ollama provider at the stand-in instead of a real local Ollama.
+  await writeFile(join(home, 'config', 'config.toml'), `[providers.ollama]\nbase_url = "${ollama.url}"\n`)
 
-  let child: ChildProcess | null = null
-  let exited = true
+  await mkdir(dirname(opts.log), { recursive: true })
+  const log = createWriteStream(opts.log)
+  const child = spawn(bin, ['serve'], {
+    cwd: home, // its log stays out of the repository
+    env: { ...process.env, SEAL_HOME: home },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true, // its own process group, so stop() reaches anything it starts
+  })
+  const exited = new Promise<void>((done) => child.once('exit', () => done()))
+  // A worker that ends without its teardown must not leave the gateway holding the port.
+  const orphaned = () => { try { process.kill(-child.pid!, 'SIGKILL') } catch {} }
+  process.once('exit', orphaned)
 
-  const healthy = async () => {
-    await expect.poll(async () => {
-      if (exited) return 'exited'
-      try { return (await fetch(`${url}/api/health`)).ok ? 'up' : 'down' } catch { return 'down' }
-    }, { message: `the gateway on ${url} should start (log: ${join(home, 'gateway.log')})`, timeout: 60_000, intervals: [100, 250, 500] }).toBe('up')
+  // Read both pipes for the whole run, into the worker's log file: the
+  // gateway writes a line on every transcript read, and a full, unread pipe
+  // blocks that write and with it the request. Its log, "URL:" line
+  // included, goes to stderr today; stdout is watched as well.
+  let seen = ''
+  let found = false
+  const ready = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`seal serve printed no "URL:" line within ${START_TIMEOUT_MS} ms; see ${opts.log}`)), START_TIMEOUT_MS)
+    const read = (d: Buffer) => {
+      log.write(d)
+      if (found) return
+      seen += d.toString()
+      if (URL_LINE.test(seen)) { found = true; seen = ''; clearTimeout(timer); resolve() }
+    }
+    child.stdout.on('data', read)
+    child.stderr.on('data', read)
+    child.once('error', (e) => { clearTimeout(timer); reject(new Error(`failed to start ${bin}: ${e.message}`)) })
+    child.once('exit', (code, signal) => { clearTimeout(timer); reject(new Error(`seal serve stopped before it was ready (${signal ?? code}); see ${opts.log}`)) })
+  })
+
+  const stop = async (): Promise<void> => {
+    process.off('exit', orphaned)
+    if (child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid!, 'SIGTERM') } catch {}
+      const killed = setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL') } catch {} }, 3_000)
+      await exited
+      clearTimeout(killed)
+    }
+    log.end()
+    await rm(home, { recursive: true, force: true })
+    ollama.server.close()
+    await openai.close()
   }
 
-  const gone = async (signal: NodeJS.Signals) => {
-    if (!child || exited) return
-    try { process.kill(-child.pid!, signal) } catch { /* already gone */ }
-    await expect.poll(() => exited, { message: `the gateway on ${url} should end on ${signal}`, timeout: 20_000 }).toBe(true)
-    // Nothing may answer on the port any more.
-    await expect.poll(async () => { try { await fetch(`${url}/api/health`); return 'answers' } catch { return 'closed' } }).toBe('closed')
+  try {
+    await ready
+    await listening(port)
+  } catch (e) {
+    await stop()
+    throw e
   }
+  return { url: `http://localhost:${port}`, port, home, openaiUrl: openai.url, stop }
+}
 
-  const gw: OwnGateway = {
-    url, port, home,
-    async start() {
-      if (!exited) return
-      exited = false
-      log.write(`\n--- start ${new Date().toISOString()} ---\n`)
-      const c = spawn(bin, ['serve'], { cwd: home, env: { ...process.env, SEAL_HOME: home }, stdio: 'pipe', detached: true })
-      child = c
-      // Both pipes are read: an unread pipe that fills blocks the gateway.
-      c.stdout?.on('data', (d: Buffer) => log.write(d))
-      c.stderr?.on('data', (d: Buffer) => log.write(d))
-      c.on('exit', () => { exited = true })
-      c.on('error', (e) => { log.write(`spawn failed: ${e.message}\n`); exited = true })
-      await healthy()
-    },
-    stop: () => gone('SIGTERM'),
-    kill: () => gone('SIGKILL'),
-    running: () => !exited,
-    async dispose() {
-      await gone('SIGKILL').catch(() => {})
-      log.end()
-      await rm(home, { recursive: true, force: true })
-    },
+/** Waits out the moment between the "URL:" line and the bind: the first connection that is accepted. */
+async function listening(port: number): Promise<void> {
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    const ok = await new Promise<boolean>((done) => {
+      const s = connect({ port, host: '127.0.0.1' })
+      s.once('connect', () => { s.destroy(); done(true) })
+      s.once('error', () => done(false))
+    })
+    if (ok) return
+    if (Date.now() > deadline) throw new Error(`seal serve printed its address but accepts no connection on port ${port}`)
+    await new Promise((r) => setTimeout(r, 20))
   }
-  return gw
 }

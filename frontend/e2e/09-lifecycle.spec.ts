@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Server } from 'node:http'
 import { FAKE_MODEL, startFakeOllama } from './fake-ollama'
-import { ownGateway, type OwnGateway } from './gateway'
+import { ownGateway, type OwnGateway } from './lifecycleGateway'
 import { addVirtualPasskey } from './passkey'
 import { allRows, expectSameFacts, openSession, settled } from './sameFacts'
 

@@ -1,15 +1,13 @@
-import { test, expect, type Locator, type Page } from '@playwright/test'
-import { authState } from './passkey'
+import type { Locator, Page } from '@playwright/test'
+import { test, expect } from './fixtures'
 import { closedAddress, GOOD_KEY, RAW_ERROR_MARKER, type SeenRequest } from './fake-openai'
 
 /**
  * OpenAI-compatible providers in the new app, against the scripted server in
- * `fake-openai.ts` (started by global-setup; its address is in
+ * `fake-openai.ts` (one per worker, started with its gateway; its address is in
  * SEAL_E2E_OPENAI_URL). The key picks how the server behaves, and so does a
  * marker at the start of a message; the table is at the top of that file.
  */
-
-test.use({ storageState: async ({}, use) => use(authState()) })
 
 const OPENAI = (): string => {
   const url = process.env.SEAL_E2E_OPENAI_URL

@@ -1,9 +1,8 @@
-import { test, expect } from '@playwright/test'
-import { authState } from './passkey'
+import { test, expect } from './fixtures'
 
 /**
  * Phase 7b capstone — the full milestone loop, driven end-to-end against a
- * real `seal serve` started by `global-setup`.
+ * real `seal serve` (the worker's own, from fixtures.ts).
  *
  * Covers: open the web UI → start a new provider tab → chat (optimistic
  * transcript row) → branch from a row (open + cancel the branch composer) →
@@ -17,8 +16,6 @@ import { authState } from './passkey'
  * repeated rows, optional steps guarded with
  * `isVisible({ timeout }).catch(() => false)`.
  */
-
-test.use({ storageState: async ({}, use) => use(authState()) })
 
 test('Phase 7b capstone — full loop', async ({ page }) => {
   await page.goto('/')

@@ -1,7 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
-import { authState } from './passkey'
-
-test.use({ storageState: async ({}, use) => use(authState()) })
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 const automation = (page: Page) => page.getByRole('main', { name: 'Automation' })
 

@@ -1,7 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
-import { authState } from './passkey'
-
-test.use({ storageState: async ({}, use) => use(authState()) })
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 /** A session with one message, made through the API. */
 async function session(page: Page, message: string): Promise<string> {
@@ -146,6 +144,8 @@ for (const size of SIZES) {
     })
 
     test('settings: a list that failed to load shows its failure card, with Try again, under it', async ({ page }) => {
+      const agent = `e2e-retry-${size.tag}`
+      await page.request.post('/api/agents', { data: { id: agent, provider: 'ollama', model: 'gemma4:31b', system: 'Narrow.', tools: [] } })
       let fail = true
       await page.route('**/api/agents', (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }) : route.continue()))
       await page.goto('/settings/agents?ui=new')
@@ -155,7 +155,7 @@ for (const size of SIZES) {
       await expect(card).toBeVisible()
       fail = false
       await card.getByRole('button', { name: 'Try again' }).click()
-      await expect(main.getByRole('region', { name: 'Agents' }).getByRole('button').first()).toBeVisible()
+      await expect(main.getByRole('region', { name: 'Agents' }).getByRole('button', { name: new RegExp(agent) })).toBeVisible()
       await expect(card).toBeHidden()
     })
 

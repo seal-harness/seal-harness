@@ -1,8 +1,7 @@
-import { test, expect, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixtures'
 import { FAKE_MODEL } from './fake-ollama'
-import { authState } from './passkey'
 
-test.use({ storageState: async ({}, use) => use(authState()) })
 // One failed turn, made by the first test, is looked at by the others.
 test.describe.configure({ mode: 'serial' })
 
@@ -86,7 +85,7 @@ test('Copy report shows only approved fields and copies exactly that', async ({ 
   await expect(rows).toContainText('provider-error')
   await expect(dialog).toContainText('Left out: names, message text, files, secrets and the session id')
   await dialog.getByRole('button', { name: 'Copy report' }).click()
-  await expect(dialog.getByText('Copied')).toBeVisible()
+  await expect(dialog.getByText('Copied', { exact: true })).toBeVisible()
   const copied = await page.evaluate(() => navigator.clipboard.readText())
   const labels = copied.split('\n').map((l) => l.split(':')[0])
   expect(labels.every((l) => ['Seal version', 'Source', 'Provider', 'Cause', 'Cause code', 'Reference', 'Entry', 'Time', 'Happened'].includes(l!))).toBe(true)

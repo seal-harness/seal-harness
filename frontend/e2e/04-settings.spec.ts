@@ -1,7 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
-import { authState } from './passkey'
-
-test.use({ storageState: async ({}, use) => use(authState()) })
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 const settings = (page: Page) => page.getByRole('main', { name: 'Settings' })
 
@@ -394,6 +392,7 @@ test('providers: a provider whose key sits in a locked vault says so and offers 
 })
 
 test('secrets: a locked vault is not shown as an empty list, and Reopen the vault loads the names again', async ({ page }) => {
+  expect((await page.request.post('/api/secrets', { data: { name: 'E2E_REOPENED', value: 'example-value' } })).ok()).toBe(true)
   let locked = true
   await page.route('**/api/secrets', (route) => (locked && route.request().method() === 'GET'
     ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"vault locked — run /vault unlock","code":"vault_locked"}' })
@@ -404,7 +403,7 @@ test('secrets: a locked vault is not shown as an empty list, and Reopen the vaul
   await expect(list).toContainText('Not shown: the vault is locked')
   await expect(list.getByRole('button', { name: 'Add secret' })).toHaveCount(0)
   await settings(page).getByRole('button', { name: 'Reopen the vault' }).click()
-  await expect(list.getByRole('button', { name: 'E2E_TOKEN' })).toBeVisible()
+  await expect(list.getByRole('button', { name: 'E2E_REOPENED' })).toBeVisible()
 })
 
 test('providers: a save refused because the settings file is unreadable says to fix the file, not to save again', async ({ page }) => {
