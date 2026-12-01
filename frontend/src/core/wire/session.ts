@@ -13,8 +13,15 @@ export type SessionInfo = {
   autoSummary: string | null
   firstMessageSnippet: string | null
   createdAt: string
+  /** When something last happened in the session. */
   lastActive: string
+  /** The size of the last request; not a total. */
   tokensUsed: number | null
+  /** Tokens used by every reply so far; null when no reply said. */
+  tokensTotal: number | null
+  /** The newest request, reply or turn failure (tool steps not counted); null when there is none. */
+  lastEntryId: string | null
+  lastEntryAt: string | null
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -31,6 +38,9 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   createdAt: str,
   lastActive: str,
   tokensUsed: nullable(num),
+  tokensTotal: nullable(num),
+  lastEntryId: nullable(str),
+  lastEntryAt: nullable(str),
 })
 
 /** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */

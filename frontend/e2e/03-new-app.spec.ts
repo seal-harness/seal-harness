@@ -927,6 +927,9 @@ test('a session whose turn ended while another was shown has an unread dot until
   const a = await sessionWithTurn(page, `Unread A ${stamp}`)
   await replied(page, old)
   await replied(page, a)
+  // Shown to its end once, so it has nothing new.
+  await page.goto(`/sessions/${old}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   await page.goto(`/sessions/${a}?ui=new`)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   await expect(rail.getByRole('link', { name: new RegExp(`Unread old ${stamp}`) }).locator('[aria-label="Idle"]')).toBeVisible()
@@ -940,6 +943,34 @@ test('a session whose turn ended while another was shown has an unread dot until
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Unread A ${stamp}`)
   await expect(rowB.locator('[aria-label="Idle"]')).toBeVisible()
   await expect(rail.getByRole('link', { name: new RegExp(`Unread A ${stamp}`) }).locator('[aria-label="Idle, unread"]')).toHaveCount(0)
+})
+
+test('a turn that ends while no page of Seal is open still leaves an unread dot', async ({ page }) => {
+  const stamp = Date.now()
+  const a = await sessionWithTurn(page, `Away A ${stamp}`)
+  const b = await sessionWithTurn(page, `Away B ${stamp}`)
+  await replied(page, a)
+  await replied(page, b)
+  await page.goto(`/sessions/${a}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
+  const rail = page.getByRole('navigation', { name: 'Sessions' })
+  const rowA = rail.getByRole('link', { name: new RegExp(`Away A ${stamp}`) })
+  await rail.getByRole('link', { name: new RegExp(`Away B ${stamp}`) }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Away B ${stamp}`)
+  // Seen to its end, so no dot.
+  await expect(rowA.locator('[aria-label="Idle"]')).toBeVisible()
+  await page.goto('about:blank')
+  expect((await page.request.post(`/api/sessions/${a}/send`, { data: { message: `Away again ${stamp}` } })).ok()).toBe(true)
+  await expect.poll(async () => {
+    const entries = await (await page.request.get(`/api/sessions/${a}/transcript`)).json()
+    return (entries as { direction: string }[]).filter((e) => e.direction === 'response').length
+  }).toBe(2)
+  await page.goto(`/sessions/${b}?ui=new`)
+  await expect(rowA.locator('[aria-label="Idle, unread"]')).toBeVisible()
+  await rowA.click()
+  await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(4)
+  await rail.getByRole('link', { name: new RegExp(`Away B ${stamp}`) }).click()
+  await expect(rowA.locator('[aria-label="Idle"]')).toBeVisible()
 })
 
 test('the page shows no session token figure, live or after a reload', async ({ page }) => {

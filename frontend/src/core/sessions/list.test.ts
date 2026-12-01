@@ -4,7 +4,7 @@ import { groupSessions, markFailed, sessionOrigin } from './list'
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
-  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, ...more,
+  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, ...more,
 })
 
 it('groups sessions by what they are doing, newest first, each once', () => {

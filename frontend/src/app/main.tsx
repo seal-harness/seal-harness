@@ -52,9 +52,8 @@ function App() {
   const activeId = route.page === 'session' ? route.id : undefined
   const shown = useRef(activeId)
   shown.current = activeId
-  const [unread] = useState(() => createUnread(ports.sharedStore, lastSeenFor(ports.sharedStore), live,
+  const [unread] = useState(() => createUnread(ports.sharedStore, () => ports.clock.now(), lastSeenFor(ports.sharedStore),
     (id) => id === shown.current && document.visibilityState !== 'hidden'))
-  useEffect(() => unread.follow(), [unread])
   return (
     <ProblemsProvider stores={problems}>
       <AppShell route={route} theme={theme} lists={lists}>

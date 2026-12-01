@@ -3,7 +3,7 @@ import { chosenKey, jumpResults, moveChoice } from './search'
 
 const s = (id: string, title: string, lastActive = '2026-01-01T10:00:00Z'): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
-  description: title, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null,
+  description: title, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null,
 })
 const lists = (more: Partial<Lists> = {}): Lists => ({ tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], ...more })
 const SETTINGS = [{ section: 'agents' as const, label: 'Agents' }, { section: 'secrets' as const, label: 'Secrets' }]

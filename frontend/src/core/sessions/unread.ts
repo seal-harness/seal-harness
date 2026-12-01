@@ -2,48 +2,56 @@
  * Which sessions have something this browser hasn't shown, for the dots in
  * the session list.
  *
- *   const unread = createUnread(ports.sharedStore, lastSeenFor(ports.sharedStore), live, isShown)
- *   unread.follow()        listen to the stream; returns the function that stops
- *   unread.isUnread(id)
+ *   const unread = createUnread(ports.sharedStore, ports.clock.now, lastSeenFor(ports.sharedStore), isShown)
+ *   unread.isUnread(session)
  *   unread.subscribe(fn)   told when the answer may have changed
  *
- * The session lists carry no entry ids (nor a time that moves when entries
- * are added), so the newest entry can't be compared with the last-seen
- * record directly. Instead, when the stream says a turn of a session ended
- * while it wasn't shown, the last-seen entry at that moment is noted
- * beside it, in the shared store. The session is unread while its
- * last-seen entry is still that one: once the transcript is shown at the
- * end again, the record moves on and the dot goes. A turn that ends while
- * no tab of this browser is open is not noticed.
+ * The session list says each session's newest entry (a request, a reply or
+ * a turn failure; tool steps are not counted). A session is unread while
+ * that entry is newer than the last-seen record: the newest entry this
+ * browser showed at the end of the transcript. So a turn that ends while no
+ * tab is open is noticed too. Entries named by their position compare by
+ * it; an entry with another kind of id (a turn failure) is news unless it is
+ * the one seen.
+ *
+ * A session this browser never showed is unread only for entries newer than
+ * the moment this browser started keeping the record, so the sessions from
+ * before don't all show a dot at once.
  */
 
 import type { KeyValuePort } from '../ports'
-import { createStore, type Store } from '../store'
-import type { LiveConnection } from '../stream/live'
+import type { Store } from '../store'
+import type { SessionInfo } from '../wire/session'
 import type { LastSeen } from './lastSeen'
 
-const keyOf = (sessionId: string) => `seal.changedSince.${sessionId}`
+const SINCE_KEY = 'seal.lastSeen.since'
 
-export type Unread = Store<number> & { isUnread(sessionId: string): boolean; follow(): () => void }
+export type Unread = Pick<Store<unknown>, 'get' | 'subscribe'> & { isUnread(session: SessionInfo): boolean }
 
-export function createUnread(storage: KeyValuePort, seen: LastSeen, live: LiveConnection, isShown: (sessionId: string) => boolean): Unread {
-  const version = createStore(0)
-  const bump = () => version.set(version.get() + 1)
+const position = (id: string): number | null => (/^\d+$/.test(id) ? Number(id) : null)
+
+/** When this browser started keeping the record: stored the first time, then read back. */
+function keptSince(storage: KeyValuePort, now: () => number): number {
+  const stored = Number(storage.get(SINCE_KEY) ?? NaN)
+  if (Number.isFinite(stored)) return stored
+  const t = now()
+  try { storage.set(SINCE_KEY, String(t)) } catch { /* kept for this page only */ }
+  return t
+}
+
+export function createUnread(storage: KeyValuePort, now: () => number, seen: LastSeen, isShown: (sessionId: string) => boolean): Unread {
+  const since = keptSince(storage, now)
   return {
-    get: version.get,
-    subscribe(fn) {
-      const offOwn = version.subscribe(fn)
-      const offSeen = seen.subscribe(fn)
-      return () => { offOwn(); offSeen() }
+    get: seen.get,
+    subscribe: seen.subscribe,
+    isUnread(s) {
+      const newest = s.lastEntryId
+      if (newest === null || isShown(s.id)) return false
+      const mark = seen.lastSeen(s.id)
+      if (mark === newest) return false
+      if (mark === null) return s.lastEntryAt !== null && Date.parse(s.lastEntryAt) > since
+      const [a, b] = [position(newest), position(mark)]
+      return a === null || b === null || a > b
     },
-    isUnread(id) {
-      const noted = storage.get(keyOf(id))
-      return noted !== null && noted === (seen.lastSeen(id) ?? '')
-    },
-    follow: () => live.onFrame((f) => {
-      if (f.type !== 'activity' || f.activity.kind !== 'turn' || f.activity.state !== 'ended' || isShown(f.sessionId)) return
-      try { storage.set(keyOf(f.sessionId), seen.lastSeen(f.sessionId) ?? '') } catch { return }
-      bump()
-    }),
   }
 }

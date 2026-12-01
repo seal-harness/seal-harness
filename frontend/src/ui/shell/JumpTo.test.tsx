@@ -10,7 +10,7 @@ const render = (ui: ReactElement) => rtlRender(ui, { wrapper: ({ children }) => 
 
 const s = (id: string, title: string, lastActive: string): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
-  description: title, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null,
+  description: title, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null,
 })
 const lists = (sessions: SessionInfo[]): Lists => ({ tabSessions: [], recentSessions: sessions, archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [] })
 

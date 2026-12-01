@@ -4,7 +4,7 @@ import { createTextSearch, DEBOUNCE_MS } from './textSearch'
 
 const info = (id: string) => ({
   id, agent: null, model: 'm', runtime: 'r', channel: null, channelUserId: null, repoUrl: null, description: id,
-  autoSummary: null, firstMessageSnippet: null, createdAt: '2026-11-30T10:00:00Z', lastActive: '2026-11-30T10:00:00Z', tokensUsed: null,
+  autoSummary: null, firstMessageSnippet: null, createdAt: '2026-11-30T10:00:00Z', lastActive: '2026-11-30T10:00:00Z', tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null,
 })
 
 function setup() {

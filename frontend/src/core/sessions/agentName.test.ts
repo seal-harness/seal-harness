@@ -3,7 +3,7 @@ import { agentName, providerName } from './agentName'
 
 const session = (agent: string | null): SessionInfo => ({
   id: 's1', agent, model: 'm', runtime: 'local', channel: 'web', channelUserId: null, repoUrl: null,
-  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: '', lastActive: '', tokensUsed: null,
+  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: '', lastActive: '', tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null,
 })
 
 it("names the session's agent, and Seal when it has none or is not known yet", () => {

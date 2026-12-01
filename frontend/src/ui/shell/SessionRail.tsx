@@ -139,7 +139,7 @@ function RailList({ lists, unread: record, activeId, starting = false, now, styl
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
   useStore(record)
-  const unread = (s: SessionInfo) => record.isUnread(s.id)
+  const unread = (s: SessionInfo) => record.isUnread(s)
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
   const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length === 0
