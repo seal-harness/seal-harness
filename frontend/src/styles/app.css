@@ -121,6 +121,6 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
 
 /* session head and composer */
-.seal .title-edit { all: unset; cursor: text; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; border-radius: 4px; }
-.seal .title-edit:hover { text-decoration: underline dotted; text-underline-offset: 4px; }
-.seal .title-edit:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.seal .title-pencil { all: unset; cursor: pointer; display: inline-flex; flex-shrink: 0; margin-left: 6px; padding: 2px; border-radius: 4px; color: var(--muted); }
+.seal .title-pencil:hover { color: var(--text); }
+.seal .title-pencil:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

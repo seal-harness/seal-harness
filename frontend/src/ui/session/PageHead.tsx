@@ -30,7 +30,7 @@ export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLB
 export type ArchiveControl = { archived: boolean; state: ArchiveState; archive(): void }
 
 /**
- * The session's title. Clicking it edits the title the person gives it:
+ * The session's title. Its pencil edits the title the person gives it:
  * Enter or leaving the field saves, Esc cancels, and an empty title clears
  * it so Seal names the session again.
  */
@@ -52,6 +52,7 @@ function Title({ sessionId, session }: { sessionId: string; session: SessionInfo
     if (change) void save.start(change.description)
   }
   const cancel = () => { setEditing(false); button.current?.focus() }
+  const startEditing = () => { setTyped(current ?? ''); setEditing(true); save.reset() }
   if (editing) {
     return (
       <input
@@ -72,15 +73,10 @@ function Title({ sessionId, session }: { sessionId: string; session: SessionInfo
   }
   return (
     <>
-      <h1 className="t-head clip">
-        <button
-          ref={button}
-          type="button"
-          className="title-edit"
-          title="Rename this session"
-          onClick={() => { setTyped(current ?? ''); setEditing(true); save.reset() }}
-        >
-          {sessionTitle(session)}
+      <h1 className="t-head" style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+        <span className="clip">{sessionTitle(session)}</span>
+        <button ref={button} type="button" className="btn-quiet title-pencil" aria-label="Rename session" title="Rename this session" onClick={startEditing}>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 2 L14 5 L5 14 L2 14 L2 11 Z" /></svg>
         </button>
       </h1>
       {saving.phase === 'pending' && <span className="spin" aria-label="Saving the title" style={{ width: 12, height: 12 }} />}
