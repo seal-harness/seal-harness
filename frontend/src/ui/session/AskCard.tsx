@@ -112,23 +112,28 @@ export function AskCard({ ask, agent, onAnswer, onDecide }: { ask: OpenAsk; agen
           <span className="t-meta" role="status">This question is no longer open.</span>
         ) : (
           <>
-            {ask.options.length > 0 && (
+            {ask.options.length > 0 && (ask.options.some((o) => o.description) ? (
+              <div className="col-4">
+                {ask.options.map((o) => (
+                  <div key={o.label} className="row" style={{ alignItems: 'baseline' }}>
+                    <button type="button" className="btn btn-sm" style={{ flexShrink: 0 }} disabled={sending} onClick={() => onAnswer(o.label)}>
+                      {sending && s.answer === o.label && <span className="spin" aria-hidden="true" />}
+                      {o.label}
+                    </button>
+                    {o.description ? <span className="muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{o.description}</span> : null}
+                  </div>
+                ))}
+              </div>
+            ) : (
               <div className="row">
                 {ask.options.map((o) => (
-                  <button
-                    key={o.label}
-                    type="button"
-                    className="btn btn-sm"
-                    title={o.description}
-                    disabled={sending}
-                    onClick={() => onAnswer(o.label)}
-                  >
+                  <button key={o.label} type="button" className="btn btn-sm" disabled={sending} onClick={() => onAnswer(o.label)}>
                     {sending && s.answer === o.label && <span className="spin" aria-hidden="true" />}
                     {o.label}
                   </button>
                 ))}
               </div>
-            )}
+            ))}
             <TypedAnswer ask={ask} onAnswer={onAnswer} />
             <Note ask={ask} />
           </>
