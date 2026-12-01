@@ -714,12 +714,15 @@ isUserSurfacingOp o =
         _               -> False
     _ -> False
 
--- | Predicate: does a harness payload carry a @\/model use@ note (a
--- non-null @modelChange@ object)?
-isModelChange :: KeyMap.KeyMap Value -> Bool
-isModelChange o = case KeyMap.lookup (Key.fromText "modelChange") o of
-  Just (Object _) -> True
-  _               -> False
+-- | Predicate: does a harness payload carry a command note — a @\/model
+-- use@ change (@modelChange@) or a @\/stop@ (@stopNote@), as a non-null
+-- object?
+isCommandNote :: KeyMap.KeyMap Value -> Bool
+isCommandNote o = any isObjectAt ["modelChange", "stopNote"]
+  where
+    isObjectAt key = case KeyMap.lookup (Key.fromText key) o of
+      Just (Object _) -> True
+      _               -> False
 
 -- | Predicate: does a harness payload's @input.action@ equal @"load"@?
 -- Used to distinguish the user-surfacing skill-load action of
@@ -755,8 +758,8 @@ reconEntryToFrontend idx te =
         -- @harness@, because gate 3 hardcodes @harness@ to null below.
         not (KeyMap.member (Key.fromText "failure") o),
         not (KeyMap.member (Key.fromText "approval") o),
-        -- A @\/model use@ note always surfaces as its own small row.
-        not (isModelChange o),
+        -- A @\/model use@ or @\/stop@ note always surfaces as its own small row.
+        not (isCommandNote o),
         not (isUserSurfacingOp o) -> Nothing
     payloadVal -> Just $
       let dirStr = case teDirection te of
@@ -903,6 +906,7 @@ rewritePayload preserveSchemas val dir =
                -- empty payload -- the row renders, but blank.
                <> passthrough (k "failure")
                <> passthrough (k "modelChange")
+               <> passthrough (k "stopNote")
                <> passthrough (k "op")
                -- Harness/opcode-invocation entries (EKHarness) carry the
                -- opcode's input + result under these keys (see
