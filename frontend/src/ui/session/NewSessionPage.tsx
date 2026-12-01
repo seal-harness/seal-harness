@@ -84,11 +84,12 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const [agentsRes] = useState(() => createResource(() => listAgents(ports)))
   const [modelsRes] = useState(() => createResource(() => listProviderModels(ports)))
   const agents = useStore(agentsRes).data ?? []
-  const models = modelOptions(useStore(modelsRes).data ?? [])
   const [agentId, setAgentId] = useState<string | null>(null)
   const [model, setModel] = useState<ModelOption | null>(null)
   const [providersRes] = useState(() => createResource(() => listProviders(ports)))
-  const defaultProvider = useStore(providersRes).data?.find((p) => p.isDefault)?.name ?? null
+  const providers = useStore(providersRes).data ?? []
+  const models = modelOptions(useStore(modelsRes).data ?? [], providers)
+  const defaultProvider = providers.find((p) => p.isDefault)?.name ?? null
   // Files wait in the tray until the session exists; then they upload, and the first message names them.
   const tray = useTray(null)
   const files = useStore(tray)

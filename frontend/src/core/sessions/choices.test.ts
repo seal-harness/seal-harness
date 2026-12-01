@@ -29,3 +29,22 @@ it('names the default agent, if there is one', () => {
   expect(defaultAgentId([agent('a'), agent('b', { isDefault: true })])).toBe('b')
   expect(defaultAgentId([agent('a')])).toBeNull()
 })
+
+it("offers a usable provider's default model too, first, even when its list of models is empty", () => {
+  expect(modelOptions(
+    [
+      { name: 'mock', configured: true, models: [] },
+      { name: 'ollama', configured: true, models: ['qwen3', 'gemma4:31b'] },
+      { name: 'anthropic', configured: false, models: [] },
+    ],
+    [
+      { name: 'mock', defaultModel: 'mock-gpt' },
+      { name: 'ollama', defaultModel: 'gemma4:31b' },
+      { name: 'anthropic', defaultModel: 'claude' },
+    ],
+  )).toEqual([
+    { provider: 'mock', model: 'mock-gpt' },
+    { provider: 'ollama', model: 'gemma4:31b' },
+    { provider: 'ollama', model: 'qwen3' },
+  ])
+})

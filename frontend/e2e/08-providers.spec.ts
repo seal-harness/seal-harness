@@ -141,8 +141,7 @@ test('an address nothing answers on: the test says it could not connect', async 
   await expectRefused(page, outcome, /could not be reached/)
 })
 
-test.fixme('a provider added with a default model can be chosen on the start page', async ({ page }) => {
-  // The start page offers only a provider's listed models, and Add provider has no field for that list, so the new provider is not offered.
+test('a provider added with a default model can be chosen on the start page', async ({ page }) => {
   const name = unique('mock-pick')
   await addThroughForm(page, name, GOOD_KEY)
   await page.goto('/?ui=new')
@@ -162,8 +161,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
   async function provider(page: Page, key = GOOD_KEY): Promise<string> {
     const name = unique('chat')
     const made = await page.request.post('/api/providers', {
-      // The start page offers a provider's listed models only, so list the default one too.
-      data: { name, type: 'openai-compatible', base_url: OPENAI(), api_key: key, default_model: MODEL, models: [MODEL] },
+      data: { name, type: 'openai-compatible', base_url: OPENAI(), api_key: key, default_model: MODEL },
     })
     expect(made.status()).toBe(201)
     return name
