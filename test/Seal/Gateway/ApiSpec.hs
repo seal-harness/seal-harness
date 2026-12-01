@@ -644,6 +644,12 @@ scheduleFeaturesSpec = describe "schedule features" $ do
   it "schedule-runs: listed, and the runs route answers" $ withScheduleApp $ \app jid -> do
     gatewayFeatures `shouldContain` ["schedule-runs"]
     runAppStatus app (testRequest methodGet ["api", "cron", jid, "runs"]) `shouldReturn` 200
+  it "schedule-preview: listed, and the preview route answers and saves nothing" $ withScheduleApp $ \app _ -> do
+    gatewayFeatures `shouldContain` ["schedule-preview"]
+    (_, listed) <- runAppBody app (testRequest methodGet ["api", "cron"])
+    preview <- testPost ["api", "cron", "preview"] (A.encode (A.object [ "name" .= ("Other" :: T.Text), "schedule" .= ("0 3 * * *" :: T.Text), "prompt" .= ("x" :: T.Text) ]))
+    runAppStatus app preview `shouldReturn` 200
+    runAppBody app (testRequest methodGet ["api", "cron"]) `shouldReturn` (200, listed)
 
 changedSpec :: Spec
 changedSpec = describe "changed broadcasts" $ do

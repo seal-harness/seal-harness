@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The schedule routes beyond create, read, update and delete:
--- @GET /api/cron/:id/runs@.
+-- @GET /api/cron/:id/runs@ and @POST /api/cron/preview@.
 --
 -- A run row is shown with its times, status and session only. Its error
 -- text is never sent: it can hold whatever a provider answered.
@@ -9,17 +9,22 @@ module Seal.Gateway.Schedules
   , scheduleRuns
   , runsSinceCreated
   , runJson
+  , schedulePreview
   ) where
 
-import Data.Aeson (Value, object, (.=))
+import Data.Aeson (Value, object, withObject, (.:), (.:?), (.=))
+import Data.Aeson.Types (parseMaybe)
+import Data.Time (UTCTime)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Network.HTTP.Types (Status, status400, status404)
 
 import Seal.Cron.Scheduler (maxRetainedRuns)
 import Seal.Cron.Store (CronStore (..))
-import Seal.Cron.Types (CronJob (..), CronRun (..), cronJobIdText, mkCronJobId)
-import Seal.Gateway.ApiError (ApiErrorCode (..))
+import Seal.Cron.Types
+  ( CronJob (..), CronRun (..), cronJobIdText, mkCronExpr, mkCronJobId, mkCronTimeZone
+  , nextFires, validateCronTimeZone )
+import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorCodeText)
 
 -- | A route's answer: the JSON body, or a refusal with its status and code.
 type ScheduleReply = Either (Status, ApiErrorCode, Text) Value
@@ -51,3 +56,31 @@ runJson r = object
   , "status" .= crStatus r
   , "sessionId" .= (if T.null (crSessionId r) then Nothing else Just (crSessionId r))
   ]
+
+-- | @POST /api/cron/preview@: whether a schedule and its time zone can be
+-- used and, when they can, its next three runs after @now@, worked out as
+-- the scheduler works them out. Nothing is saved: this takes no store.
+--
+-- A schedule or zone that can't be used is a normal answer (200, @valid@
+-- false, with a code); only a body without a schedule is refused.
+schedulePreview :: UTCTime -> Value -> IO ScheduleReply
+schedulePreview now body = case parseMaybe parser body of
+  Nothing -> pure (Left (status400, ErrBadRequest, "expected a schedule"))
+  Just (schedText, zoneText) -> case mkCronExpr schedText of
+    Left e -> pure (Right (invalid ErrInvalidSchedule "schedule" e))
+    Right expr -> case zoneText of
+      Nothing -> fires expr Nothing
+      Just z | T.null z -> fires expr Nothing
+      Just z -> case mkCronTimeZone z of
+        Left _ -> pure (Right (unknownZone z))
+        Right zone -> validateCronTimeZone zone >>= \case
+          Left _ -> pure (Right (unknownZone z))
+          Right () -> fires expr (Just zone)
+  where
+    parser = withObject "preview" $ \o -> (,) <$> o .: "schedule" <*> o .:? "timezone"
+    fires expr zone = do
+      ts <- nextFires 3 expr zone now
+      pure (Right (object [ "valid" .= True, "nextRuns" .= ts ]))
+    unknownZone z = invalid ErrUnknownTimeZone "timezone" ("unknown time zone: " <> z)
+    invalid code fieldName msg = object
+      [ "valid" .= False, "code" .= apiErrorCodeText code, "field" .= (fieldName :: Text), "error" .= msg ]

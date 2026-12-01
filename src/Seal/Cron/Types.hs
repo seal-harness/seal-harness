@@ -17,6 +17,7 @@ module Seal.Cron.Types
   , CronRunStatus (..)
   , slugify
   , computeNextFire
+  , nextFires
   ) where
 
 import Data.Aeson
@@ -346,6 +347,16 @@ computeNextFire expr mTz refTime =
   case mTz of
     Nothing -> pure (nextFireUTC (ceSchedule expr) refTime)
     Just tz -> nextFireTZ (ceSchedule expr) tz refTime
+
+-- | The next @n@ fire times after @from@, each worked out from the one
+-- before it, as the scheduler does after each fire. Fewer when the
+-- schedule stops matching within a year.
+nextFires :: Int -> CronExpr -> Maybe CronTimeZone -> UTCTime -> IO [UTCTime]
+nextFires n expr mTz from
+  | n <= 0 = pure []
+  | otherwise = computeNextFire expr mTz from >>= \case
+      Nothing -> pure []
+      Just t -> (t :) <$> nextFires (n - 1) expr mTz t
 
 -- | Compute next fire in UTC (no timezone). Searches minute by minute
 -- from the reference time forward, up to a reasonable limit (366 days).

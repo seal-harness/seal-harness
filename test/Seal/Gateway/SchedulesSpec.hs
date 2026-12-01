@@ -9,10 +9,14 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Control.Monad (forM_)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import Network.HTTP.Types (statusCode)
 import Test.Hspec
 
+import Seal.Core.Types (mkSystemSessionId)
+import Seal.Cron.Scheduler (CronScheduler (..), tick)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types
 import Seal.Gateway.Schedules
@@ -49,8 +53,82 @@ okBody :: ScheduleReply -> IO Value
 okBody (Right v) = pure v
 okBody (Left (st, _, msg)) = fail ("refused " <> show (statusCode st) <> ": " <> T.unpack msg)
 
+preview :: UTCTime -> [(Key.Key, Value)] -> IO Value
+preview now body = okBody =<< schedulePreview now (A.object body)
+
+times :: Value -> [Value]
+times v = case field "nextRuns" v of
+  Just (Array a) -> foldr (:) [] a
+  _ -> []
+
+utcAt :: Integer -> Int -> Int -> Int -> UTCTime
+utcAt y m d h = UTCTime (fromGregorian y m d) (fromIntegral (h * 3600))
+
 spec :: Spec
 spec = describe "Seal.Gateway.Schedules" $ do
+  describe "preview" $ do
+    it "gives the next three runs, across a change of the clocks" $ do
+      -- Berlin moves its clocks forward on 29 March 2026: 09:00 is 08:00 UTC before, 07:00 after.
+      v <- preview (utcAt 2026 3 27 12) ["schedule" A..= ("0 9 * * *" :: Text), "timezone" A..= ("Europe/Berlin" :: Text)]
+      field "valid" v `shouldBe` Just (Bool True)
+      times v `shouldBe` map A.toJSON [utcAt 2026 3 28 8, utcAt 2026 3 29 7, utcAt 2026 3 30 7]
+
+    it "gives the times the scheduler then fires the schedule at" $ do
+      let now = utcAt 2026 3 27 12
+      v <- preview now ["schedule" A..= ("0 9 * * *" :: Text), "timezone" A..= ("Europe/Berlin" :: Text)]
+      let expected = [ t | Just t <- map (A.decode . A.encode) (times v) ] :: [UTCTime]
+      length expected `shouldBe` 3
+      store <- memoryCronStore
+      csCreate store nightly
+        { cjSchedule = right (mkCronExpr "0 9 * * *"), cjTimezone = Just (right (mkCronTimeZone "Europe/Berlin"))
+        , cjCreatedAt = now, cjUpdatedAt = now }
+      clock <- newIORef now
+      fired <- newIORef []
+      let scheduler = CronScheduler
+            { csStore = store
+            , csFireDelegate = \_ -> do
+                t <- readIORef clock
+                modifyIORef' fired (t :)
+                pure (Right (mkSystemSessionId "s"))
+            , csClock = readIORef clock
+            , csTickInterval = 60
+            , csStopSignal = error "unused in tick"
+            , csMaxConcurrent = 5
+            , csNotifyHuman = \_ -> pure ()
+            }
+      forM_ expected $ \t -> do
+        writeIORef clock (addUTCTime (-60) t)
+        tick scheduler
+        writeIORef clock t
+        tick scheduler
+        -- The run ends before the next one is due.
+        csUpdateRun store nightlyId (\r -> r { crStatus = CrCompleted })
+      reverse <$> readIORef fired `shouldReturn` expected
+
+    it "gives no runs for a date that never comes" $ do
+      v <- preview t0 ["schedule" A..= ("0 0 30 2 *" :: Text)]
+      field "valid" v `shouldBe` Just (Bool True)
+      times v `shouldBe` []
+
+    it "says unknown_time_zone for a zone Seal doesn't know" $
+      forM_ ["Not/AZone", "nowhere", "../etc"] $ \zone -> do
+        v <- preview t0 ["schedule" A..= ("0 3 * * *" :: Text), "timezone" A..= (zone :: Text)]
+        (field "valid" v, field "code" v) `shouldBe` (Just (Bool False), Just (String "unknown_time_zone"))
+
+    it "says invalid_schedule for a schedule that can't be read" $ do
+      v <- preview t0 ["schedule" A..= ("0 25 * * *" :: Text), "timezone" A..= ("Europe/Berlin" :: Text)]
+      (field "valid" v, field "code" v) `shouldBe` (Just (Bool False), Just (String "invalid_schedule"))
+
+    it "treats no zone and an empty zone as UTC" $ do
+      a <- preview t0 ["schedule" A..= ("0 3 * * *" :: Text)]
+      b <- preview t0 ["schedule" A..= ("0 3 * * *" :: Text), "timezone" A..= ("" :: Text)]
+      times a `shouldBe` map A.toJSON [utcAt 2026 11 1 3, utcAt 2026 11 2 3, utcAt 2026 11 3 3]
+      times b `shouldBe` times a
+
+    it "refuses a body without a schedule" $ do
+      r <- schedulePreview t0 (A.object [])
+      either (\(st, _, _) -> statusCode st) (const 200) r `shouldBe` 400
+
   describe "runs" $ do
     it "lists runs newest first with time, status and session, without error text or runs older than the schedule" $ do
       store <- memoryCronStore

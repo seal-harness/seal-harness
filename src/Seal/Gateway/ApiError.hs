@@ -56,6 +56,10 @@ data ApiErrorCode
   | ErrStaleVersion
     -- ^ A save named the version it was read at, and the item was changed
     -- since; nothing was saved.
+  | ErrInvalidSchedule
+    -- ^ A schedule's text can't be read.
+  | ErrUnknownTimeZone
+    -- ^ A time zone Seal doesn't know.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -81,6 +85,8 @@ apiErrorCodeText = \case
   ErrConfigWriteFailed -> "config_write_failed"
   ErrVaultNotOpen -> "vault_not_open"
   ErrStaleVersion -> "stale_version"
+  ErrInvalidSchedule -> "invalid_schedule"
+  ErrUnknownTimeZone -> "unknown_time_zone"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]

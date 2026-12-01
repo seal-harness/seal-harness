@@ -143,7 +143,7 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
-import Seal.Gateway.Schedules (ScheduleReply, scheduleRuns)
+import Seal.Gateway.Schedules (ScheduleReply, schedulePreview, scheduleRuns)
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
@@ -1026,6 +1026,13 @@ dispatchApi deps req respond =
     (m', ["api", "cron"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSchedules =<< handleCronCreate deps body
+    -- POST /api/cron/preview -> check a schedule and give its next runs; saves nothing.
+    (m', ["api", "cron", "preview"]) | m' == methodPost -> do
+      body <- collectBody req
+      now <- getCurrentTime
+      respond =<< case A.decode body of
+        Nothing -> pure (errJson status400 "invalid JSON body")
+        Just v -> scheduleResponse <$> schedulePreview now v
     -- GET /api/cron/:id/runs -> the schedule's runs ('Seal.Gateway.Schedules').
     (m', ["api", "cron", jid, "runs"]) | m' == methodGet ->
       respond . scheduleResponse =<< scheduleRuns (adCronStore deps) jid
