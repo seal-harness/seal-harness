@@ -2909,6 +2909,170 @@ spec = do
       -- ...and the message was not routed to the focused session instead.
       getSendCalls seams `shouldReturn` [(bgSid1, "hi")]
 
+    it "routes the message as a turn when the ask was already resolved" $ do
+      -- A stale ask (registered by the loop, already resolved on the
+      -- gateway) must not trap the operator. Delivering to it comes back
+      -- accepted:false; the loop dequeues it either way, and the text must
+      -- then go through as a normal turn -- otherwise the operator is stuck
+      -- in an answer state they cannot escape: every message they send is
+      -- consumed as the answer to a question that no longer exists.
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      queueMints seams ["bgsid-1"]
+      queueAnswerNotAccepted seams
+      sessions <- newSessionMap
+      sessionInsert sessions bgKey convSid
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let cfg = stubCfg mgr seams
+          run = handleInbound cfg chan sessions wsConns pendingAsks bg
+                  tabTracker watchState thinkingTabs bgKey
+      run "/bg hi"
+      cbs <- getCallbacks seams
+      case cbs of
+        (cb : _) -> cb (SeAsk bgSid1 (A.object
+          [ "id" .= ("dddddddd-0000-0000-0000-000000000000" :: Text)
+          , "question" .= ("Pick one" :: Text)
+          , "options" .= ([] :: [A.Value])
+          ]))
+        [] -> expectationFailure "expected a bg WS callback"
+      run "my answer"
+      sent <- getSends chan
+      -- The operator is told their answer was not accepted...
+      sent `shouldSatisfy` any (T.isInfixOf "already resolved")
+      -- ...and the stale ask is dequeued, so the state clears.
+      asks <- pendingAsksFor pendingAsks
+      Map.member bgSid1 asks `shouldBe` False
+      -- The text is not lost: it reaches the conversation's own session as
+      -- a normal turn, which is the only way out of the stuck state.
+      sends <- getSendCalls seams
+      sends `shouldBe` [(bgSid1, "hi"), (convSid, "my answer")]
+
+    it "a second message after a stale ask is routed normally, not swallowed" $ do
+      -- The operator's report: the stale-ask reply happened TWICE. After the
+      -- first, the ask is dequeued, so the next message must be an ordinary
+      -- turn rather than another "already resolved".
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      queueMints seams ["bgsid-1"]
+      queueAnswerNotAccepted seams
+      sessions <- newSessionMap
+      sessionInsert sessions bgKey convSid
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let cfg = stubCfg mgr seams
+          run = handleInbound cfg chan sessions wsConns pendingAsks bg
+                  tabTracker watchState thinkingTabs bgKey
+      run "/bg hi"
+      cbs <- getCallbacks seams
+      case cbs of
+        (cb : _) -> cb (SeAsk bgSid1 (A.object
+          [ "id" .= ("eeeeeeee-0000-0000-0000-000000000000" :: Text)
+          , "question" .= ("Pick one" :: Text)
+          , "options" .= ([] :: [A.Value])
+          ]))
+        [] -> expectationFailure "expected a bg WS callback"
+      run "first"
+      run "second"
+      sends <- getSendCalls seams
+      -- "first" answers the (stale) ask; "second" is an ordinary turn on the
+      -- conversation's own session. Neither is lost.
+      sends `shouldBe` [(bgSid1, "hi"), (convSid, "first"), (convSid, "second")]
+
+    it "keeps a stale bg ask answerable across /new" $ do
+      -- /new does not touch the pending-ask store: asks belong to their own
+      -- sessions, and a bg session's ask survives the conversation being
+      -- re-pointed at a fresh session. This pins that /new is NOT the way
+      -- out of a stale-ask state (removing the bg session, or restarting the
+      -- channel, is -- the store is in-memory only).
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      queueMints seams ["bgsid-1"]
+      queueRebinds seams [Right (rebindOk "fresh-sid" "p" "m")]
+      queueAnswerNotAccepted seams
+      sessions <- newSessionMap
+      sessionInsert sessions bgKey convSid
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let cfg = stubCfg mgr seams
+          run = handleInbound cfg chan sessions wsConns pendingAsks bg
+                  tabTracker watchState thinkingTabs bgKey
+      run "/bg hi"
+      cbs <- getCallbacks seams
+      case cbs of
+        (cb : _) -> cb (SeAsk bgSid1 (A.object
+          [ "id" .= ("bbbbbbbb-0000-0000-0000-000000000000" :: Text)
+          , "question" .= ("Pick one" :: Text)
+          , "options" .= ([] :: [A.Value])
+          ]))
+        [] -> expectationFailure "expected a bg WS callback"
+      run "/new"
+      -- The bg ask is still registered after /new...
+      asksAfterNew <- pendingAsksFor pendingAsks
+      Map.member bgSid1 asksAfterNew `shouldBe` True
+      -- ...so the next message is still captured by it, not by the new
+      -- session. The text is not lost (it routes onward), but the operator
+      -- has not escaped: /new is not the fix.
+      run "hello"
+      sent <- getSends chan
+      sent `shouldSatisfy` any (T.isInfixOf "already resolved")
+
+    it "routes the message as a turn when a stale gate ask was already resolved" $ do
+      -- The gate branch had the same trap as the ASK_HUMAN branch: a gate
+      -- left in the loop's store but already resolved on the gateway came
+      -- back accepted:false, and the operator's message was consumed with
+      -- "already resolved" instead of being routed as a turn. A message that
+      -- is not an approval scope word must never be swallowed by a gate.
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      queueMints seams ["bgsid-1"]
+      queueAnswerNotAccepted seams
+      sessions <- newSessionMap
+      sessionInsert sessions bgKey convSid
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let cfg = stubCfg mgr seams
+          run = handleInbound cfg chan sessions wsConns pendingAsks bg
+                  tabTracker watchState thinkingTabs bgKey
+      run "/bg hi"
+      cbs <- getCallbacks seams
+      case cbs of
+        (cb : _) -> cb (SeAsk bgSid1 (A.object
+          [ "id" .= ("aaaaaaaa-0000-0000-0000-000000000000" :: Text)
+          , "kind" .= ("gate" :: Text)
+          , "question" .= ("Allow SHELL_EXEC?" :: Text)
+          , "options" .= ([] :: [A.Value])
+          ]))
+        [] -> expectationFailure "expected a bg WS callback"
+      run "allow once"
+      sent <- getSends chan
+      sent `shouldSatisfy` any (T.isInfixOf "already resolved")
+      -- The stale gate is dequeued and the text is not lost.
+      asks <- pendingAsksFor pendingAsks
+      Map.member bgSid1 asks `shouldBe` False
+      sends <- getSendCalls seams
+      sends `shouldBe` [(bgSid1, "hi"), (convSid, "allow once")]
+
     it "does not consume commands as answers to a pending bg ask" $ do
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings

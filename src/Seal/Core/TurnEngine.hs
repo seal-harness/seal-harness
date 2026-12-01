@@ -40,6 +40,7 @@ import Data.Foldable (for_)
 import Data.IORef (IORef, newIORef, readIORef)
 import Data.Set (member, fromList)
 import Data.Map.Strict qualified as Map
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -49,25 +50,27 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Random (randomRIO)
 
 import Seal.Agent.Def.Backend qualified as Def
-import Seal.Agent.Def.Types (adSystem, adModel, adProvider, AgentDef (..))
+import Seal.Agent.Def.Types (adSystem, AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurn, defaultMaxTokens)
 import Seal.Agent.PromptParts (injectAvailableAgents, injectStaticGuidance, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
-  (ChildTask (..), ctContext, fromFileConfig, resolveDelegationConfig)
+  ( ChildTask (..), ctContext, fromFileConfig, resolveDelegationConfig
+  , ChildProviderInfo (..), endpointHostOf )
 import Seal.Agent.Runtime.Delegation.Worker
-  (mkDelegateWorker, DelegationWorkerDeps (..))
+  (mkDelegateWorker, DelegationWorkerDeps (..), resolveChildProvider)
 import Seal.Agent.Runtime.Registry (hasRunningChildren)
 import Seal.Channel.Caps (ChannelCaps)
 import Seal.Command.Provider (ProviderRuntime (..), resolveDefProvider)
 import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
-  , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs
+  , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs, streamTimeoutConfig
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
   , resolvedParallelToolGuidance
   , resolvedToolUseEnforcement, resolvedTaskCompletionGuidance, toolTimeoutConfig
   , resolvedCredentialToolGuidance
-  , WebConfig (..) )
+  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
    sessionConversationIndexPath,
@@ -449,7 +452,7 @@ data TurnDeps = TurnDeps
     -- field exists solely so gateway API integration tests can exercise
     -- 'AGENT_START' end-to-end.
   , tdResolveProviderOverride
-      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId)))
+      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId, ChildProviderInfo)))
     -- ^ Test seam (issue #154 W2): when 'Just', replaces 'resolveChild' as
     -- the CHILD provider resolver for every spawn (the orchestrator-child
     -- real-scripted-turn path). 'Nothing' in production. Gateway tests
@@ -841,6 +844,7 @@ runTurnBody td adapter meta mSrc t sid paths prov model stopFanoutDoneRef tHandl
               , teAbortFlag     = turnAbortFlag
               , teRepeatTrack   = turnRepeatTrack
               , teToolTimeout   = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
+              , teStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
               })
             { aeMessageSource = mSrc }
   -- Inject subagent completion messages from the sidecar file. These are
@@ -1545,6 +1549,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- re-reading its own session transcript is guarded by the child's
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
+    , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
     , dwdTopLevel = topLevel
     }
   where
@@ -1556,22 +1561,34 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       pure (maybe True smSealFrontMatter mParentMeta)
     resolveChild agentDef = do
       mParentMeta <- loadSessionMeta (tdPaths td) parentSid
-      now <- getCurrentTime
-      let parent = fromMaybe (fallbackMeta now) mParentMeta
-          fallBackProvider = if T.null (adProvider agentDef) then smProvider parent else adProvider agentDef
-          fallBackModel = case adModel agentDef of
-            ModelId m | T.null m -> smModel parent
-                      | otherwise -> m
-      resolveDefProvider (tdProvider td) fallBackProvider (ModelId fallBackModel)
-    fallbackMeta tnow = SessionMeta
-      { smId = parentSid, smProvider = "ollama", smModel = "glm-5.2:cloud"
-      , smChannel = "cli", smParent = Nothing, smAgent = Nothing, smSystemOverride = Nothing, smAgentName = Nothing
-      , smDescription = Nothing
-      , smSealFrontMatter = True
-      , smRepoUrl = Nothing
-      ,smMachine    = Nothing
-      , smRepoBranch = Nothing
-      , smCreatedAt = tnow, smLastActive = tnow }
+      eCfgForChild <- loadRuntimeConfig (prConfigPath (tdProvider td))
+      let cfg = fromRight defaultRuntimeConfig eCfgForChild
+      -- Issue #374: this used to fall back to a `fallbackMeta` carrying a
+      -- hardcoded provider/model pair ("ollama" / "glm-5.2:cloud" — one
+      -- operator's old configuration, baked into the source tree), so a child
+      -- spawned with an unreadable parent meta ran a provider the operator
+      -- never configured, silently. 'resolveChildProvider' layers the real
+      -- sources (def -> parent meta -> config -> compiled default) and names
+      -- the unreadable file when nothing supplies a provider.
+      let metaPath = sessionDir (tdPaths td) parentSid <> "/session.json"
+      case resolveChildProvider cfg metaPath mParentMeta agentDef of
+        Left err -> pure (Left err)
+        Right (label, model) -> do
+          eProv <- resolveDefProvider (tdProvider td) label model
+          -- Issue #371: carry the resolved identity (label, model, non-secret
+          -- endpoint host) alongside the provider so the completion
+          -- notification can name what actually ran, instead of leaving the
+          -- parent to guess. Resolved from the SAME resolution that produces
+          -- the provider, so the two can never disagree.
+          pure $ case eProv of
+            Left err -> Left err
+            Right (prov, mdl) ->
+              let info = ChildProviderInfo
+                    { cpiLabel = label
+                    , cpiModel = Just (modelText mdl)
+                    , cpiHost = endpointHostOf (fromMaybe "" (providerBaseUrl cfg label))
+                    }
+              in Right (prov, mdl, info)
 
 -- | Build a narrowed child registry (issue #154 §3.2/§3.3): the def's
 -- @adTools@ allow-list is ENFORCED (intersection with the base ops), the

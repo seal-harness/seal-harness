@@ -191,6 +191,7 @@ import qualified Seal.Agent.Def.BackendNoDirectFsFailSpec
 import qualified Seal.Agent.PromptPartsSpec
 import qualified Seal.Agent.Runtime.RegistrySpec
 import qualified Seal.Agent.Runtime.Delegation.WorkerSpec
+import qualified Seal.Agent.Runtime.Delegation.ProviderIdentitySpec
 import qualified Seal.Agent.Runtime.Delegation.ConcurrentSpec
 import qualified Seal.Agent.Runtime.RunRecordSpec
 import qualified Seal.ISA.Ops.MemorySpec
@@ -218,12 +219,14 @@ import qualified Seal.Providers.ClassSpec
 import qualified Seal.Channels.ConfigSpec
 import qualified Seal.Providers.OpenRouterSpec
 import qualified Seal.Providers.OllamaSpec
+import qualified Seal.Providers.OllamaCopySpec
 import qualified Seal.Providers.OllamaReadinessSpec
 import qualified Seal.Providers.OllamaReadinessProbeSpec
 import qualified Seal.Command.ServeWiringSpec
 import qualified Seal.Providers.ContextWindowSpec
 import qualified Seal.Providers.RegistrySpec
 import qualified Seal.Agent.LoopSpec
+import qualified Seal.Agent.StreamTimeoutSpec
 import qualified Seal.Agent.ContextTruncationSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
@@ -441,6 +444,7 @@ specs = do
   Seal.Agent.PromptPartsSpec.spec
   Seal.Agent.Runtime.RegistrySpec.spec
   Seal.Agent.Runtime.Delegation.WorkerSpec.spec
+  Seal.Agent.Runtime.Delegation.ProviderIdentitySpec.spec
   Seal.Agent.Runtime.Delegation.ConcurrentSpec.spec
   Seal.Agent.Runtime.RunRecordSpec.spec
   Seal.ISA.Ops.MemorySpec.spec
@@ -468,12 +472,14 @@ specs = do
   Seal.Providers.ClassSpec.spec
   Seal.Providers.ContextWindowSpec.spec
   Seal.Providers.OllamaSpec.spec
+  Seal.Providers.OllamaCopySpec.spec
   Seal.Providers.OllamaReadinessSpec.spec
   Seal.Providers.OllamaReadinessProbeSpec.spec
   Seal.Command.ServeWiringSpec.spec
   Seal.Providers.OpenRouterSpec.spec
   Seal.Providers.RegistrySpec.spec
   Seal.Agent.LoopSpec.spec
+  Seal.Agent.StreamTimeoutSpec.spec
   Seal.Agent.ContextTruncationSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec

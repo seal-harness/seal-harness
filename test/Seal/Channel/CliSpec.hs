@@ -12,6 +12,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Env (AgentEnv (..))
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
 import Seal.Channel.Cli (interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
@@ -182,6 +183,7 @@ spec = do
                   , teAbortFlag     = testAbortFlag
                   , teRepeatTrack   = testRepeatTrack
                   , teToolTimeout   = defaultToolTimeoutConfig
+                  , teStreamTimeout   = defaultStreamTimeoutConfig
                   }
       aeModel env   `shouldBe` ModelId "claude-haiku-4-5"
       aeSession env `shouldBe` sid

@@ -58,6 +58,7 @@ import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
 
 import Seal.Agent.Def.Types (AgentDef)
+import Seal.Agent.Runtime.Delegation (ChildProviderInfo)
 import Seal.Channels.Chat.RateLimit (StreamProgressConfig (..), shouldEdit)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
@@ -244,7 +245,7 @@ data SendDeps = SendDeps
     -- worker so 'AGENT_START' can run through the gateway without a real
     -- provider call.
   , sdResolveProviderOverride
-      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId)))
+      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId, ChildProviderInfo)))
     -- ^ Test seam (issue #154 W2; mirrors 'sdMkWorker'): when 'Just',
     -- replaces 'resolveChild' as the CHILD provider resolver for every
     -- spawn. 'Nothing' (production). Gateway tests inject the harness's

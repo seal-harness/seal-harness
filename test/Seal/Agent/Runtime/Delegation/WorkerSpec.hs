@@ -23,8 +23,8 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
-import Seal.Agent.Runtime.Delegation
-  ( ChildExitReason (..)
+import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
+  , ChildProviderInfo (..)
   , ChildRunHooks (..)
   , ChildTask (..)
   , ChildWorkerOutcome (..)
@@ -55,6 +55,7 @@ import Seal.Tools.Exec.Abort (newAbortFlag)
 import Seal.Tools.Exec.UIO.Internal
   (mkRemoteUntrustedIOStub, mkTestUIOEnv)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -611,7 +612,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdParentDepth = 0
     , dwdResolveProvider = \_def -> do
         ref <- newIORef []
-        pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3"))
+        pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
     , dwdResolveProviderOverride = Nothing
     , dwdUnionDefBackend = error "dwdUnionDefBackend: unused (no nested AGENT_START in this test)"
     , dwdChildRegistry = \lineage _def _depth _role _sid (_caps :: ChannelCaps) -> do
@@ -627,6 +628,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
       -- the CHILD's own track from the minted child sid at spawn time
       -- (session-read hardening WU4).
     , dwdToolTimeout = defaultToolTimeoutConfig
+    , dwdStreamTimeout = defaultStreamTimeoutConfig
     , dwdTopLevel = False
     }
 
@@ -655,7 +657,8 @@ mkHooks = do
   readRef <- newIORef []
   writtenRef <- newIORef []
   interruptedRef <- newIORef False
-  pure (ChildRunHooks traceRef readRef writtenRef interruptedRef)
+  providerRef <- newIORef Nothing
+  pure (ChildRunHooks traceRef readRef writtenRef interruptedRef providerRef)
 
 -- | A minimal 'SessionMeta' for @parent@ carrying the given repo.
 sampleMetaWithRepo :: Maybe Text -> SessionMeta

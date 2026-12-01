@@ -59,6 +59,9 @@ module Seal.Agent.Runtime.Delegation
   , ChildResult (..)
   , ChildExitReason (..)
   , ChildStatus (..)
+  , ChildProviderInfo (..)
+  , renderChildProviderInfo
+  , endpointHostOf
   , ToolTraceEntry (..)
     -- * Worker builder
   , AgentWorkerBuilder
@@ -388,6 +391,65 @@ instance ToJSON ToolTraceEntry where
     , "is_error"     .= tteIsError t
     ]
 
+-- | What a child actually ran, for the completion/foreground notifications
+-- (issue #371). Captured at spawn time from the resolved provider + model, so
+-- a parent agent that receives @provider error: …@ also learns WHICH provider
+-- said it — otherwise it guesses, and the guess (in the incident behind #371)
+-- was "Ollama must mean a local daemon", which led to a daemon being started
+-- on the operator's machine.
+--
+-- SECRET-FREE BY CONSTRUCTION: a provider label, a model id, and an endpoint
+-- HOST only. No key, no vault value, no query string, no userinfo. This type
+-- is what 'orRecorded' carries, so anything added here becomes transcript
+-- content — see 'endpointHostOf' for the host extraction that guarantees it.
+data ChildProviderInfo = ChildProviderInfo
+  { cpiLabel :: !Text
+    -- ^ Provider label, e.g. @\"ollama\"@, @\"ollama-cloud\"@, @\"anthropic\"@.
+  , cpiModel :: !(Maybe Text)
+    -- ^ The resolved model id. 'Nothing' when the spawn failed before the
+    -- model could be resolved (render whatever IS known rather than nothing).
+  , cpiHost  :: !(Maybe Text)
+    -- ^ The endpoint host (and port, when present) — e.g. @ollama.com@,
+    -- @localhost:11434@. 'Nothing' when unresolved or empty.
+  } deriving stock (Eq, Show)
+-- | Render 'ChildProviderInfo' as a single notification fragment:
+-- @provider=ollama@ollama.com model=glm-5.3@. Omits any part that is
+-- unknown, and never renders an empty fragment.
+renderChildProviderInfo :: ChildProviderInfo -> Text
+renderChildProviderInfo cpi =
+  T.intercalate " "
+    ( providerPart
+    : [ "model=" <> m | Just m <- [cpiModel cpi], not (T.null m) ] )
+  where
+    label = cpiLabel cpi
+    providerPart
+      | T.null label = ""
+      | otherwise = case cpiHost cpi of
+          Just h | not (T.null h) -> "provider=" <> label <> "@" <> h
+          _                       -> "provider=" <> label
+
+-- | Extract the non-secret HOST (@host@ or @host:port@) from a base URL.
+-- Deliberately drops the scheme, path, query, and any userinfo, so an API key
+-- embedded in a URL can never reach a transcript via this route. A URL the
+-- parser cannot make sense of yields 'Nothing' rather than echoing the raw
+-- string (that string is exactly what we must not leak).
+endpointHostOf :: Text -> Maybe Text
+endpointHostOf raw
+  | T.null stripped = Nothing
+  | not hasScheme   = Nothing
+  | otherwise =
+      let (authority, _path) = T.break (`elem` ['/', '?', '#']) afterScheme
+          hostPort = snd (T.breakOnEnd "@" authority)
+      in if T.null hostPort then Nothing else Just hostPort
+  where
+    stripped = T.strip raw
+    -- Require a scheme. Without one we cannot tell a host from an opaque
+    -- string, and echoing an opaque string is exactly the leak this function
+    -- exists to prevent (it could be a key, a DSN, anything).
+    (_, afterScheme') = T.breakOn "://" stripped
+    hasScheme = not (T.null afterScheme')
+    afterScheme = T.drop 3 afterScheme'
+
 -- | The structured result of one delegated child. Mirrors the @entry@ dict
 -- returned by @delegate_task@'s @_run_single_child@.
 data ChildResult = ChildResult
@@ -409,6 +471,11 @@ data ChildResult = ChildResult
     -- ^ File paths the child wrote (worker reports via hooks; may be empty).
   , crChildSession    :: !(Maybe SessionId)
     -- ^ The fresh 'SessionId' the child ran under (for transcript lookup).
+  , crProvider        :: !(Maybe ChildProviderInfo)
+    -- ^ What the child actually ran (issue #371): resolved provider label,
+    -- model, and non-secret endpoint host. 'Nothing' for workers that never
+    -- resolve a provider (unit stubs), so existing fixtures stay honest.
+    -- Secret-free — see 'ChildProviderInfo'.
   } deriving stock (Eq, Show)
 
 instance ToJSON ChildResult where
@@ -426,6 +493,9 @@ instance ToJSON ChildResult where
     , "files_read"       .= crFilesRead r
     , "files_written"    .= crFilesWritten r
     , "child_session"    .= fmap sessionIdText (crChildSession r)
+    , "provider"         .= (cpiLabel <$> crProvider r)
+    , "model"            .= (cpiModel =<< crProvider r)
+    , "endpoint_host"    .= (cpiHost =<< crProvider r)
     ]
 
 -- ---------------------------------------------------------------------------
@@ -461,6 +531,12 @@ data ChildRunHooks = ChildRunHooks
   , crhInterrupted  :: IORef Bool
     -- ^ Polled by the worker between iterations; when 'True' the worker
     -- should stop at its next turn boundary and return 'CwoInterrupted'.
+  , crhProvider     :: IORef (Maybe ChildProviderInfo)
+    -- ^ Where the worker records the provider identity it resolved at spawn
+    -- time (issue #371). It is an IORef rather than an outcome field so the
+    -- identity survives a worker that dies of an exception: 'runDelegate'
+    -- reads it in the catch handler too, which is what makes the error and
+    -- success notifications render the same identity.
   }
 
 -- | What the worker-builder reports back to 'runDelegate'. The builder does
@@ -638,21 +714,24 @@ runDelegate cfg pauseFlag mParentActivity parentDepth input resolveTask = do
       readRef     <- newIORef []
       writtenRef  <- newIORef []
       interruptedRef <- newIORef False
-      let hooks = ChildRunHooks traceRef readRef writtenRef interruptedRef
+      providerRef <- newIORef (Nothing :: Maybe ChildProviderInfo)
+      let hooks = ChildRunHooks traceRef readRef writtenRef interruptedRef providerRef
       mRes <- resolveTask task >>= \case
         Left err -> pure (Left err)
         Right (def, worker, childSid) -> do
           let runWithCatch =
-                catchChildSync (worker def childSid task hooks) $ \e -> pure (ChildWorkerOutcome
-                                       (Just (T.pack (show (e :: SomeException))))
-                                       CerError 0 0 (Just childSid))
+                catchChildSync (worker def childSid task hooks) $ \e ->
+                                       pure (ChildWorkerOutcome
+                                         (Just (T.pack (show (e :: SomeException))))
+                                         CerError 0 0 (Just childSid))
           mOutcome <- withHeartbeat mParentActivity heartbeatTickMicros $
                       runChildWithTimeout micros runWithCatch
           pure (maybe (Left "timeout") Right mOutcome)
       end <- getCurrentTime
       let dur = realToFrac (end `diffUTCTime` start) :: Double
       case mRes of
-        Left err ->
+        Left err -> do
+          providerInfo <- readIORef providerRef
           pure (ChildResult
                   { crTaskIndex = idx
                   , crStatus = if err == "timeout" then CsTimeout else CsError
@@ -669,11 +748,13 @@ runDelegate cfg pauseFlag mParentActivity parentDepth input resolveTask = do
                   , crFilesRead = []
                   , crFilesWritten = []
                   , crChildSession = Nothing
+                  , crProvider = providerInfo
                   })
         Right outcome -> do
           traceList <- readIORef traceRef
           filesRead <- readIORef readRef
           filesWritten <- readIORef writtenRef
+          providerInfo <- readIORef providerRef
           pure (ChildResult
                   { crTaskIndex = idx
                   , crStatus = childStatusFor (cwoExitReason outcome)
@@ -688,6 +769,7 @@ runDelegate cfg pauseFlag mParentActivity parentDepth input resolveTask = do
                   , crFilesRead = reverse filesRead
                   , crFilesWritten = reverse filesWritten
                   , crChildSession = cwoChildSession outcome
+                  , crProvider = providerInfo
                    })
 
 -- | The async delegation runner. Forks one worker per task (respecting
@@ -775,7 +857,8 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
             readRef     <- newIORef []
             writtenRef  <- newIORef []
             interruptedRef <- newIORef False
-            let hooks = ChildRunHooks traceRef readRef writtenRef interruptedRef
+            providerRef <- newIORef (Nothing :: Maybe ChildProviderInfo)
+            let hooks = ChildRunHooks traceRef readRef writtenRef interruptedRef providerRef
             mResolve <- resolveTask task
             case mResolve of
               Left err -> do
@@ -819,9 +902,10 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
              -> AgentDef -> AgentWorkerBuilder -> ChildRunHooks -> IO ()
     runWorker idx task childTimeout subagentId childSid micros start traceRef readRef writtenRef def worker hooks = do
       let runWithCatch =
-            catchChildSync (worker def childSid task hooks) $ \e -> pure (ChildWorkerOutcome
-                                   (Just (T.pack (show (e :: SomeException))))
-                                   CerError 0 0 (Just childSid))
+            catchChildSync (worker def childSid task hooks) $ \e ->
+                                   pure (ChildWorkerOutcome
+                                     (Just (T.pack (show (e :: SomeException))))
+                                     CerError 0 0 (Just childSid))
       mOutcome <- withHeartbeat mParentActivity heartbeatTickMicros $
                   runChildWithTimeout micros runWithCatch
       end <- getCurrentTime
@@ -834,6 +918,7 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
           traceList <- readIORef traceRef
           filesRead <- readIORef readRef
           filesWritten <- readIORef writtenRef
+          providerInfo <- readIORef (crhProvider hooks)
           let result = ChildResult
                 { crTaskIndex = idx
                 , crStatus = childStatusFor (cwoExitReason outcome)
@@ -848,6 +933,7 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
                 , crFilesRead = reverse filesRead
                 , crFilesWritten = reverse filesWritten
                 , crChildSession = cwoChildSession outcome
+                , crProvider = providerInfo
                 }
           callback result
 
@@ -879,6 +965,7 @@ mkErrorResult idx sid dur err mChildSession = ChildResult
   , crFilesRead = []
   , crFilesWritten = []
   , crChildSession = mChildSession
+  , crProvider = Nothing
   }
 
 -- | Build a 'ChildResult' for a timeout.
@@ -897,6 +984,7 @@ mkTimeoutResult idx sid dur childSid childTimeout = ChildResult
   , crFilesRead = []
   , crFilesWritten = []
   , crChildSession = Just childSid
+  , crProvider = Nothing
   }
 
 childStatusFor :: ChildExitReason -> ChildStatus

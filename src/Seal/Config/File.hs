@@ -20,6 +20,7 @@ module Seal.Config.File
   , WorkdirConfig (..)
   , SkillsConfig (..)
   , AgentConfig (..)
+  , StreamTimeoutFileConfig (..)
   , ToolTimeoutFileConfig (..)
   , defaultRuntimeConfig
   , defaultRetrievalConfig
@@ -55,6 +56,8 @@ module Seal.Config.File
   , deleteChannel
   , toolTimeoutConfig
   , toolTimeoutConfigCodec
+  , streamTimeoutConfig
+  , streamTimeoutConfigCodec
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -81,6 +84,9 @@ import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Config (loadLegacyGatewayTable)
 import Seal.Tools.Timeout
   ( ToolTimeoutConfig (..), defaultToolTimeoutConfig )
+
+import Seal.Agent.StreamTimeout
+  ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
 
 -- | The agent/operator-tunable runtime configuration persisted in
 -- @config\/config.toml@. Every field is optional; a missing key decodes as
@@ -166,6 +172,12 @@ data RuntimeConfig = RuntimeConfig
     -- behavior for opcode dispatch). Absent means
     -- 'Seal.Tools.Timeout.defaultToolTimeoutConfig' applies at resolution
     -- time. Each field inside is optional too; the resolver fills defaults.
+  , rcStreamTimeout :: Maybe StreamTimeoutFileConfig
+    -- ^ Optional @[stream_timeout]@ section (the agent loop's
+    -- provider-stream watchdog: idle stall detection + total-cap
+    -- backstop). Absent means 'defaultStreamTimeoutConfig' applies at
+    -- resolution time ('streamTimeoutConfig'). Each field inside is
+    -- optional too; the resolver fills defaults.
   , rcEmbedding :: Maybe EmbeddingConfig
     -- ^ Optional @[embedding]@ section (semantic search backend for
     -- memory). Absent means the null backend is used (substring search
@@ -247,6 +259,23 @@ data ToolTimeoutFileConfig = ToolTimeoutFileConfig
     -- ^ Abort-poll interval in microseconds (default 100_000).
   } deriving stock (Eq, Show)
 
+-- | The @[stream_timeout]@ section: the agent loop's provider-stream
+-- watchdog windows. Every field is optional at the TOML layer; a missing
+-- key decodes as 'Nothing' and the resolver ('streamTimeoutConfig') fills
+-- the compiled-in default at resolution time. Mirrors the @[tool_timeout]@
+-- pattern. Seconds are plain integers here (the way an operator writes
+-- them); the resolver converts to the runtime 'Double' form.
+data StreamTimeoutFileConfig = StreamTimeoutFileConfig
+  { stfcIdleSeconds  :: Maybe Int
+    -- ^ Kill a stream that has received no chunk for this long
+    -- (default 300 — unchanged stall detection).
+  , stfcTotalSeconds :: Maybe Int
+    -- ^ Backstop: kill a stream that has run this long, however actively
+    -- it is receiving. Default 1800 — raised from the old flat 5-minute
+    -- total cap, which killed every legitimately-long generation
+    -- (#369).
+  } deriving stock (Eq, Show)
+
 -- | The @[embedding]@ section: semantic search backend for the memory
 -- system. Every field is optional; a missing key decodes as 'Nothing' and
 -- the null backend is used (substring search only). Set @backend = "engram"@
@@ -316,6 +345,7 @@ defaultRuntimeConfig = RuntimeConfig
   , rcAgent            = Nothing
   , rcMaxTurns         = Nothing
   , rcToolTimeout      = Nothing
+  , rcStreamTimeout    = Nothing
   , rcEmbedding        = Nothing
   , rcChannels         = Map.empty
   }
@@ -457,6 +487,24 @@ toolTimeoutConfig cfg = case rcToolTimeout cfg of
     , ttcMaxOutputBytes  = fromMaybe (ttcMaxOutputBytes  defaultToolTimeoutConfig) (ttfcMaxOutputBytes  ttfc)
     , ttcAbortPollMicros = fromMaybe (ttcAbortPollMicros defaultToolTimeoutConfig) (ttfcAbortPollMicros ttfc)
     }
+
+-- | Resolve the effective 'StreamTimeoutConfig': the config-file section
+-- if present (with defaults filling absent fields), else
+-- 'defaultStreamTimeoutConfig'. Values below 1 clamp to 1 — a
+-- non-positive window would kill every stream instantly, which is never
+-- what an operator meant to configure.
+streamTimeoutConfig :: RuntimeConfig -> StreamTimeoutConfig
+streamTimeoutConfig cfg = case rcStreamTimeout cfg of
+  Nothing   -> defaultStreamTimeoutConfig
+  Just stfc -> StreamTimeoutConfig
+    { stcIdleSeconds  = fromIntegral (clampMin (fromMaybe idleDefault  (stfcIdleSeconds  stfc)))
+    , stcTotalSeconds = fromIntegral (clampMin (fromMaybe totalDefault (stfcTotalSeconds stfc)))
+    }
+  where
+    idleDefault = truncate (stcIdleSeconds  defaultStreamTimeoutConfig) :: Int
+    totalDefault = truncate (stcTotalSeconds defaultStreamTimeoutConfig) :: Int
+    clampMin n = max n 1
+
 -- ---------------------------------------------------------------------------
 -- Codec
 -- ---------------------------------------------------------------------------
@@ -485,6 +533,7 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table agentConfigCodec "agent")     .= rcAgent
   <*> Toml.dioptional (Toml.int "max_turns")                    .= rcMaxTurns
   <*> Toml.dioptional (Toml.table toolTimeoutConfigCodec "tool_timeout") .= rcToolTimeout
+  <*> Toml.dioptional (Toml.table streamTimeoutConfigCodec "stream_timeout") .= rcStreamTimeout
   <*> Toml.dioptional (Toml.table embeddingConfigCodec "embedding")       .= rcEmbedding
   <*> Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) "channels" .= rcChannels
 
@@ -510,6 +559,16 @@ toolTimeoutConfigCodec = ToolTimeoutFileConfig
   <*> Toml.dioptional (Toml.int    "kill_grace_micros") .= ttfcKillGraceMicros
   <*> Toml.dioptional (Toml.int    "max_output_bytes")  .= ttfcMaxOutputBytes
   <*> Toml.dioptional (Toml.int    "abort_poll_micros") .= ttfcAbortPollMicros
+
+-- | Bidirectional tomland codec for the @[stream_timeout]@ section. Every
+-- field is optional at the TOML layer; a missing key decodes as 'Nothing'
+-- and the resolver ('streamTimeoutConfig') fills the default at
+-- resolution time. This means an operator can set only the knob they care
+-- about (e.g. @[stream_timeout] total_seconds = 3600@) and inherit the rest.
+streamTimeoutConfigCodec :: Toml.TomlCodec StreamTimeoutFileConfig
+streamTimeoutConfigCodec = StreamTimeoutFileConfig
+  <$> Toml.dioptional (Toml.int "idle_seconds")  .= stfcIdleSeconds
+  <*> Toml.dioptional (Toml.int "total_seconds") .= stfcTotalSeconds
 
 -- | Bidirectional tomland codec for the @[retrieval]@ section.
 retrievalConfigCodec :: Toml.TomlCodec RetrievalConfig
