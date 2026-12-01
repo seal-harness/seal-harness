@@ -30,6 +30,7 @@ import Seal.Config.File (AttachmentsFileConfig (..), RuntimeConfig (..), emptyAt
 import Seal.Config.Paths (configFilePath, sessionConversationPath, sessionWorkdir)
 import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
+import Seal.SourceControl.Repo (RepoCredential (..))
 import Seal.TestHelpers.ApiTestHarness
 
 -- | A tiny PNG header (signature + IHDR, 2x2).
@@ -111,12 +112,21 @@ setLimits env afc =
   updateRuntimeConfig (configFilePath (atePaths env)) (\c -> c { rcAttachments = Just afc })
     >>= either (fail . T.unpack) pure
 
+-- | Remote mode reaches the execution machine (localhost) over SSH, which
+-- needs a key and a pinned host key; the harness makes both only for a test
+-- repo. Without them every remote write fails before it starts.
+withSshKey :: Maybe DummyRepoConfig
+withSshKey = Just DummyRepoConfig
+  { drcRepoId = "attachments-test"
+  , drcCredential = CredDeployKey "seal-deploy-key-passphrase:attachments-test"
+  }
+
 newSession :: ApiTestEnv -> IO Text
 newSession env = callApiNewTab env "ollama" "llama3.2"
 
 spec :: Spec
 spec = describe "Seal.Gateway.Attachments (routes)" $ do
-  describe "upload a file" $ runApiTest Nothing $ \env -> do
+  describe "upload a file" $ runApiTest withSshKey $ \env -> do
     sid <- newSession env
     (st, body) <- upload env sid "notes (draft).txt" "u1" "hello"
     st `shouldBe` 200
@@ -127,7 +137,7 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
       Just (A.String p) -> "uploads/" `T.isPrefixOf` p && "-notes_draft_.txt" `T.isSuffixOf` p
       _ -> False
 
-  describe "image bytes make an image, whatever the declared type" $ runApiTest Nothing $ \env -> do
+  describe "image bytes make an image, whatever the declared type" $ runApiTest withSshKey $ \env -> do
     sid <- newSession env
     (st, body) <- upload env sid "photo" "u1" pngBytes
     st `shouldBe` 200
