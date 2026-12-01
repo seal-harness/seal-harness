@@ -3,6 +3,7 @@
 module Seal.Agent.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
+import Control.Exception (try)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -173,6 +174,27 @@ instance Provider PartialStreamProvider where
 -- whether the stop fan-out counted as done.
 runStoppedStream :: [Text] -> IO ([Message], [EntryRecord], [Text], [Text], Bool)
 runStoppedStream chunks = do
+  (_, conv, entries, sent, fanned, done) <- runStreamTurn (\flag -> SomeProvider (PartialStreamProvider flag chunks))
+  pure (conv, entries, sent, fanned, done)
+
+-- | A provider that streams the given text chunks, then reports that the
+-- reply broke off (the connection dropped midway).
+newtype BrokenStreamProvider = BrokenStreamProvider [Text]
+
+instance Provider BrokenStreamProvider where
+  listModels _ = pure (Right [])
+  complete _ _ = pure (Left "not used")
+  streamComplete (BrokenStreamProvider chunks) _ k = do
+    mapM_ (k . StreamTextChunk) chunks
+    pure (Left "the reply from http://127.0.0.1:9/v1 broke off before it finished")
+
+-- | Run one turn against a streaming provider; how the turn ended, the
+-- conversation, the entries, what the arrival channel was sent, what the
+-- stop fan-out got, and whether the stop fan-out counted as done.
+runStreamTurn
+  :: (AbortFlag -> SomeProvider)
+  -> IO (Either ProviderFailed (), [Message], [EntryRecord], [Text], [Text], Bool)
+runStreamTurn mkProvider = do
   approvals <- newApprovalCache
   sent <- newIORef ([] :: [Text])
   fanned <- newIORef ([] :: [Text])
@@ -180,7 +202,7 @@ runStoppedStream chunks = do
   (h, readState) <- fakeIndexedTranscript
   stopFanoutDoneRef <- newIORef False
   let env = AgentEnv
-        { aeProvider = SomeProvider (PartialStreamProvider abortFlag chunks)
+        { aeProvider = mkProvider abortFlag
         , aeProviderLabel = "ollama"
         , aeModel = ModelId "m"
         , aeSystem = Nothing
@@ -211,9 +233,9 @@ runStoppedStream chunks = do
         , aeRepeatTrack = testRepeatTrack
         , aeToolTimeout = defaultToolTimeoutConfig
         }
-  runTestApp (runTurn env "hello")
+  ended <- try (runTestApp (runTurn env "hello"))
   (conv, entries) <- readState
-  (,,,,) conv entries <$> readIORef sent <*> readIORef fanned <*> readIORef stopFanoutDoneRef
+  (,,,,,) ended conv entries <$> readIORef sent <*> readIORef fanned <*> readIORef stopFanoutDoneRef
 
 runTestApp :: App a -> IO a
 runTestApp act = do
@@ -2757,6 +2779,23 @@ spec = describe "Seal.Agent.Loop" $ do
       [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["(stopped)"]
       fanned `shouldBe` ["(stopped)"]
       sent `shouldBe` []
+
+  describe "a reply that broke off while it streamed" $ do
+    it "keeps the text received so far, then fails the turn" $ do
+      (ended, conv, entries, sent, fanned, _) <- runStreamTurn (const (SomeProvider (BrokenStreamProvider ["Hello ", "wor"])))
+      either (\(ProviderFailed c) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
+      [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["Hello wor"]
+      [ Map.lookup "outcome" (erMeta e) | e <- entries, erKind e == EKResponse ]
+        `shouldBe` [Just (String "broke-off")]
+      sent `shouldBe` ["Hello ", "wor"]
+      -- Not a stop: the chat fan-out of a stopped reply is not used.
+      fanned `shouldBe` []
+
+    it "saves no reply when nothing had arrived" $ do
+      (ended, conv, entries, _, _, _) <- runStreamTurn (const (SomeProvider (BrokenStreamProvider [])))
+      either (\(ProviderFailed c) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
+      map msgRole conv `shouldBe` [User]
+      [ () | e <- entries, erKind e == EKResponse ] `shouldBe` []
 
   it "stops the turn when a tool call is aborted" $ do
     approvals <- newApprovalCache

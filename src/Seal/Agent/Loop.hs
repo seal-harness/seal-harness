@@ -473,34 +473,40 @@ runTurnWithAttachments env userText attachments = do
           -- error. "(stopped)" is the abort-signal message; everything
           -- else is a provider failure.
           let isStop = err == "(stopped)"
+              cause = classifyProviderError err
           unless isStop $ logProviderError (aeLogPath env) err
           appendDebugResponseError (aeDebugResponsePath env) n err
-          -- A provider failure fails the turn: the engine records a
-          -- turn-failure entry with a fixed sentence for the cause. The
-          -- provider's text stays in the session log only.
-          unless isStop $ throwIO (ProviderFailed (classifyProviderError err))
-          -- Keep the text that had arrived; "(stopped)" only when none had.
           events <- readIORef collectedRef
           let partial = T.concat [ t | StreamTextChunk t <- events ]
-              saved = if T.null (T.strip partial) then stoppedMarker else partial
-              assistantMsg = Message Assistant [CbText saved]
-              conv = msgs <> [assistantMsg]
-          now <- getCurrentTime
-          let entry = EntryRecord
-                { erId = ""
-                , erTimestamp = now
-                , erKind = EKResponse
-                , erConvLen = length conv
-                , erEnvelope = Nothing
-                , erUsage = Nothing
-                , erStop = Nothing
-                , erDurationMs = Nothing
-                , erHarness = Nothing
-                , erCorrelation = Nothing
-                , erMeta = responseOutcome "stopped" respMeta
-                }
-          itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
-          aeOnEntry env
+              noText = T.null (T.strip partial)
+              -- Save the text that had arrived as this turn's reply.
+              savePartial outcome text = do
+                let conv = msgs <> [Message Assistant [CbText text]]
+                now <- getCurrentTime
+                let entry = EntryRecord
+                      { erId = ""
+                      , erTimestamp = now
+                      , erKind = EKResponse
+                      , erConvLen = length conv
+                      , erEnvelope = Nothing
+                      , erUsage = Nothing
+                      , erStop = Nothing
+                      , erDurationMs = Nothing
+                      , erHarness = Nothing
+                      , erCorrelation = Nothing
+                      , erMeta = responseOutcome outcome respMeta
+                      }
+                itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
+                aeOnEntry env
+          -- A provider failure fails the turn: the engine records a
+          -- turn-failure entry with a fixed sentence for the cause. The
+          -- provider's text stays in the session log only. A reply that
+          -- broke off first keeps the text the person already saw.
+          unless isStop $ do
+            when (cause == CauseReplyBrokeOff && not noText) $ savePartial "broke-off" partial
+            throwIO (ProviderFailed cause)
+          -- Keep the text that had arrived; "(stopped)" only when none had.
+          savePartial "stopped" (if noText then stoppedMarker else partial)
           deliverStopped (streamSends || isJust (aeOnTextDelta env)) (stoppedNotice partial)
         Right outcome -> do
           events <- liftIO (readIORef collectedRef)
