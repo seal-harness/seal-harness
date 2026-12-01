@@ -21,8 +21,8 @@ Last full run: Linux, chromium 156.0.8078.4. 31 scenes, 31 not approved yet. Eve
 | Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
 | Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
 | Onb2VaultYubiKey.light | 253,361 of 912,000 | 27.8% | reported: not approved yet | `d36df56c7d04` |
-| Onb4Connected.light | 41,394 of 912,000 | 4.5% | reported: not approved yet | `1ce41a3d4550` |
-| Onb4ConnectedDetails.light | 42,811 of 912,000 | 4.7% | reported: not approved yet | `a3e05fbb5ef3` |
+| Onb4Connected.light | 41,774 of 912,000 | 4.6% | reported: not approved yet | `1e8d4cecfb08` |
+| Onb4ConnectedDetails.light | 43,191 of 912,000 | 4.7% | reported: not approved yet | `1b66eac848d4` |
 | Onb4KeyRejected.light | 66,467 of 912,000 | 7.3% | reported: not approved yet | `30ffdf7b9c1b` |
 | Onb4RateLimited.light | 63,974 of 912,000 | 7.0% | reported: not approved yet | `0610a16f13a1` |
 | Onb4Unreachable.light | 28,861 of 912,000 | 3.2% | reported: not approved yet | `324bce629142` |
