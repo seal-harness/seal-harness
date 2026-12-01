@@ -15,7 +15,7 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * |-------------------------------------------------|---------------------------------------------------|------------------------------------------|
  * | "Working" pill, "Working since" (session)       | the turn ends by itself                           | here                                     |
  * | "Waiting for you" pill, question card (session) | the question is answered in another tab           | here                                     |
- * | "Failed" pill (session)                         | the next turn succeeds                            | here (fixme)                             |
+ * | "Failed" pill (session)                         | the next turn succeeds                            | here                                     |
  * | "Archived" pill (session)                       | the session is restored from another tab          | here                                     |
  * | "Stopping" pill (session)                       | Seal has ended the turn                           | 10-same-facts: stopping                  |
  * | session list group and icon                     | each of the above                                 | here, through expectListFollowsHead      |
@@ -126,8 +126,7 @@ test.describe('session', () => {
     }
   })
 
-  // Found: after the next turn succeeds, the page head and the session list still say Failed until a reload.
-  test.fixme('"Failed" goes once the next turn succeeds', async ({ page }) => {
+  test('"Failed" goes once the next turn succeeds', async ({ page }) => {
     const id = await openedSession(page, `Claim failed ${stamp()}`)
     await send(page, 'fail: tidy the changelog')
     await expect(head(page).locator('.pill')).toHaveText('Failed', { timeout: 30_000 })
@@ -140,6 +139,12 @@ test.describe('session', () => {
     await expect(head(page).locator('.pill')).toHaveCount(0)
     await expectListFollowsHead(page, id)
     expect(loads()).toBe(0)
+    // A reload does not bring it back: the server no longer lists it as failed.
+    const lists = (await (await page.request.get('/api/lists')).json()) as { failedSessionIds?: string[] }
+    expect(lists.failedSessionIds ?? []).not.toContain(id)
+    await openSession(page, id)
+    await expect(head(page).locator('.pill')).toHaveCount(0)
+    await expectListFollowsHead(page, id)
   })
 
   test('"Archived" goes once the session is restored from another tab', async ({ page }) => {

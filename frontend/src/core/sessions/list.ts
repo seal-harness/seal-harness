@@ -7,8 +7,8 @@ const newestFirst = (a: SessionInfo, b: SessionInfo) => Date.parse(b.lastActive)
 
 /**
  * Sessions grouped by what they need, each group newest first; a session is
- * in one group. A failed session stays in Failed while it has an unresolved
- * problem, as the server says; waiting for a person or working comes first.
+ * in one group. A session is in Failed while its most recent turn failed, as
+ * the server says; waiting for a person or working comes first.
  */
 export function groupSessions(l: Lists): SessionGroups {
   const seen = new Set<string>()
