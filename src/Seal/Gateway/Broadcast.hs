@@ -239,12 +239,18 @@ announceAgentDefWrites mBroker adb = adb
   }
   where announce = broadcastAgentDefsChanged mBroker
 
--- | Announce @schedules-changed@ after each saved change to a schedule's
--- definition. Run records are left alone: they are not the schedule.
+-- | Announce @schedules-changed@ after each saved change to a schedule:
+-- its definition, and what Seal changes on it after a run (last run, run
+-- count, failures, switching it off), which open pages show. Run records
+-- themselves are left alone: they are not the schedule.
 announceCronWrites :: Maybe StreamBroker -> CronStore -> CronStore
 announceCronWrites mBroker cs = cs
   { csCreate = \x -> csCreate cs x >> announce
   , csSave = \x -> csSave cs x >> announce
+  , csModify = \jid f -> do
+      found <- csModify cs jid f
+      for_ found (const announce)
+      pure found
   , csDelete = \x -> csDelete cs x >> announce
   }
   where announce = broadcastChanged mBroker ChangedSchedules
