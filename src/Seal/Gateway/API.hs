@@ -53,7 +53,7 @@ import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
   , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -80,7 +80,7 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionMetaPath, sessionWorkdir
+  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath, sessionWorkdir
   , workdirsRoot )
 import Seal.Config.Security
   ( SecurityConfig, untrustedExecConfigFromSecurity )
@@ -173,7 +173,7 @@ import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
 import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked))
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
-import Seal.Session.Branch (branchSession, forkSession)
+import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
@@ -1433,15 +1433,17 @@ handleTabNew deps v =
             else do
               meta <- newSessionMeta paths provider model "web" mAgent
               let sid = smId meta
-              eSeed <- branchSession paths parentSid sid n
-              case eSeed of
+              eFork <- forkSession paths parentSid n meta
+              case eFork of
                 Left err -> pure (errJson status400 err)
-                Right () -> do
+                Right _ -> do
                   res <- insertTabH (adTabsHandle deps) (BoundSession sid) KindProvider Nothing
                   case res of
-                    Left e -> pure (errJson status400 e)
+                    Left e -> do
+                      -- No tab for it: the fork goes, folder and all.
+                      void (try @SomeException (removeDirectoryRecursive (sessionDir paths sid)))
+                      pure (errJson status400 e)
                     Right _ -> do
-                      saveSessionMeta paths meta
                       triggerBroadcast deps
                       pure (tabInsertResponse res (Just sid) "session:provider")
     Just "harness" -> do

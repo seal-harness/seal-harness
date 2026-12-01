@@ -923,6 +923,35 @@ spec = describe "Seal.Gateway.API" $ do
     meta <- readSessionMeta pathsB childSid
     smRepoUrl meta `shouldBe` Nothing
 
+  it "a fork through POST /api/tabs/new leaves no folder when no tab is free, and links back when one is" $ do
+    dir <- withSystemTempDirectory "seal-api-tab-fork" $ \d -> do
+      createDirectoryIfMissing True (d </> "sessions")
+      pure d
+    let pathsF = fakePaths { spState = dir }
+    deps <- mkDepsFor pathsF
+    let appF = apiApp deps
+    parent <- postSessionNewIn appF (A.object [])
+    BS.writeFile (sessionConversationPath pathsF parent) (userConvLine "one")
+    replicateM_ 36 $ do
+      hid <- newHarnessId
+      void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
+    threadDelay 20000
+    let forkReq = testPost ["api", "tabs", "new"]
+          (A.encode (A.object
+            [ "kind" .= ("provider" :: T.Text), "provider" .= ("anthropic" :: T.Text), "model" .= ("claude-sonnet-4" :: T.Text)
+            , "branch_from" .= sessionIdText parent, "branch_conv_len" .= (1 :: Int) ]))
+    full <- runAppStatus appF =<< forkReq
+    full `shouldBe` 400
+    listDirectory (dir </> "sessions") `shouldReturn` [T.unpack (sessionIdText parent)]
+    -- The same state with tabs free: the fork is made and links back.
+    appFree <- apiApp <$> mkDepsFor pathsF
+    (status, body) <- runAppBody appFree =<< forkReq
+    status `shouldBe` 200
+    child <- case A.decode body of
+      Just (A.Object o) | Just (A.String t) <- lookupK "session_id" o, Right c <- mkSessionId t -> pure c
+      _ -> fail ("no session_id in " <> show body)
+    smBranchedFrom <$> readSessionMeta pathsF child `shouldReturn` Just parent
+
   it "POST /api/sessions/new with branch fields forks without a tab, even with all 36 tabs in use" $ do
     dir <- withSystemTempDirectory "seal-api-fork" $ \d -> do
       createDirectoryIfMissing True (d </> "sessions")
