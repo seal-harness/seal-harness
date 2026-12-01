@@ -28,6 +28,16 @@ import Seal.Memory.Path (MemoryPath (..), mkMemoryPath)
 import Seal.Skills.Types (Skill (..), SkillId (..), mkSkillId)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), mkAgentDefId)
 import Seal.Security.Policy (AllowList (..))
+import Seal.Session.Status (SessionStatus (..))
+
+-- | Bounded over every constructor, biased toward 'StRecent' (the default and
+-- the common case). Kept here rather than in the spec so the instance is not
+-- an orphan in a module that cannot silence the warning.
+instance Arbitrary SessionStatus where
+  arbitrary = frequency
+    [ (3, pure StRecent)
+    , (1, elements [minBound .. maxBound])
+    ]
 
 instance Arbitrary ToolCallId where
   arbitrary = ToolCallId . pack <$> arbitrary

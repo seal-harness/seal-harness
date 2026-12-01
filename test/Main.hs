@@ -42,6 +42,7 @@ import qualified Seal.Session.BranchSpec
 import qualified Seal.Session.MachineSpec
 import qualified Seal.Session.MachineRoutingSpec
 import qualified Seal.Session.MetaSpec
+import qualified Seal.Session.StatusSpec
 import qualified Seal.Session.AgentMetaCacheSpec
 import qualified Seal.Session.ExecCacheSpec
 import qualified Seal.Session.StoreSpec
@@ -291,6 +292,7 @@ specs = do
   Seal.Session.MachineSpec.spec
   Seal.Session.MachineRoutingSpec.spec
   Seal.Session.MetaSpec.spec
+  Seal.Session.StatusSpec.spec
   Seal.Session.AgentMetaCacheSpec.spec
   Seal.Session.ExecCacheSpec.spec
   Seal.Session.StoreSpec.spec
