@@ -449,6 +449,8 @@ Red-first, one test per behaviour:
 | tool-result text does not match under `FilterUser`, does under `FilterAny` | 2 |
 | `"[subagent x completed] …"` does not match under `FilterUser` | 2 |
 | continuation prompt does not match under `FilterUser` | 2 |
+| idle-wake message (`InIdleWake`) does not match under `FilterUser`, does under `FilterAny` | 2 |
+| a human message of exactly `"."` DOES match under `FilterUser` (the §3.4 regression) | 2 |
 | three user occurrences ⇒ `shTotal == 3`, `length shHits == 3` | 4 |
 | seven occurrences, `sqMaxSnippets = 3` ⇒ `shTotal == 7`, 3 hits | 4 |
 | `hitIndex` for a known line equals its true line number | 3 |
