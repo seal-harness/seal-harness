@@ -17,6 +17,7 @@ const CAUSES: Record<string, string> = {
   'provider-unreachable': 'The provider could not be reached',
   'provider-error': 'The provider returned an error',
   'unusable-response': 'The model returned an unusable response',
+  'interrupted': 'The turn was cut off when Seal stopped',
   'other': 'An internal error stopped the turn',
   'schedule-start-failed': 'The schedule could not start its run',
   'schedule-interrupted': 'The run was cut off when Seal stopped',
