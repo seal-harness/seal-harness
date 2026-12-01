@@ -42,4 +42,10 @@ test('a stopped Ollama can be skipped, or given another address; finished steps 
   await page.getByRole('button', { name: 'Continue without a working provider' }).click()
   await page.getByRole('button', { name: 'Open Seal' }).click()
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
+  // The choice is kept by Seal: the chosen provider is the default, and a reload goes straight in.
+  const setup = (await (await page.request.get('/api/setup')).json()) as { required_complete: boolean }
+  expect(setup.required_complete).toBe(true)
+  await page.reload()
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { level: 1, name: 'Choose a provider' })).toHaveCount(0)
 })

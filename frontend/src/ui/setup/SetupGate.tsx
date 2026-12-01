@@ -31,7 +31,13 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
   if (s.page === null || s.data === null) {
     return (
       <Frame subtitle="First-run setup">
-        {s.load === 'failed' && s.error ? (
+        {s.load === 'failed' && s.error?.status === 403 ? (
+          <div className="onb-content">
+            <FailCard title="Set up access first" actions={<button type="button" className="btn btn-sm btn-primary" onClick={() => void flow.reload()}>Check again</button>}>
+              <div className="muted">Seal answers setup questions only once access to this page is set up. In a terminal on the machine that runs Seal Harness, run <span className="code">seal access-control enroll</span> and open the link it prints, then check again.</div>
+            </FailCard>
+          </div>
+        ) : s.load === 'failed' && s.error ? (
           <div className="onb-content">
             <FailCard title="Seal did not report its setup state" actions={<button type="button" className="btn btn-sm btn-primary" onClick={() => void flow.reload()}>Try again</button>}
               details={{ summary: s.error.status ? `Answered with HTTP ${s.error.status}` : 'No answer', lines: [`GET /api/setup: ${s.error.message}`] }}>
@@ -65,9 +71,9 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
       return <VaultStep rail={setupRail('vault', done, s.vaultFailure ? VAULT_FAILED[s.vaultFailure.kind] : false)} step={stepOf(s.data, 'vault')} busy={s.vaultBusy} failure={s.vaultFailure}
         onCreate={(spec) => void flow.createVault(spec)} onReopen={() => void flow.reopenVault()} onReload={() => void flow.reload()} />
     case 'provider':
-      return <ProviderStep rail={setupRail('provider', done)} providers={s.data.providers} selected={s.provider} loading={s.load === 'loading'}
+      return <ProviderStep rail={setupRail('provider', done)} providers={s.data.providers} selected={s.provider} loading={s.load === 'loading'} skipFailure={s.skipFailure}
         onSelect={flow.selectProvider} onContinue={() => flow.toConnect()} onCheckAgain={() => void flow.reload()}
-        onOtherAddress={() => flow.toConnect(true)} onSkip={flow.enter} />
+        onOtherAddress={() => flow.toConnect(true)} onSkip={() => void flow.skip()} />
     case 'connect':
       if (!card) return null
       return <ConnectStep rail={back(connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect))} card={card} state={s.connect}

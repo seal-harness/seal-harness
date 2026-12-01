@@ -55,3 +55,38 @@ it('coming back to the window does not read the setup state again', async () => 
   fireEvent.focus(window)
   expect(reads()).toBe(before)
 })
+
+it('a setup state refused with 403 says that access has to be set up first', async () => {
+  show(() => ({ status: 403, body: { error: 'access control must be configured first', code: 'access_control_required' } }))
+  expect(await screen.findByText('Set up access first')).toBeInTheDocument()
+  expect(screen.getByText(/seal access-control enroll/)).toBeInTheDocument()
+})
+
+it('continuing without a working provider makes the chosen one the default, so a reload goes straight in', async () => {
+  const ollama = { ...anthropic, id: 'ollama', label: 'ollama', configured: true, readiness: 'not-running' }
+  const fake = show((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: { ...setupBody(false), providers: [ollama] } }
+    return { status: 200, body: { provider: 'ollama' } }
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue without a working provider' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Open Seal' }))
+  expect(await screen.findByText('the app')).toBeInTheDocument()
+  expect(fake.seen.find((r) => r.method === 'PUT')).toMatchObject({ path: '/api/providers/default', body: { provider: 'ollama' } })
+})
+
+it('when the default could not be saved, Seal says so and stays on setup', async () => {
+  const ollama = { ...anthropic, id: 'ollama', label: 'ollama', configured: true, readiness: 'not-running' }
+  show((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: { ...setupBody(false), providers: [ollama] } }
+    return { status: 500, body: { error: 'disk full' } }
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue without a working provider' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Open Seal' }))
+  expect(await screen.findByText(/disk full/)).toBeInTheDocument()
+  expect(screen.queryByText('the app')).toBeNull()
+})
+
+it('the provider list names the model each provider would use', async () => {
+  show(() => ({ status: 200, body: { ...setupBody(false), providers: [{ ...anthropic, model: 'claude-opus-4-8' }] } }))
+  expect(await screen.findByText('claude-opus-4-8')).toBeInTheDocument()
+})

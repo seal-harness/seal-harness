@@ -20,3 +20,14 @@ it('a rejected key keeps the key field, though saving it made the provider confi
   expect(screen.getByText('Ollama Cloud did not accept this key. Paste it again here.')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Save and test again' })).toBeDisabled()
 })
+
+it('the Ollama address hint names the address Seal is set to, not always this machine', () => {
+  const noop = () => {}
+  const props = { rail: [], onConnect: noop, onTest: noop, onBack: noop, onFinish: noop, onReopen: noop, onToVault: noop }
+  const ollama: ProviderCard = { ...cloud(true), id: 'ollama', label: 'Ollama (local)', base_url: 'http://gpu-box:11434' }
+  const { rerender } = render(<ConnectStep {...props} card={ollama} state={{ phase: 'idle' }} />, { wrapper: withPorts })
+  expect(screen.getByText('Empty: keeps http://gpu-box:11434. Type another address to use Ollama somewhere else.')).toBeVisible()
+  expect(screen.getByLabelText('Address (optional)')).toHaveAttribute('placeholder', 'http://gpu-box:11434')
+  rerender(<ConnectStep {...props} card={{ ...ollama, base_url: null }} state={{ phase: 'idle' }} />)
+  expect(screen.getByText(/Empty: Ollama on this machine \(http:\/\/localhost:11434\)/)).toBeVisible()
+})
