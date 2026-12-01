@@ -120,8 +120,8 @@ import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
 import Seal.TestHelpers.ScriptProvider (ScriptProvider (..))
 import Seal.Agent.Runtime.Delegation
-  ( AgentWorkerBuilder, ChildWorkerOutcome (..)
-  , ChildExitReason (..) )
+  ( AgentWorkerBuilder, ChildWorkerOutcome (..), ChildExitReason (..)
+  , ChildProviderInfo (..) )
 import Seal.Tools.Exec.Abort (newSessionAbortRegistry)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Tools.Exec.Remote (RemoteRunner (..))
@@ -520,7 +520,9 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , prManager = mgr, prCallCounter = cntRef
         , prOllamaReadiness = noOllamaReadiness }
 
-  -- Provider resolve stub.
+  -- Provider resolve stub. (The override seam is the def-based resolver below,
+  -- which carries the #371 identity triple; this session-meta stub stays as
+  -- the plain pair its own callers expect.)
   let resolveStub :: SessionMeta -> IO (Either Text (SomeProvider, ModelId))
       resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
 
@@ -598,7 +600,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , sdEnableIdleWake = False
         , sdResolveProviderOverride =
             if atoChildProvider opts
-              then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2")))
+              then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
               else Nothing
         }
       deps = ApiDeps

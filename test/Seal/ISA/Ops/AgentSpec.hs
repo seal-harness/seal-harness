@@ -669,6 +669,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
       registerCompletedAgentResult rt sid result
       r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
@@ -700,6 +701,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
       registerCompletedAgentResult rt sid result
       r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
@@ -876,6 +878,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just childSid
+            , crProvider = Nothing
             }
       -- First register a running instance (simulates startAgent)
       _ <- startAgent rt sampleDefId sid (mkSystemSessionId "parent") childSid 0 (pure ())
@@ -973,6 +976,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
           text = encodeForegroundResults [result]
       T.isInfixOf "sa-a1-00000001" text `shouldBe` True
@@ -1051,6 +1055,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           , crFilesRead = []
           , crFilesWritten = []
           , crChildSession = Just (mkSystemSessionId "child")
+          , crProvider = Nothing
           }
     it "includes the NO_REPLY instruction for late completions" $ do
       let text = completionMessage mkResult
