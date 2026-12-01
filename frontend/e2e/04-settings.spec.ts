@@ -287,7 +287,7 @@ test('providers: Test connection checks the saved setup and says what it found',
   await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
   await settings(page).getByRole('button', { name: 'Test connection' }).click()
   // Ollama on this machine needs no key, so the test says only that it answered.
-  await expect(settings(page).getByRole('status').filter({ hasText: 'Ollama (local) answered' })).toContainText('models', { timeout: 20_000 })
+  await expect(settings(page).getByRole('status').filter({ hasText: 'Ollama (local) answered' })).toContainText(/\d+ models?/, { timeout: 20_000 })
 })
 
 test('providers: after Save, Test connection shows its own result, and a failed test is not shown as Running', async ({ page }) => {
