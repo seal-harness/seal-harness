@@ -403,4 +403,43 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     const row = page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: new RegExp(title) })
     await expect(row.getByRole('img', { name: 'Failed' })).toBeVisible()
   })
+
+  test('Send again puts the failed message and its file back in the box, sends nothing, and asks before replacing a draft', async ({ page }) => {
+    const name = await provider(page, 'bad-key')
+    const text = `Summarise the notes ${Date.now()}`
+    const before = (await seenSince(page)).length
+    await page.goto('/?ui=new')
+    await page.getByRole('combobox', { name: 'Model' }).selectOption(`${name}/${MODEL}`)
+    await page.getByRole('textbox', { name: 'First message to the agent' }).fill(text)
+    await page.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('three notes') })
+    await page.getByRole('button', { name: 'Start session' }).click()
+    await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
+    await turnReachedProvider(page, before)
+    const card = page.getByRole('article', { name: 'Turn failed' })
+    await expect(card).toContainText('The agent stopped partway. Commands it had already run and files it had already changed stay as they are.')
+    const asked = (await seenSince(page)).length
+    const shown = await messages(page).count()
+
+    const box = page.getByRole('textbox', { name: /^Message to / })
+    const files = page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+    await card.getByRole('button', { name: 'Send again' }).click()
+    await expect(box).toHaveValue(text)
+    await expect(box).toBeFocused()
+    await expect(files).toHaveCount(1)
+    await expect(files.first()).toContainText(/notes\.txt.*Ready/)
+    await expect(card.getByRole('status')).toHaveText('Put back in the message box. Nothing was sent.')
+
+    await box.fill('my own draft')
+    await card.getByRole('button', { name: 'Send again' }).click()
+    await expect(card).toContainText('The message box already has a draft. Replace it with this message?')
+    await card.getByRole('button', { name: 'Keep draft' }).click()
+    await expect(box).toHaveValue('my own draft')
+    await card.getByRole('button', { name: 'Send again' }).click()
+    await card.getByRole('button', { name: 'Replace draft' }).click()
+    await expect(box).toHaveValue(text)
+    await expect(files).toHaveCount(1)
+
+    expect(await messages(page).count()).toBe(shown)
+    expect((await seenSince(page, asked)).filter((r) => r.path === '/v1/chat/completions')).toEqual([])
+  })
 })
