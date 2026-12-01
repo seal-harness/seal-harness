@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { getLists } from '../../core/api/sessions'
 import { createGate, type PasskeyDevice } from '../../core/auth/gate'
 import { AccessGate } from './AccessGate'
-import { portsAnswering, stubMatchMedia } from './testing'
+import { portsAnswering, stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
 afterEach(() => vi.unstubAllGlobals())
@@ -15,20 +15,20 @@ const signedOut = { state: 'passkey', authenticated: false, origin: null, rp_id:
 
 it('a signed-out browser sees the sign-in screen, not the app', async () => {
   const gate = createGate(statusPorts(signedOut).ports, device)
-  render(<AccessGate gate={gate} support="ok">{() => <p>the app</p>}</AccessGate>)
+  render(<AccessGate gate={gate} support="ok">{() => <p>the app</p>}</AccessGate>, { wrapper: withPorts })
   expect(await screen.findByRole('heading', { name: 'Sign in to Seal Harness' })).toBeInTheDocument()
   expect(screen.queryByText('the app')).toBeNull()
 })
 
 it('a signed-in browser sees the app', async () => {
   const gate = createGate(statusPorts({ ...signedOut, authenticated: true }).ports, device)
-  render(<AccessGate gate={gate} support="ok">{(a) => <p>the app {a.protected ? 'protected' : 'open'}</p>}</AccessGate>)
+  render(<AccessGate gate={gate} support="ok">{(a) => <p>the app {a.protected ? 'protected' : 'open'}</p>}</AccessGate>, { wrapper: withPorts })
   expect(await screen.findByText('the app protected')).toBeInTheDocument()
 })
 
 it('over plain HTTP the passkey button is off and the page says why', async () => {
   const gate = createGate(statusPorts({ ...signedOut, state: 'unconfigured', usable_credentials: 0, enrollment_via: 'cli_window' }).ports, device)
-  render(<AccessGate gate={gate} support="insecure">{() => <p>the app</p>}</AccessGate>)
+  render(<AccessGate gate={gate} support="insecure">{() => <p>the app</p>}</AccessGate>, { wrapper: withPorts })
   expect(await screen.findByRole('heading', { name: 'Protect this page' })).toBeInTheDocument()
   expect(screen.getByText('Passkeys are not available at this address')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Register a passkey' })).toBeDisabled()
@@ -41,7 +41,7 @@ it('coming back to the window checks nothing; a 401 from a request shows the sig
     return { status: 401, body: { error: 'sign in' } }
   })
   const gate = createGate(fake.ports, device)
-  render(<AccessGate gate={gate} support="ok">{() => <p>the app</p>}</AccessGate>)
+  render(<AccessGate gate={gate} support="ok">{() => <p>the app</p>}</AccessGate>, { wrapper: withPorts })
   expect(await screen.findByText('the app')).toBeInTheDocument()
   const checks = () => fake.seen.filter((r) => r.path === '/api/auth/status').length
   expect(checks()).toBe(1)

@@ -12,6 +12,7 @@ it('each route survives a trip to its path and back', () => {
     { page: 'automation', section: 'schedules', runsOf: 'a/b c' },
     { page: 'settings' },
     { page: 'settings', section: 'repositories' },
+    { page: 'settings', section: 'appearance' },
     { page: 'problems' },
     { page: 'problems', section: 'health' },
   ]

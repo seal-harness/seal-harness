@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
 import type { ConnectState } from '../../core/setup/flow'
 import { DoneStep } from './DoneStep'
-import { stubMatchMedia } from './testing'
+import { stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
 afterEach(() => vi.unstubAllGlobals())
@@ -26,7 +26,7 @@ const noop = () => {}
 
 function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212 }, more: { onFixProvider?: () => void } = {}) {
   render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} onSend={async () => null} onOpen={noop}
-    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} />)
+    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} />, { wrapper: withPorts })
   return within(screen.getByRole('list', { name: 'Setup check' }))
 }
 

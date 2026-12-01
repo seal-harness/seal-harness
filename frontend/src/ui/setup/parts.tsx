@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from '../kit/icons'
 import { Logo } from '../kit/Logo'
 import { copyText } from '../platform/clipboard'
 import { useSlim } from '../shell/useNarrow'
-import { useSystemTheme } from '../shell/useSystemTheme'
+import { useTheme } from '../shell/useTheme'
 
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 
@@ -21,7 +21,7 @@ export type RailStep = { title: string; hint: string; state: 'todo' | 'current' 
 
 /** The page frame of sign-in and setup: brand and steps on the side, the step on the right. */
 export function Frame({ subtitle, steps, foot, children }: { subtitle: string; steps?: RailStep[]; foot?: ReactNode; children: ReactNode }) {
-  const theme = useSystemTheme()
+  const theme = useTheme()
   const slim = useSlim()
   return (
     <div className={`seal-app seal seal-${theme} onb${slim ? ' is-slim' : ''}`}>

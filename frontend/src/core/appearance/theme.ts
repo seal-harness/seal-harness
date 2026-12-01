@@ -17,6 +17,13 @@ export type Theme = 'light' | 'dark'
 /** Where the choice is kept. The page's first paint reads it too, before the app loads. */
 export const THEME_KEY = 'seal.theme'
 
+/** The choices in the order offered, with what each one does. */
+export const CHOICES: readonly { choice: ThemeChoice; label: string; about: string }[] = [
+  { choice: 'system', label: 'System', about: 'Light or dark as this computer is set, and changes with it.' },
+  { choice: 'light', label: 'Light', about: 'Always light.' },
+  { choice: 'dark', label: 'Dark', about: 'Always dark.' },
+]
+
 export type Appearance = Store<{ choice: ThemeChoice; kept: boolean }> & { choose(choice: ThemeChoice): void }
 
 /** A stored choice; anything but light or dark means the system's. */

@@ -3,6 +3,7 @@ import { useLayout } from '../shell/layout'
 import { navigate } from '../shell/router'
 import { AccessPage } from './AccessPage'
 import { AgentsPage } from './AgentsPage'
+import { AppearancePage } from './AppearancePage'
 import { AttachmentsPage } from './AttachmentsPage'
 import { ProvidersPage } from './ProvidersPage'
 import { RepositoriesPage } from './RepositoriesPage'
@@ -35,6 +36,7 @@ export function SettingsPage({ section = 'agents' }: { section?: SettingsSection
         />
       ) : <SubNav active={section} />}
       {section === 'attachments' ? <AttachmentsPage />
+        : section === 'appearance' ? <AppearancePage />
         : page && known ? <TwoSteps key={section} label={known.label}>{page}</TwoSteps>
         : <EditorEmpty text={known ? '' : 'This part of the settings is not in the new app yet.'} />}
     </main>

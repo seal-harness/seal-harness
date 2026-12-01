@@ -32,11 +32,11 @@ import { SetupGate } from '../ui/setup/SetupGate'
 import { AppShell } from '../ui/shell/AppShell'
 import { normaliseAddress, useRoute } from '../ui/shell/router'
 import { SessionRail } from '../ui/shell/SessionRail'
-import { useSystemTheme } from '../ui/shell/useSystemTheme'
+import { useTheme } from '../ui/shell/useTheme'
 
 function App() {
   const ports = usePorts()
-  const theme = useSystemTheme()
+  const theme = useTheme()
   const route = useRoute()
   const live = useLive()
   const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live))
