@@ -201,7 +201,12 @@ export function createSetupFlow(ports: Ports): SetupFlow {
         if (input.apiKey) p.api_key = input.apiKey
         if (input.baseUrl?.trim()) p.base_url = input.baseUrl.trim()
         const r = await saveProvider(ports, p)
-        if (!r.ok) { patch({ connect: { phase: 'failed', saved: false, stage: 'save', error: r.error, at: ports.clock.now() } }); return }
+        if (!r.ok) {
+          patch({ connect: { phase: 'failed', saved: false, stage: 'save', error: r.error, at: ports.clock.now() } })
+          // A refused save may mean the vault closed; the steps then say so.
+          void reload()
+          return
+        }
         saved = true
       }
       savedName = name
