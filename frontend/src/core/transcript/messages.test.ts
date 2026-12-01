@@ -97,3 +97,16 @@ it('a finished reply that ends its turn is a point to fork from; a reply that us
   const messages = rows.filter((r) => r.kind === 'message')
   expect(messages.map((r) => r.forkAt)).toEqual([undefined, undefined, 4, undefined])
 })
+
+it('a repository set up for the session is its own row, saying what was cloned and from where', () => {
+  const op = (id: string, status: string): WireEntry => ({
+    ...base, id, timestamp: '2026-11-30T14:01:00Z', direction: 'request',
+    payload: { messages: [], op: { name: 'SETUP_REPO' }, input: { url: 'git://h/r', branch: 'dev' }, result: { status, target: 'r' } },
+  })
+  const rows = messageRows('s1', [op('a', 'cloned'), op('b', 'failed'), asked('c', 'hello')])
+  expect(rows.map((r) => (r.kind === 'message' ? [r.from, r.text] : r.kind))).toEqual([
+    ['seal', 'Cloned into r (branch dev) from `git://h/r`'],
+    ['seal', 'Clone failed from `git://h/r`'],
+    ['you', 'hello'],
+  ])
+})

@@ -101,6 +101,13 @@ function usageOf(e: WireEntry): number | null {
   return n(u.input_tokens) + n(u.output_tokens)
 }
 
+/** What setting up the session's repository did: e.g. "Cloned into repo", and from where. */
+function repoText(call: { input: unknown; result?: string }): string {
+  const url = (call.input as { url?: unknown } | null)?.url
+  const from = typeof url === 'string' && url.trim() ? ` from \`${url.trim()}\`` : ''
+  return `${call.result || 'Repository set up'}${from}`
+}
+
 function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
   const text = textOf(m, e)
   const at = e.timestamp
@@ -110,6 +117,9 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
     const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
     return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}) }
   }
+  // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
+  const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
+  if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false }
   if (!text) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {
     const stopped = e.direction === 'response' && e.outcome === 'stopped'
