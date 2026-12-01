@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Audit.LogSpec (spec) where
 
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), Day (..), secondsToDiffTime)
@@ -156,9 +156,11 @@ spec = do
           withAuditLogger sink $ \logger ->
             auditWrite logger t (Just s) (OpName "SKILL_MANAGE") (Just "write")
                        "my-skill" (Just "a1b2c3d")
+          -- The sink writes to the month of the write, not of the event,
+          -- so the one file in this fresh directory is whatever month it is.
           files <- listDirectory dir
-          files `shouldSatisfy` any ("audit-2026-11" `isInfixOf`)
-          let auditFiles = [f' | f' <- files, "audit-2026-11" `isInfixOf` f']
+          let auditFiles = [f' | f' <- files, "audit-" `isPrefixOf` f', ".log" `isSuffixOf` f']
+          length auditFiles `shouldBe` 1
           case auditFiles of
             (f:_) -> do
               content <- readFile (dir </> f)
