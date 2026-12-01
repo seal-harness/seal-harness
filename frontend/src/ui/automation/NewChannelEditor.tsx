@@ -38,7 +38,7 @@ export function NewChannelEditor({ page, onTyped, onCreated }: { page: ChannelsP
       <div className="page-head">
         <BackToList />
         <h2 className="t-head">New channel</h2>
-        <span className="t-meta">Nothing is created until you press Create channel</span>
+        <span className="t-meta">Nothing is added until you press Add channel</span>
       </div>
       <div className="editor-body">
         <div className="editor-form">
@@ -83,7 +83,7 @@ export function NewChannelEditor({ page, onTyped, onCreated }: { page: ChannelsP
             : why ? <span className="hint" id="why">{why}</span>
             : <span className="hint">Kept in this browser tab until you create it or cancel, except the token.</span>}
         </div>
-        <button type="button" className="btn btn-primary" disabled={why !== null || state.phase === 'pending'} aria-describedby={why ? 'why' : undefined} onClick={() => void create.start(token)}>Create channel</button>
+        <button type="button" className="btn btn-primary" disabled={why !== null || state.phase === 'pending'} aria-describedby={why ? 'why' : undefined} onClick={() => void create.start(token)}>Add channel</button>
         <button type="button" className="btn" onClick={() => { typeToken(''); page.cancelNew() }}>Cancel</button>
       </div>
       {adding ? (

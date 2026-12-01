@@ -37,7 +37,7 @@ export function ChannelsPage() {
     <>
       <ListColumn title="Channels" noun="Channels" state={{ phase: state.phase, hasData: state.data !== undefined }} count={channels.length} action={make}>
         {sel.kind === 'new' ? (
-          <ItemRow title="New channel" meta="Fill in the form" active onOpen={startNew}><span className="unsaved push">Not created</span></ItemRow>
+          <ItemRow title="New channel" meta="Fill in the form" active onOpen={startNew}><span className="unsaved push">Not added</span></ItemRow>
         ) : null}
         {channels.length === 0 ? (
           <ListEmpty title="No channels yet" text="A channel lets the people you list start and drive sessions from Telegram or Signal.">

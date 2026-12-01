@@ -23,6 +23,6 @@ it('any other failure still suggests saving again', () => {
 })
 
 it('an action other than Save says the same for an unreadable settings file', () => {
-  render(<ActionFailed state={{ phase: 'failed', error: { kind: 'failed', status: 503, message: 'x', code: 'settings_unreadable' } }} at={at} title="The channel was not deleted" />)
+  render(<ActionFailed state={{ phase: 'failed', error: { kind: 'failed', status: 503, message: 'x', code: 'settings_unreadable' } }} at={at} title="The channel was not removed" />)
   expect(screen.getByRole('alert')).toHaveTextContent('Fix the settings file on the machine Seal runs on, then try again.')
 })

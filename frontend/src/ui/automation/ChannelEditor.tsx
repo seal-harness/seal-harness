@@ -94,11 +94,11 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
       </div>
       {(saving.phase === 'done' || (justMade && saving.phase === 'idle')) && !changed ? <RestartNotice /> : null}
       {changed ? <SaveFailed state={saving} at={at} /> : null}
-      <ActionFailed state={removing} at={at} title="The channel was not deleted" />
+      <ActionFailed state={removing} at={at} title="The channel was not removed" />
       {changed && saving.phase === 'failed' && tokenSent ? <p className="editor-result warn">The token was sent before this failed, so Seal may already have stored it.</p> : null}
       <div className="editor-actions">
         <div className="editor-status" role="status">
-          {removing.phase === 'unknown' ? <span className="warn">No answer from Seal. The channel is still listed, so it was probably not deleted.</span>
+          {removing.phase === 'unknown' ? <span className="warn">No answer from Seal. The channel is still listed, so it was probably not removed.</span>
             : !quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the channel" />
             : changed && blocked ? <span className="unsaved" id="chSaveWhy">Not saved. Fix the field marked above first.</span>
             : draft ? <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab, except a typed token.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
@@ -107,12 +107,12 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
         </div>
         <button type="button" className="btn btn-primary" disabled={!changed || blocked || saving.phase === 'pending'} aria-describedby={changed && blocked ? 'chSaveWhy' : undefined} onClick={() => void save.start(token)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(channel.id)}>Revert</button> : null}
-        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete channel</button>
+        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove channel</button>
       </div>
       {asking ? (
         <ConfirmDialog
-          title={<>Delete {channelTitle(channel)}?</>}
-          confirm="Delete channel"
+          title={<>Remove {channelTitle(channel)}?</>}
+          confirm="Remove channel"
           busy={removing.phase === 'pending'}
           onConfirm={() => void remove.start(undefined)}
           onCancel={() => setAsking(false)}
