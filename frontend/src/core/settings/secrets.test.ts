@@ -1,6 +1,6 @@
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
-import { createSecretsPage, secretNameProblem } from './secrets'
+import { createSecretsPage, secretNameProblem, secretValueProblem } from './secrets'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -47,4 +47,16 @@ it('checks a new name', () => {
   expect(secretNameProblem('')).toMatch(/Add a name/)
   expect(secretNameProblem('has space')).toMatch(/letters, digits/)
   expect(secretNameProblem('OK_NAME-1')).toBeNull()
+})
+
+it('refuses a value of only spaces, as before', async () => {
+  expect(secretValueProblem('')).toMatch(/Add a name and a value/)
+  expect(secretValueProblem('   ')).toMatch(/only spaces/)
+  expect(secretValueProblem(' x ')).toBeNull()
+  const g = gateway(['GITHUB_TOKEN'])
+  const page = createSecretsPage(g.ports)
+  await tick()
+  expect(await page.add('NEW_KEY', '   ')).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(await page.replace('GITHUB_TOKEN', ' \t ')).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(g.reqs.map((r) => r.method)).toEqual(['GET'])
 })
