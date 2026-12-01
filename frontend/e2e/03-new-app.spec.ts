@@ -258,6 +258,25 @@ test('an answered question stays in the transcript with the answer chosen, live 
   expect(await order()).toEqual(live)
 })
 
+test('a question cancelled without an answer shows as not answered, live and after a reload', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
+  await page.goto(`/sessions/${id}?ui=new`)
+  const card = page.getByRole('region', { name: 'Question' })
+  await expect(card).toContainText('Merge now?')
+  // Closed elsewhere (another client, or a timeout): the turn goes on without an answer.
+  const [q] = await (await page.request.get(`/api/sessions/${id}/questions`)).json()
+  expect(await (await page.request.post(`/api/sessions/${id}/questions/${q.id}/cancel`)).json()).toMatchObject({ cancelled: true })
+  await expect(card).toHaveCount(0)
+  const messages = page.getByRole('region', { name: 'Messages' })
+  const decision = messages.getByRole('article', { name: 'Question: Not answered' })
+  await expect(decision).toContainText('Merge now?')
+  await expect(decision).not.toContainText('no answer given')
+  await expect(messages.getByRole('article', { name: 'Question: Answered' })).toHaveCount(0)
+  await page.reload()
+  await expect(decision).toContainText('Merge now?')
+  await expect(messages.getByRole('article', { name: 'Question: Answered' })).toHaveCount(0)
+})
+
 test('tools used in a turn show as one closed steps row that opens to each step, the failed one marked', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
