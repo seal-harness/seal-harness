@@ -1,0 +1,140 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixtures'
+
+/** A 1×1 PNG. */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+
+/** A folder of its own under the gateway's home, so tests in the same worker never meet. */
+async function fixture(home: string): Promise<string> {
+  const dir = await mkdtemp(join(home, 'browse-'))
+  await mkdir(join(dir, 'sub'))
+  await writeFile(join(dir, 'sub', 'inner.txt'), 'inside\n')
+  await writeFile(join(dir, 'notes.txt'), 'first line\n<b>not bold</b>\n')
+  await writeFile(join(dir, '.hidden'), 'secret-ish\n')
+  await writeFile(join(dir, 'README.md'), '# Project title\n\nSome *words* here.\n')
+  await writeFile(join(dir, 'data.json'), '{"name":"seal","list":[1,2]}')
+  await writeFile(join(dir, 'pixel.png'), PNG)
+  return dir
+}
+
+const filesUrl = (path: string) => `/files/${path.split('/').filter(Boolean).map((n) => `${encodeURIComponent(n)}/`).join('')}?ui=new`
+
+async function openFolder(page: Page, dir: string) {
+  await page.goto(filesUrl(dir))
+  const list = page.getByRole('region', { name: 'Folder' })
+  await expect(list.getByRole('button', { name: /notes\.txt/ })).toBeVisible({ timeout: 15_000 })
+  return list
+}
+
+test('browse: folders first, hidden files on request, into a folder and back by the breadcrumb', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const list = await openFolder(page, dir)
+  const rows = list.getByRole('button').filter({ hasText: /sub|notes|README|data|pixel|hidden/ })
+  await expect(rows.first()).toContainText('sub')
+  await expect(list.getByText('.hidden')).toHaveCount(0)
+  await list.getByLabel('Show hidden').check()
+  await expect(list.getByRole('button', { name: /\.hidden/ })).toBeVisible()
+
+  await list.getByRole('button', { name: /^sub/ }).click()
+  await expect(page).toHaveURL(new RegExp(`/files${dir}/sub/`))
+  await expect(list.getByRole('button', { name: /inner\.txt/ })).toBeVisible()
+  const base = dir.split('/').pop()!
+  await list.getByRole('navigation', { name: 'Folder path' }).getByRole('button', { name: base }).click()
+  await expect(list.getByRole('button', { name: /notes\.txt/ })).toBeVisible()
+
+  // Back in the browser's history goes back into the folder.
+  await page.goBack()
+  await expect(list.getByRole('button', { name: /inner\.txt/ })).toBeVisible()
+})
+
+test('text is shown as written, and the address names the file so a reload shows it again', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const list = await openFolder(page, dir)
+  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  const file = page.getByRole('region', { name: 'File notes.txt' })
+  await expect(file.getByLabel('Text of notes.txt')).toHaveText('first line\n<b>not bold</b>\n')
+  await expect(page).toHaveURL(new RegExp(`/files${dir}/notes\\.txt/`))
+  await page.reload()
+  await expect(page.getByRole('region', { name: 'File notes.txt' }).getByLabel('Text of notes.txt')).toContainText('<b>not bold</b>')
+})
+
+test('Markdown is rendered, and Source shows it as written; JSON is laid out', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const list = await openFolder(page, dir)
+  await list.getByRole('button', { name: /README\.md/ }).click()
+  const file = page.getByRole('region', { name: 'File README.md' })
+  await expect(file.getByRole('heading', { name: 'Project title' })).toBeVisible()
+  await file.getByRole('button', { name: 'Source' }).click()
+  await expect(file.getByLabel('Text of README.md')).toContainText('# Project title')
+  await expect(file.getByRole('heading', { name: 'Project title' })).toHaveCount(0)
+
+  await list.getByRole('button', { name: /data\.json/ }).click()
+  await expect(page.getByLabel('Text of data.json')).toHaveText('{\n  "name": "seal",\n  "list": [\n    1,\n    2\n  ]\n}')
+})
+
+test('an image is drawn, and opens large', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const list = await openFolder(page, dir)
+  await list.getByRole('button', { name: /pixel\.png/ }).click()
+  const img = page.getByRole('region', { name: 'File pixel.png' }).getByRole('img', { name: 'pixel.png' })
+  await expect(img).toBeVisible()
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBe(1)
+  await page.getByRole('button', { name: 'Open pixel.png large' }).click()
+  const viewer = page.getByRole('dialog', { name: 'pixel.png' })
+  await expect(viewer).toBeVisible()
+  await viewer.getByRole('button', { name: 'Close' }).click()
+  await expect(viewer).toHaveCount(0)
+})
+
+test('download fetches the file in checked chunks and saves it whole', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  // Over one 4 MiB chunk, so it takes two.
+  const big = randomBytes(5 * 1024 * 1024)
+  await writeFile(join(dir, 'big.bin'), big)
+  const chunks: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/files/download/chunk')) chunks.push(r.url()) })
+  const list = await openFolder(page, dir)
+  await list.getByRole('button', { name: /big\.bin/ }).click()
+  const file = page.getByRole('region', { name: 'File big.bin' })
+  await expect(file.getByText("This file isn't text. Download it to open it.")).toBeVisible()
+  const saved = page.waitForEvent('download')
+  await file.getByRole('button', { name: 'Download' }).click()
+  const d = await saved
+  expect(d.suggestedFilename()).toBe('big.bin')
+  const got = await readFile((await d.path())!)
+  expect(createHash('sha256').update(got).digest('hex')).toBe(createHash('sha256').update(big).digest('hex'))
+  expect(chunks).toHaveLength(2)
+  await expect(file.getByRole('status').filter({ hasText: 'Downloaded big.bin.' })).toBeVisible()
+})
+
+test('a file over the size limit asks first, and Cancel fetches nothing', async ({ page, gateway }) => {
+  const dir = await fixture(gateway.home)
+  const chunks: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/files/download/chunk')) chunks.push(r.url()) })
+  // The gateway is asked as usual; only the size it reports is made large.
+  await page.route('**/api/files/download/manifest*', async (route) => {
+    const res = await route.fetch()
+    const body = await res.json() as Record<string, unknown>
+    await route.fulfill({ response: res, json: { ...body, size: 3_200_000_000, chunkCount: 763 } })
+  })
+  const list = await openFolder(page, dir)
+  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  await page.getByRole('region', { name: 'File notes.txt' }).getByRole('button', { name: 'Download' }).click()
+  const ask = page.getByRole('dialog', { name: 'notes.txt is 3.2 GB. Download it all?' })
+  await expect(ask).toBeVisible()
+  await ask.getByRole('button', { name: 'Cancel' }).click()
+  await expect(ask).toHaveCount(0)
+  expect(chunks).toEqual([])
+})
+
+test('a folder that is not there says so and offers the home folder', async ({ page, gateway }) => {
+  await page.goto(filesUrl(join(gateway.home, 'no-such-folder')))
+  const list = page.getByRole('region', { name: 'Folder' })
+  await expect(list.getByRole('alert')).toContainText("This folder isn't there any more.")
+  await list.getByRole('button', { name: 'Go to your home folder' }).click()
+  await expect(page).toHaveURL(/\/files\?ui=new$|\/files$/)
+  await expect(list.getByRole('navigation', { name: 'Folder path' })).toBeVisible()
+})

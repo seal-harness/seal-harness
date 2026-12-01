@@ -12,14 +12,10 @@ import { ImageViewer } from '../session/ImageViewer'
 import { Markdown } from '../session/Markdown'
 import { useLayout } from '../shell/layout'
 import { navigate } from '../shell/router'
+import { TextView } from './TextView'
 import { useCopy } from './useCopy'
 
-const PRE = { margin: 0, padding: '12px 16px', lineHeight: '20px', background: 'var(--sunken)', borderRadius: 8, overflow: 'auto', whiteSpace: 'pre' } as const
 const NOTE = { margin: 0 } as const
-
-function Pre({ text, name }: { text: string; name: string }) {
-  return <pre className="mono" style={PRE} tabIndex={0} aria-label={`Text of ${name}`}>{text}</pre>
-}
 
 function ImagePreview({ path, name, size }: { path: string; name: string; size: number | null }) {
   const [large, setLarge] = useState(false)
@@ -55,12 +51,12 @@ function Body({ file, mode }: { file: File; mode: 'rendered' | 'source' }) {
     return (
       <>
         {json.note === 'invalid' ? <p className="t-meta" style={NOTE}>Shown as written: this isn't valid JSON.</p> : null}
-        <Pre text={json.text} name={file.name} />
+        <TextView text={json.text} path={file.path} />
         {cut}
       </>
     )
   }
-  return <><Pre text={text.content} name={file.name} />{cut}</>
+  return <><TextView text={text.content} path={file.path} />{cut}</>
 }
 
 /** The shown file: its name and facts, Download and Copy path, and the file itself in the way that suits it. */
