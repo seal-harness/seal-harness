@@ -40,7 +40,7 @@ function App() {
   const theme = useTheme()
   const route = useRoute()
   const live = useLive()
-  const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live))
+  const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live, (ms, fn) => ports.clock.setTimer(ms, fn)))
   useEffect(() => listsResource.follow(), [listsResource])
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   // Sessions opened recently stay in memory, so switching back shows them at once.

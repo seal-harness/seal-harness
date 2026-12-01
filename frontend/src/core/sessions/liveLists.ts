@@ -13,11 +13,20 @@ import { findSession, lists as decodeLists, type Lists } from '../wire/session'
  * A session being created, or a turn starting to run or ending, still leads
  * to one reload (titles and order change then), as does a question in a
  * session still listed without a title. A reconnect also reloads once, as
- * frames may have been missed. Reloads asked for while one is running become a
+ * frames may have been missed, and while live updates are down (given a
+ * timer) the lists are read again every few seconds, so they don't stand
+ * still meanwhile. Reloads asked for while one is running become a
  * single later one, and an answer to a reload that started before a frame
  * moved a session is dropped, so it can't undo the move.
  */
-export function createLiveLists(load: () => Promise<Result<Lists>>, live: LiveConnection): Store<Resource<Lists>> & {
+/** How often the lists are read while live updates are down. */
+export const DOWN_RELOAD_MS = 3000
+
+export function createLiveLists(
+  load: () => Promise<Result<Lists>>,
+  live: LiveConnection,
+  setTimer?: (ms: number, fn: () => void) => () => void,
+): Store<Resource<Lists>> & {
   follow(): () => void
 } {
   const store = createStore<Resource<Lists>>({ phase: 'loading' })
@@ -85,12 +94,22 @@ export function createLiveLists(load: () => Promise<Result<Lists>>, live: LiveCo
         } catch { /* a damaged frame changes nothing */ }
       })
       let wasLive = live.state.get().s === 'live'
+      // One timer at a time, set again after each read while still down.
+      let stopTimer: (() => void) | null = null
+      const down = () => { const s = live.state.get().s; return s !== 'live' && s !== 'closed' }
+      const whileDown = () => {
+        if (!setTimer || stopTimer || !down()) return
+        stopTimer = setTimer(DOWN_RELOAD_MS, () => { stopTimer = null; if (down()) { reload(); whileDown() } })
+      }
       const offState = live.state.subscribe(() => {
         const isLive = live.state.get().s === 'live'
         if (isLive && !wasLive) reload()
         wasLive = isLive
+        if (down()) whileDown()
+        else { stopTimer?.(); stopTimer = null }
       })
-      return () => { offFrames(); offState() }
+      whileDown()
+      return () => { offFrames(); offState(); stopTimer?.(); stopTimer = null }
     },
   }
 }
