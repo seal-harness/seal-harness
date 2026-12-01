@@ -68,6 +68,7 @@ import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYo
 import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..), changedFrameType)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
+import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
@@ -775,6 +776,59 @@ staleSaveSpec = describe "stale saves" $ do
     textAt "version" (detailsOf b) `shouldBe` textAt "version" (replyObject theirs)
     (_, now) <- runAppBody app (testRequest methodGet ["api", "skills", "writer"])
     textAt "description" (replyObject now) `shouldBe` Just "theirs"
+
+  describe "schedules" $ do
+    let withSchedule body = withSystemTempDirectory "seal-stale-cron" $ \tmp -> do
+          base <- mkDepsFor fakePaths { spState = tmp }
+          store <- memoryCronStore
+          let app = apiApp base { adCronStore = store }
+          req <- testPost ["api", "cron"] (A.encode (A.object
+            [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
+          (st, b) <- runAppBody app req
+          st `shouldBe` 201
+          let created = replyObject b
+          jid <- maybe (expectationFailure "expected an id" >> pure "") pure (textAt "id" created)
+          body app store jid created
+        putJob app jid fields = do
+          req <- testPut ["api", "cron", jid] (A.encode (A.object fields))
+          runAppBody app req
+
+    it "a schedule's list row and its own read carry the same version" $
+      withSchedule $ \app _ jid created -> do
+        (_, one) <- runAppBody app (testRequest methodGet ["api", "cron", jid])
+        (_, listed) <- runAppBody app (testRequest methodGet ["api", "cron"])
+        let rows = case A.decode listed of
+              Just [A.Object o] -> o
+              _ -> KeyMap.empty
+        textAt "version" created `shouldSatisfy` isJust
+        textAt "version" (replyObject one) `shouldBe` textAt "version" created
+        textAt "version" rows `shouldBe` textAt "version" created
+
+    it "a schedule saved with the version it read is saved" $
+      withSchedule $ \app _ jid created -> do
+        (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
+        st `shouldBe` 200
+        textAt "prompt" (replyObject b) `shouldBe` Just "mine"
+
+    it "a run recorded by the scheduler after the read makes the save stale" $
+      withSchedule $ \app store jid created -> do
+        let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
+            fired = UTCTime (fromGregorian 2026 7 1) 0
+        _ <- csModify store cid (\j -> j { cjLastFire = Just fired, cjRunCount = cjRunCount j + 1 })
+        (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
+        st `shouldBe` 409
+        bodyCode b `shouldBe` Just "stale_version"
+        textAt "prompt" (detailsOf b) `shouldBe` Just "summarize"
+        lookupK "run_count" (detailsOf b) `shouldBe` Just (A.Number 1)
+        fmap cjPrompt <$> csRead store cid `shouldReturn` Just "summarize"
+
+    it "a schedule saved without a version is saved as before" $
+      withSchedule $ \app store jid _ -> do
+        let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
+        _ <- csModify store cid (\j -> j { cjRunCount = cjRunCount j + 1 })
+        (st, _) <- putJob app jid [ "prompt" .= ("mine" :: T.Text) ]
+        st `shouldBe` 200
+        fmap cjPrompt <$> csRead store cid `shouldReturn` Just "mine"
 
 
 spec :: Spec

@@ -24,7 +24,7 @@ module Seal.Cron.Scheduler
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, readTVarIO)
-import Control.Monad (when, unless)
+import Control.Monad (unless, void, when)
 import Data.Maybe (fromMaybe)
 import Data.Int (Int64)
 import Data.Set (Set)
@@ -173,7 +173,7 @@ fireJob scheduler now job = do
       -- One-shot auto-disable
       when (cjOneShot job) $ do
         now' <- csClock scheduler
-        csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
+        void $ csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
 
 -- | Is this run still occupying a concurrency slot at @now@?
 --
@@ -257,7 +257,7 @@ reconcileMessage =
 -- fields change, on the job as it is stored now.
 updateJobAfterFire :: CronScheduler -> UTCTime -> CronJob -> IO ()
 updateJobAfterFire scheduler now job =
-  csModify (csStore scheduler) (cjId job) $ \j -> j
+  void $ csModify (csStore scheduler) (cjId job) $ \j -> j
     { cjLastFire = Just now
     , cjRunCount = cjRunCount j + 1
     , cjUpdatedAt = now
@@ -273,7 +273,7 @@ checkAutoDisable store notifyHuman now job = do
   let recentFailures = length (filter (\r -> crStatus r == CrFailed) runs)
   when (recentFailures >= maxConsecutiveFailures) $ do
     -- Auto-disable the job
-    csModify store (cjId job) $ \j -> j
+    void $ csModify store (cjId job) $ \j -> j
       { cjEnabled = False
       , cjUpdatedAt = now
       , cjConsecutiveFailures = recentFailures

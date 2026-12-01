@@ -1124,11 +1124,16 @@ handleCronUpdate deps jidText body =
       Just v -> case parseCronUpdateInput v of
         Left e -> pure (errJson status400 e)
         Right upd -> do
-          eJob <- CronOps.updateJob (adCronStore deps) jid upd
+          -- Made on the job as stored now, so a run recorded since the read
+          -- makes a save with that read's version stale.
+          eJob <- CronOps.updateJobWhen (adCronStore deps) jid (not . (`staleFor` v) . A.toJSON) upd
+          now <- getCurrentTime
           case eJob of
             Left e -> pure (errJson status400 e)
-            Right job -> do
-              now <- getCurrentTime
+            Right (Left current) -> do
+              mNextFire <- computeNextFire (cjSchedule current) (cjTimezone current) now
+              pure (staleVersionJson (cronJobDetailJson current mNextFire))
+            Right (Right job) -> do
               mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
               pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire)))
 
@@ -1146,6 +1151,7 @@ handleCronDelete deps jidText =
 cronJobSummaryJson :: CronJob -> A.Value
 cronJobSummaryJson j = A.object
   [ "id" .= cjId j
+  , "version" .= itemVersion (A.toJSON j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
@@ -1166,6 +1172,7 @@ cronJobSummaryJson j = A.object
 cronJobDetailJson :: CronJob -> Maybe UTCTime -> A.Value
 cronJobDetailJson j mNextFire = A.object
   [ "id" .= cjId j
+  , "version" .= itemVersion (A.toJSON j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
@@ -4549,7 +4556,8 @@ withVersion v@(A.Object o) = A.Object (KeyMap.insert "version" (A.String (itemVe
 withVersion v = v
 
 -- | Whether a save body names an @if_version@ that the stored item (its JSON
--- without the version) no longer has. A body without one is never stale.
+-- without the version; for a schedule, the job as stored) no longer has. A
+-- body without one is never stale.
 staleFor :: Value -> Value -> Bool
 staleFor stored = \case
   A.Object o | Just (A.String iv) <- KeyMap.lookup "if_version" o -> iv /= itemVersion stored

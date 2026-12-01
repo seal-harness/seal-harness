@@ -123,8 +123,7 @@ recordingCronStore h store = store
       for_ mJob $ \job -> for_ newlyFailed $ \run ->
         for_ (runOccurrence reconcileMessage job run) record
   , csModify = \jid f -> do
-      before <- csRead store jid
-      csModify store jid f
+      before <- csModify store jid f
       after <- csRead store jid
       runs <- csListRuns store jid maxConsecutiveFailures
       case (before, after) of
@@ -132,6 +131,7 @@ recordingCronStore h store = store
           for_ (switchedOffAfter maxConsecutiveFailures b a runs) $ \run ->
             record (switchOffOccurrence a run)
         _ -> pure ()
+      pure before
   }
   where
     record o = void (recordOccurrence h o) `catch` \(_ :: SomeException) -> pure ()
