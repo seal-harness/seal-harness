@@ -7,7 +7,7 @@ import { useLive } from '../bind/live'
 import { IdleDot, WarnTriangle } from '../kit/icons'
 import { useConnection } from '../shell/Connection'
 import { navigate } from '../shell/router'
-import { useProblemsStores } from './context'
+import { useHealthStore } from './context'
 import { LookIcon } from './HealthButton'
 import { Back, Check, Cross } from './icons'
 import { whenText } from './time'
@@ -42,7 +42,7 @@ export function HealthPage() {
   const ports = usePorts()
   const live = useLive()
   const conn = useConnection()
-  const summary = useStore(useProblemsStores().health)
+  const summary = useStore(useHealthStore())
   const [checks] = useState(() => createHealthChecks(ports, live))
   useEffect(() => checks.follow(), [checks])
   const v = useStore(checks)

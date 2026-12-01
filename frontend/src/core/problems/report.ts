@@ -1,5 +1,7 @@
-import type { BuildInfo, ProblemItem } from '../api/problems'
-import { causeSentence, knownCause } from './words'
+import type { ProblemItem } from '../api/problems'
+import type { BuildInfo } from '../api/version'
+import { causeSentence, knownCause } from '../setup/causes'
+import { utc, versionText, type Report } from '../setup/report'
 
 /**
  * The report a person copies for the maintainers. One function builds it:
@@ -12,34 +14,13 @@ import { causeSentence, knownCause } from './words'
  * count. Names, message text, files, secrets and the session id are never
  * in it. A field the server didn't send is left out, never guessed.
  */
-export type Report = { rows: [string, string][]; text: string; leftOut: string }
 
 const SOURCES = ['session', 'schedule', 'channel', 'clone']
 const PROVIDERS = ['anthropic', 'ollama', 'ollama-cloud', 'openrouter', 'openai', 'openai-compatible']
 /** Ids Seal makes itself: short, no spaces. Anything else is left out. */
 const SEAL_ID = /^[A-Za-z0-9._:-]{1,80}$/
-const COMMIT = /^[0-9a-f]{7,40}$/
-/** Seal's version and system as the build writes them: "0.9.2", "linux-x86_64". */
-const VERSION = /^\d+(\.\d+){0,5}$/
-const SYSTEM = /^[a-z0-9]+-[a-z0-9_]+$/
 /** The HTTP status a cause code implies; only where it implies exactly one. */
 const STATUS: Record<string, number> = { 'provider-rate-limited': 429 }
-
-const two = (n: number) => String(n).padStart(2, '0')
-
-export function utc(iso: string): string | null {
-  const ms = Date.parse(iso)
-  if (Number.isNaN(ms)) return null
-  const d = new Date(ms)
-  return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())} UTC`
-}
-
-export function versionText(b: BuildInfo | null): string | null {
-  if (!b || !VERSION.test(b.version)) return null
-  const commit = COMMIT.test(b.commit) ? ` (${b.commit.slice(0, 7)})` : ''
-  const system = SYSTEM.test(b.system) ? `, ${b.system}` : ''
-  return `${b.version}${commit}${system}`
-}
 
 export function problemReport(item: ProblemItem, build: BuildInfo | null): Report {
   const code = item.cause.code

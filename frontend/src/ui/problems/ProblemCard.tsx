@@ -1,12 +1,13 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { ProblemItem } from '../../core/api/problems'
 import { format } from '../../core/routes'
-import { causeSentence, sourceText, startedByText, timesText } from '../../core/problems/words'
+import { causeSentence } from '../../core/setup/causes'
+import { sourceText, startedByText, timesText } from '../../core/problems/words'
 import { ChevronDown, ChevronRight, IdleDot } from '../kit/icons'
 import { copyText } from '../platform/clipboard'
 import { navigate } from '../shell/router'
-import { Check, Cross } from './icons'
-import { atText, whenText } from './time'
+import { Check, Cross } from '../health/icons'
+import { atText, whenText } from '../health/time'
 
 /**
  * Where "Open session" leads. A session problem whose session is gone says

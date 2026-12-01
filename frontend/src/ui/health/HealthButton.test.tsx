@@ -1,17 +1,15 @@
 import { act, render, screen } from '@testing-library/react'
 import type { ConnState } from '../../core/connection/socket'
 import type { HealthSummary } from '../../core/health/summary'
-import type { ProblemsSummary } from '../../core/problems/summary'
 import { createStore } from '../../core/store'
 import type { LiveConnection } from '../../core/stream/live'
 import { LiveProvider } from '../bind/live'
-import { ProblemsProvider } from './context'
+import { HealthProvider } from './context'
 import { HealthButton } from './HealthButton'
 
 function show(conn: ConnState, health: HealthSummary | null) {
   const live = { state: createStore(conn), catchingUp: createStore(false), onFrame: () => () => {} } as unknown as LiveConnection
-  const stores = { summary: createStore<ProblemsSummary>({ offered: true, count: 0, version: 0, current: true }), health: createStore(health) }
-  render(<LiveProvider live={live}><ProblemsProvider stores={stores}><HealthButton /></ProblemsProvider></LiveProvider>)
+  render(<LiveProvider live={live}><HealthProvider store={createStore(health)}><HealthButton /></HealthProvider></LiveProvider>)
 }
 
 it('shows the server health once known, but Reconnecting always wins', () => {
@@ -34,8 +32,7 @@ it('"Vault is locked" goes as soon as the server says the vault is open, and "Al
   const conn = createStore<ConnState>({ s: 'live' })
   const health = createStore<HealthSummary | null>({ overall: 'attention', attention: 1, reasons: ['vault_locked'] })
   const live = { state: conn, catchingUp: createStore(false), onFrame: () => () => {} } as unknown as LiveConnection
-  const stores = { summary: createStore<ProblemsSummary>({ offered: true, count: 0, version: 0, current: true }), health }
-  render(<LiveProvider live={live}><ProblemsProvider stores={stores}><HealthButton /></ProblemsProvider></LiveProvider>)
+  render(<LiveProvider live={live}><HealthProvider store={health}><HealthButton /></HealthProvider></LiveProvider>)
   expect(screen.getByRole('button')).toHaveTextContent('Vault is locked')
   act(() => health.set({ overall: 'ok', attention: 0, reasons: [] }))
   expect(screen.getByRole('button')).toHaveTextContent('All systems ready')

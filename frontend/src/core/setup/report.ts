@@ -1,7 +1,29 @@
-import type { BuildInfo } from '../api/problems'
-import type { Report } from '../problems/report'
-import { utc, versionText } from '../problems/report'
-import { causeSentence, knownCause } from '../problems/words'
+import type { BuildInfo } from '../api/version'
+import { causeSentence, knownCause } from './causes'
+
+/** A report for the maintainers: the rows the dialog shows, the text Copy writes, and what is left out. */
+export type Report = { rows: [string, string][]; text: string; leftOut: string }
+
+const COMMIT = /^[0-9a-f]{7,40}$/
+/** Seal's version and system as the build writes them: "0.9.2", "linux-x86_64". */
+const VERSION = /^\d+(\.\d+){0,5}$/
+const SYSTEM = /^[a-z0-9]+-[a-z0-9_]+$/
+
+const two = (n: number) => String(n).padStart(2, '0')
+
+export function utc(iso: string): string | null {
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return null
+  const d = new Date(ms)
+  return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())} UTC`
+}
+
+export function versionText(b: BuildInfo | null): string | null {
+  if (!b || !VERSION.test(b.version)) return null
+  const commit = COMMIT.test(b.commit) ? ` (${b.commit.slice(0, 7)})` : ''
+  const system = SYSTEM.test(b.system) ? `, ${b.system}` : ''
+  return `${b.version}${commit}${system}`
+}
 
 /**
  * The report a failed setup step offers for the maintainers. Like a

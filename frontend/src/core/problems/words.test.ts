@@ -1,5 +1,5 @@
 import type { StartedBy } from '../api/problems'
-import { causeSentence, notCoveredText, sourcesText, startedByText, timesText } from './words'
+import { notCoveredText, sourcesText, startedByText, timesText } from './words'
 
 it('says how a problem started only from what was recorded, never who was there', () => {
   const all: StartedBy[] = ['web', 'schedule', 'channel', 'background', 'unknown']
@@ -11,13 +11,6 @@ it('says how a problem started only from what was recorded, never who was there'
     null,
   ])
   for (const s of all) expect(startedByText(s) ?? '').not.toMatch(/\byou\b|nobody|retry/i)
-})
-
-it('words a cause from its code only; an unknown code gets a fixed sentence, not its own text', () => {
-  expect(causeSentence('provider-rate-limited')).toBe('The provider refused the request: too many requests')
-  expect(causeSentence('interrupted')).toBe('The turn was cut off when Seal stopped')
-  expect(causeSentence('reply-broke-off')).toBe('The reply broke off')
-  expect(causeSentence('other:SomeException leaked text')).toBe('A failure this app does not recognise')
 })
 
 it('names only the kinds of failure the server records', () => {

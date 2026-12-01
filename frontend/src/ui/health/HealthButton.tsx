@@ -4,7 +4,7 @@ import { useStore } from '../bind/core'
 import { IdleDot, WarnTriangle } from '../kit/icons'
 import { ConnectionStatus, useConnection } from '../shell/Connection'
 import { navigate } from '../shell/router'
-import { useProblemsStores } from './context'
+import { useHealthStore } from './context'
 import { Check } from './icons'
 
 export function LookIcon({ look }: { look: HealthLook }) {
@@ -22,11 +22,11 @@ const TONE: Record<HealthLook['tone'], string> = { ok: 'health', neutral: 'healt
  */
 export function HealthButton(): ReactNode {
   const conn = useConnection()
-  const summary = useStore(useProblemsStores().health)
+  const summary = useStore(useHealthStore())
   if (conn.s !== 'live' || summary === null) return <ConnectionStatus />
   const look = healthLook(summary)
   return (
-    <button type="button" className={TONE[look.tone]} aria-label={`System health: ${look.text}`} title={look.text} onClick={() => navigate({ page: 'problems', section: 'health' })}>
+    <button type="button" className={TONE[look.tone]} aria-label={`System health: ${look.text}`} title={look.text} onClick={() => navigate({ page: 'health' })}>
       <LookIcon look={look} /><span className="clip">{look.text}</span>
     </button>
   )

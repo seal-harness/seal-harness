@@ -20,8 +20,9 @@ import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
-import { ProblemsProvider, type ProblemsStores } from '../ui/problems/context'
-import { HealthPage } from '../ui/problems/HealthPage'
+import { HealthProvider } from '../ui/health/context'
+import { HealthPage } from '../ui/health/HealthPage'
+import { ProblemsProvider } from '../ui/problems/context'
 import { ProblemsPage } from '../ui/problems/ProblemsPage'
 import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
@@ -48,7 +49,6 @@ function App() {
   useEffect(() => summary.follow(), [summary])
   const [health] = useState(() => createHealthSummary(ports, live))
   useEffect(() => health.follow(), [health])
-  const [problems] = useState<ProblemsStores>(() => ({ summary, health }))
   const lists = useStore(listsResource).data
   const activeId = route.page === 'session' ? route.id : undefined
   const shown = useRef(activeId)
@@ -56,7 +56,8 @@ function App() {
   const [unread] = useState(() => createUnread(ports.sharedStore, () => ports.clock.now(), lastSeenFor(ports.sharedStore),
     (id) => id === shown.current && document.visibilityState !== 'hidden'))
   return (
-    <ProblemsProvider stores={problems}>
+    <HealthProvider store={health}>
+    <ProblemsProvider store={summary}>
       <AppShell route={route} theme={theme} lists={lists}>
         <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
@@ -64,9 +65,11 @@ function App() {
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} runsOf={route.runsOf} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
-        {route.page === 'problems' ? (route.section === 'health' ? <HealthPage /> : <ProblemsPage lists={lists} />) : null}
+        {route.page === 'problems' ? <ProblemsPage lists={lists} /> : null}
+        {route.page === 'health' ? <HealthPage /> : null}
       </AppShell>
     </ProblemsProvider>
+    </HealthProvider>
   )
 }
 

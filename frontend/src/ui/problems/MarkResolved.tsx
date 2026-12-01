@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createResolve } from '../../core/problems/resolve'
 import { usePorts, useStore } from '../bind/core'
-import { Check, Cross } from './icons'
+import { Check, Cross } from '../health/icons'
 
 const SPIN = { width: 12, height: 12 }
 

@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { getVersion, type BuildInfo } from '../../core/api/problems'
-import type { Report } from '../../core/problems/report'
+import { getVersion, type BuildInfo } from '../../core/api/version'
+import type { Report } from '../../core/setup/report'
 import { usePorts } from '../bind/core'
 import { copyText } from '../platform/clipboard'
-import { Check } from './icons'
+import { Check } from '../health/icons'
 
 type Copy = 'idle' | 'copied' | 'refused'
 

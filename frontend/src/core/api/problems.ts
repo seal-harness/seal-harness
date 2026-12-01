@@ -101,9 +101,3 @@ export type ResolveAnswer = { already: boolean; version: number; item: ProblemIt
 export const resolveProblem = (ports: Ports, id: string): Promise<Result<ResolveAnswer>> =>
   request(ports, { method: 'POST', path: `/api/problems/${encodeURIComponent(id)}/resolve`, body: {} },
     obj({ already: bool, version: num, item }))
-
-export type BuildInfo = { version: string; commit: string; system: string }
-
-/** This build's version, commit and system, for a report. */
-export const getVersion = (ports: Ports): Promise<Result<BuildInfo>> =>
-  request(ports, { method: 'GET', path: '/api/version' }, obj({ version: str, commit: str, system: str }))

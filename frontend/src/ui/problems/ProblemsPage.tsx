@@ -9,12 +9,12 @@ import { useLive } from '../bind/live'
 import { useConnection } from '../shell/Connection'
 import { navigate } from '../shell/router'
 import { badgeCount } from './context'
-import { Cross } from './icons'
+import { Cross } from '../health/icons'
 import { MarkResolved } from './MarkResolved'
 import { ProblemCard } from './ProblemCard'
 import { problemReport } from '../../core/problems/report'
-import { ReportDialog } from './ReportDialog'
-import { clockText } from './time'
+import { ReportDialog } from '../setup/ReportDialog'
+import { clockText } from '../health/time'
 
 const SPIN = { width: 12, height: 12 }
 const COLUMN = { maxWidth: 880 }
@@ -113,7 +113,7 @@ export function ProblemsPage({ lists }: { lists?: Lists }) {
   // once when the connection drops (state set during render, guarded).
   if (!isLive && asOf === null) setAsOf(ports.clock.now())
   if (isLive && asOf !== null) setAsOf(null)
-  const health = { page: 'problems', section: 'health' } as const
+  const health = { page: 'health' } as const
   const sources = v.sources ?? []
   const nothingAtAll = v.phase === 'ready' && v.counts.unresolved === 0 && v.counts.resolved === 0
   const meta = v.counts.unresolved === null ? null

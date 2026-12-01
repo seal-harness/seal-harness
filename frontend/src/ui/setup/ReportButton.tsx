@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { setupReport, type SetupFacts } from '../../core/setup/report'
-import { ReportDialog } from '../problems/ReportDialog'
+import { ReportDialog } from './ReportDialog'
 
 /** Copy report on a setup failure card: the dialog shows exactly what is copied first. */
 export function ReportButton({ facts }: { facts: SetupFacts }) {

@@ -107,7 +107,7 @@ test('the health panel lists the checks and the top bar shows the health summary
   const button = page.getByRole('button', { name: /^System health: / })
   await expect(button).toBeVisible()
   await button.click()
-  await expect(page).toHaveURL(/\/problems\/health/)
+  await expect(page).toHaveURL(/\/health$/)
   const main = page.getByRole('main', { name: 'System health' })
   for (const label of ['Access', 'Vault', 'Provider', 'Channels', 'Schedules', 'Live updates']) {
     await expect(main.getByLabel(label, { exact: true })).toBeVisible()
