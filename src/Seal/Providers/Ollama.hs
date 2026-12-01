@@ -16,6 +16,7 @@ module Seal.Providers.Ollama
   , ollamaHeaders
   , ollamaErrorText
   , unreachableMsg
+  , replyBrokeOffMsg
   , ollamaHttpExceptionMsg
   , encodeRequest
   , showHasVision
@@ -28,8 +29,7 @@ module Seal.Providers.Ollama
   , claimToolCallIds
   ) where
 
-import Control.Exception (try)
-import Control.Monad (void, unless)
+import Control.Exception (IOException, SomeException, fromException, try, tryJust)
 import Data.Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -39,6 +39,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Base64 qualified as B64
 import Data.IORef (IORef, atomicModifyIORef')
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -341,6 +342,13 @@ unreachableMsg base =
   "could not reach Ollama at " <> base
     <> " — is it running and the URL correct? (try: ollama serve)"
 
+-- | A reply that started and then stopped before its done line. Ollama was
+-- reached, so this says nothing a connection failure says (and is not
+-- retried: the person already saw the start of the reply).
+replyBrokeOffMsg :: Text -> Text
+replyBrokeOffMsg base =
+  "the reply from Ollama at " <> base <> " broke off before it finished"
+
 -- | Render an 'HttpException' as a user-facing error. A response timeout
 -- (the model took longer than 'ollamaResponseTimeoutMicro' to generate)
 -- gets a distinct message so the user knows the daemon is running but the
@@ -481,7 +489,8 @@ sendChatStream o hdrs cr k = do
     withResponse req (olManager o) $ \resp -> do
       let code = statusCode (responseStatus resp)
       if code >= 200 && code <= 299
-        then streamBody (responseBody resp)
+        then fromRight (Left (replyBrokeOffMsg (olBaseUrl o)))
+               <$> tryJust bodyFailure (streamBody (responseBody resp))
         else do
           -- Non-2xx: read the body for the error message and return it
           -- directly (not via an exception).
@@ -493,6 +502,13 @@ sendChatStream o hdrs cr k = do
     Left (e :: HttpException) -> pure (Left (ollamaHttpExceptionMsg (olBaseUrl o) e))
     Right inner -> pure inner
   where
+    -- The connection lost while the body is read. Asynchronous exceptions
+    -- (a stop, a timeout) are not caught.
+    bodyFailure :: SomeException -> Maybe ()
+    bodyFailure e
+      | Just (_ :: HttpException) <- fromException e = Just ()
+      | Just (_ :: IOException) <- fromException e = Just ()
+      | otherwise = Nothing
     -- Read the response body chunk by chunk, decode each line as a JSON
     -- chunk, emit StreamEvents to the callback. Returns False immediately if
     -- the callback returns False (abort). Accumulates the final stop+usage
@@ -502,12 +518,11 @@ sendChatStream o hdrs cr k = do
         go buf st' = do
           chunk <- brRead body
           if BS.null chunk
-            then -- Stream ended without a done chunk; flush any remaining
-                 -- buffer as a text chunk and treat as a clean stop.
-                 do unless (BS.null buf) $
-                      do (_, events) <- processBuffer buf st'
-                         void (emitEvents events)
-                    pure (Right (StreamOutcome StopEnd (Usage 0 0)))
+            then -- The body ended: the last line may lack its newline. A
+                 -- body that ends before the done line broke off.
+                 do (_, events) <- if BS.null buf then pure (st', []) else processBuffer buf st'
+                    mOut <- emitEvents events
+                    pure (maybe (Left (replyBrokeOffMsg (olBaseUrl o))) Right mOut)
             else do
               let combined = buf <> chunk
                   ls = BS.split 10 combined  -- split on '\n'

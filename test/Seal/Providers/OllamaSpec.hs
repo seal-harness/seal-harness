@@ -6,15 +6,44 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
 import Control.Monad (replicateM, zipWithM_, (<=<))
 import Data.Aeson
 import Data.Aeson.Types (parseMaybe)
-import Data.IORef (IORef, newIORef, readIORef)
+import Data.ByteString.Lazy qualified as BL
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (group, sort)
 import Data.Text qualified as T
+import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Test.Hspec
 
 import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types
 import Seal.Providers.Class
 import Seal.Providers.Ollama
+import Seal.TestHelpers.RawHttpServer (chunked, chunkedCut, closeDelimited, serveOnce)
+import Seal.Transcript.TurnFailure (FailureCause (..), classifyProviderError)
+
+-- | Stream one request from an Ollama at the local @port@, collecting events.
+streamFrom :: Int -> IO (Either T.Text StreamOutcome, [StreamEvent])
+streamFrom port = do
+  mgr <- newManager defaultManagerSettings
+  counter <- newIORef 0
+  o <- mkOllama mgr ("http://127.0.0.1:" <> T.pack (show port)) Nothing (ModelId "m") counter
+  seen <- newIORef []
+  r <- streamComplete o (CompletionRequest (ModelId "m") Nothing [textMsg User "hi"] [] ToolAuto 64)
+         (\e -> modifyIORef' seen (<> [e]) >> pure True)
+  (,) r <$> readIORef seen
+
+-- | One NDJSON line of an Ollama stream.
+line :: Value -> BL.ByteString
+line v = encode v <> "\n"
+
+textLine :: T.Text -> Value
+textLine t = object ["message" .= object ["role" .= ("assistant" :: T.Text), "content" .= t], "done" .= False]
+
+doneLine :: Value
+doneLine = object ["message" .= object ["role" .= ("assistant" :: T.Text), "content" .= ("" :: T.Text)]
+                  , "done" .= True, "done_reason" .= ("stop" :: T.Text), "prompt_eval_count" .= (2 :: Int), "eval_count" .= (1 :: Int)]
+
+causeOf :: Either T.Text a -> Maybe FailureCause
+causeOf = either (Just . classifyProviderError) (const Nothing)
 
 
 -- | An attached image and an attached file, as the transcript records them.
@@ -26,6 +55,25 @@ fileRef = AttachmentRef "att_file" "notes.pdf"
 
 spec :: Spec
 spec = describe "Seal.Providers.Ollama" $ do
+  describe "streamComplete (against a local server)" $ do
+    it "streams a whole reply" $ do
+      (_, (r, evs)) <- serveOnce (chunked "application/x-ndjson" [BL.toStrict (line (textLine "Hi") <> line doneLine)]) streamFrom
+      r `shouldBe` Right (StreamOutcome StopEnd (Usage 2 1))
+      take 1 evs `shouldBe` [StreamTextChunk "Hi"]
+
+    it "says the reply broke off when the connection drops midway, after handing on what came" $ do
+      (_, (r, evs)) <- serveOnce (chunkedCut "application/x-ndjson" (BL.toStrict (line (textLine "partial")))) streamFrom
+      evs `shouldBe` [StreamTextChunk "partial"]
+      causeOf r `shouldBe` Just CauseReplyBrokeOff
+
+    it "says the reply broke off when the body ends without the done line" $ do
+      (_, (r, _)) <- serveOnce (closeDelimited "application/x-ndjson" (BL.toStrict (line (textLine "partial")))) streamFrom
+      causeOf r `shouldBe` Just CauseReplyBrokeOff
+
+    it "reads a done line that has no newline after it" $ do
+      (_, (r, _)) <- serveOnce (closeDelimited "application/x-ndjson" (BL.toStrict (line (textLine "a") <> encode doneLine))) streamFrom
+      r `shouldBe` Right (StreamOutcome StopEnd (Usage 2 1))
+
   it "reads image support from the model's vision capability" $ do
     showHasVision (object ["capabilities" .= (["completion", "vision"] :: [String])]) `shouldBe` True
     showHasVision (object ["capabilities" .= (["completion", "tools"] :: [String])]) `shouldBe` False
