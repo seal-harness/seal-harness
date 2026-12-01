@@ -77,8 +77,7 @@ test('a refused key: the test says the key was refused and nothing claims succes
   await expect(outcome).not.toContainText(RAW_ERROR_MARKER)
 })
 
-test.fixme('a refused key: the advice fits the web page, not terminal commands', async ({ page }) => {
-  // The page tells the person to run "/provider remove and /provider add", which only exist in the terminal.
+test('a refused key: the advice fits the web page, not terminal commands', async ({ page }) => {
   await addThroughForm(page, unique('mock-bad'), 'bad-key')
   const outcome = await testConnection(page)
   await expectRefused(page, outcome, /rejected the API key/)
@@ -92,8 +91,7 @@ test('a rate limited key: the test says so and nothing claims success', async ({
   await expect(outcome).not.toContainText(RAW_ERROR_MARKER)
 })
 
-test.fixme('a rate limited key: the advice fits the web page, not terminal commands', async ({ page }) => {
-  // The page says "switch models with /model use", a terminal command the web page has no place for.
+test('a rate limited key: the advice fits the web page, not terminal commands', async ({ page }) => {
   await addThroughForm(page, unique('mock-limit'), 'rate-limited')
   const outcome = await testConnection(page)
   await expectRefused(page, outcome, /rate limiting/)
@@ -112,14 +110,13 @@ test('a slow server: the test shows progress, then the outcome', async ({ page }
 test('a server error: the test fails and nothing claims success', async ({ page }) => {
   await addThroughForm(page, unique('mock-500'), 'server-error')
   const outcome = await testConnection(page)
-  await expectRefused(page, outcome, /HTTP 500/)
+  await expectRefused(page, outcome, /The provider returned an error\./)
 })
 
-test.fixme('a server error: the server\'s own error text is not pasted into the page', async ({ page }) => {
-  // The page shows the first 300 characters of the server's body (here a stack trace) after "HTTP 500:".
+test('a server error: the server\'s own error text is not pasted into the page', async ({ page }) => {
   await addThroughForm(page, unique('mock-500'), 'server-error')
   const outcome = await testConnection(page)
-  await expectRefused(page, outcome, /HTTP 500/)
+  await expectRefused(page, outcome, /The provider returned an error\./)
   await expect(outcome).not.toContainText(RAW_ERROR_MARKER)
   await expect(outcome).not.toContainText('Traceback')
 })
@@ -127,14 +124,13 @@ test.fixme('a server error: the server\'s own error text is not pasted into the 
 test('an unusable answer: the test fails and nothing claims success', async ({ page }) => {
   await addThroughForm(page, unique('mock-junk'), 'damaged')
   const outcome = await testConnection(page)
-  await expectRefused(page, outcome, /model list/)
+  await expectRefused(page, outcome, /The answer was unusable\./)
 })
 
-test.fixme('an unusable answer: the page says so in plain words, without the server\'s body or a parser message', async ({ page }) => {
-  // The page shows the JSON parser's message with the start of the body: 'Unexpected "<html><body>…", expecting JSON value'.
+test('an unusable answer: the page says so in plain words, without the server\'s body or a parser message', async ({ page }) => {
   await addThroughForm(page, unique('mock-junk'), 'damaged')
   const outcome = await testConnection(page)
-  await expectRefused(page, outcome, /model list/)
+  await expectRefused(page, outcome, /The answer was unusable\./)
   await expect(outcome).not.toContainText('<html>')
   await expect(outcome).not.toContainText('expecting JSON')
 })
@@ -142,7 +138,7 @@ test.fixme('an unusable answer: the page says so in plain words, without the ser
 test('an address nothing answers on: the test says it could not connect', async ({ page }) => {
   await addThroughForm(page, unique('mock-gone'), GOOD_KEY, await closedAddress())
   const outcome = await testConnection(page)
-  await expectRefused(page, outcome, /connection or transport error/)
+  await expectRefused(page, outcome, /could not be reached/)
 })
 
 test.fixme('a provider added with a default model can be chosen on the start page', async ({ page }) => {

@@ -52,6 +52,21 @@ export function providerPill(p: Provider): { text: string; tone: Tone } | null {
   }
 }
 
+/** The fixed sentence for each cause a provider test can fail with. */
+const TEST_FAILURES: Record<string, string> = {
+  'provider-key-rejected': 'The provider rejected the API key. Type the key again and save it.',
+  'provider-rate-limited': 'The provider is rate limiting this key. Wait a moment, then test again.',
+  'provider-error': 'The provider returned an error.',
+  'unusable-response': 'The answer was unusable.',
+  'provider-unreachable': 'The provider could not be reached. Check the address.',
+  'provider-timeout': 'The provider did not answer in time.',
+  'provider-unresolved': "Seal could not use this provider's saved settings.",
+}
+
+/** Why a provider test failed, worded only from the gateway's cause code. */
+export const testFailureSentence = (cause: string | null): string =>
+  (cause !== null && Object.prototype.hasOwnProperty.call(TEST_FAILURES, cause) ? TEST_FAILURES[cause] : undefined) ?? 'The provider did not pass the test.'
+
 /** The second line of a list row. */
 export function providerMeta(p: Provider): string {
   if (!isSetUp(p)) return p.requiresBaseUrl ? 'Needs an address and an API key' : 'Needs an API key'

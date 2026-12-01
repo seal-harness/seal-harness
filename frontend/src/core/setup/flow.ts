@@ -2,6 +2,7 @@ import type { ApiError, Result } from '../api/client'
 import { saveProvider, setDefaultProvider, testProvider, type NewProvider } from '../api/providers'
 import { createVault, getSetup, reopenVault, type ProviderCard, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
 import type { Ports } from '../ports'
+import { testFailureSentence } from '../settings/providers'
 import { createStore, type Store } from '../store'
 
 export type SetupPage = 'vault' | 'provider' | 'connect' | 'done'
@@ -138,7 +139,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     patch({
       connect: !r.ok ? { phase: 'failed', saved, stage: 'test', error: r.error }
         : r.value.ok ? { phase: 'connected', saved, models: r.value.models }
-        : { phase: 'test-failed', saved, message: r.value.error ?? 'The provider did not pass the test.' },
+        : { phase: 'test-failed', saved, message: testFailureSentence(r.value.cause) },
     })
     void reload()
   }

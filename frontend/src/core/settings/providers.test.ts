@@ -2,7 +2,7 @@ import type { Provider } from '../api/providers'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  addModel, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders,
+  addModel, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
 } from './providers'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -102,5 +102,33 @@ it('a refused removal changes nothing on the page; a removal Seal confirms reloa
   expect((await page.remove('anthropic')).ok).toBe(true)
   expect(g.reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/providers/all', 'DELETE /api/providers/anthropic', 'DELETE /api/providers/anthropic', 'GET /api/providers/all'])
   expect(page.list.get().data?.[0]?.auth).toBe('none')
+})
+
+
+describe('a failed test is worded from its cause code only', () => {
+  const raw = 'the endpoint rejected the API key (HTTP 401) — re-enter it with /provider remove and /provider add. Traceback <html>'
+  it.each([
+    ['provider-key-rejected', /rejected the API key/],
+    ['provider-rate-limited', /rate limiting/],
+    ['provider-error', /^The provider returned an error\.$/],
+    ['unusable-response', /^The answer was unusable\.$/],
+    ['provider-unreachable', /could not be reached/],
+  ])('%s', async (cause, sentence) => {
+    const page = createProvidersPage(gateway([], (req) => req.path === '/api/providers/mock/test'
+      ? { status: 200, body: { ok: false, cause, error: raw } } : undefined).ports)
+    const r = await page.test('mock')
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.value.ok).toBe(false)
+    const words = testFailureSentence(r.value.cause)
+    expect(words).toMatch(sentence)
+    expect(JSON.stringify(r.value)).not.toContain('/provider')
+    expect(words).not.toMatch(/\/provider|\/model|HTTP|Traceback|<html>/)
+  })
+
+  it('an unknown or missing code gets a general sentence', () => {
+    expect(testFailureSentence('something-new')).toBe('The provider did not pass the test.')
+    expect(testFailureSentence(null)).toBe('The provider did not pass the test.')
+  })
 })
 

@@ -22,10 +22,14 @@ export const saveProvider = (ports: Ports, p: NewProvider): Promise<Result<unkno
 export const setDefaultProvider = (ports: Ports, name: string): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: '/api/providers/default', body: { provider: name } }, anything)
 
-/** What a test proves: the stored key resolves and the model list was read. */
-export type ProviderTest = { ok: boolean; error: string | null; models: number | null }
+/**
+ * What a test proves: the stored key resolves and the model list was read.
+ * A failure carries only the gateway's cause code; its own text is not kept,
+ * so nothing the provider said can reach the page.
+ */
+export type ProviderTest = { ok: boolean; cause: string | null; models: number | null }
 
-const providerTest: Decoder<ProviderTest> = obj({ ok: bool, error: nullable(str), models: nullable(num) })
+const providerTest: Decoder<ProviderTest> = obj({ ok: bool, cause: nullable(str), models: nullable(num) })
 
 const TEST_DEADLINE_MS = 30_000
 

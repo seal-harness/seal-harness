@@ -1,5 +1,6 @@
 import type { ActionState } from '../../core/actions/runner'
 import type { ProviderTest } from '../../core/api/providers'
+import { testFailureSentence } from '../../core/settings/providers'
 import { Check, Warn } from './icons'
 
 /** What a test of the saved key found. It says what was checked, nothing more. */
@@ -13,7 +14,7 @@ export function ProviderTestResult({ state, result }: { state: ActionState; resu
       </span>
     )
   }
-  const why = state.phase === 'done' ? result?.error ?? 'The provider did not accept the saved key.'
+  const why = state.phase === 'done' ? testFailureSentence(result?.cause ?? null)
     : state.phase === 'idle' ? null : state.error.message
   if (why === null) return null
   return <span className="row warn"><Warn /><span>Test failed: {why}</span></span>

@@ -1,6 +1,7 @@
 import type { ProviderCard, SetupState } from '../api/setup'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
+import { testFailureSentence } from '../settings/providers'
 import { createSetupFlow } from './flow'
 
 const card = (p: Partial<ProviderCard>): ProviderCard => ({
@@ -88,7 +89,7 @@ it('saves the key, makes the provider the default, then tests; a failed test is 
   const t = setup((req) => {
     if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending') }
     bodies.push(req.body)
-    if (req.path === '/api/providers/anthropic/test') return { status: 200, body: { ok: false, error: 'HTTP 401' } }
+    if (req.path === '/api/providers/anthropic/test') return { status: 200, body: { ok: false, cause: 'provider-key-rejected', error: 'HTTP 401: re-enter it with /provider add' } }
     return { status: 200, body: {} }
   })
   await t.flow.reload()
@@ -98,7 +99,8 @@ it('saves the key, makes the provider the default, then tests; a failed test is 
     'POST /api/providers', 'PUT /api/providers/default', 'POST /api/providers/anthropic/test',
   ])
   expect(bodies[0]).toEqual({ name: 'anthropic', api_key: 'sk-secret' })
-  expect(t.flow.get().connect).toEqual({ phase: 'test-failed', saved: true, message: 'HTTP 401' })
+  expect(t.flow.get().connect).toEqual({ phase: 'test-failed', saved: true, message: testFailureSentence('provider-key-rejected') })
+  expect(JSON.stringify(t.flow.get().connect)).not.toMatch(/HTTP|\/provider/)
 })
 
 it('a refused save stops before the test and says the key was not saved', async () => {
