@@ -8,12 +8,16 @@ import { useModal } from '../kit/useModal'
  * One of a message's images, as large as the window allows, in the browser's
  * own modal dialog. Arrow keys and Previous/Next step through the message's
  * images; Escape, Close or a click beside the image closes it.
+ *
+ * With `onDownload`, the viewer links to the image nowhere: no new tab, and
+ * Download hands over to the page's own download instead of a link.
  */
-export function ImageViewer({ images, at, onStep, onClose }: {
+export function ImageViewer({ images, at, onStep, onClose, onDownload }: {
   images: RowAttachment[]
   at: number
   onStep: (at: number) => void
   onClose: () => void
+  onDownload?: (image: RowAttachment) => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const close = useRef<HTMLButtonElement>(null)
@@ -40,8 +44,14 @@ export function ImageViewer({ images, at, onStep, onClose }: {
         <span className="strong clip" title={image.name}>{image.name}</span>
         {many ? <span className="muted nowrap">{positionText(at, images.length)}</span> : null}
         <span className="row push" style={{ flexShrink: 0 }}>
-          <a className="btn btn-sm" href={image.view} target="_blank" rel="noopener noreferrer" aria-label={`Open ${image.name} in a new tab`}>Open in new tab</a>
-          <a className="btn btn-sm" href={image.download} download={image.name} aria-label={`Download ${image.name}`}>Download</a>
+          {onDownload ? (
+            <button type="button" className="btn btn-sm" aria-label={`Download ${image.name}`} onClick={() => onDownload(image)}>Download</button>
+          ) : (
+            <>
+              <a className="btn btn-sm" href={image.view} target="_blank" rel="noopener noreferrer" aria-label={`Open ${image.name} in a new tab`}>Open in new tab</a>
+              <a className="btn btn-sm" href={image.download} download={image.name} aria-label={`Download ${image.name}`}>Download</a>
+            </>
+          )}
           <button ref={close} type="button" className="btn btn-sm" onClick={onClose}><Cross />Close</button>
         </span>
       </div>

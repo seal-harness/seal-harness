@@ -17,28 +17,29 @@ import { useCopy } from './useCopy'
 
 const NOTE = { margin: 0 } as const
 
-function ImagePreview({ path, name, size }: { path: string; name: string; size: number | null }) {
+function ImagePreview({ path, name, size, onDownload }: { path: string; name: string; size: number | null; onDownload: () => void }) {
   const [large, setLarge] = useState(false)
   const [broken, setBroken] = useState(false)
   if (size !== null && size > IMAGE_PREVIEW_LIMIT) return <p className="muted" style={NOTE}>Too large to preview (over 32 MB). Download it instead.</p>
   if (broken) return <p className="muted" role="alert" style={NOTE}>Couldn't show this image. Download it instead.</p>
   const src = inlineImagePath(path)
-  const image: RowAttachment = { key: path, kind: 'image', name, mediaType: '', size, view: src, download: src }
+  // The viewer gets no download address: its Download is the page's checked one.
+  const image: RowAttachment = { key: path, kind: 'image', name, mediaType: '', size, view: src, download: '' }
   return (
     <>
       <button type="button" className="files-image" aria-label={`Open ${name} large`} onClick={() => setLarge(true)}>
         <img src={src} alt={name} decoding="async" onError={() => setBroken(true)} />
       </button>
-      {large ? <ImageViewer images={[image]} at={0} onStep={() => undefined} onClose={() => setLarge(false)} /> : null}
+      {large ? <ImageViewer images={[image]} at={0} onStep={() => undefined} onClose={() => setLarge(false)} onDownload={onDownload} /> : null}
     </>
   )
 }
 
-function Body({ file, mode }: { file: File; mode: 'rendered' | 'source' }) {
+function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'source'; onDownload: () => void }) {
   if (file.phase === 'link') return <p className="muted" style={NOTE}>{file.name} is a link. Links aren't followed here, so it isn't shown.</p>
   if (file.phase === 'loading') return <p className="t-meta" role="status" style={NOTE}>Loading the file…</p>
   if (file.phase === 'failed') return <p className="muted" role="alert" style={NOTE}>Couldn't show this file. {file.problem.text}</p>
-  if (file.kind === 'image') return <ImagePreview path={file.path} name={file.name} size={file.entry?.size ?? null} />
+  if (file.kind === 'image') return <ImagePreview path={file.path} name={file.name} size={file.entry?.size ?? null} onDownload={onDownload} />
   const text = file.text
   if (!text) return null
   if (text.isBinary) return <p className="muted" style={NOTE}>This file isn't text. Download it to open it.</p>
@@ -92,7 +93,7 @@ export function FileView({ file, download, now }: { file: File; download: Chunke
           <button type="button" className="btn btn-sm" onClick={() => void copy()}>Copy path</button>
         </span>
       </div>
-      <div className="editor-body" style={{ gap: 12 }}><Body file={file} mode={mode} /></div>
+      <div className="editor-body" style={{ gap: 12 }}><Body file={file} mode={mode} onDownload={() => { if (!running) void download.start(file.path) }} /></div>
       <div className="editor-actions" style={{ minHeight: 0, display: note || said ? undefined : 'none' }}>
         <span className="t-meta grow" role="status">{[said, note].filter(Boolean).join(' ')}</span>
         {d.phase === 'running' ? <progress className="files-progress" max={d.total || 1} value={d.done} aria-label="Download progress" /> : null}

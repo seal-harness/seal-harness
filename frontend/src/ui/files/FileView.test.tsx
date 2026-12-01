@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { FileEntry, FileText } from '../../core/api/files'
 import type { FileView as File } from '../../core/files/browser'
 import { createChunkedDownload } from '../../core/files/chunked'
@@ -46,6 +46,21 @@ it('an image is drawn from the gateway and opens large', () => {
   expect(screen.getByRole('img', { name: 'logo.png' })).toHaveAttribute('src', '/api/files/download?path=%2Fsrv%2Flogo.png&inline=1')
   fireEvent.click(screen.getByRole('button', { name: 'Open logo.png large' }))
   expect(screen.getByRole('dialog', { name: 'logo.png' })).toBeInTheDocument()
+})
+
+it('the large image has no new-tab link, and its Download fetches the file in checked chunks, not through a link', async () => {
+  const fake = createFakePorts()
+  const asked: string[] = []
+  fake.answerHttp((req) => { asked.push(req.path); return { status: 500, body: { error: 'no' } } })
+  const download = createChunkedDownload({ ports: fake.ports, sha256: async () => '', save: () => undefined })
+  const { container } = render(<FileView file={ready('logo.svg', 'image', null)} download={download} now={0} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Open logo.svg large' }))
+  const dialog = screen.getByRole('dialog', { name: 'logo.svg' })
+  expect(dialog.querySelector('a')).toBeNull()
+  expect(dialog.querySelector('[target="_blank"]')).toBeNull()
+  expect(container.querySelectorAll('a[href^="/api/files"]')).toHaveLength(0)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Download logo.svg' }))
+  await waitFor(() => expect(asked).toContain('/api/files/download/manifest?path=%2Fsrv%2Flogo.svg'))
 })
 
 it('an image too large to preview is not requested', () => {
