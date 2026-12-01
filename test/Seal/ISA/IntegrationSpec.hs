@@ -93,6 +93,7 @@ import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO (..), mkLocalUntrustedIO, mkRemoteUntrustedIOStub )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Types.App (App, runApp)
 import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (mkEnv)
@@ -258,7 +259,7 @@ spec = describe "Seal.ISA.Integration" $ do
         let env = AgentEnv
                     (SomeProvider (ScriptProvider ref))
                     "ollama" (ModelId "m") Nothing reg h localBackend
-                    (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack defaultToolTimeoutConfig
+                    (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack defaultToolTimeoutConfig defaultStreamTimeoutConfig
                     caps sid 8 "test" Nothing Full approvals Nothing Nothing 3 1000 (pure ()) Nothing Nothing stopFanoutDoneRef (\_ _ -> pure ()) Nothing False Nothing
         runTestApp (runTurn env "Read the file notes.txt and show me what's in it.")
         sent' <- readIORef sent

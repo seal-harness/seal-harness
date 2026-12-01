@@ -41,6 +41,7 @@ import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
 import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.ISA.Ops.Agent
   ( agentDefWriteOp, agentDefReadOp, agentInstancesOp
   , agentStartOp, agentStatusOp, agentStopOp, agentInterruptOp
@@ -221,6 +222,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run the capstone")
       -- 1. Each mutation landed as a Markdown file under config/.
