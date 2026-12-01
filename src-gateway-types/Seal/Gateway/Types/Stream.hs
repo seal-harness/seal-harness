@@ -13,6 +13,8 @@
 -- the server re-export 'FocusOp' and 'BrokerEvent' from here.
 module Seal.Gateway.Types.Stream
   ( BrokerEvent (..)
+  , ChangedArea (..)
+  , changedFrameType
   , FocusOp (..)
   , RequestEntriesOp (..)
   , ClientMessage (..)
@@ -48,7 +50,21 @@ data BrokerEvent
   | BeReposChanged                     -- ^ the source-control repo registry was mutated; clients should re-fetch /api/repos
   | BeProblems Value                   -- ^ the Problems list changed: its version and counts only; clients re-fetch /api/problems
   | BeHealth Value                     -- ^ the health summary changed: overall state, attention count and reason codes only
+  | BeChanged ChangedArea              -- ^ a settings area was saved; clients re-fetch it. Names the area only, never what changed in it
   deriving stock (Eq, Show)
+
+-- | A settings area whose saved state changed. The frame says only which
+-- area, so a page showing it loads it again through the normal API (and its
+-- access rules); no name or value ever rides on the frame.
+data ChangedArea
+  = ChangedProviders
+  deriving stock (Eq, Show, Enum, Bounded)
+
+-- | The wire @type@ of a 'BeChanged' frame, in the @\<area\>-changed@ form
+-- the existing invalidation frames use.
+changedFrameType :: ChangedArea -> Text
+changedFrameType = \case
+  ChangedProviders -> "providers-changed"
 
 -- | The focus op the client sends to change its focused session. Accepts
 -- both the frontend's shape (@{"op":"focus","sessionId":"..."}@) and the

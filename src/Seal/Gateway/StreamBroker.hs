@@ -24,6 +24,7 @@ module Seal.Gateway.StreamBroker
   , broadcastAgentDefsChanged
   , broadcastSkillsChanged
   , broadcastReposChanged
+  , broadcastChanged
   , subscriberCount
   , thinkingSessions
   , setThinking
@@ -67,7 +68,7 @@ import Katip (Severity (..), ls)
 
 import Seal.Core.Types (sessionIdText)
 import Seal.Gateway.Types.Core (SessionId)
-import Seal.Gateway.Types.Stream (BrokerEvent (..))
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea)
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Logging.Global (globalLogIO)
 
@@ -473,6 +474,7 @@ fanOut broker mSeq event = do
       BeAgentDefsChanged  -> pure True
       BeSkillsChanged     -> pure True
       BeReposChanged      -> pure True
+      BeChanged _         -> pure True
       BeProblems _        -> pure True
       BeHealth _          -> pure True
       BeEntryRecorded sid _ -> matchSession s sid
@@ -500,6 +502,7 @@ eventSession = \case
   BeAgentDefsChanged    -> Nothing
   BeSkillsChanged       -> Nothing
   BeReposChanged        -> Nothing
+  BeChanged _           -> Nothing
   BeProblems _          -> Nothing
   BeHealth _            -> Nothing
 
@@ -520,6 +523,12 @@ broadcastSkillsChanged broker = broadcast broker BeSkillsChanged
 -- All subscribers receive it (the repo registry is not session-scoped).
 broadcastReposChanged :: StreamBroker -> IO ()
 broadcastReposChanged broker = broadcast broker BeReposChanged
+
+-- | Tell every connection that a settings area was saved. All subscribers
+-- receive it: the WS handshake passes the same access check as the API, and
+-- the frame names the area only.
+broadcastChanged :: StreamBroker -> ChangedArea -> IO ()
+broadcastChanged broker = broadcast broker . BeChanged
 
 -- | The current subscriber count (for diagnostics / the global cap check).
 subscriberCount :: StreamBroker -> IO Int

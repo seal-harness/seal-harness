@@ -22,6 +22,7 @@ module Seal.Gateway.Broadcast
   , broadcastAgentDefsChanged
   , broadcastSkillsChanged
   , broadcastReposChanged
+  , broadcastChanged
   , broadcastToolCall
   , wrapCapsForAskStatus
   , turnActivityJson
@@ -52,7 +53,8 @@ import Seal.Channel.Caps (ChannelCaps (..))
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (OpName (..), SessionId, sessionIdText)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
-import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
+import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged)
+import Seal.Gateway.Types.Stream (ChangedArea)
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
@@ -188,6 +190,12 @@ broadcastSkillsChanged mBroker =
 broadcastReposChanged :: Maybe StreamBroker -> IO ()
 broadcastReposChanged mBroker =
   for_ mBroker SB.broadcastReposChanged
+
+-- | Push an @\<area\>-changed@ signal to every WS subscriber; the page
+-- showing that area loads it again. 'Nothing' broker (tests) is a no-op.
+broadcastChanged :: Maybe StreamBroker -> ChangedArea -> IO ()
+broadcastChanged mBroker area =
+  for_ mBroker (`SB.broadcastChanged` area)
 
 -- | Wrap a 'ChannelCaps' so that 'ccPrompt' (the blocking ask primitive
 -- used by @ASK_HUMAN@ and the Untrusted confirmation gate) broadcasts a

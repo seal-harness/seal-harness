@@ -82,7 +82,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Session.Meta (smModel, smCreatedAt)
 import Seal.Tabs (TabsHandle)
 
-import Seal.Gateway.Types.Stream (FocusOp (..), RequestEntriesOp (..), ClientMessage (..), StreamErrorCode (..))
+import Seal.Gateway.Types.Stream (changedFrameType, FocusOp (..), RequestEntriesOp (..), ClientMessage (..), StreamErrorCode (..))
 
 -- | The liveness of the WebSocket stream server, as reported by
 -- @\/api\/health@. The health endpoint used to report the CONFIGURED
@@ -249,6 +249,10 @@ streamApp guard broker pending = do
           frameOf BeReposChanged =
             object
               [ "type" .= ("repos-changed" :: Text)
+              ]
+          frameOf (BeChanged area) =
+            object
+              [ "type" .= changedFrameType area
               ]
           frameOf (BeProblems v) = v
           frameOf (BeHealth v) = v

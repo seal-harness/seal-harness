@@ -46,13 +46,13 @@ import Text.Read (readMaybe)
 import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
-  , methodPost, methodPut
+  , methodPost, methodPut, statusIsSuccessful
   , status200, status201, status204, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
-  , requestHeaders, requestBodyLength, RequestBodyLength (..) )
+  , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
@@ -117,7 +117,8 @@ import Seal.Gateway.Send
   ( SendDeps (..), handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastTurnsStopping)
+import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastTurnsStopping)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson, codeForStatus)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
@@ -839,7 +840,7 @@ dispatchApi deps req respond =
     -- seed config defaults). 201 on success, 400 on unknown provider.
     (m', ["api", "providers"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleProviderCreate deps body
+      respond =<< announceSaved deps ChangedProviders =<< handleProviderCreate deps body
     -- GET /api/providers/default -> the configured default provider.
     -- Literal "default" must precede :name variable routes.
     (m', ["api", "providers", "default"]) | m' == methodGet ->
@@ -848,16 +849,16 @@ dispatchApi deps req respond =
     -- Literal "default" must precede :name variable routes.
     (m', ["api", "providers", "default"]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleProviderDefaultPut deps body
+      respond =<< announceSaved deps ChangedProviders =<< handleProviderDefaultPut deps body
     -- PUT /api/providers/:name -> update a provider's config (rotate key,
     -- set base_url / default_model). 200 on success, 400 on unknown.
     -- Literal "default" must precede this (WU-3).
     (m', ["api", "providers", p]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleProviderUpdate deps p body
+      respond =<< announceSaved deps ChangedProviders =<< handleProviderUpdate deps p body
     -- DELETE /api/providers/:name -> remove vault credentials + clear default.
     (m', ["api", "providers", p]) | m' == methodDelete ->
-     respond =<< handleProviderDelete deps p
+     respond =<< announceSaved deps ChangedProviders =<< handleProviderDelete deps p
     -- GET /api/providers/:name/icon — proxy the provider's favicon.
     -- Fetches the root page, extracts <link rel="icon">, and returns the
     -- image bytes with the correct Content-Type. 404 when no icon found.
@@ -1026,6 +1027,15 @@ dispatchApi deps req respond =
     (_m', _) | requestMethod req == methodOptions ->
       respond (responseLBS status204 [] "")
     _ -> respond (responseLBS status404 [("Content-Type", "application/json")] "{\"error\":\"not found\"}")
+
+-- | Pass a save's response on, first telling every open page that @area@
+-- changed when the save succeeded (a 2xx). A refused or failed save
+-- announces nothing.
+announceSaved :: ApiDeps -> ChangedArea -> Response -> IO Response
+announceSaved deps area resp = do
+  when (statusIsSuccessful (responseStatus resp)) $
+    broadcastChanged (adBroker deps) area
+  pure resp
 
 -- | A static Swagger UI page that fetches @\/api\/openapi.json@ and renders
 -- the spec. Served at @GET \/api\/openapi@ (no external dependencies — the

@@ -64,7 +64,8 @@ import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
-import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking)
+import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking, subscribe)
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..))
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -600,8 +601,54 @@ stubCronStore = CronStore
   , csLock = error "cron store stub: csLock"
   }
 
+-- | The deps with a fresh broker, and a reader of the areas it announced
+-- as changed, in order.
+withChangeCapture :: ApiDeps -> IO (ApiDeps, IO [ChangedArea])
+withChangeCapture deps = do
+  broker <- newStreamBroker 10
+  ref <- newIORef []
+  let sid = case mkSessionId "changes" of Right s -> s; Left _ -> error "sid"
+  _ <- subscribe broker sid (\case BeChanged a -> modifyIORef' ref (a :); _ -> pure ()) (pure ())
+  pure (deps { adBroker = Just broker }, reverse <$> readIORef ref)
+
+-- | Saves announce their settings area to open pages; refused ones announce nothing.
+changedSpec :: Spec
+changedSpec = describe "changed broadcasts" $ do
+  it "providers: a create, an update, the default and a delete each announce providers; a refused create does not" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      (deps, seen) <- withChangeCapture =<< mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      refused <- testPost ["api", "providers"] (A.encode (A.object [ "name" .= ("no-such-provider" :: T.Text) ]))
+      (refusedStatus, _) <- runAppBody app refused
+      refusedStatus `shouldSatisfy` (>= 400)
+      seen `shouldReturn` []
+      create <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("local-vllm" :: T.Text)
+          , "type" .= ("openai-compatible" :: T.Text)
+          , "api_key" .= ("sk-local" :: T.Text)
+          , "base_url" .= ("http://localhost:8000/v1" :: T.Text)
+          ]))
+      (createStatus, _) <- runAppBody app create
+      createStatus `shouldBe` 201
+      update <- testPut ["api", "providers", "local-vllm"] (A.encode (A.object [ "default_model" .= ("my-model" :: T.Text) ]))
+      (updateStatus, _) <- runAppBody app update
+      updateStatus `shouldBe` 200
+      dflt <- testPut ["api", "providers", "default"] (A.encode (A.object [ "provider" .= ("local-vllm" :: T.Text) ]))
+      (defaultStatus, _) <- runAppBody app dflt
+      defaultStatus `shouldBe` 200
+      del <- testDelete ["api", "providers", "local-vllm"]
+      (deleteStatus, _) <- runAppBody app del
+      deleteStatus `shouldSatisfy` (\c -> c >= 200 && c < 300)
+      seen `shouldReturn` replicate 4 ChangedProviders
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
+  changedSpec
   -- Shared temp dir for all mkApp-based tests. POST /api/tabs/new with
   -- kind=provider calls newSession, which writes session.json under
   -- spState/sessions/. With spState="" that resolves to ./sessions/ in the
