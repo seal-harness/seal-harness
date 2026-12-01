@@ -4,9 +4,10 @@ import { createDownload } from '../../core/files/download'
 import { formatClock, formatModified, formatSize } from '../../core/files/format'
 import { openFilesPanel, type FolderState } from '../../core/files/panel'
 import { crumbs } from '../../core/files/paths'
+import { format } from '../../core/routes'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
-import { ChevronRight } from '../kit/icons'
+import { ChevronRight, WarnTriangle } from '../kit/icons'
 import { FilesPanelPreview } from './FilesPanelPreview'
 import { saveFile } from './FilesPanelSave'
 
@@ -54,6 +55,7 @@ function Listing({ folder, shownPath, now, onFolder, onFile }: {
   if (folder.entries.length === 0) return <p className="t-meta" style={MSG}>This folder is empty.</p>
   return (
     <>
+      {folder.warning ? <div className="files-warning" role="status" style={{ marginTop: 12 }}><WarnTriangle /><span>{folder.warning}</span></div> : null}
       <table className="card" style={TABLE}>
         <thead className="t-meta strong">
           <tr><th scope="col" style={{ ...HEAD, width: '100%' }}>Name</th><th scope="col" style={HEAD}>Size</th><th scope="col" style={HEAD}>Modified</th></tr>
@@ -65,12 +67,11 @@ function Listing({ folder, shownPath, now, onFolder, onFile }: {
         </tbody>
       </table>
       {folder.truncated ? <p className="t-meta" style={MSG}>Only the first entries are listed.</p> : null}
-      {folder.warning ? <p className="t-meta" style={MSG}>{folder.warning}</p> : null}
     </>
   )
 }
 
-/** The session's working copy, read-only: folders, one file's text, Download and Copy path. */
+/** The session's working copy, read-only: folders, one file's text, Download and Copy path, and the open folder on the Files page. */
 export function FilesPanel({ sessionId, id, onClose }: { sessionId: string; id: string; onClose: () => void }) {
   const ports = usePorts()
   const live = useLive()
@@ -84,6 +85,11 @@ export function FilesPanel({ sessionId, id, onClose }: { sessionId: string; id: 
     <aside id={id} aria-labelledby={`${id}-title`} style={ASIDE}>
       <div className="list-head" style={{ flexShrink: 0 }}>
         <h2 className="t-label grow clip" id={`${id}-title`}>Files in this session's working copy</h2>
+        {root.phase === 'ready' ? (
+          // A real link, to a new tab: the transcript stays where it is.
+          <a className="btn btn-sm" href={format({ page: 'files', path: folder?.path ?? root.path })} target="_blank" rel="noopener noreferrer"
+            title="The full Files page: images, any size of download, the folder tree">Open in Files</a>
+        ) : null}
         <button type="button" className="btn btn-sm" onClick={panel.refresh}>Refresh</button>
         <button type="button" className="icon-btn" aria-label="Close files panel" onClick={onClose}><CloseIcon /></button>
       </div>
