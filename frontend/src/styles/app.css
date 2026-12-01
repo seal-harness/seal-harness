@@ -72,7 +72,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 
 /* The Files page: the list is wider than a settings list, so a name, its size and its time fit on one row.
    An image is drawn fitted on a checkerboard, so transparent parts show as such; a click opens it large. */
-.seal .files .list { width: 440px; }
+.seal .files .list { width: 360px; }
 .seal.is-slim .files .list { width: 100%; }
 .seal .files .lrow { color: var(--text); }
 .seal .files-image { display: flex; align-items: center; justify-content: center; align-self: flex-start; max-width: 100%; padding: 8px;
@@ -85,3 +85,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
   border-bottom: 1px solid var(--line); font-weight: 600; }
 .seal .files-warning svg { flex-shrink: 0; margin-top: 2px; }
 .seal .files-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.seal .files .files-tree { width: 260px; }
+.seal.is-slim .files .files-tree { width: 100%; }
+.seal .files-tree-list { list-style: none; margin: 0; padding: 0; }
+.seal .files-tree-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 2px 12px 2px 8px; border: none;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.seal div.files-tree-row { cursor: default; color: var(--muted); }
+.seal button.files-tree-row:hover { background: var(--sunken); }
+.seal button.files-tree-row:focus-visible { outline-offset: -2px; }
+.seal .files-tree-row.is-active { background: var(--acc-soft); }
+.seal .files-tree-chevron { display: flex; transition: transform 120ms ease; }
+.seal.is-slim .steps:not(.is-tree) > .files-tree { display: none; }
+.seal.is-slim .steps.is-tree > :not(.files-tree) { display: none; }

@@ -1,37 +1,52 @@
 import { useEffect, useState } from 'react'
 import { openFilesBrowser } from '../../core/files/browser'
 import { createChunkedDownload } from '../../core/files/chunked'
+import { openFolderTree } from '../../core/files/tree'
 import { usePorts, useStore } from '../bind/core'
 import { saveBytes } from '../platform/browserPorts'
 import { sha256OfBlob } from '../platform/sha256'
 import { EditorEmpty, EditorLoading } from '../settings/states'
 import { useLayout } from '../shell/layout'
+import { navigate } from '../shell/router'
 import { DownloadConfirm } from './DownloadConfirm'
 import { FileView } from './FileView'
 import { FolderColumn } from './FolderColumn'
+import { FolderTree } from './FolderTree'
 
 const ROW = { flexDirection: 'row' } as const
 
 /**
- * The host's files, read-only: a folder's entries beside the file chosen
- * from it. The address is the one source of where the page is; under
- * 800 px the folder and the file are two steps.
+ * The host's files, read-only: the folder tree from `/`, then a folder's
+ * entries beside the file chosen from it. The address is the one source of
+ * where the page is; under 800 px the folder and the file are two steps,
+ * and the tree opens in place of the folder from its Folders button.
  */
 export function FilesPage({ path }: { path?: string }) {
   const ports = usePorts()
   const { slim } = useLayout()
   const [browser] = useState(() => openFilesBrowser(ports))
   const [download] = useState(() => createChunkedDownload({ ports, sha256: sha256OfBlob, save: saveBytes }))
+  const [tree] = useState(() => openFolderTree(ports))
+  const [treeOpen, setTreeOpen] = useState(false)
   useEffect(() => browser.go(path), [browser, path])
+  useEffect(() => tree.start(), [tree])
+  useEffect(() => tree.follow(path), [tree, path])
   // Leaving the page stops a download; nothing half-fetched is saved.
   useEffect(() => () => download.cancel(), [download])
   const state = useStore(browser)
   const d = useStore(download)
   const { folder, file } = state
+  useEffect(() => tree.setShowHidden(state.showHidden), [tree, state.showHidden])
+  const selected = path ?? (folder.phase === 'ready' ? folder.path : null)
+  const refresh = () => { browser.refresh(); tree.refresh() }
+  const step = slim && treeOpen ? 'tree' : file ? 'editor' : 'list'
   return (
     <main className="main files" style={slim ? undefined : ROW} aria-label="Files">
-      <div className={`steps is-${file ? 'editor' : 'list'}`}>
-        <FolderColumn state={state} browser={browser} />
+      <div className={`steps is-${step}`}>
+        <FolderTree tree={tree} showHidden={state.showHidden} selected={selected}
+          onOpen={(p) => { setTreeOpen(false); if (p !== path) navigate({ page: 'files', path: p }) }}
+          onClose={slim ? () => setTreeOpen(false) : undefined} />
+        <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined} />
         {file ? <FileView key={file.path} file={file} download={download} />
           : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
           : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}

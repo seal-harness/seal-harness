@@ -49,8 +49,13 @@ function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => 
   )
 }
 
-/** The list column: where the page is, and what that folder holds. */
-export function FolderColumn({ state, browser }: { state: BrowserState; browser: FilesBrowser }) {
+/** The list column: where the page is, and what that folder holds. On a narrow window, `onShowTree` offers the folder tree. */
+export function FolderColumn({ state, browser, onRefresh = browser.refresh, onShowTree }: {
+  state: BrowserState
+  browser: FilesBrowser
+  onRefresh?: () => void
+  onShowTree?: () => void
+}) {
   const { folder, file, showHidden } = state
   const listed = folder.phase === 'ready' ? folder : folder.phase === 'loading' ? folder.previous : null
   const path = folder.phase === 'ready' ? folder.path : folder.path ?? listed?.path ?? null
@@ -62,7 +67,10 @@ export function FolderColumn({ state, browser }: { state: BrowserState; browser:
       <div className="list-head">
         <h2 className="t-head">Files</h2>
         {folder.phase === 'ready' ? <span className="t-meta">{entries.length}</span> : null}
-        <button type="button" className="btn btn-sm push" onClick={browser.refresh}>Refresh</button>
+        <span className="row push" style={{ gap: 8 }}>
+          {onShowTree ? <button type="button" className="btn btn-sm" onClick={onShowTree}>Folders</button> : null}
+          <button type="button" className="btn btn-sm" onClick={onRefresh}>Refresh</button>
+        </span>
       </div>
       {path ? (
         <div className="col" style={{ padding: '12px 16px', gap: 4, borderBottom: '1px solid var(--line)' }}>
@@ -90,7 +98,7 @@ export function FolderColumn({ state, browser }: { state: BrowserState; browser:
       {listed?.warning && folder.phase !== 'failed' ? (
         <div className="files-warning" role="status"><WarnTriangle /><span>{listed.warning}</span></div>
       ) : null}
-      {folder.phase === 'failed' ? <FolderProblem problem={folder.problem} onRetry={browser.refresh} />
+      {folder.phase === 'failed' ? <FolderProblem problem={folder.problem} onRetry={onRefresh} />
         : !listed ? <p className="t-meta" role="status" style={PAD}>Files appear here when they load</p>
         : (
           <div className="col" style={{ gap: 0, opacity: folder.phase === 'loading' ? 0.5 : undefined }} aria-busy={folder.phase === 'loading' || undefined}>
