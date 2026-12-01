@@ -9,6 +9,7 @@ import Test.Hspec.Core.Runner (Config (..), defaultConfig, hspecWith)
 import qualified Seal.Core.ChannelKindSpec
 import qualified Seal.Core.MessageSourceSpec
 import qualified Seal.Core.AllowListSpec
+import qualified Seal.Core.GroupNameSpec
 import qualified Seal.Core.TypesSpec
 import qualified Seal.Core.PagingSpec
 import qualified Seal.Core.SystemPromptSpec
@@ -274,6 +275,7 @@ specs = do
   Seal.Core.ChannelKindSpec.spec
   Seal.Core.MessageSourceSpec.spec
   Seal.Core.AllowListSpec.spec
+  Seal.Core.GroupNameSpec.spec
   Seal.Core.TypesSpec.spec
   Seal.Core.PagingSpec.spec
   Seal.Core.SystemPromptSpec.spec

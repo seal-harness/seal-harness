@@ -119,6 +119,7 @@ library
     exposed-modules:
         Seal.Core.AllowList
         Seal.Core.ChannelKind
+        Seal.Core.GroupName
         Seal.Core.MessageSource
         Seal.Core.Paging
         Seal.Core.Types
@@ -512,6 +513,7 @@ test-suite tests
         Seal.Util.StrictIOSpec
         Seal.RepoDiscoverySpec
         Seal.Core.AllowListSpec
+        Seal.Core.GroupNameSpec
         Seal.Core.TypesSpec
         Seal.Core.PagingSpec
         Seal.Core.SystemPromptSpec
