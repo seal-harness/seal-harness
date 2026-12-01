@@ -81,6 +81,7 @@ import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, 
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+import Seal.Transcript.InFlight (turnInFlightPath)
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
 import Seal.Handles.Transcript
   ( IndexedTranscriptWrite (..), appendCompletionToSidecar, itwRecordAndAck
@@ -932,6 +933,27 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- so the background thread can complete and clean up.
         putMVar blockMVar ()
         threadDelay 100000  -- let the background turn finish
+
+    it "marks the session in flight while the turn runs and clears it when it ends" $ do
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        blockMVar <- newEmptyMVar
+        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths blockingResolve
+        tabsH <- newTabsHandle
+        done <- newIORef False
+        let sid = mkSid "20260922-140000-302"
+            sendDeps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ _ -> writeIORef done True }
+            mark = turnInFlightPath (sessionDir paths sid)
+        seedSession paths sid
+        _ <- handleSend sendDeps sid Nothing "hello"
+        -- The provider is blocked: the turn is in flight.
+        waitFor 2000000 (doesFileExist mark) id `shouldReturn` True
+        putMVar blockMVar ()
+        waitFor 2000000 (readIORef done) id `shouldReturn` True
+        doesFileExist mark `shouldReturn` False
 
   describe "webAskCaps" $ do
     it "ccPrompt with options registers a pending ask carrying the options" $ do

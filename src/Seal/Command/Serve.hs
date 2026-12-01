@@ -85,7 +85,7 @@ import Seal.Config.Security
   ( AccessControlFileConfig (..), SecurityConfig (..), loadSecurityConfig
   , gatewayConfigFromSecurity, untrustedExecConfigFromSecurity )
 import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..), UntrustedExecMode (..))
-import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
+import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sessionsRoot, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
 import Seal.Security.DaemonLock (ServeLock, acquireServeLock)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlCredentialCount, accessControlMode, newAccessControlHandle
@@ -144,6 +144,7 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
 import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
+import Seal.Transcript.InFlight (repairInterruptedTurns)
 import Seal.Problems (openProblems, problemsLogPath, readProblemsState, reconcileProblems, recordOccurrence, recordingCronStore)
 import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
 import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems, restoreFailedSessions)
@@ -515,6 +516,17 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- missing-completion bug stays wedged (its stale rows keep counting against
   -- the concurrency budget) even after the fix ships. Best-effort: a failure
   -- here must not prevent the gateway from starting.
+  -- Record each turn the last process died in the middle of: a session still
+  -- marked in flight gets one failure entry saying the turn was cut off.
+  -- Before the Problems scan below, so the list counts these too, and before
+  -- any turn can start. Best-effort: a failure here must not stop the gateway.
+  (do
+      repaired <- repairInterruptedTurns (sessionsRoot paths)
+      for_ repaired $ \(sid, failureRef) ->
+        logIO logger WarningS (ls ("turn in session " <> sid
+          <> " was cut off when Seal stopped; recorded it (ref " <> failureRef <> ")")))
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("interrupted turns: startup repair failed: " <> T.pack (show (e :: SomeException)))))
   -- Bring the Problems list up to date with the saved failures of the last
   -- 30 days (after a crash, or the first time), before anything new is
   -- recorded. Best-effort, like the run repair below.

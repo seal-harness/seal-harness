@@ -34,7 +34,7 @@ module Seal.Core.TurnEngine
 
 import Control.Exception (SomeException, bracket, catch, throwIO)
 import Control.Monad (unless, void, when)
-import Data.Aeson (Value (..), toJSON)
+import Data.Aeson (Value (..))
 import Data.Foldable (for_)
 import Data.IORef (IORef, newIORef, readIORef)
 import Data.Set (member, fromList)
@@ -125,12 +125,13 @@ import qualified Seal.ISA.Registry as ISA
 import Seal.Logging.Exceptions (withExceptionLoggingRef)
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), TurnFailure (..), classify, renderForChat, renderForLog
-  , renderForModel, renderForUser )
+  , renderForUser )
 import Seal.Logging.Logger (SealLogger)
 import Seal.Providers.Class
   (ContentBlock (..), Message (..), Role (..), SomeProvider, ToolChoice (..))
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..), EnvelopeDelta (..) )
+import Seal.Transcript.InFlight (recordTurnFailureEntry, withTurnInFlight)
 import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvLines)
 import Seal.Session.ExecCache
   ( SessionExecCache, cachedSessionExec, cachedWorkdirScan
@@ -681,7 +682,10 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
             --
             -- CP1 still lives inside, and returns a 'Left' rather than
             -- throwing, so this outer handler cannot double-report.
-            runTurnBody td adapter meta mSrc t attachments sid paths prov model
+            -- Marked in flight for the turn's whole body, so a gateway that
+            -- dies during it leaves the mark for the next start to report
+            -- ('Seal.Transcript.InFlight').
+            withTurnInFlight sessionDirPath (runTurnBody td adapter meta mSrc t attachments sid paths prov model
               stopFanoutDoneRef tHandle
               `catch` \(e :: SomeException) -> do
                      -- A prologue throw. Report it, then rethrow so the
@@ -689,7 +693,7 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      mInner <- itwLastFailure tHandle
                      void $ reportTurnFailure td tHandle meta mSrc paths
                               (classify mInner e "")
-                     throwIO e)
+                     throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
       -- An archived session gets no tab: a chat message to it still runs
@@ -982,31 +986,7 @@ reportTurnFailure td tHandle meta mSrc paths failure = do
 -- | Write the durable failure entry ("the model sees its own prior failures",
 -- decision 1) and push it so the focused client sees it without a reload.
 recordFailure :: IndexedTranscriptHandle -> Text -> UTCTime -> TurnFailure -> IO ()
-recordFailure tHandle entryId now failure = do
-  -- Pass the FULL conversation plus the new line, not just the new line.
-  -- 'writeOne' slices positionally: @take erConvLen (drop writtenLen msgs)@.
-  -- With only the new message, @drop writtenLen@ empties the list and nothing
-  -- is appended. 'recordHandoff' passes @prior <> completions@ for the same
-  -- reason.
-  prior <- itwReadConversation tHandle
-  let entry = EntryRecord
-        { erId = entryId
-        , erTimestamp = now
-        , erKind = EKHarness
-        -- one conversation line: the model-visible message below
-        , erConvLen = 1
-        , erEnvelope = Nothing
-        , erUsage = Nothing
-        , erStop = Nothing
-        , erDurationMs = Nothing
-        , erHarness = Just "turn-failure"
-        , erCorrelation = Just (tfRef failure)
-        , erMeta = Map.fromList
-            [ ("headline", String (tfHeadline failure))
-            , ("failure", toJSON failure)
-            ]
-        }
-  itwRecordAndAck tHandle (IndexedTranscriptWrite (prior <> [renderForModel failure]) entry)
+recordFailure = recordTurnFailureEntry
 
 -- | Record a completed sub-agent's message as a durable handoff.
 --
