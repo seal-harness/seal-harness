@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 import { uploadAttachment, type LocalFile } from '../../core/api/attachments'
 import { formatSize } from '../../core/files/format'
+import { attachmentLimits } from '../../core/attachments/limits'
 import { createTray, type Chip, type Tray } from '../../core/attachments/tray'
 import { usePorts, useStore } from '../bind/core'
+import { useLive } from '../bind/live'
 
 const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 4 L12 12 M12 4 L4 12" /></svg>
@@ -11,13 +13,21 @@ const Clip = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 7.5 L8 12.5 A3 3 0 0 1 3.5 8 L9 2.5 A2 2 0 0 1 12 5.5 L6.5 11 A1 1 0 0 1 5 9.5 L10 4.5" /></svg>
 )
 
-/** A tray of files for one message box, uploading to `sessionId` (or waiting for one). */
+/**
+ * A tray of files for one message box, uploading to `sessionId` (or waiting
+ * for one). Its files are checked against the limits set in Settings, loaded
+ * when the first box opens.
+ */
 export function useTray(sessionId: string | null): Tray {
   const ports = usePorts()
+  const live = useLive()
+  const limits = attachmentLimits(ports)
   const [tray] = useState(() => createTray({
     upload: (sid, file, uploadId, onProgress) => uploadAttachment(ports, sid, file, uploadId, onProgress),
     newId: ports.ids.next,
+    limits: limits.limits,
   }, sessionId))
+  useEffect(() => { limits.need(); return limits.follow(live) }, [limits, live])
   return tray
 }
 

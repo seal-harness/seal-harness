@@ -195,3 +195,34 @@ describe('reasons become fixed sentences', () => {
     expect(sendRefusalText({ kind: 'refused', message: 'session not found' })).toBe('session not found')
   })
 })
+
+describe('limits set in Settings', () => {
+  const limits = { maxFileMb: 2, maxFilesPerMessage: 3, maxUnsentMbPerSession: 50 }
+
+  it('checks files against the limits in effect, not the built-in ones', () => {
+    const { deps, calls } = fakeDeps()
+    let now: typeof limits | null = null
+    const tray = createTray({ ...deps, limits: () => now }, 's1')
+    tray.add([file('fine.bin', 3 * 1024 * 1024)])
+    expect(tray.get().refused).toEqual([])
+    now = limits
+    tray.add([file('big.bin', 2 * 1024 * 1024 + 1), file('b'), file('c'), file('d')])
+    expect(tray.get().refused).toEqual([
+      'big.bin is larger than 2 MB, so it was not added.',
+      'A message can carry at most 3 files, so d was not added.',
+    ])
+    expect(calls.map((c) => c.name)).toEqual(['fine.bin', 'b', 'c'])
+  })
+
+  it('names the limits in effect when the gateway refuses', () => {
+    expect(uploadOutcome({ kind: 'refused', status: 413, message: 'x', reason: 'too-large' }, limits)).toEqual({ s: 'failed', why: 'This file is larger than 2 MB.' })
+    expect(uploadOutcome({ kind: 'refused', status: 413, message: 'x', reason: 'session-upload-limit' }, limits))
+      .toEqual({ s: 'failed', why: 'This session already holds the most unsent files allowed (50 MB). Send or remove some first.' })
+    expect(sendRefusalText({ kind: 'refused', message: 'raw', reason: 'too-many' }, limits)).toBe('A message can carry at most 3 files.')
+  })
+
+  it('a refusal for the session limit is a fixed sentence with the built-in limit too', () => {
+    expect(uploadOutcome({ kind: 'refused', status: 413, message: 'raw', reason: 'session-upload-limit' }))
+      .toEqual({ s: 'failed', why: 'This session already holds the most unsent files allowed (200 MB). Send or remove some first.' })
+  })
+})

@@ -1,10 +1,15 @@
-import type { Attachment, LocalFile } from '../api/attachments'
+import type { Attachment, AttachmentLimits, LocalFile } from '../api/attachments'
 import type { ApiError, Result } from '../api/client'
 import { createStore, type Store } from '../store'
 
-/** The gateway's limits, checked here first so a person hears why at once. The gateway still decides. */
-export const MAX_FILE_BYTES = 20 * 1024 * 1024
-export const MAX_FILES = 10
+/**
+ * The gateway's built-in limits, used until the limits in effect are known.
+ * Limits are checked here first so a person hears why at once; the gateway
+ * still decides.
+ */
+export const DEFAULT_LIMITS: AttachmentLimits = { maxFileMb: 20, maxFilesPerMessage: 10, maxUnsentMbPerSession: 200 }
+export const MAX_FILE_BYTES = DEFAULT_LIMITS.maxFileMb * 1024 * 1024
+const bytesOf = (mb: number) => mb * 1024 * 1024
 /** Larger images, or other kinds of file, go to the model as files, not as images. */
 export const MAX_IMAGE_BYTES = 5 * 1000 * 1000
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
@@ -51,38 +56,40 @@ export const TRAY_BLOCK_TEXT: Record<TrayBlock, string> = {
 }
 
 /** The fixed sentence for each reason the gateway gives for refusing a file. Never the gateway's own text. */
-const UPLOAD_REASON: Record<string, string> = {
+const uploadReason = (l: AttachmentLimits): Record<string, string> => ({
   'invalid-request': 'Seal could not take this file.',
-  'too-large': 'This file is larger than 20 MB.',
-  'too-many': `A message can carry at most ${MAX_FILES} files.`,
+  'too-large': `This file is larger than ${l.maxFileMb} MB.`,
+  'too-many': `A message can carry at most ${l.maxFilesPerMessage} files.`,
+  'session-upload-limit': `This session already holds the most unsent files allowed (${l.maxUnsentMbPerSession} MB). Send or remove some first.`,
   'upload-in-progress': 'Seal is still storing an earlier try of this file. Retry in a moment.',
   'unknown-attachment': 'Seal no longer has this file. Remove it and add it again.',
   'already-sent': 'This file was already sent. Remove it and add it again.',
   'store-failed': "Seal couldn't save this file in the session's working copy.",
-}
+})
 
 const NOT_CONFIRMED = "Couldn't confirm the upload. Retry is safe: the file is not stored twice."
 
-/** What an upload's error means for its chip. */
-export function uploadOutcome(error: ApiError): ChipState {
+/** What an upload's error means for its chip; `limits` are the ones in effect, named in the sentence. */
+export function uploadOutcome(error: ApiError, limits: AttachmentLimits = DEFAULT_LIMITS): ChipState {
+  const reasons = uploadReason(limits)
   if (error.kind === 'unknown') return { s: 'unsure', why: NOT_CONFIRMED }
-  if (error.reason === 'upload-in-progress') return { s: 'unsure', why: UPLOAD_REASON['upload-in-progress']! }
+  if (error.reason === 'upload-in-progress') return { s: 'unsure', why: reasons['upload-in-progress']! }
   if (error.kind === 'signed-out') return { s: 'failed', why: 'Sign in again, then retry.' }
-  const fixed = error.reason === undefined ? undefined : UPLOAD_REASON[error.reason]
+  const fixed = error.reason === undefined ? undefined : reasons[error.reason]
   if (fixed) return { s: 'failed', why: fixed }
   return { s: 'failed', why: error.kind === 'refused' ? 'Seal refused this file.' : "Seal couldn't store this file." }
 }
 
-const SEND_REASON: Record<string, string> = {
+const sendReason = (l: AttachmentLimits): Record<string, string> => ({
   'invalid-request': 'Seal refused the message with its files.',
-  'too-many': `A message can carry at most ${MAX_FILES} files.`,
+  'too-many': `A message can carry at most ${l.maxFilesPerMessage} files.`,
   'unknown-attachment': 'Seal no longer has one of the files. Remove it and add it again.',
   'already-sent': 'One of the files was already sent. Remove it and add it again.',
-}
+})
 
 /** The sentence for a refused Send: fixed for an attachment reason, else the gateway's message as before. */
-export function sendRefusalText(error: ApiError): string {
-  const fixed = error.reason === undefined ? undefined : SEND_REASON[error.reason]
+export function sendRefusalText(error: ApiError, limits: AttachmentLimits = DEFAULT_LIMITS): string {
+  const fixed = error.reason === undefined ? undefined : sendReason(limits)[error.reason]
   return fixed ?? error.message
 }
 
@@ -97,6 +104,8 @@ const list = (names: string[]) =>
 export type TrayDeps = {
   upload(sessionId: string, file: LocalFile, uploadId: string, onProgress: (sent: number, total: number) => void): Promise<Result<Attachment>>
   newId(): string
+  /** The limits in effect, or null while they aren't known (the built-in ones are used then). */
+  limits?: () => AttachmentLimits | null
 }
 
 export type Tray = Store<TrayState> & {
@@ -134,6 +143,7 @@ export function createTray(deps: TrayDeps, sessionId: string | null = null): Tra
   let running = 0
   let keys = 0
   let idle: (() => void)[] = []
+  const limits = () => deps.limits?.() ?? DEFAULT_LIMITS
 
   const setChip = (key: string, state: ChipState) =>
     store.update((t) => (t.chips.some((c) => c.key === key) ? { ...t, chips: t.chips.map((c) => (c.key === key ? { ...c, state } : c)) } : t))
@@ -156,7 +166,7 @@ export function createTray(deps: TrayDeps, sessionId: string | null = null): Tra
       if (now?.state.s === 'uploading') setChip(chip.key, { s: 'uploading', sent, total })
     })
     running--
-    setChip(chip.key, r.ok ? { s: 'done', attachment: r.value } : uploadOutcome(r.error))
+    setChip(chip.key, r.ok ? { s: 'done', attachment: r.value } : uploadOutcome(r.error, limits()))
     pump()
   }
 
@@ -178,9 +188,10 @@ export function createTray(deps: TrayDeps, sessionId: string | null = null): Tra
       const noRoom: string[] = []
       const added: Chip[] = []
       let count = store.get().chips.length
+      const l = limits()
       for (const f of incoming) {
-        if (f.size > MAX_FILE_BYTES) { tooLarge.push(f.name); continue }
-        if (count >= MAX_FILES) { noRoom.push(f.name); continue }
+        if (f.size > bytesOf(l.maxFileMb)) { tooLarge.push(f.name); continue }
+        if (count >= l.maxFilesPerMessage) { noRoom.push(f.name); continue }
         count++
         const key = `f${++keys}`
         files.set(key, f)
@@ -192,8 +203,8 @@ export function createTray(deps: TrayDeps, sessionId: string | null = null): Tra
         })
       }
       const refused = [
-        ...(tooLarge.length ? [`${list(tooLarge)} ${tooLarge.length === 1 ? 'is' : 'are'} larger than 20 MB, so ${tooLarge.length === 1 ? 'it was' : 'they were'} not added.`] : []),
-        ...(noRoom.length ? [`A message can carry at most ${MAX_FILES} files, so ${list(noRoom)} ${noRoom.length === 1 ? 'was' : 'were'} not added.`] : []),
+        ...(tooLarge.length ? [`${list(tooLarge)} ${tooLarge.length === 1 ? 'is' : 'are'} larger than ${l.maxFileMb} MB, so ${tooLarge.length === 1 ? 'it was' : 'they were'} not added.`] : []),
+        ...(noRoom.length ? [`A message can carry at most ${l.maxFilesPerMessage} files, so ${list(noRoom)} ${noRoom.length === 1 ? 'was' : 'were'} not added.`] : []),
       ]
       store.update((t) => ({ chips: [...t.chips, ...added], refused }))
       pump()
