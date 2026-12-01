@@ -88,18 +88,19 @@ export type Frame =
 /**
  * The focus message: stream this session's entries, replaying after `since`.
  * With `position` (the server's restart id and the last event number this
- * client applied for the session), the server answers with `sync`.
+ * client applied for the session), the server answers with `sync`. Without a
+ * restart id the server always says to resync.
  */
 export function focusMessage(
   sessionId: string,
   since?: string,
-  position?: { bootId: string; afterSeq: number },
+  position?: { bootId: string | null; afterSeq: number },
 ): string {
   return JSON.stringify({
     op: 'focus',
     sessionId,
     ...(since === undefined ? {} : { since }),
-    ...(position === undefined ? {} : { bootId: position.bootId, afterSeq: position.afterSeq }),
+    ...(position === undefined ? {} : { ...(position.bootId === null ? {} : { bootId: position.bootId }), afterSeq: position.afterSeq }),
   })
 }
 

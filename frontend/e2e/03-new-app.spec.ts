@@ -665,6 +665,18 @@ test('a start with no answer is not repeated by itself; only Start anyway tries 
   expect(calls).toBe(2)
 })
 
+test('the first message of a session started here appears without reloading', async ({ page }) => {
+  const title = `First words ${Date.now()}`
+  await page.goto('/?ui=new')
+  await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
+  await page.getByRole('button', { name: 'Start session' }).click()
+  await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
+  const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
+  await expect(messages.first()).toContainText(title)
+  await expect(messages).toHaveCount(2)
+  await expect(messages.first()).not.toContainText('Received:')
+})
+
 test('Archive makes the session read-only and moves it to Archived; Restore brings it back', async ({ page }) => {
   const title = `Archive me ${Date.now()}`
   const id = await sessionWithTurn(page, title)
@@ -1271,11 +1283,8 @@ test.describe('attaching files to a message', () => {
     await expect(box(page)).toContainText(`Images go to ${name}.`)
     await page.getByRole('button', { name: 'Start session' }).click()
     await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
-    // The first message of a session started here shows only once the page loads the transcript again
-    // (it does not arrive over live updates, with or without files), so wait for the reply and reload.
-    await expect(page.getByRole('region', { name: 'Messages' })).toContainText('The OpenAI-compatible stand-in answered this turn.', { timeout: 20_000 })
-    await page.reload()
     await expect(page.getByRole('region', { name: 'Messages' }).getByRole('img', { name: 'dot.png' })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Messages' })).toContainText('The OpenAI-compatible stand-in answered this turn.', { timeout: 20_000 })
     await expect.poll(async () => {
       const seen = ((await (await page.request.get(`${mock}/_mock/requests`)).json()) as { path: string; images?: string[] }[]).slice(before)
       return seen.filter((r) => r.path === '/v1/chat/completions').flatMap((r) => r.images ?? [])

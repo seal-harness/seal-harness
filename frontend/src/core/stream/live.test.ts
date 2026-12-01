@@ -170,5 +170,38 @@ it("after switching sessions, a reconnect doesn't send the first session's posit
   t.lastSocket().drop()
   t.advance(250)
   t.lastSocket().open()
-  expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 'b' })
+  // b has nothing of its own yet, so it is asked for from its first event.
+  expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 'b', bootId: 'b1', afterSeq: 0 })
+})
+
+it('a session opened with no entries asks where its events stand, so an entry stored before the focus still arrives', async () => {
+  const t = setup()
+  // The first message was stored (and sent to whoever followed the session) before this page focused it.
+  transcriptOf(t, () => 0)
+  const s = t.live.openSession('s1')
+  t.lastSocket().open()
+  expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 's1', afterSeq: 0 })
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
+  t.lastSocket().push({ type: 'sync', sessionId: 's1', bootId: 'b1', seq: 4, resync: true })
+  await settle()
+  t.flushFrames()
+  expect(s.get().entries.map((e) => e.id)).toEqual(['0'])
+  // From here on the numbers are followed as usual.
+  t.lastSocket().push({ type: 'entry', sessionId: 's1', seq: 5, entry: entry('1', 'response', 'r1') })
+  await settle()
+  t.flushFrames()
+  expect(loads(t)).toHaveLength(1)
+  expect(s.get().entries.map((e) => e.id)).toEqual(['0', '1'])
+})
+
+it('a session opened with no entries and no events since the restart loads nothing more', async () => {
+  const t = setup()
+  transcriptOf(t, () => -1)
+  t.lastSocket().open()
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
+  t.live.openSession('s1')
+  expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 's1', bootId: 'b1', afterSeq: 0 })
+  t.lastSocket().push({ type: 'sync', sessionId: 's1', bootId: 'b1', seq: 0, resync: false })
+  await settle()
+  expect(loads(t)).toHaveLength(0)
 })

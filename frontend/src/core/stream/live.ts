@@ -15,7 +15,10 @@
  * (re)connect the focus is sent again with the newest finished entry's id,
  * so the server replays what was missed, and with the last event number
  * (`seq`) applied for the session and the server's restart id, so the
- * server says whether anything was missed (`sync`).
+ * server says whether anything was missed (`sync`). A session with no entry
+ * to replay after is focused from event 0: an entry stored after its first
+ * load but before the server took the focus went only to the pages
+ * following it then, and isn't replayed, so the `sync` says to load it.
  *
  * The replay isn't trusted to be complete. When the server says to resync
  * (in `sync` or `replay-end`), when it restarted, or when an event number
@@ -139,7 +142,11 @@ export function createLiveConnection(
   const sendFocus = (reconnected = false) => {
     if (!focused) return
     const since = lastEntryId(storeFor(focused.id).working()) ?? focused.since
-    const position = bootId !== null && focused.seq !== null ? { bootId, afterSeq: focused.seq } : undefined
+    // With nothing to replay after, the session's events so far are asked for
+    // from 0: anything stored before this focus reached the server is then loaded.
+    const position = focused.seq !== null && bootId !== null ? { bootId, afterSeq: focused.seq }
+      : since === undefined ? { bootId, afterSeq: 0 }
+      : undefined
     if (!socket.send(focusMessage(focused.id, since, position))) return
     focused.anchor = since
     focused.settling = position ? 'sync' : since !== undefined ? 'replay' : 'none'
