@@ -541,6 +541,56 @@ test('live: a change made elsewhere shows on the open lists without a reload', a
   await expect(row).toContainText('github.com/elsewhere/e2e-live-repo')
 })
 
+test('live: a provider set up or removed elsewhere shows on the open list without a reload', async ({ page }) => {
+  await page.goto('/settings/providers?ui=new')
+  const providers = settings(page).getByRole('region', { name: 'Providers' })
+  await expect(providers).toHaveAttribute('data-loaded', 'true')
+  const made = await page.request.post('/api/providers', { data: { name: 'e2e-live-vllm', type: 'openai-compatible', api_key: 'sk-live-example', base_url: 'http://127.0.0.1:9/v1' } })
+  expect(made.ok()).toBe(true)
+  await expect(providers.getByRole('button', { name: /e2e-live-vllm/ })).toBeVisible()
+  expect((await page.request.delete('/api/providers/e2e-live-vllm')).ok()).toBe(true)
+  await expect(providers.getByRole('button', { name: /e2e-live-vllm/ })).toHaveCount(0)
+})
+
+test('live: secrets and passkeys changed elsewhere show on the open page without a reload', async ({ page }) => {
+  await page.goto('/settings/secrets?ui=new')
+  const secrets = settings(page).getByRole('region', { name: 'Secrets' })
+  await expect(secrets).toHaveAttribute('data-loaded', 'true')
+  expect((await page.request.post('/api/secrets', { data: { name: 'E2E_LIVE_SECRET', value: 'live-example-value' } })).ok()).toBe(true)
+  await expect(secrets.getByRole('button', { name: 'E2E_LIVE_SECRET' })).toBeVisible()
+  expect((await page.request.delete('/api/secrets/E2E_LIVE_SECRET')).ok()).toBe(true)
+  await expect(secrets.getByRole('button', { name: 'E2E_LIVE_SECRET' })).toHaveCount(0)
+
+  await page.goto('/settings/access?ui=new')
+  const passkeys = settings(page).getByRole('region', { name: 'Passkeys' })
+  await expect(passkeys.getByRole('button').filter({ hasText: 'Works here' })).toHaveCount(1)
+  const [mine] = (await (await page.request.get('/api/auth/credentials')).json()) as { id: string; label: string }[]
+  expect(mine).toBeDefined()
+  try {
+    expect((await page.request.put('/api/auth/credentials/' + encodeURIComponent(mine!.id), { data: { label: 'Renamed in another tab' } })).ok()).toBe(true)
+    await expect(passkeys.getByRole('button', { name: /Renamed in another tab/ })).toBeVisible()
+  } finally {
+    await page.request.put('/api/auth/credentials/' + encodeURIComponent(mine!.id), { data: { label: mine!.label || 'E2E passkey' } })
+  }
+})
+
+test('live: attachment limits changed elsewhere reach an open message box without a reload', async ({ page }) => {
+  try {
+    const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
+    const loaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/attachments') && r.request().method() === 'GET')
+    await page.goto(`/sessions/${id}?ui=new`)
+    await loaded
+    // The message box loads the limits again when the gateway says they changed.
+    const reloaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/attachments') && r.request().method() === 'GET')
+    expect((await page.request.put('/api/settings/attachments', { data: { maxFileMb: 1 } })).ok()).toBe(true)
+    await reloaded
+    await page.locator('input[type=file]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
+    await expect(page.locator('.composer')).toContainText('big.bin is larger than 1 MB, so it was not added.')
+  } finally {
+    await page.request.put('/api/settings/attachments', { data: { maxFileMb: null } })
+  }
+})
+
 test('live: a skill changed elsewhere while edited keeps the draft and asks which version to go on with', async ({ page }) => {
   await skill(page, 'e2e-conflict', null, 'Conflict me', 'Original')
   const put = (body: string) => page.request.put('/api/skills/' + encodeURIComponent('user/e2e-conflict'), { data: { description: 'Conflict me', body } })

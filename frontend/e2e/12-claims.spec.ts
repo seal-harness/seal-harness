@@ -29,7 +29,7 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * | "Running" provider pill (settings)              | the address is changed from another tab           | here (fixme)                             |
  * | "Vault locked" provider pill (settings)         | the vault is reopened                             | here                                     |
  * | "On" schedule pill (automation)                 | the schedule is switched off on the page          | 05-automation: Enabled switches ...      |
- * | "On" schedule pill (automation)                 | the schedule is switched off from another tab     | here (fixme)                             |
+ * | "On" schedule pill (automation)                 | the schedule is switched off from another tab     | here                                     |
  * | "Ready" attachment chip (message box)           | the file is sent                                  | 03-new-app: an upload whose answer ...   |
  * | "Reconnecting" / "Disconnected since" notice    | the connection is back                            | 03-new-app: the top bar says whether ... |
  */
@@ -250,7 +250,8 @@ test.describe('settings', () => {
     }
   })
 
-  // Found: a provider changed in another tab is not followed; the list row keeps saying Running.
+  // Found: the list now reloads on providers-changed, but the Ollama readiness cache is not keyed by
+  // address (30 s TTL), so the reloaded row still says Running until the next probe.
   test.fixme('"Running" goes once another tab points the provider at an address nothing answers on', async ({ page }) => {
     const address = await openOllama(page)
     await expect(ollamaRow(page)).toContainText('Running')
@@ -281,8 +282,7 @@ test.describe('settings', () => {
   })
 })
 
-// Found: a schedule switched off in another tab is not followed; the list row keeps saying On.
-test.fixme('a schedule\'s "On" goes once another tab switches it off', async ({ page }) => {
+test('a schedule\'s "On" goes once another tab switches it off', async ({ page }) => {
   const name = `e2e-claim-${stamp()}`
   const made = await page.request.post('/api/cron', { data: { name, schedule: '0 3 * * *', prompt: 'Check the dependencies.', enabled: true } })
   expect(made.ok()).toBe(true)

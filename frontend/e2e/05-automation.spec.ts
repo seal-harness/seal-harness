@@ -240,6 +240,16 @@ test('channels are listed with who may write, open without a token, and a failed
   expect(changes).toEqual([])
 })
 
+test('live: a channel added or removed elsewhere shows on the open list without a reload', async ({ page }) => {
+  await page.goto('/automation/channels?ui=new')
+  const list = automation(page).getByRole('region', { name: 'Channels' })
+  await expect(list).toHaveAttribute('data-loaded', 'true')
+  await channel(page, { id: 'e2e-live-chan', kind: 'signal', label: 'e2e live', account: '+447700900002' })
+  await expect(list.getByRole('button', { name: /Signal: e2e live/ })).toBeVisible()
+  expect((await page.request.delete('/api/channels/e2e-live-chan')).ok()).toBe(true)
+  await expect(list.getByRole('button', { name: /Signal: e2e live/ })).toHaveCount(0)
+})
+
 test('with the vault locked, a Telegram channel shows why in place of a form that could be saved', async ({ page }) => {
   await page.route('**/api/channels', (route) => route.fulfill({
     status: 200,
