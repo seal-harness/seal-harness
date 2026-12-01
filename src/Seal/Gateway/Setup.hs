@@ -398,9 +398,10 @@ reopenConfigured env sec recipient identity = do
 
 -- | Ping the provider's *stored* configuration. A failed ping is not an HTTP
 -- error (the browser renders it next to the field); only an unknown provider
--- (400) or a vault that is not open (500) is.
-handleProviderTest :: SetupEnv -> Text -> Request -> IO Response
-handleProviderTest env rawName req = do
+-- (400) or a vault that is not open (500) is. @onVerified@ runs when the ping
+-- asked the provider and the key was accepted.
+handleProviderTest :: SetupEnv -> IO () -> Text -> Request -> IO Response
+handleProviderTest env onVerified rawName req = do
   runtime <- loadRuntimeConfig (seConfigPath env)
   let cfg = fromRight defaultRuntimeConfig runtime
       known = isJust (parseProvider rawName)
@@ -446,6 +447,7 @@ handleProviderTest env rawName req = do
                 Right _ | asked -> checkSome provider
                 _ -> pure KeyProvenByList
               let verified = asked && keyCheck `elem` [KeyProvenByList, KeyAccepted]
+              when verified onVerified
               pure $ case (listed, keyCheck) of
                 (Left err, _) -> pingFailed (testFailureCause err)
                 (Right _, KeyRejected err) -> pingFailed (testFailureCause err)

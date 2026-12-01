@@ -89,8 +89,8 @@ import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..), UntrustedExecMode (.
 import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sessionsRoot, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
 import Seal.Security.DaemonLock (ServeLock, acquireServeLock)
 import Seal.Gateway.AccessControl
-  ( NewAccess (..), accessControlCredentialCount, accessControlMode, newAccessControlHandle
-  , printAccessControlBannerTo )
+  ( NewAccess (..), accessControlCaller, accessControlCredentialCount, accessControlMode
+  , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.ProviderIcon (newIconCache)
 import Seal.Gateway.ToolResultPreview (newPartCache)
@@ -149,8 +149,10 @@ import Seal.Cron.Scheduler (CronScheduler (..), newRunNow, startCronScheduler, d
 import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Transcript.InFlight (repairInterruptedTurns)
-import Seal.Problems (openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore)
-import Seal.Problems.Model (TurnFailureNotice (..), noticeOccurrence)
+import Seal.Problems
+  ( openProblems, problemsLogPath, reconcileProblems, recordOccurrence, recordingCronStore
+  , resolveWorkedAgain, sessionProviderKey )
+import Seal.Problems.Model (TurnFailureNotice (..), WorkedAgain (..), noticeOccurrence)
 import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems)
 import Seal.Gateway.Health
   ( HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
@@ -457,6 +459,15 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         case mH of
           Nothing -> pure ()
           Just h  -> h outcome
+      -- A turn that worked resolves the session's problems and its
+      -- provider's. Best-effort: the turn already worked either way.
+      turnWorked sid = (do
+        let sidT = sessionIdText sid
+        mKey <- sessionProviderKey paths sidT
+        now <- getCurrentTime
+        void (resolveWorkedAgain problems
+          (WorkedInSession sidT : maybe [] (pure . WorkedOnProvider) mKey) now))
+        `catch` \(_ :: SomeException) -> pure ()
   let loadCfgLocal = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
       cronFireDelegate :: CronFireDelegate
       cronFireDelegate job = do
@@ -731,6 +742,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdApprovals   = approvals
         , sdReplies     = cdReplies chanDeps
         , sdTurnComplete = turnComplete
+        , sdTurnWorked = turnWorked
         , sdLocks       = cdLocks chanDeps
         , sdAbortReg    = cdAbortReg chanDeps
         , sdRepeatReg   = cdRepeatReg chanDeps
@@ -860,6 +872,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             { _problemsDeps_handle = problems
             , _problemsDeps_health = healthSources
             , _problemsDeps_healthChanged = healthChanged
+            , _problemsDeps_caller = accessControlCaller (naHandle access)
             }
         , adPartCache = Just partCache
         , adOllamaReadiness = oprReadiness probes

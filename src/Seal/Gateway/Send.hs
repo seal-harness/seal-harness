@@ -275,6 +275,10 @@ data SendDeps = SendDeps
     -- caller that spawned the session (the cron fire delegate) can record a
     -- terminal state. Runs in the turn's forked body, including on the path
     -- where the turn threw. No-op for surfaces that do not track turn outcomes.
+  , sdTurnWorked :: SessionId -> IO ()
+    -- ^ Called when a plain turn finished without failing and without being
+    -- stopped, before 'sdTurnComplete': proof the session and its provider
+    -- work, which resolves their problems on the Problems list.
   , sdEnableIdleWake :: Bool
     -- ^ When True, the wake-up hook is wired into 'TurnDeps'. When False
     -- (tests with scripted providers), the wake-up is disabled so
@@ -825,6 +829,7 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
       Left e -> sdTurnComplete deps sid' (Left (T.pack (show e)))
       Right (Left e) -> sdTurnComplete deps sid' (Left e)
       Right (Right ()) -> do
+        when (stopsNow <= stops) $ sdTurnWorked deps sid'
         sdTurnComplete deps sid' (Right ())
         when (shouldAutoTab meta) $
           ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider sid'

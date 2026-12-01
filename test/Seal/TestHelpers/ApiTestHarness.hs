@@ -523,7 +523,7 @@ buildTestEnv tmp mode mRepo opts = do
     Nothing  -> pure Nothing
   let sendDeps = SendDeps
         { sdPaths = paths
-        , sdVault = rt        , sdTurnComplete = \_ _ -> pure ()
+        , sdVault = rt        , sdTurnComplete = \_ _ -> pure (), sdTurnWorked = \_ -> pure ()
         , sdRepoReg = repoRegH
         , sdAgentReg = agentRegH
         , sdProvider = pr

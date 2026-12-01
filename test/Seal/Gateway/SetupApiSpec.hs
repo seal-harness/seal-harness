@@ -55,8 +55,13 @@ import Seal.Config.Security
 import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
-  ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
+  ( NewAccess (..), RequestCaller (..), accessControlMiddleware, newAccessControlHandle )
 import Seal.Gateway.Setup (SetupDeps (..))
+import Seal.Gateway.Health (HealthSources (..))
+import Seal.Gateway.Problems (ProblemsDeps (..))
+import Seal.Problems (ProblemsHandle, openProblems, readProblemsState, recordOccurrence)
+import Seal.Problems.Model (Occurrence (..), StartedBy (..), providerKeyOf, turnOccurrence, unresolvedNewestFirst)
+import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -433,6 +438,19 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
         modelNamesOf body `shouldBe` Just (take 500 listed)
         body `shouldSatisfy` contains "\"models\":600"
+    it "resolves the provider's failures only when a test asked the provider and it answered" $
+      forM_ [(True, 0), (False, 1 :: Int)] $ \(asks, left) ->
+        withSystemTempDirectory "setup-problems" $ \dir -> do
+          problems <- openProblems (dir </> "problems.jsonl") (\_ -> pure ())
+          let at = UTCTime (fromGregorian 2026 11 1) 0
+              failure = TurnFailure { tfHeadline = "h", tfCause = CauseProviderKeyRejected, tfRef = "r" }
+          _ <- recordOccurrence problems (turnOccurrence Nothing StartedWeb "s1" "e1" at failure)
+                 { _occurrence_providerKey = Just (providerKeyOf "ollama") }
+          withHarness defaultHarness { hcAsksProvider = asks, hcProblems = Just problems } $ \h -> do
+            publishHandle h
+            (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+            body `shouldSatisfy` hasBoolField "verified" asks
+            (length . unresolvedNewestFirst <$> readProblemsState problems) `shouldReturn` left
 
     it "names a failed resolve by its cause code and never echoes the resolver's text" $
       withHarness defaultHarness { hcResolverFails = True } $ \h -> do
@@ -493,6 +511,7 @@ data HarnessConfig = HarnessConfig
   , hcAsksProvider     :: Bool
   , hcListed           :: Maybe [Text]
   , hcKeyCheck         :: KeyCheck
+  , hcProblems         :: Maybe ProblemsHandle
   }
 
 defaultHarness :: HarnessConfig
@@ -508,6 +527,7 @@ defaultHarness = HarnessConfig
   , hcAsksProvider = False
   , hcListed = Nothing
   , hcKeyCheck = KeyProvenByList
+  , hcProblems = Nothing
   }
 
 data Harness = Harness
@@ -609,11 +629,28 @@ harnessAppWith config paths ref calls = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
-, adProblems = Nothing
+, adProblems = fmap problemsDepsFor (hcProblems config)
 , adPartCache = Nothing
         , adRunNow = Nothing
         }
   pure (apiApp deps)
+
+-- | The Problems list's deps around @h@, with health sources that report
+-- nothing and every caller counted as unknown.
+problemsDepsFor :: ProblemsHandle -> ProblemsDeps
+problemsDepsFor h = ProblemsDeps
+  { _problemsDeps_handle = h
+  , _problemsDeps_health = HealthSources
+      { _healthSources_now = pure (UTCTime (fromGregorian 2026 11 1) 0)
+      , _healthSources_access = pure Nothing
+      , _healthSources_vault = pure (False, False)
+      , _healthSources_provider = pure Nothing
+      , _healthSources_scheduler = pure (Nothing, 60, 0, Nothing)
+      , _healthSources_channels = pure Nothing
+      }
+  , _problemsDeps_healthChanged = pure ()
+  , _problemsDeps_caller = \_ -> pure CallerUnknown
+  }
 
 -- | The provisioning deps the handlers see. Keygen and encryptor are seams;
 -- the config writer is the production narrow writer.

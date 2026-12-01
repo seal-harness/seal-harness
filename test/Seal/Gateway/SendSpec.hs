@@ -317,7 +317,7 @@ mkSendDepsWith paths resolveStub = do
       sendDeps = SendDeps
         { sdPaths      = paths
         , sdVault      = rt
-        , sdTurnComplete = \_ _ -> pure ()
+        , sdTurnComplete = \_ _ -> pure (), sdTurnWorked = \_ -> pure ()
         , sdRepoReg    = fakeRepoRegistryHandle
         , sdAgentReg   = agentRegH
         , sdProvider   = pr
@@ -1624,7 +1624,9 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider prov, ModelId "llama3.2")))
         tabsH <- newTabsHandle
         done <- newEmptyMVar
-        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        worked <- newIORef []
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r
+                            , sdTurnWorked = \s -> modifyIORef' worked (s :) }
         seedSession paths sid
         -- The held lock stands for a running turn (or a slow start): the
         -- message is accepted, then Stop arrives before its turn starts.
@@ -1635,10 +1637,13 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         length <$> readIORef reqRef `shouldReturn` 0
         conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
         [ t | m <- conv, CbText t <- msgContent m ] `shouldBe` ["first", "(stopped)"]
+        -- A stopped turn did not work: it is not reported as one that did.
+        readIORef worked `shouldReturn` []
         -- A message sent after the Stop runs normally.
         handleSend deps sid Nothing "second" `shouldReturn` SendAssistant
         timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
         length <$> readIORef reqRef `shouldReturn` 1
+        readIORef worked `shouldReturn` [sid]
 
   describe "/stop slash command targets the request session" $ do
     it "aborts the request's session, not srActive" $
