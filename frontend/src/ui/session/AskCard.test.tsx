@@ -102,6 +102,19 @@ it('an open question without choices asks for an answer in the field', () => {
   expect(answers).toEqual(['staging'])
 })
 
+it('the answer can run over several lines: Shift+Enter starts a new line, Enter sends', () => {
+  const answers: string[] = []
+  render(<AskCard ask={ask({ options: [] })} agent="seal-coder" onAnswer={(t) => answers.push(t)} onDecide={() => {}} />)
+  const field = screen.getByRole('textbox', { name: 'Your answer' })
+  expect(field.tagName).toBe('TEXTAREA')
+  fireEvent.change(field, { target: { value: 'line one' } })
+  expect(fireEvent.keyDown(field, { key: 'Enter', shiftKey: true })).toBe(true)
+  expect(answers).toEqual([])
+  fireEvent.change(field, { target: { value: 'line one\nline two' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(answers).toEqual(['line one\nline two'])
+})
+
 it("shows each choice's description beside it, without hovering", () => {
   render(<AskCard ask={ask({ options: [{ label: 'Merge', description: 'Squash and merge now' }, { label: 'Wait' }] })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
   const merge = screen.getByRole('button', { name: 'Merge' })

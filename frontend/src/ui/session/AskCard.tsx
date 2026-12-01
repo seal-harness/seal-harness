@@ -22,6 +22,10 @@ function Note({ ask }: { ask: OpenAsk }) {
   return null
 }
 
+const ALIGN_END = { alignItems: 'flex-end' } as const
+// Grows with its lines (where the browser can), up to a few, then scrolls.
+const GROWS = { fieldSizing: 'content', maxHeight: 200, overflowY: 'auto' } as const
+
 /** The card's own answer field. Its text only ever answers this question. */
 function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string) => void }) {
   const [text, setText] = useState('')
@@ -32,15 +36,17 @@ function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string)
   return (
     <div className="field">
       <label htmlFor={id}>{ask.options.length > 0 ? 'Or write your own answer' : 'Your answer'}</label>
-      <div className="row-12">
-        <input
+      <div className="row-12" style={ALIGN_END}>
+        <textarea
           id={id}
-          className="input grow"
-          type="text"
+          className="textarea grow"
+          rows={1}
+          style={GROWS}
           autoComplete="off"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }}
+          // Enter sends; Shift+Enter starts a new line. Not while an input method is composing.
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
         />
         <button type="button" className="btn" disabled={blank || sending} onClick={submit}>
           {ask.state.phase === 'sending' && ask.state.answer === text.trim() && <span className="spin" aria-hidden="true" />}

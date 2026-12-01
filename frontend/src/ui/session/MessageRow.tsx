@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { formatSize } from '../../core/files/format'
-import { clockTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
+import { clockTime, messageTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
@@ -104,8 +104,21 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
   row: Row; agent: string; tabIndex?: number; onFork?: (at: number) => void; targeted?: boolean
 }) {
   const forkAt = row.forkAt
-  const time = clockTime(row.at)
+  const time = messageTime(row.at)
   const sender = row.sender ?? agent
+  if (row.note) {
+    return (
+      <article className={targeted ? 'msg msg-note is-target' : 'msg msg-note'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.text}>
+        <div className="msg-meta">
+          <span className="strong">{sender}</span>
+          {time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
+          <span className="muted">{row.text}</span>
+          <span className="push" />
+          {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={row.text} what="part" /> : null}
+        </div>
+      </article>
+    )
+  }
   return (
     <article className={targeted ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
       <div className="msg-meta">

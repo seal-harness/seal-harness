@@ -199,9 +199,11 @@ export interface Message {
    *  confirmation says "sent as the answer — not saved". */
   slashBubbleLabel?: string
   /** Discriminant for rows that are not ordinary conversation. Currently only
-   *  'turn-failure': a turn that died before producing a reply. Absent on
+   *  'turn-failure': a turn that died before producing a reply;
+   *  'note': a short note from Seal about a command (the model was
+   *  changed, a stop). Absent on
    *  every other row, so existing consumers are unaffected. */
-  kind?: 'turn-failure'
+  kind?: 'turn-failure' | 'note'
   /** Present iff `kind === 'turn-failure'`. `cause` is a closed kebab-case
    *  vocabulary from the backend (already mapped to user-facing text by the
    *  renderer), and `ref` joins this row to the full detail in seal.log. */
@@ -407,6 +409,21 @@ interface ProcessContext {
   preambleId: string | undefined
 }
 
+/** The note a command left: a model change or a stop; null for any other entry. */
+function commandNote(parsed: Record<string, unknown>): { what: 'model' | 'stop'; text: string } | null {
+  const change = parsed.modelChange as { provider?: unknown; model?: unknown } | null | undefined
+  if (change && typeof change === 'object' && typeof change.model === 'string') {
+    const provider = typeof change.provider === 'string' && change.provider ? ` (${change.provider})` : ''
+    return { what: 'model', text: `Model changed to ${change.model}${provider}` }
+  }
+  const stop = parsed.stopNote as { cancelledRuns?: unknown } | null | undefined
+  if (stop && typeof stop === 'object') {
+    const n = typeof stop.cancelledRuns === 'number' ? stop.cancelledRuns : 0
+    return { what: 'stop', text: n === 0 ? 'Stopped. Nothing was running.' : `Stopped ${n} delegated ${n === 1 ? 'run' : 'runs'}.` }
+  }
+  return null
+}
+
 /** Process a single transcript entry into `Message[]`, using the shared
  *  tool-result index and dedup sets from the processing context. This is
  *  the per-entry function extracted from `transcriptToMessages` — it's
@@ -457,6 +474,22 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
             text: `\u26a0 Turn failed \u2014 ${headline}`,
           }],
           turnFailure: { headline, cause, ref },
+          rawJson,
+        })
+        return messages
+      }
+      // A note about a command: a model change (`/model use`, the model
+      // picker) names the new model; a stop says what it stopped.
+      const note = commandNote(parsed)
+      if (note) {
+        messages.push({
+          id: `${e.id}-${note.what}`,
+          entryId: e.id,
+          agentName: 'Seal',
+          agentStatus: 'idle',
+          timestamp: ts,
+          kind: 'note',
+          blocks: [{ id: `${note.what}-${e.id}`, text: note.text }],
           rawJson,
         })
         return messages
@@ -651,6 +684,9 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
         blocks.push({ id: 'r-' + e.id + '-tk-' + i, thinkingText: tk }))
       if (textParts) blocks.push({ id: 'r-' + e.id + '-text', text: textParts })
       for (const tc of toolCalls) blocks.push({ id: 'tc-' + tc.id, toolCall: tc })
+      // A response with nothing in it and no stop reason is not a reply from
+      // the model (a real reply always says why it stopped): leave no row.
+      if (blocks.length === 0 && (parsed.stop === null || parsed.stop === undefined)) return messages
       if (blocks.length === 0) {
         const stopReason = parsed.stop as string | undefined
         const isEmptyMaxTokens = stopReason === 'max_tokens'

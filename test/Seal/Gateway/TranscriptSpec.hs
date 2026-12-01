@@ -211,6 +211,32 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       let te = mkHarnessTe turnFailurePayload
       reconEntryToFrontend 0 te `shouldSatisfy` isJust
 
+  describe "model-change note" $
+    it "surfaces with the new provider and model" $ do
+      let change = object ["provider" .= String "ollama", "model" .= String "fake:latest"]
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "model-change"
+            , "op" .= Null
+            , "modelChange" .= change
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "the model-change note was dropped"
+        Just v -> getPayloadField "modelChange" v `shouldBe` Just change
+
+  describe "stop note" $
+    it "surfaces with what was stopped" $ do
+      let stopped = object ["cancelledRuns" .= (2 :: Int)]
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "stop"
+            , "op" .= Null
+            , "stopNote" .= stopped
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "the stop note was dropped"
+        Just v -> getPayloadField "stopNote" v `shouldBe` Just stopped
+
   describe "branch anchor (convLen) on the wire" $ do
     it "reconEntryToFrontend emits convLen from teConvLen" $ do
       let te = (mkHarnessTe skillLoadPayload) { teConvLen = Just 7 }

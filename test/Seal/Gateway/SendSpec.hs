@@ -1734,7 +1734,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         activeFlag <- lookupOrCreateAbortFlag (sdAbortReg sendDeps) activeSid
         isAborted activeFlag `shouldReturn` False
 
-    it "writes a stop entry to the transcript so it appears cross-channel" $
+    it "records a stop note that leaves the conversation as it is" $
       withSystemTempDirectory "stop-transcript" $ \tmp -> do
         let paths = SealPaths
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
@@ -1744,6 +1744,9 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         tabsH <- newTabsHandle
         let targetSid = mkSid "20260819-130000-stop-transcript"
         seedSession paths targetSid
+        seedConversation paths targetSid 2 10
+        let dir = sessionDir paths targetSid
+        earlier <- readConversation <$> BS.readFile (dir </> "conversation.jsonl")
         let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ())
                          (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
             sendDeps = baseDeps
@@ -1754,18 +1757,17 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         case outcome of
           SendSlash _ _ -> pure ()
           other         -> expectationFailure ("expected SendSlash, got " <> show other)
-        -- The transcript's conversation.jsonl must contain the stop
-        -- message as an assistant entry so the web frontend (and any
-        -- other channel) sees it on reload/poll.
-        let convPath = sessionDir paths targetSid </> "conversation.jsonl"
-        raw <- BS.readFile convPath
-        let msgs = readConversation raw
-        -- The stop message should be the last assistant message.
-        case reverse (filter (\m -> msgRole m == Assistant) msgs) of
-          (m : _) -> case [t | CbText t <- msgContent m] of
-            (t : _) -> t `shouldSatisfy` ("stopped" `T.isInfixOf`)
-            []      -> expectationFailure "last assistant message has no text"
-          []      -> expectationFailure "no assistant message in the transcript — /stop did not write to the transcript"
+        -- Nothing is added to the conversation the model reads; the note is
+        -- an entry of its own that leaves the replay cursor put.
+        readConversation <$> BS.readFile (dir </> "conversation.jsonl") `shouldReturn` earlier
+        entries <- withIndexedTranscript dir itwReadEntries
+        case reverse entries of
+          (e : _) -> do
+            erKind e `shouldBe` EKHarness
+            erHarness e `shouldBe` Just "stop"
+            erConvLen e `shouldBe` 0
+            Map.lookup "stopNote" (erMeta e) `shouldBe` Just (A.object ["cancelledRuns" .= (0 :: Int)])
+          [] -> expectationFailure "no entry recorded for the stop"
 
     it "writes no stop entry beside a turn that holds the session lock" $
       withSystemTempDirectory "stop-locked" $ \tmp -> do

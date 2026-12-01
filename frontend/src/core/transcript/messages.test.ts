@@ -1,5 +1,5 @@
 import type { WireEntry } from '../wire/entry'
-import { messageRows, tokensSplitText, tokensText } from './messages'
+import { messageRows, messageTime, tokensSplitText, tokensText } from './messages'
 import { resetRenderersForTests } from './rows'
 
 const base = { harness: null, model: null, convLen: null, channel: null, userId: null, internal: null, raw: '' }
@@ -138,9 +138,57 @@ it('thinking is kept with the reply, and a reply that only thought still has a r
   expect(rows.map((r) => r.kind === 'message' && [r.text, r.thinking])).toEqual([['Yes', ['Hmm.']], ['', ['Only this.']]])
 })
 
-it('an empty reply leaves a row saying so', () => {
-  const rows = messageRows('s1', [replied('1', []), { ...replied('2', []), payload: { content: [], stop: 'max_tokens' } }])
+it('an empty reply from the model leaves a row saying so', () => {
+  const rows = messageRows('s1', [
+    { ...replied('1', []), payload: { content: [], stop: 'end_turn' } },
+    { ...replied('2', []), payload: { content: [], stop: 'max_tokens' } },
+  ])
   expect(rows.map((r) => r.kind === 'message' && r.text)).toEqual(['(empty response)', '(truncated — continuing…)'])
+})
+
+it('a response entry with no content and no stop reason is not a reply and leaves no row', () => {
+  const rows = talk(messageRows('s1', [asked('0', 'hi'), { ...replied('1', []), payload: { content: [], stop: null } }]))
+  expect(rows.map((r) => r.kind === 'message' && r.text)).toEqual(['hi'])
+})
+
+it('a model change is a small note from Seal, with no fork', () => {
+  const change: WireEntry = {
+    ...base, id: 'm1', timestamp: '2026-11-30T14:05:00Z', direction: 'request',
+    payload: { messages: [], harness: 'model-change', modelChange: { provider: 'ollama', model: 'fake:latest' } },
+  }
+  const rows = talk(messageRows('s1', [asked('0', 'hi'), change]))
+  expect(rows[1]).toEqual({
+    kind: 'message', key: 'm1-model', entry: 'm1', from: 'seal', sender: 'Seal', at: '2026-11-30T14:05:00Z',
+    model: null, tokens: null, text: 'Model changed to fake:latest (ollama)', note: true, streaming: false,
+  })
+})
+
+it('a stop with nothing running is a small note from Seal saying what it stopped', () => {
+  const stop = (id: string, cancelledRuns: number): WireEntry => ({
+    ...base, id, timestamp: '2026-11-30T14:06:00Z', direction: 'request',
+    payload: { messages: [], harness: 'stop', stopNote: { cancelledRuns } },
+  })
+  const rows = talk(messageRows('s1', [asked('0', 'hi'), stop('s1', 0), stop('s2', 1), stop('s3', 2)]))
+  expect(rows.slice(1).map((r) => r.kind === 'message' && [r.text, r.note, r.forkAt])).toEqual([
+    ['Stopped. Nothing was running.', true, undefined],
+    ['Stopped 1 delegated run.', true, undefined],
+    ['Stopped 2 delegated runs.', true, undefined],
+  ])
+})
+
+it('a loaded skill is its own row, named, with the skill in a part that opens', () => {
+  const load: WireEntry = {
+    ...base, id: 'k1', timestamp: '2026-11-30T14:04:00Z', direction: 'request', channel: 'web',
+    payload: {
+      messages: [], op: { name: 'SKILL_MANAGE' }, input: { action: 'load', id: 'demo-skill' },
+      result: { id: 'demo-skill', description: 'A demo', body: '# Demo\nDo the thing.' },
+    },
+  }
+  const rows = messageRows('s1', [load, asked('2', 'Skill loaded.')])
+  expect(rows[0]).toEqual({
+    kind: 'preamble', key: 'k1-skillload', entry: 'k1', at: '2026-11-30T14:04:00Z', streaming: false,
+    title: 'Skill demo-skill', summary: 'A demo', body: '# Demo\nDo the thing.', mono: false,
+  })
 })
 
 it('a step carries its whole input and the anchor a link to it uses; a secret tool shows none', () => {
@@ -167,4 +215,11 @@ it('the system prompt and tools rows move to the start when earlier messages loa
 it('says how a reply\'s tokens split into in and out', () => {
   expect(tokensSplitText(18_400, { in: 18_000, out: 400 })).toBe('18.4k tokens (18k in, 400 out)')
   expect(tokensSplitText(30)).toBe('30 tokens')
+})
+
+it('a message from today shows the time; one from an earlier day shows the date too', () => {
+  const now = new Date(2026, 11, 1, 9, 30)
+  expect(messageTime(new Date(2026, 11, 1, 8, 5).toISOString(), now)).toBe('08:05')
+  expect(messageTime(new Date(2026, 10, 30, 21, 18).toISOString(), now)).toBe('2026-11-30 21:18')
+  expect(messageTime('', now)).toBe('')
 })
