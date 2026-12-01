@@ -42,6 +42,7 @@ export const scenes: Scene[] = [
     name: 'WorkFork.light',
     path: '/sessions/s-cache/fork/2?ui=new',
     ...forkDraft,
+    api: { ...forkDraft.api, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS },
     ready: async (page) => {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Fork of Cache provider model list')
       await expect(page.getByText('Tests first, as promised')).toBeVisible()
