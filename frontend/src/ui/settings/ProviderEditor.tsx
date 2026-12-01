@@ -100,9 +100,10 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
             <div className="field">
               <label htmlFor="prAddr">Address</label>
               <input id="prAddr" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} value={form.address}
-                placeholder="https://models.example.com/v1" onChange={(e) => edit({ ...form, address: e.target.value })}
-                aria-describedby={addressWarning(form.address) ? 'prAddrHint' : undefined} />
-              {addressWarning(form.address) ? <span className="hint warn" id="prAddrHint">{addressWarning(form.address)}</span> : null}
+                placeholder={p.requiresBaseUrl ? 'https://models.example.com/v1' : 'Empty: its usual address'} onChange={(e) => edit({ ...form, address: e.target.value })}
+                aria-describedby="prAddrHint" />
+              {addressWarning(form.address) ? <span className="hint warn" id="prAddrHint">{addressWarning(form.address)}</span>
+                : <span className="hint" id="prAddrHint">{p.requiresBaseUrl ? 'Where your server answers.' : `Leave empty to use ${name}'s usual address${p.name === 'ollama' ? ' on this machine' : ''}.`}</span>}
             </div>
           ) : null}
           <div className="field">

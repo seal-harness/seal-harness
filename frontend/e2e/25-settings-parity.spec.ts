@@ -149,3 +149,23 @@ test('machines: a refused Add does not point at a Revert the form does not have'
   await expect(card).toContainText('The machine was not added')
   await expect(card).not.toContainText('Revert')
 })
+
+test("providers: Anthropic's address can be set and cleared again", async ({ page }) => {
+  await page.request.post('/api/providers', { data: { name: 'anthropic', api_key: 'sk-ant-example' } })
+  const changes = sent(page, '/api/providers/anthropic')
+  try {
+    await page.goto('/settings/providers?ui=new')
+    await providers(page).getByRole('button', { name: /Anthropic/ }).click()
+    const address = page.getByLabel('Address')
+    await address.fill('https://proxy.example.com')
+    await settings(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(settings(page).getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
+    await address.fill('')
+    await settings(page).getByRole('button', { name: 'Save changes' }).click()
+    await expect(settings(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    await expect(address).toHaveValue('')
+    expect(changes).toEqual(['PUT /api/providers/anthropic {"base_url":"https://proxy.example.com"}', 'PUT /api/providers/anthropic {"base_url":""}'])
+  } finally {
+    await page.request.delete('/api/providers/anthropic')
+  }
+})

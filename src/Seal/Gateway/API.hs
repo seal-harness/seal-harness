@@ -4657,6 +4657,10 @@ handleProviderUpdate deps name body = do
                 updateCfg cfg =
                   let cfg1 = case mBaseUrl of
                         Just u | not (T.null u) -> upsertProvider lbl (\p -> p { pcBaseUrl = Just u }) cfg
+                        -- An empty address clears a built-in's own address, so
+                        -- it goes back to its default. A custom provider has
+                        -- no default, so it keeps the one it has.
+                        Just _ | isJust (parseProvider name) -> upsertProvider lbl (\p -> p { pcBaseUrl = Nothing }) cfg
                         _ -> cfg
                       cfg2 = case mDefaultModel of
                         Just dm | not (T.null dm) -> upsertProvider lbl (\p -> p { pcDefaultModel = Just dm }) cfg1

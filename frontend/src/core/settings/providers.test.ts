@@ -2,7 +2,7 @@ import type { Provider } from '../api/providers'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  addModel, addressProblem, addressWarning, changeOf, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
+  addModel, addressProblem, addressWarning, changeOf, changeProblem, formOf, hasAddress, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
   editorStatus, modelSuggestions, testStillHolds,
 } from './providers'
 
@@ -76,7 +76,7 @@ it('plain http to another machine is allowed with a warning, as before', () => {
 })
 
 it('a save sends only what changed, and a key only when one was typed', () => {
-  const p = prov('anthropic', { auth: 'api-key', defaultModel: 'a', models: ['a'] })
+  const p = prov('openai', { auth: 'api-key', defaultModel: 'a', models: ['a'] })
   expect(changeOf(p, { key: '', address: '', defaultModel: 'a', models: ['a'] })).toEqual({})
   expect(changeOf(p, { key: '  sk-new  ', address: 'https://x', defaultModel: 'b', models: ['a', 'b'] }))
     .toEqual({ api_key: 'sk-new', default_model: 'b', models: ['a', 'b'] })
@@ -214,4 +214,17 @@ it('resetting Ollama forgets its saved settings and keeps it open', async () => 
   expect((await page.reset('ollama')).ok).toBe(true)
   expect(g.reqs.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/providers/all', 'DELETE /api/providers/ollama', 'GET /api/providers/all'])
   expect(page.selection.get()).toEqual({ kind: 'item', id: 'ollama' })
+})
+
+it("Anthropic's address can be set and cleared in Settings; a custom provider's can't be cleared", () => {
+  const ant = prov('anthropic', { auth: 'api-key', baseUrl: 'https://proxy.example.com' })
+  expect(hasAddress(ant)).toBe(true)
+  expect(changeOf(ant, { ...formOf(ant), address: '' })).toEqual({ base_url: '' })
+  expect(changeProblem(ant, { ...formOf(ant), address: '' })).toBeNull()
+  expect(changeOf(ant, { ...formOf(ant), address: 'https://other.example.com' })).toEqual({ base_url: 'https://other.example.com' })
+  const plain = prov('anthropic', { auth: 'api-key' })
+  expect(changeOf(plain, formOf(plain))).toEqual({})
+  const custom = prov('team-llm', { type: 'openai-compatible', requiresBaseUrl: true, baseUrl: 'http://localhost:8000/v1' })
+  expect(changeOf(custom, { ...formOf(custom), address: '' })).toEqual({})
+  expect(hasAddress(prov('openai'))).toBe(false)
 })

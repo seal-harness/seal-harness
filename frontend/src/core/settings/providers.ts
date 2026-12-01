@@ -138,8 +138,11 @@ export type ProviderForm = { key: string; address: string; defaultModel: string;
 
 export const formOf = (p: Provider): ProviderForm => ({ key: '', address: p.baseUrl ?? '', defaultModel: p.defaultModel ?? '', models: [...p.models] })
 
-/** Whether this provider has an address to edit: the generic kind, and Ollama, which may run elsewhere. */
-export const hasAddress = (p: Provider): boolean => p.requiresBaseUrl || p.name === 'ollama'
+/** Whether this provider has an address to edit: the generic kind, Ollama, which may run elsewhere, and Anthropic, which may go through a proxy. */
+export const hasAddress = (p: Provider): boolean => p.requiresBaseUrl || p.name === 'ollama' || p.name === 'anthropic'
+
+/** A built-in's address can be emptied, which sends it back to its default; the generic kind always needs one. */
+const addressCleared = (p: Provider, f: ProviderForm): boolean => hasAddress(p) && !p.requiresBaseUrl && !f.address.trim() && (p.baseUrl ?? '') !== ''
 
 /** Only what changed; a key only when one was typed. */
 export function changeOf(p: Provider, f: ProviderForm): ProviderChange {
@@ -147,6 +150,7 @@ export function changeOf(p: Provider, f: ProviderForm): ProviderChange {
   const key = f.key.trim()
   if (key) c.api_key = key
   if (hasAddress(p) && f.address.trim() && f.address.trim() !== (p.baseUrl ?? '')) c.base_url = f.address.trim()
+  else if (addressCleared(p, f)) c.base_url = ''
   if (f.defaultModel.trim() && f.defaultModel.trim() !== (p.defaultModel ?? '')) c.default_model = f.defaultModel.trim()
   if (f.models.join('\n') !== p.models.join('\n')) c.models = f.models
   return c

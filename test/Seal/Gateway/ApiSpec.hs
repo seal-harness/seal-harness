@@ -6041,6 +6041,28 @@ spec = describe "Seal.Gateway.API" $ do
         Just (A.Object o) -> lookupK "defaultModel" o `shouldBe` Just (A.String "claude-sonnet-4")
         _ -> expectationFailure "expected JSON object"
 
+  it "PUT /api/providers/:name sets a built-in's address, and an empty one clears it; a custom one keeps its address" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig { rcProviders = Map.fromList
+        [("team-llm", ProviderConfig { pcDefaultModel = Just "m", pcBaseUrl = Just "http://localhost:8000/v1", pcModels = Nothing })] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+          put name u = do
+            req <- testPut ["api", "providers", name] (A.encode (A.object [ "base_url" .= (u :: T.Text) ]))
+            runAppStatus app req
+          baseOf name = fmap (fmap (\c -> pcBaseUrl =<< Map.lookup name (rcProviders c))) (loadRuntimeConfig cfgPath)
+      put "anthropic" "https://proxy.example.com" `shouldReturn` 200
+      baseOf "anthropic" `shouldReturn` Right (Just "https://proxy.example.com")
+      put "anthropic" "" `shouldReturn` 200
+      baseOf "anthropic" `shouldReturn` Right Nothing
+      put "team-llm" "" `shouldReturn` 200
+      baseOf "team-llm" `shouldReturn` Right (Just "http://localhost:8000/v1")
+
   it "POST + PUT /api/providers store the frequent-model list in config.toml" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
