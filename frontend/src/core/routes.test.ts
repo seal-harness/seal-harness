@@ -1,4 +1,4 @@
-import { currentAppSession, format, normalAddress, parse, type Route } from './routes'
+import { currentAppSession, format, normalAddress, parse, showsSessions, type Route } from './routes'
 
 it('each route survives a trip to its path and back', () => {
   const routes: Route[] = [
@@ -76,4 +76,15 @@ it("today's files address, with the path in the query, leads to the same place",
   expect(parse('/files', '?ui=new&path=/srv')).toEqual({ page: 'files', path: '/srv' })
   expect(parse('/files', '?path=relative')).toEqual({ page: 'files' })
   expect(parse('/files', '?path=/a/../b')).toEqual({ page: 'files' })
+})
+
+it('the session list shows only on the start, session and fork pages', () => {
+  const shown: Route[] = [{ page: 'start' }, { page: 'session', id: 'a' }, { page: 'fork', id: 'a', at: 2 }]
+  const hidden: Route[] = [
+    { page: 'settings' }, { page: 'settings', section: 'providers' },
+    { page: 'automation' }, { page: 'automation', section: 'channels' },
+    { page: 'files' }, { page: 'health' },
+  ]
+  for (const r of shown) expect(showsSessions(r)).toBe(true)
+  for (const r of hidden) expect(showsSessions(r)).toBe(false)
 })

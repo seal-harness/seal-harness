@@ -4,12 +4,14 @@ export type Route =
   | { page: 'session'; id: string }
   /** A fork of session `id` not started yet: its first `at` conversation lines, and a message box. */
   | { page: 'fork'; id: string; at: number }
-  | { page: 'automation'; section?: 'schedules' | 'channels' }
+  | { page: 'automation'; section?: AutomationSection }
   | { page: 'settings'; section?: SettingsSection }
   /** Whether the parts of Seal are working now. */
   | { page: 'health' }
   /** The host's files; `path` is absolute and already tidy. Without one the page opens the home folder. */
   | { page: 'files'; path?: string }
+
+export type AutomationSection = 'schedules' | 'channels'
 
 export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access' | 'attachments' | 'appearance'
 
@@ -90,6 +92,7 @@ export function parse(address: string, query = ''): Route {
     if (section) return { page: 'settings', section }
   }
   if (first === 'health' && !second) return { page: 'health' }
+  if (first === 'files' && !second) return { page: 'files' }
   return OLD_SECTIONS[first] ?? { page: 'start' }
 }
 
@@ -120,6 +123,11 @@ export function normalAddress(route: Route, pathname: string, search: string): s
   new URLSearchParams(own).forEach((v, k) => query.append(k, v))
   const want = query.size > 0 ? `?${query.toString()}` : ''
   return path === pathname && want === search ? null : path + want
+}
+
+/** Whether the session list sits beside this page: only where sessions are started or read. */
+export function showsSessions(route: Route): boolean {
+  return route.page === 'start' || route.page === 'session' || route.page === 'fork'
 }
 
 /** Where today's app opens a session, and the switch to it. */
