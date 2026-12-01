@@ -1,7 +1,7 @@
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  createMachinesPage, emptyMachineForm, formOfMachine, machineChanged, machineFieldsProblem, machineNameProblem, machinePatch, newMachineBody, newMachineProblem,
+  createMachinesPage, emptyMachineForm, withLocalDefault, formOfMachine, machineChanged, machineFieldsProblem, machineNameProblem, machinePatch, newMachineBody, newMachineProblem,
 } from './machines'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -125,4 +125,15 @@ it('saves a change, deletes, and makes a machine the default, each by its own ro
   expect(page.selection.get()).toEqual({ kind: 'none' })
   expect((await page.makeDefault('local')).ok).toBe(true)
   expect(g.reqs.find((r) => r.path === '/api/machines/default')).toMatchObject({ method: 'PUT', body: { name: 'local' } })
+})
+
+it('with no default stored, local is the default: new sessions run there, so it shows so', async () => {
+  const g = gateway()
+  g.answerWith((req) => (req.method === 'GET' && req.path === '/api/machines'
+    ? { status: 200, body: { machines: [wire('zeta'), { ...local, is_default: false }], default: null } } : null))
+  const page = createMachinesPage(g.fake.ports)
+  await tick()
+  expect((page.list.get().data ?? []).map((m) => [m.name, m.isDefault])).toEqual([['local', true], ['zeta', false]])
+  expect(withLocalDefault([wire('zeta')].map((w) => ({ ...w, isDefault: false, isLocal: false, selectable: true, reason: null, summary: null })), null)
+    .map((m) => m.isDefault)).toEqual([false])
 })
