@@ -205,3 +205,63 @@ export const SIGN_IN_NEEDED = {
 export const PROVIDERS = [
   { name: 'ollama', type: 'ollama', configured: true, isDefault: true, defaultModel: 'gemma4:31b', models: ['gemma4:31b'], baseUrl: null, authStatus: 'keyless', requiresBaseUrl: false, requiresName: false, readiness: 'ready', readinessModels: 1 },
 ]
+
+// ---------- setup ----------
+
+/** Signed in with a passkey, as during first-run setup after step 1. */
+export const PASSKEY_SIGNED_IN = {
+  state: 'passkey', authenticated: true, origin: 'https://seal.example.dev', rp_id: 'seal.example.dev',
+  usable_credentials: 1, enrollment_via: 'none',
+}
+
+const card = (id: string, label: string, extra: Record<string, unknown> = {}) => ({
+  id, label, configured: false, isDefault: false, default_model: null, models: [],
+  requires_base_url: id === 'openai-compatible', requires_name: id === 'openai-compatible', ...extra,
+})
+
+function setupCards(cloudSaved: boolean) {
+  return [
+    card('anthropic', 'Anthropic'),
+    card('ollama', 'Ollama', { readiness: 'ready', readiness_models: 2 }),
+    card('ollama-cloud', 'Ollama Cloud', { isDefault: true, configured: cloudSaved, default_model: 'gemma4:31b' }),
+    card('openrouter', 'OpenRouter'),
+    card('openai', 'OpenAI'),
+    card('openai-compatible', 'OpenAI-compatible'),
+  ]
+}
+
+const NO_VAULT = { id: 'vault', required: true, status: 'pending', code: 'no_vault', detail: 'Create an encrypted vault for API keys and tokens.', actions: ['create'] }
+const VAULT_NOT_OPEN = { id: 'vault', required: true, status: 'blocked', code: 'vault_not_open', detail: 'The vault is configured but not open in this process.', actions: ['reopen'] }
+const VAULT_OPEN = { id: 'vault', required: true, status: 'ready', code: 'vault_open', detail: 'Key type: `x25519`.', actions: [] }
+const NO_PROVIDER = { id: 'provider', required: true, status: 'pending', code: 'provider_needs_key', detail: 'Add credentials for ollama-cloud.', actions: ['configure'] }
+const PROVIDER_READY = { id: 'provider', required: true, status: 'ready', code: 'provider_ready', detail: 'ollama-cloud · gemma4:31b', actions: [] }
+
+const setupState = (vault: unknown, provider: unknown, cloudSaved = false) => ({
+  required_complete: vault === VAULT_OPEN && provider === PROVIDER_READY, steps: [vault, provider], providers: setupCards(cloudSaved),
+})
+
+/** Step 2, with creating (or reopening) the vault answered by `failure`. */
+export function vaultFails(failure: { status: number; body: unknown }, notOpen = false): Api {
+  return {
+    'GET /api/auth/status': PASSKEY_SIGNED_IN,
+    'GET /api/setup': setupState(notOpen ? VAULT_NOT_OPEN : NO_VAULT, NO_PROVIDER),
+    [notOpen ? 'POST /api/setup/vault/reopen' : 'POST /api/setup/vault']: failure,
+  }
+}
+
+/** Step 4 for Ollama Cloud: saving the key is answered by `save`, the test by `test`. */
+export function connectAnswers(save: { status: number; body: unknown }, test: unknown): Api {
+  let saved = false
+  let refused = false
+  return {
+    'GET /api/auth/status': PASSKEY_SIGNED_IN,
+    'GET /api/setup': () => saved ? setupState(VAULT_OPEN, PROVIDER_READY, true) : setupState(refused ? VAULT_NOT_OPEN : VAULT_OPEN, NO_PROVIDER),
+    'POST /api/providers': () => {
+      saved = save.status < 400
+      refused = !saved
+      return save
+    },
+    'PUT /api/providers/default': {},
+    'POST /api/providers/ollama-cloud/test': test,
+  }
+}

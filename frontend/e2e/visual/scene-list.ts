@@ -4,8 +4,10 @@
  * command use the names.
  */
 import { expect } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import {
-  AGENTS, appApi, cacheSession, failedSession, forkDraft, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
+  AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
+  vaultFails,
 } from './fixtures.ts'
 import type { Scene } from './scene.ts'
 
@@ -73,6 +75,108 @@ export const scenes: Scene[] = [
     ready: heading('Sign in to Seal Harness'),
   },
 ]
+
+// Setup failures: each is caused by the gateway's answer to the person's own click.
+const createVault = async (page: Page) => { await page.getByRole('button', { name: 'Create vault' }).click() }
+const KEY = 'example-key-not-real'
+const saveKey = async (page: Page) => {
+  await page.getByRole('button', { name: 'Continue with Ollama Cloud' }).click()
+  await page.getByLabel('API key').fill(KEY)
+  await page.getByRole('button', { name: 'Save and test' }).click()
+}
+const failed = (title: string) => async (page: Page) => expect(page.getByText(title, { exact: true })).toBeVisible()
+const testFails = (cause: string) => ({ ok: false, cause, models: null })
+scenes.push(
+  {
+    name: 'Onb2VaultNeedsAge.light',
+    path: '/?ui=new',
+    api: vaultFails({ status: 422, body: { error: 'a required key-generation tool is not installed', code: 'age_missing', hint: 'install age-keygen or age-plugin-yubikey, then retry' } }),
+    stream: {},
+    act: createVault,
+    ready: failed('The encryption tool is not installed on this machine'),
+  },
+  {
+    name: 'Onb2VaultCannotOpen.light',
+    path: '/?ui=new',
+    api: vaultFails({ status: 422, body: { error: 'the vault file cannot be opened with the recorded key', code: 'vault_unreadable' } }, true),
+    stream: {},
+    act: async (page) => { await page.getByRole('button', { name: 'Reopen the vault' }).click() },
+    ready: failed('The key on this machine does not open the existing vault'),
+  },
+  {
+    name: 'Onb2VaultYubiKey.light',
+    path: '/?ui=new',
+    api: vaultFails({ status: 422, body: { error: 'the new key failed its encrypt/decrypt round-trip; nothing was written', code: 'key_no_answer' } }),
+    stream: {},
+    act: async (page) => {
+      await page.getByRole('radio', { name: /YubiKey/ }).check()
+      await createVault(page)
+    },
+    ready: failed('No YubiKey answered'),
+  },
+  {
+    name: 'Onb4KeyRejected.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 200, body: {} }, testFails('provider-key-rejected')),
+    stream: {},
+    act: saveKey,
+    ready: failed('Ollama Cloud rejected this key'),
+  },
+  {
+    name: 'Onb4Unreachable.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 200, body: {} }, testFails('provider-timeout')),
+    stream: {},
+    act: saveKey,
+    ready: failed('Could not reach Ollama Cloud'),
+  },
+  {
+    name: 'Onb4RateLimited.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 200, body: {} }, testFails('provider-rate-limited')),
+    stream: {},
+    act: saveKey,
+    ready: failed('The key is saved but untested'),
+  },
+  {
+    name: 'Onb4VaultLocked.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 500, body: { error: 'vault not configured — run /vault setup', code: 'vault_not_open', state: 'locked' } }, null),
+    stream: {},
+    act: saveKey,
+    ready: failed('The vault is locked, so the key was not saved'),
+  },
+  {
+    name: 'Onb4Connected.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 200, body: {} }, { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 }),
+    stream: {},
+    act: saveKey,
+    ready: failed('Connected to Ollama Cloud'),
+  },
+  {
+    name: 'Onb4ConnectedDetails.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 200, body: {} }, { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 }),
+    stream: {},
+    act: async (page) => {
+      await saveKey(page)
+      await page.getByRole('button', { name: /Technical details/ }).click()
+    },
+    ready: failed('Response time: 212 ms'),
+  },
+  {
+    name: 'OnbDoneCheckFailed.light',
+    path: '/?ui=new',
+    api: connectAnswers({ status: 200, body: {} }, testFails('provider-unreachable')),
+    stream: {},
+    act: async (page) => {
+      await saveKey(page)
+      await page.getByRole('button', { name: /^Continue anyway/ }).click()
+    },
+    ready: heading('Seal Harness is almost ready'),
+  },
+)
 
 // The narrow layouts: under 1,100 px the session list opens from the top bar; under 800 px list and editor are two steps.
 const agentsApi = { ...appApi(), 'GET /api/agents': AGENTS }

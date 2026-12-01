@@ -16,6 +16,16 @@ Last full run: Linux, chromium 156.0.8078.4. 19 scenes, 19 not approved yet. Eve
 |---|---:|---:|---|---|
 | AutoSchedules.dark | 93,037 of 1,296,000 | 7.2% | reported: dark scene, not approved yet | `5bc641cb9c95` |
 | AutoSchedules.light | 92,694 of 1,296,000 | 7.2% | reported: not approved yet | `c1f733ac08d0` |
+| Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
+| Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
+| Onb2VaultYubiKey.light | 253,361 of 912,000 | 27.8% | reported: not approved yet | `d36df56c7d04` |
+| Onb4Connected.light | 41,394 of 912,000 | 4.5% | reported: not approved yet | `1ce41a3d4550` |
+| Onb4ConnectedDetails.light | 42,811 of 912,000 | 4.7% | reported: not approved yet | `a3e05fbb5ef3` |
+| Onb4KeyRejected.light | 66,467 of 912,000 | 7.3% | reported: not approved yet | `30ffdf7b9c1b` |
+| Onb4RateLimited.light | 63,974 of 912,000 | 7.0% | reported: not approved yet | `0610a16f13a1` |
+| Onb4Unreachable.light | 28,861 of 912,000 | 3.2% | reported: not approved yet | `324bce629142` |
+| Onb4VaultLocked.light | 19,492 of 912,000 | 2.1% | reported: not approved yet | `7d1adf5b332b` |
+| OnbDoneCheckFailed.light | 74,682 of 912,000 | 8.2% | reported: not approved yet | `b6fe7d7e6616` |
 | OnbSignIn.dark | 34,001 of 912,000 | 3.7% | reported: dark scene, not approved yet | `98867842506d` |
 | OnbSignIn.light | 33,975 of 912,000 | 3.7% | reported: not approved yet | `6ceec505e24c` |
 | SetNarrowEditor.dark | 281,949 of 540,000 | 52.2% | reported: dark scene, not approved yet | `04f7bc7d8bed` |
@@ -130,6 +140,22 @@ Scenes: OnbSignIn.light, OnbSignIn.dark.
 
 36. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
 37. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
+
+## Setup
+
+Each failure scene is caused by the gateway's answer to the person's own click, and shows its screen only for its own code.
+
+Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
+
+31. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
+32. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
+33. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
+34. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
+35. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
+36. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
+37. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
+38. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
+39. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
 
 ## Narrow windows
 
