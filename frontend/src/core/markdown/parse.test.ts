@@ -247,6 +247,48 @@ describe('sanitizeHref', () => {
     expect(sanitizeHref('/files')).toBe('/files')
   })
 
+  it("refuses any link that resolves to the gateway's own /api/ paths, however it is spelled", () => {
+    for (const href of [
+      '/api/x/../files/download?path=/a',
+      '../../../api/files/download?path=/a',
+      'api/files/download?path=/a',
+      './api/files/content?path=/a',
+      '/api/files/%2e/download?path=/a',
+      '/api/files/%2E%2E/files/download?path=/a',
+      '/x/%2e%2e/api/files/download?path=/a',
+      '/%61pi/files/download?path=/a',
+      '/API/files/download?path=/a',
+      '/Api/Files/Download?path=/a',
+      '\\api/files/download?path=/a',
+      '/x\\..\\api\\files\\download?path=/a',
+      '\\api\\files/download?path=/a',
+      '/api',
+      '/api/',
+      '/api/sessions',
+      ' /api/files/download?path=/a',
+      '/a\n/../api/files/download?path=/a',
+    ]) expect(sanitizeHref(href), href).toBeNull()
+  })
+
+  it("refuses an absolute or protocol-relative link to this page's own origin under /api/", () => {
+    const origin = 'https://seal.example:8080'
+    expect(sanitizeHref('https://seal.example:8080/api/files/download?path=/a', origin)).toBeNull()
+    expect(sanitizeHref('HTTPS://SEAL.EXAMPLE:8080/x/../api/files/download?path=/a', origin)).toBeNull()
+    expect(sanitizeHref('//seal.example:8080/api/files/download?path=/a', origin)).toBeNull()
+    expect(sanitizeHref('/\\seal.example:8080/api/files/download?path=/a', origin)).toBeNull()
+    // Another site's /api/ is that site's business.
+    expect(sanitizeHref('https://docs.example.com/api/reference', origin)).toBe('https://docs.example.com/api/reference')
+    expect(sanitizeHref('//cdn.example.com/api/x', origin)).toBe('//cdn.example.com/api/x')
+    // Pages of this origin outside /api/ still link.
+    expect(sanitizeHref('https://seal.example:8080/sessions/1', origin)).toBe('https://seal.example:8080/sessions/1')
+  })
+
+  it('keeps ordinary links, including relative ones and names that only start like api', () => {
+    for (const href of ['/files', '/sessions/1', '#top', 'docs/guide.md', '../README.md', '/apiary', '/x/api/files', 'https://a.b/api/x?y=1#z']) {
+      expect(sanitizeHref(href), href).toBe(href)
+    }
+  })
+
   it('rejects javascript:, data:, vbscript: and control-character tricks', () => {
     expect(sanitizeHref('javascript:alert(1)')).toBeNull()
     expect(sanitizeHref('JaVaScRiPt:alert(1)')).toBeNull()

@@ -53,27 +53,66 @@ export type MdBlock =
  *  the original markdown source as text instead. */
 const ALLOWED_SCHEMES = new Set(['http', 'https', 'mailto'])
 
-/** Validate a URL taken from model output before it reaches an href.
+/** Stands in for the page's origin where the caller doesn't know it. */
+const SOME_ORIGIN = 'http://seal.invalid'
+
+const isApiPath = (path: string): boolean => {
+  const p = path.toLowerCase().replace(/\/+/g, '/')
+  return p === '/api' || p.startsWith('/api/')
+}
+
+/**
+ * True when `href`, followed from a page of `origin` as a browser follows it,
+ * lands on one of the gateway's own `/api/` paths. Dot segments (also
+ * percent-encoded ones), backslashes and case are resolved the way the URL
+ * parser and the gateway resolve them, and the path is decoded until it stops
+ * changing. Relative links are resolved from the site's root: from any deeper
+ * page they can only end up at the same place or below another folder.
+ */
+function reachesApi(href: string, origin: string): boolean {
+  let url: URL
+  let home: URL
+  try {
+    home = new URL(`${origin}/`)
+    url = new URL(href, home)
+  } catch {
+    return false
+  }
+  if (url.origin !== home.origin) return false
+  let path = url.pathname
+  for (let round = 0; round < 4; round++) {
+    if (isApiPath(path)) return true
+    let decoded: string
+    try { decoded = decodeURIComponent(path) } catch { return true }
+    const next = new URL(`http://h${decoded.startsWith('/') ? '' : '/'}${decoded}`).pathname
+    if (next === path) return false
+    path = next
+  }
+  return true
+}
+
+/** Validate a URL taken from model output or a file before it reaches an href.
  *  Returns the trimmed URL when it is safe, null when it is not.
  *
  *  Browsers ignore embedded whitespace and control characters when resolving
  *  a scheme, so `java\nscript:` is a working `javascript:` URL. The probe below
  *  strips them before looking for the scheme — that is what makes the check
- *  sound rather than cosmetic. */
-export function sanitizeHref(href: string): string | null {
+ *  sound rather than cosmetic.
+ *
+ *  A link to the gateway's own `/api/` is refused however it is spelled: it
+ *  is same-site, so the session cookie goes with it, and one click would
+ *  fetch a file or act with no step of the agent and no record. The app
+ *  calls these routes with fetch, never through a link, so refusing them
+ *  breaks nothing. `origin` is the page's own, when the caller knows it;
+ *  without it, absolute links to this host can't be told apart. */
+export function sanitizeHref(href: string, origin: string = SOME_ORIGIN): string | null {
   const trimmed = href.trim()
   if (trimmed === '') return null
   const probe = trimmed.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase()
-  // Block /api/files/download* — an agent-authored markdown link to a
-  // download endpoint is same-site (session cookie sent), so a single
-  // human click exfiltrates file bytes with no opcode, no SafePath, no audit.
-  // The download UI uses fetch(), never an <a href>, so blocking these
-  // hrefs cannot break the legitimate download path. (§6.0a, T-LINK-BLOCKED)
-  if (probe.startsWith('/api/files/download')) return null
-  if (probe.startsWith('/') || probe.startsWith('#')) return trimmed
   const scheme = /^([a-z][a-z0-9+.-]*):/.exec(probe)
-  if (scheme === null) return trimmed
-  return ALLOWED_SCHEMES.has(scheme[1]!) ? trimmed : null
+  if (scheme !== null && !ALLOWED_SCHEMES.has(scheme[1]!)) return null
+  if (reachesApi(trimmed, origin) || reachesApi(trimmed.replace(/[\u0000-\u0020\u007f]/g, ''), origin)) return null
+  return trimmed
 }
 
 // ── Line helpers ──────────────────────────────────────────────────────────
