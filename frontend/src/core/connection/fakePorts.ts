@@ -3,7 +3,7 @@
  * sockets the test drives as the server, and a record of HTTP requests.
  */
 
-import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SocketPort, UploadRequest } from '../ports'
+import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SharedKeyValuePort, SocketPort, UploadRequest } from '../ports'
 
 export class FakeSocket implements SocketPort {
   sent: string[] = []
@@ -55,12 +55,25 @@ export function createFakePorts() {
   let answerUpload: (req: UploadRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
   // Answers every request; tests replace it to play the gateway.
   let answer: (req: HttpRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
-  const memory = (): KeyValuePort => {
-    const m = new Map<string, string>()
-    return { get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v), remove: (k) => void m.delete(k) }
-  }
+  const memory = (m = new Map<string, string>()): KeyValuePort =>
+    ({ get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v), remove: (k) => void m.delete(k) })
   const tabStore = memory()
-  const sharedStore = memory()
+  const shared = new Map<string, string>()
+  const otherTabs = new Set<(key: string | null) => void>()
+  const sharedStore: SharedKeyValuePort = {
+    ...memory(shared),
+    onChange(fn) {
+      otherTabs.add(fn)
+      return () => void otherTabs.delete(fn)
+    },
+  }
+  /** Another tab of this browser sets `key` (null value: removes it; null key: clears them all). */
+  const changeElsewhere = (key: string | null, value: string | null) => {
+    if (key === null) shared.clear()
+    else if (value === null) shared.delete(key)
+    else shared.set(key, value)
+    otherTabs.forEach((fn) => fn(key))
+  }
   const ports: Ports = {
     clock: {
       now: () => now,
@@ -128,5 +141,5 @@ export function createFakePorts() {
   const answerUploads = (fn: typeof answerUpload) => {
     answerUpload = fn
   }
-  return { ports, advance, flushFrames, sockets, lastSocket, requests, answerHttp, uploads, answerUploads, pendingFrames: () => frameQueue.length }
+  return { ports, changeElsewhere, advance, flushFrames, sockets, lastSocket, requests, answerHttp, uploads, answerUploads, pendingFrames: () => frameQueue.length }
 }

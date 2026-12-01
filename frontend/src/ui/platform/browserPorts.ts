@@ -1,10 +1,24 @@
-import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SocketPort, UploadRequest } from '../../core/ports'
+import type { HttpRequest, HttpResponse, KeyValuePort, Ports, SharedKeyValuePort, SocketPort, UploadRequest } from '../../core/ports'
 
 function storage(get: () => Storage): KeyValuePort {
   return {
     get: (k) => { try { return get().getItem(k) } catch { return null } },
     set: (k, v) => get().setItem(k, v),
     remove: (k) => { try { get().removeItem(k) } catch { /* nothing to remove */ } },
+  }
+}
+
+/** localStorage, which every tab of this browser shares; the browser tells the other tabs of each change. */
+function sharedStorage(): SharedKeyValuePort {
+  return {
+    ...storage(() => localStorage),
+    onChange(fn) {
+      const heard = (e: StorageEvent) => {
+        try { if (e.storageArea === localStorage) fn(e.key) } catch { /* no storage: nothing changes */ }
+      }
+      window.addEventListener('storage', heard)
+      return () => window.removeEventListener('storage', heard)
+    },
   }
 }
 
@@ -91,5 +105,5 @@ export const browserPorts: Ports = {
   ids: { next: randomId },
   openSocket: socket,
   tabStore: storage(() => sessionStorage),
-  sharedStore: storage(() => localStorage),
+  sharedStore: sharedStorage(),
 }

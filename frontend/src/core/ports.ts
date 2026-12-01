@@ -42,6 +42,12 @@ export interface KeyValuePort {
   remove(key: string): void
 }
 
+/** A store every tab of this browser shares; it says when another tab changes it. */
+export interface SharedKeyValuePort extends KeyValuePort {
+  /** Calls `fn` with the key another tab changed, or null when it cleared them all; the returned function stops it. */
+  onChange(fn: (key: string | null) => void): () => void
+}
+
 export interface Ports {
   clock: {
     now(): number
@@ -61,5 +67,5 @@ export interface Ports {
   /** This tab only (drafts, positions). */
   tabStore: KeyValuePort
   /** Every tab of this browser, kept across restarts (what was last seen). */
-  sharedStore: KeyValuePort
+  sharedStore: SharedKeyValuePort
 }
