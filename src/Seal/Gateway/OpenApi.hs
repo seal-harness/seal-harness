@@ -165,6 +165,7 @@ openApiMeta = \case
   RouteCronPreview -> api (match "cron" ./ match "preview" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteCronRunNow -> api (match "cron" ./ capture oaCronJobId ./ match "run" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteProblemsList -> api (match "problems" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteProblemResolve -> api (match "problems" ./ capture oaText ./ match "resolve" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteVersion -> api (match "version" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteHealthChecks -> api (match "health" ./ match "checks" ./ end) qend bodyless (resp (one ffBody)) M.get
 

@@ -24,7 +24,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Base64 qualified as B64
 import Data.Char (isControl)
 import Data.ByteString.Lazy qualified as BL
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, catch, try)
 import Control.Monad (void, replicateM, unless, when, forM_)
 import Control.Applicative ((<|>))
 import Data.CaseInsensitive qualified as CI
@@ -145,7 +145,9 @@ import Seal.Gateway.StreamBroker
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Schedules (RunNow, ScheduleReply, schedulePreview, scheduleRunNow, scheduleRuns)
-import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
+import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemResolve, handleProblemsList)
+import Seal.Problems (resolveWorkedAgain)
+import Seal.Problems.Model (WorkedAgain (..), providerKeyOf)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
@@ -355,8 +357,14 @@ dispatchApi deps req respond =
       r <- handleVaultReopen (setupEnv deps)
       for_ (adProblems deps) _problemsDeps_healthChanged
       respond r
-    (m', ["api", "providers", name, "test"]) | m' == methodPost ->
-      respond =<< handleProviderTest (setupEnv deps) name req
+    -- A test that asked the provider and got an answer resolves the
+    -- provider's failures on the Problems list.
+    (m', ["api", "providers", name, "test"]) | m' == methodPost -> do
+      let verified = for_ (adProblems deps) $ \pd -> do
+            now <- getCurrentTime
+            void (resolveWorkedAgain (_problemsDeps_handle pd) [WorkedOnProvider (providerKeyOf name)] now)
+              `catch` \(_ :: SomeException) -> pure ()
+      respond =<< handleProviderTest (setupEnv deps) verified name req
     -- GET /api/commands -> the slash-command menu as
     -- [{"name": …, "synopsis": …}], one entry per registered CommandSpec
     -- (canonical names only — aliases are not advertised). The chat channels
@@ -389,6 +397,15 @@ dispatchApi deps req respond =
       Just pd -> do
         r <- handleProblemsList (_problemsDeps_handle pd) (adPaths deps) (adCronStore deps) (queryString req)
         respond (either (errJson status400) jsonOk r)
+    -- POST /api/problems/:id/resolve -> mark a problem resolved, for a
+    -- signed-in person only ('Seal.Gateway.Problems.handleProblemResolve').
+    (m', ["api", "problems", pid, "resolve"]) | m' == methodPost -> case adProblems deps of
+      Nothing -> respond (errJson status503 "the Problems list is not available")
+      Just pd -> do
+        caller <- _problemsDeps_caller pd req
+        now <- getCurrentTime
+        (st, v) <- handleProblemResolve (_problemsDeps_handle pd) (adPaths deps) (adCronStore deps) caller pid now
+        respond (jsonLBS st (A.encode v))
     -- GET /api/health/checks -> the system health checks, read from what the
     -- gateway already knows; nothing is run ('Seal.Gateway.Health').
     (m', ["api", "health", "checks"]) | m' == methodGet -> case adProblems deps of

@@ -62,6 +62,9 @@ data ApiErrorCode
     -- ^ A time zone Seal doesn't know.
   | ErrRunInProgress
     -- ^ A schedule can't be run now while another of its runs is open.
+  | ErrPersonRequired
+    -- ^ Only a person signed in to a browser (or the local app with access
+    -- control off) may do this; a service token or agent may not.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -90,6 +93,7 @@ apiErrorCodeText = \case
   ErrInvalidSchedule -> "invalid_schedule"
   ErrUnknownTimeZone -> "unknown_time_zone"
   ErrRunInProgress -> "run_in_progress"
+  ErrPersonRequired -> "person_required"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]

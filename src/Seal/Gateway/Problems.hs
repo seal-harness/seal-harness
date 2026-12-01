@@ -1,10 +1,17 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Problems routes: @GET /api/problems@.
+-- | The Problems routes: @GET /api/problems@ and
+-- @POST /api/problems/:id/resolve@.
 --
 -- The reply carries Seal's own values: ids, fixed codes and sentences,
 -- counts and times. A failure's own text appears only as an item's
 -- @detail@, which was cleaned of secrets ('Seal.Security.Scrub') before it
 -- was saved. Like every route here it is behind the sign-in.
+--
+-- Resolving by hand is for a person only: a browser signed in with a
+-- passkey, or the local app while access control is off. Who asked is
+-- decided from how the gateway authenticated the request
+-- ('Seal.Gateway.AccessControl.accessControlCaller'), never from anything
+-- the request says about itself.
 module Seal.Gateway.Problems
   ( ProblemsDeps (..)
   , ListState (..)
@@ -15,6 +22,7 @@ module Seal.Gateway.Problems
   , problemsListJson
   , problemsSources
   , handleProblemsList
+  , handleProblemResolve
   , announceProblems
   ) where
 
@@ -25,6 +33,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime)
 import Data.Time.Format.ISO8601 (iso8601ParseM, iso8601Show)
+import Network.HTTP.Types (Status, status200, status403, status404)
+import Network.Wai (Request)
 import System.Directory (doesDirectoryExist)
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
@@ -32,10 +42,12 @@ import Text.Read (readMaybe)
 import Seal.Config.Paths (SealPaths, sessionsRoot)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Gateway.AccessControl (RequestCaller, callerIsPerson)
+import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson)
 import Seal.Gateway.Broadcast (broadcastProblemsChanged)
 import Seal.Gateway.Health (HealthSources)
 import Seal.Gateway.StreamBroker (StreamBroker)
-import Seal.Problems (ProblemsHandle, readProblemsState)
+import Seal.Problems (ProblemsHandle, ResolveOutcome (..), readProblemsState, resolveProblem)
 import Seal.Problems.Model
 
 -- | What the Problems routes need from the running gateway.
@@ -46,6 +58,8 @@ data ProblemsDeps = ProblemsDeps
   , _problemsDeps_healthChanged :: IO ()
     -- ^ Call after something a health check reads changed; sends the
     -- @health@ frame if the summary is different.
+  , _problemsDeps_caller :: Request -> IO RequestCaller
+    -- ^ How the gateway authenticated a request.
   }
 
 -- | Which list is asked for.
@@ -109,7 +123,6 @@ data ProblemsPage = ProblemsPage
 
 -- | The page a query asks for. Ordered by last failure, newest first; @since@
 -- and @before@ both filter on that order, so paging works with either.
--- Every problem is unresolved until problems can be resolved.
 problemsPage :: ListQuery -> ProblemsState -> ProblemsPage
 problemsPage q st = ProblemsPage
   { _problemsPage_items = page
@@ -118,15 +131,16 @@ problemsPage q st = ProblemsPage
         then cursorOf <$> lastOf page
         else Nothing
   , _problemsPage_unresolved = length unresolved
-  , _problemsPage_resolved = 0
+  , _problemsPage_resolved = length resolved
   , _problemsPage_unresolvedSince = (\_ -> length (filter isSince unresolved)) <$> _listQuery_since q
   }
   where
     limit = _listQuery_limit q
-    unresolved = problemsNewestFirst st
+    unresolved = unresolvedNewestFirst st
+    resolved = resolvedNewestFirst st
     listed = case _listQuery_state q of
       ListUnresolved -> unresolved
-      ListResolved -> []
+      ListResolved -> resolved
     isSince p = maybe True (_problem_lastAt p >) (_listQuery_since q)
     isAfter p = maybe True (after (sortKey p)) (_listQuery_before q)
     afterCursor = filter isAfter (filter isSince listed)
@@ -182,10 +196,19 @@ itemJson p available = object
   , "ref" .= _problem_ref p
   , "providerType" .= _problem_providerType p
   , "detail" .= _problem_detail p
-  , "resolved" .= (Nothing :: Maybe Value)
+  , "resolved" .= fmap resolutionJson (_problem_resolved p)
+  , "reopenedAfter" .= _problem_reopenedAfter p
   ]
   where
     src = _problem_source p
+
+-- | How a problem was resolved: when, and whether a person marked it or the
+-- same thing worked again.
+resolutionJson :: Resolution -> Value
+resolutionJson r = object
+  [ "at" .= _resolution_at r
+  , "how" .= resolvedHowWire (_resolution_how r)
+  ]
 
 -- | Does the session or schedule a problem belongs to still exist? A
 -- schedule counts only if it is the same one: same id and creation time.
@@ -217,9 +240,35 @@ handleProblemsList h paths store qs = case parseListQuery qs of
     available <- traverse (sourceExists paths store . _problem_source) (_problemsPage_items page)
     pure (Right (problemsListJson q st page available))
 
+-- | @POST /api/problems/:id/resolve@: mark a problem resolved, for a person
+-- only. Resolving one already resolved is not an error: the answer says so
+-- and carries the problem as it was resolved. Every open page hears of the
+-- change through the list's live frame.
+handleProblemResolve
+  :: ProblemsHandle -> SealPaths -> CronStore -> RequestCaller -> Text -> UTCTime
+  -> IO (Status, Value)
+handleProblemResolve h paths store caller pid now
+  | not (callerIsPerson caller) = pure (status403, apiErrorJson ErrPersonRequired
+      "only a person signed in to this browser can mark a problem resolved")
+  | otherwise = do
+      outcome <- resolveProblem h pid now
+      case outcome of
+        NoSuchProblem -> pure (status404, apiErrorJson ErrNotFound "there is no such problem")
+        Resolved p -> answer False p
+        AlreadyResolved p -> answer True p
+  where
+    answer already p = do
+      st <- readProblemsState h
+      available <- sourceExists paths store (_problem_source p)
+      pure (status200, object
+        [ "already" .= already
+        , "version" .= _problemsState_version st
+        , "item" .= itemJson p available
+        ])
+
 -- | Tell every browser the list changed ('broadcastProblemsChanged'). Used
 -- as the Problems handle's listener, so it runs only after a saved change.
 announceProblems :: StreamBroker -> ProblemsState -> IO ()
 announceProblems broker st =
   broadcastProblemsChanged broker (_problemsState_version st)
-    (length (problemsNewestFirst st))
+    (length (unresolvedNewestFirst st)) (length (resolvedNewestFirst st))

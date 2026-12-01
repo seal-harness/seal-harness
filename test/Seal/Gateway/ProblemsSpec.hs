@@ -25,7 +25,9 @@ import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.StreamBroker (BrokerEvent (..), failedSessions, newStreamBroker, subscribe)
 import Seal.Cron.Store (memoryCronStore)
 import Seal.Gateway.Problems
-import Seal.Problems (ProblemsHandle, openProblems, problemsLogPath, recordOccurrence)
+import Network.HTTP.Types (statusCode)
+import Seal.Gateway.AccessControl (RequestCaller (..))
+import Seal.Problems (ProblemsHandle, openProblems, problemsLogPath, readProblemsState, recordOccurrence, resolveWorkedAgain)
 import Seal.Problems.Model
 import Seal.Security.Scrub (scrubDetail)
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), classifyProviderError)
@@ -115,7 +117,7 @@ spec = describe "Seal.Gateway.Problems" $ do
                 _ -> []
           Set.fromList keys `shouldBe` Set.fromList
             [ "id", "state", "source", "cause", "startedBy", "firstAt", "lastAt", "count"
-            , "sessionId", "entryId", "ref", "providerType", "detail", "resolved" ]
+            , "sessionId", "entryId", "ref", "providerType", "detail", "resolved", "reopenedAfter" ]
           field "providerType" x `shouldBe` Just (String "custom")
         other -> expectationFailure ("no items: " <> show other)
 
@@ -158,3 +160,78 @@ spec = describe "Seal.Gateway.Problems" $ do
                    , "counts" A..= A.object [ "unresolved" A..= (1 :: Int), "resolved" A..= (0 :: Int) ] ] ]
       -- Which sessions show as failed follows their last turn, not this list.
       failedSessions broker `shouldReturn` Set.empty
+
+  describe "resolving" $ do
+    let resolveAs caller paths h pid = do
+          store <- memoryCronStore
+          (st, v) <- handleProblemResolve h paths store caller pid (addUTCTime 3600 t0)
+          pure (statusCode st, v)
+        firstId paths h = do
+          v <- list paths h []
+          case ids v of
+            (pid : _) -> pure pid
+            [] -> fail "no problem listed"
+    it "lets a signed-in person, or the local app with access control off, resolve" $
+      forM_ [CallerSignedIn, CallerLocalOpen] $ \caller ->
+        withProblems [failureIn "s1" 0] $ \paths h -> do
+          pid <- firstId paths h
+          (code, v) <- resolveAs caller paths h pid
+          code `shouldBe` 200
+          field "already" v `shouldBe` Just (Bool False)
+          (field "item" v >>= field "resolved" >>= field "how") `shouldBe` Just (String "marked")
+          ids <$> list paths h [] `shouldReturn` []
+          ids <$> list paths h [("state", Just "resolved")] `shouldReturn` [pid]
+          (field "counts" <$> list paths h [("limit", Just "0")]) `shouldReturn`
+            Just (A.object [ "unresolved" A..= (0 :: Int), "resolved" A..= (1 :: Int) ])
+
+    it "answers a second resolve with the first one, not an error" $
+      withProblems [failureIn "s1" 0] $ \paths h -> do
+        pid <- firstId paths h
+        _ <- resolveAs CallerSignedIn paths h pid
+        (code, v) <- resolveAs CallerSignedIn paths h pid
+        code `shouldBe` 200
+        field "already" v `shouldBe` Just (Bool True)
+
+    it "refuses a service token or an unknown caller with a clear code, and saves nothing" $
+      forM_ [CallerService, CallerUnknown] $ \caller ->
+        withProblems [failureIn "s1" 0] $ \paths h -> do
+          pid <- firstId paths h
+          size <- getFileSize (problemsLogPath paths)
+          (code, v) <- resolveAs caller paths h pid
+          code `shouldBe` 403
+          field "code" v `shouldBe` Just (String "person_required")
+          getFileSize (problemsLogPath paths) `shouldReturn` size
+
+    it "says when there is no such problem" $
+      withProblems [failureIn "s1" 0] $ \paths h -> do
+        (code, _) <- resolveAs CallerSignedIn paths h "p_unknown_1"
+        code `shouldBe` 404
+
+    it "says how a problem was resolved and when a new one happened again after it" $
+      withProblems [failureIn "s1" 0] $ \paths h -> do
+        _ <- resolveWorkedAgain h [WorkedInSession "s1"] (addUTCTime 600 t0)
+        _ <- recordOccurrence h ((failureIn "s1" 20) { _occurrence_record = "again" })
+        un <- list paths h []
+        res <- list paths h [("state", Just "resolved")]
+        let firstItem v = case field "items" v of
+              Just (Array xs) | (x : _) <- foldr (:) [] xs -> Just x
+              _ -> Nothing
+        (firstItem un >>= field "reopenedAfter") `shouldBe` Just (A.toJSON (addUTCTime 600 t0))
+        (firstItem res >>= field "resolved" >>= field "how") `shouldBe` Just (String "worked-again")
+        (firstItem res >>= field "resolved" >>= field "at") `shouldBe` Just (A.toJSON (addUTCTime 600 t0))
+        st <- readProblemsState h
+        _problemsState_version st `shouldBe` 3
+
+    it "sends the resolved count in the live frame" $
+      withSystemTempDirectory "gw-problems" $ \dir -> do
+        broker <- newStreamBroker 8
+        events <- newIORef []
+        let other = either (error . T.unpack) id (mkSessionId "elsewhere")
+        _ <- subscribe broker other (\e -> modifyIORef' events (e :)) (pure ())
+        h <- openProblems (problemsLogPath (pathsIn dir)) (announceProblems broker)
+        _ <- recordOccurrence h (failureIn "s1" 0)
+        _ <- resolveWorkedAgain h [WorkedInSession "s1"] (addUTCTime 60 t0)
+        got <- readIORef events
+        take 1 [ v | BeProblems v <- got ] `shouldBe`
+          [ A.object [ "type" A..= ("problems" :: Text), "version" A..= (2 :: Int)
+                     , "counts" A..= A.object [ "unresolved" A..= (0 :: Int), "resolved" A..= (1 :: Int) ] ] ]

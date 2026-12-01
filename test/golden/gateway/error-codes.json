@@ -21,5 +21,6 @@
   "stale_version",
   "invalid_schedule",
   "unknown_time_zone",
-  "run_in_progress"
+  "run_in_progress",
+  "person_required"
 ]

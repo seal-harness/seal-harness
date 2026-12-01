@@ -361,12 +361,12 @@ broadcastNeedsYou mBroker sid questions approvals =
 -- ('Seal.Transcript.LastTurn'), so it is not changed here. The frame
 -- carries the list's version and counts only, never a problem's details; a
 -- client that sees a version it doesn't have loads @GET /api/problems@ once.
-broadcastProblemsChanged :: StreamBroker -> Int -> Int -> IO ()
-broadcastProblemsChanged broker version unresolved =
+broadcastProblemsChanged :: StreamBroker -> Int -> Int -> Int -> IO ()
+broadcastProblemsChanged broker version unresolved resolved =
   broadcast broker (BeProblems (object
     [ "type" .= ("problems" :: Text)
     , "version" .= version
-    , "counts" .= object [ "unresolved" .= unresolved, "resolved" .= (0 :: Int) ]
+    , "counts" .= object [ "unresolved" .= unresolved, "resolved" .= resolved ]
     ]))
 
 -- | After a turn of the session whose directory is given ended, record
