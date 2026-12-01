@@ -80,7 +80,7 @@ test('Markdown is shown as written, Rendered draws it with links as text; JSON i
   await expect(page.getByLabel('Text of data.json')).toHaveText('{\n  "name": "seal",\n  "list": [\n    1,\n    2\n  ]\n}')
 })
 
-test('an image is drawn, and opens large', async ({ page, gateway }) => {
+test('an image is drawn, and opens large with no link to the file; its Download is checked', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
   const list = await openFolder(page, dir)
   await list.getByRole('button', { name: /pixel\.png/ }).click()
@@ -90,6 +90,14 @@ test('an image is drawn, and opens large', async ({ page, gateway }) => {
   await page.getByRole('button', { name: 'Open pixel.png large' }).click()
   const viewer = page.getByRole('dialog', { name: 'pixel.png' })
   await expect(viewer).toBeVisible()
+  // No link to the file at all: Download is the page's checked one.
+  await expect(viewer.getByRole('link')).toHaveCount(0)
+  const chunks: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/files/download/chunk')) chunks.push(r.url()) })
+  const saved = page.waitForEvent('download')
+  await viewer.getByRole('button', { name: 'Download pixel.png' }).click()
+  expect(createHash('sha256').update(await readFile((await (await saved).path())!)).digest('hex')).toBe(createHash('sha256').update(PNG).digest('hex'))
+  expect(chunks).toHaveLength(1)
   await viewer.getByRole('button', { name: 'Close' }).click()
   await expect(viewer).toHaveCount(0)
 })
