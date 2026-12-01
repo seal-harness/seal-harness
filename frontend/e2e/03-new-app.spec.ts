@@ -1330,6 +1330,40 @@ test.describe('attaching files to a message', () => {
     await expect(page.getByRole('region', { name: 'Messages' })).toContainText('This model does not accept images.')
   })
 
+  test('an image in the transcript opens large in a viewer that steps through the message\'s images and gives focus back', async ({ page }) => {
+    const id = await emptySession(page)
+    await page.goto(`/sessions/${id}?ui=new`)
+    await drop(page, [{ name: 'one.png', type: 'image/png', base64: PNG }, { name: 'two.png', type: 'image/png', base64: PNG }])
+    await expect(chips(page)).toHaveCount(2)
+    await page.getByRole('textbox', { name: /Message to/ }).fill('Two pictures')
+    await page.getByRole('button', { name: 'Send' }).click()
+    const mine = page.getByRole('region', { name: 'Messages' }).getByRole('article').filter({ hasText: 'Two pictures' })
+    await expect(mine.getByRole('img', { name: 'two.png' })).toBeVisible()
+
+    await mine.getByRole('link', { name: 'View one.png' }).focus()
+    await page.keyboard.press('Enter')
+    const viewer = page.getByRole('dialog', { name: 'one.png' })
+    await expect(viewer).toContainText('1 of 2')
+    await expect(viewer.getByRole('button', { name: 'Close' })).toBeFocused()
+    await expect.poll(() => viewer.getByRole('img', { name: 'one.png' }).evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1)
+    expect(await viewer.getByRole('link', { name: 'Download one.png' }).getAttribute('download')).toBe('one.png')
+    expect(await viewer.getByRole('link', { name: 'Open one.png in a new tab' }).getAttribute('target')).toBe('_blank')
+    // Focus stays in the viewer.
+    for (let i = 0; i < 6; i++) await page.keyboard.press('Tab')
+    expect(await viewer.evaluate((d) => d.contains(document.activeElement))).toBe(true)
+
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByRole('dialog', { name: 'two.png' })).toContainText('2 of 2')
+    // A click beside the image closes it; focus is back on the thumbnail of the image last shown.
+    const size = page.viewportSize()!
+    await page.mouse.click(8, size.height - 8)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(mine.getByRole('link', { name: 'View two.png' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
   test('a pasted image becomes an attachment', async ({ page }) => {
     const id = await emptySession(page)
     await page.goto(`/sessions/${id}?ui=new`)
