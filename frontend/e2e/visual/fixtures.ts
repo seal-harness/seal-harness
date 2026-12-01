@@ -17,7 +17,7 @@ function session(id: string, title: string, lastActive: string, extra: Record<st
   }
 }
 
-/** The design's session list: two waiting for an answer, one working, the rest idle, four archived. */
+/** The design's session list: two waiting for an answer, one working, one failed, the rest idle, four archived. */
 export const LISTS = {
   tabSessions: [],
   recentSessions: [
@@ -37,6 +37,7 @@ export const LISTS = {
   ],
   thinkingSessionIds: ['s-allow'],
   needsYouSessionIds: ['s-cache', 's-utf8'],
+  failedSessionIds: ['s-nightly'],
 }
 
 export const NO_SESSIONS = { tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [] }
