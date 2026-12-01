@@ -71,6 +71,7 @@ import Seal.Command.Spec (CommandName (..), CommandSpec (..), Registry (..))
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), mkChannelId, channelIdText, telegramVaultKeyFor, restrictChannelKind)
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindToText)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, mkSystemSessionId, sessionIdText)
+import Seal.Core.TurnEngine (sessionToolNames)
 import Seal.Core.MessageSource (MessageSource (..), mkUserId)
 import Seal.Providers.Class (ContentBlock (..), Message (..))
 import Seal.Skills.Backend (SkillBackend (..))
@@ -730,6 +731,10 @@ dispatchApi deps req respond =
     -- not the def existed). 400 on a malformed id.
     (m', ["api", "agents", aid]) | m' == methodDelete ->
       respond =<< handleAgentDelete deps aid
+    -- GET /api/tools -> the tools an agent can be given, by name, in the
+    -- order the model is offered them.
+    (m', ["api", "tools"]) | m' == methodGet ->
+      respond (jsonOk (A.toJSON [ A.object [ "name" .= n ] | OpName n <- sessionToolNames ]))
     -- GET /api/skills -> all skills, sorted by id.
     (m', ["api", "skills"]) | m' == methodGet -> do
       skills <- sbList (adSkills deps)

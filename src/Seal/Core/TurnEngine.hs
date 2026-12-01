@@ -12,6 +12,7 @@
 -- originates it.
 module Seal.Core.TurnEngine
   ( buildSessionRegistry
+  , sessionToolNames
   , buildChildRegistryAdapter
   , resolveSystemPrompt
   , TurnDeps (..)
@@ -267,6 +268,19 @@ resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
       pure (if injectAgents
               then injectAvailableAgents agentDefs withSkills
               else withSkills)
+
+-- | The names of the tools 'buildSessionRegistry' offers the model, in its
+-- order, with the on-demand introspection tools last: the tools an agent can
+-- be given. Building the registry needs a session's handles, so the names
+-- are listed here; a test builds the registry and checks they are the same.
+sessionToolNames :: [OpName]
+sessionToolNames = map OpName
+  [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE", "MEMORY_MANAGE", "SKILL_MANAGE"
+  , "CRON_MANAGE", "AGENT_DEF_MANAGE", "AGENT_MANAGE", "SEARCH_FILES", "FILE_READ"
+  , "FILE_WRITE", "FILE_PATCH", "SHELL_EXEC", "SETUP_REPO", "BIN_EXEC"
+  , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH", "HARNESS_LIST"
+  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "OPCODE_DESCRIBE", "OPCODE_LIST"
+  ]
 
 -- | Build the ISA registry for a session turn. This is the **single**
 -- implementation — used by all four surfaces (Web, TUI, Telegram, Signal).

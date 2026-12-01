@@ -69,13 +69,15 @@ import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..), changedFra
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Core.TurnEngine (buildSessionRegistry)
+import Seal.ISA.Registry (registryToolDefs)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
 import Seal.Ingest (emptyChain)
 import Seal.Providers.Class
   ( ContentBlock (..), Message, pattern Message, Role (..), ToolResultPart (..)
-  , SomeProvider (..), Provider (..), CompletionResponse (..), StopReason (..), Usage (..) )
+  , SomeProvider (..), Provider (..), CompletionResponse (..), StopReason (..), Usage (..), ToolDefinition (..) )
 import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..))
 import Seal.Providers.Registry (KnownProvider (..), knownProviders)
@@ -832,10 +834,31 @@ staleSaveSpec = describe "stale saves" $ do
         fmap cjPrompt <$> csRead store cid `shouldReturn` Just "mine"
 
 
+-- | The tools an agent can be given: the names the model is offered, from
+-- the registry every session builds.
+toolsSpec :: Spec
+toolsSpec = describe "the tools list" $ do
+  it "is listed among the server's features as tools" $
+    gatewayFeatures `shouldContain` ["tools"]
+
+  it "GET /api/tools answers the names of the session registry's tools, in its order" $ do
+    let unused :: String -> a
+        unused what = error ("not needed for tool names: " <> what)
+        registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
+          (unused "workspace") (unused "session") 0 Policy.Full Nothing (unused "start wiring")
+          (unused "handoff") (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+        offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
+    deps <- mkDepsFor fakePaths
+    (st, b) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "tools"])
+    st `shouldBe` 200
+    A.decode b `shouldBe` Just (map (\n -> A.object [ "name" .= n ]) offered)
+    offered `shouldContain` ["SHELL_EXEC"]
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
   changedSpec
   staleSaveSpec
+  toolsSpec
   -- Shared temp dir for all mkApp-based tests. POST /api/tabs/new with
   -- kind=provider calls newSession, which writes session.json under
   -- spState/sessions/. With spState="" that resolves to ./sessions/ in the
