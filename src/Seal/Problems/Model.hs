@@ -24,9 +24,16 @@
 --
 -- == Rebuilding
 --
--- 'replayOccurrences' folds the lines in any order to the same list: an
+-- 'replayOccurrences' folds occurrences in any order to the same list: an
 -- occurrence whose source record was already counted is ignored, and the
 -- newest occurrence decides the problem's pointers.
+--
+-- == Resolving
+--
+-- A resolve line closes one problem, by id. Resolving is idempotent: a line
+-- for a problem already resolved changes nothing. The same failure after
+-- that starts a new problem with the next episode number in its id, which
+-- says when the earlier one was resolved. Nothing un-resolves a problem.
 module Seal.Problems.Model
   ( -- * Codes
     ProblemCode (..)
@@ -34,6 +41,7 @@ module Seal.Problems.Model
   , problemCodeWire
   , parseProblemCode
   , problemHeadline
+  , isProviderCode
     -- * Sources
   , SourceKind (..)
   , sourceKindWire
@@ -44,6 +52,7 @@ module Seal.Problems.Model
     -- * Occurrences
   , Occurrence (..)
   , providerTypeOf
+  , providerKeyOf
   , entryRecordId
   , runRecordId
   , TurnFailureNotice (..)
@@ -61,16 +70,30 @@ module Seal.Problems.Model
   , replayOccurrences
   , problemKeyText
   , problemsNewestFirst
+  , unresolvedNewestFirst
+  , resolvedNewestFirst
   , hasRecord
+    -- * Resolving
+  , ResolvedHow (..)
+  , resolvedHowWire
+  , Resolution (..)
+  , ResolveLine (..)
+  , ProblemLine (..)
+  , applyResolve
+  , applyLine
+  , replayLines
+  , WorkedAgain (..)
+  , problemsWorkedAgain
   ) where
 
+import Control.Applicative ((<|>))
 import Data.Aeson
   ( FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.:?), (.!=), (.=) )
 import Data.Aeson.Types (parseMaybe)
 import Data.List (find, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -136,6 +159,23 @@ problemHeadline = \case
   ScheduleStartFailed -> "the schedule could not start its run"
   ScheduleInterrupted -> "the run was cut off when Seal stopped"
   ScheduleSwitchedOff -> "the schedule was switched off after repeated failures"
+
+-- | Is this a failure of the model provider: it could not be found, refused
+-- the key or the request, did not answer, or answered with an error or
+-- nothing usable? Such a failure is over once the provider works again.
+isProviderCode :: ProblemCode -> Bool
+isProviderCode = \case
+  TurnFailed cause -> case cause of
+    CauseProviderUnresolved -> True
+    CauseProviderRateLimited -> True
+    CauseProviderKeyRejected -> True
+    CauseProviderTimeout -> True
+    CauseProviderUnreachable -> True
+    CauseReplyBrokeOff -> True
+    CauseProviderError -> True
+    CauseUnusableResponse -> True
+    _ -> False
+  _ -> False
 
 -- ---------------------------------------------------------------------------
 -- Sources
@@ -227,6 +267,10 @@ data Occurrence = Occurrence
   , _occurrence_detail :: !(Maybe Scrubbed)
     -- ^ The failure's own text, cleaned of secrets. Only a failure reported
     -- while Seal runs has one.
+  , _occurrence_providerKey :: !(Maybe Text)
+    -- ^ Which configured provider the session used, as 'providerKeyOf' its
+    -- name: enough to tell when that provider works again, without keeping
+    -- the name. Kept in the file only; never sent to a browser.
   }
   deriving stock (Eq, Show)
 
@@ -234,6 +278,11 @@ data Occurrence = Occurrence
 -- types, or @custom@ for any other name.
 providerTypeOf :: Text -> Text
 providerTypeOf name = maybe "custom" providerLabel (find ((== name) . providerLabel) knownProviders)
+
+-- | A provider's name as the list keeps it: a short hash, so two failures on
+-- the same provider match without the list holding a name someone typed.
+providerKeyOf :: Text -> Text
+providerKeyOf name = "pk_" <> T.take 16 (TE.decodeUtf8 (sha256Hash (TE.encodeUtf8 name)))
 
 -- | The record id of a session's failure entry.
 entryRecordId :: Text -> Text -> Text
@@ -259,6 +308,7 @@ turnOccurrence mJob startedBy sid entryId at failure = Occurrence
   , _occurrence_imported = False
   , _occurrence_providerType = Nothing
   , _occurrence_detail = Nothing
+  , _occurrence_providerKey = Nothing
   }
   where
     sessionSource = ProblemSource
@@ -299,6 +349,7 @@ noticeOccurrence mJob n =
       typed = o
         { _occurrence_providerType = Just (providerTypeOf (smProvider meta))
         , _occurrence_detail = _turnFailureNotice_detail n
+        , _occurrence_providerKey = Just (providerKeyOf (smProvider meta))
         }
   in if _turnFailureNotice_saved n then typed else typed { _occurrence_entryId = Nothing }
 
@@ -320,7 +371,8 @@ entryOccurrence openFor runs sid mProvider e
           mJob = fst <$> find during runs
           startedBy = if isJust mJob then StartedSchedule else StartedUnknown
       pure (turnOccurrence mJob startedBy sid (erId e) at failure)
-        { _occurrence_providerType = providerTypeOf <$> mProvider }
+        { _occurrence_providerType = providerTypeOf <$> mProvider
+        , _occurrence_providerKey = providerKeyOf <$> mProvider }
 
 -- | The occurrence a failed run row records by itself, if any: a run that
 -- could not start, or one cut off when Seal stopped (the row says so with
@@ -345,6 +397,7 @@ runOccurrence interruptedText job run
       , _occurrence_imported = False
       , _occurrence_providerType = Nothing
       , _occurrence_detail = Nothing
+      , _occurrence_providerKey = Nothing
       }
 
 -- | The newest run, when a change from @before@ to @after@ is the schedule
@@ -376,6 +429,7 @@ switchOffOccurrence job run = Occurrence
   , _occurrence_imported = False
   , _occurrence_providerType = Nothing
   , _occurrence_detail = Nothing
+  , _occurrence_providerKey = Nothing
   }
 
 scheduleSource :: CronJob -> ProblemSource
@@ -410,6 +464,7 @@ instance ToJSON Occurrence where
     ]
     -- Left out when there is none, so older lines and newer ones look alike.
     <> maybe [] (\d -> ["detail" .= d]) (_occurrence_detail o)
+    <> maybe [] (\k -> ["providerKey" .= k]) (_occurrence_providerKey o)
     where
       src = _occurrence_source o
 
@@ -436,13 +491,14 @@ instance FromJSON Occurrence where
           <*> o .:? "imported" .!= False
           <*> (fmap providerTypeOf <$> o .:? "providerType")
           <*> o .:? "detail"
+          <*> o .:? "providerKey"
 
 -- ---------------------------------------------------------------------------
 -- The list
 -- ---------------------------------------------------------------------------
 
--- | One problem: every occurrence of one key. The pointers are the newest
--- occurrence's.
+-- | One problem: occurrences of one key, from the first one until it was
+-- resolved. The pointers are the newest occurrence's.
 data Problem = Problem
   { _problem_id :: !Text
   , _problem_code :: !ProblemCode
@@ -459,20 +515,85 @@ data Problem = Problem
   , _problem_providerType :: !(Maybe Text)
   , _problem_detail :: !(Maybe Scrubbed)
     -- ^ The newest occurrence's cleaned detail.
+  , _problem_providerKey :: !(Maybe Text)
+    -- ^ The newest occurrence's 'providerKeyOf'.
+  , _problem_episode :: !Int
+    -- ^ 1 for the key's first problem; one more each time the same failure
+    -- happens again after the previous one was resolved.
+  , _problem_reopenedAfter :: !(Maybe UTCTime)
+    -- ^ When the previous problem with this key was resolved, if this one
+    -- is a failure that happened again after that.
+  , _problem_resolved :: !(Maybe Resolution)
   }
   deriving stock (Eq, Show)
+
+-- | How a problem was resolved: by a signed-in person, or by Seal when the
+-- same thing worked again.
+data ResolvedHow = ResolvedByPerson | ResolvedWorkedAgain
+  deriving stock (Eq, Show)
+
+resolvedHowWire :: ResolvedHow -> Text
+resolvedHowWire = \case
+  ResolvedByPerson -> "marked"
+  ResolvedWorkedAgain -> "worked-again"
+
+parseResolvedHow :: Text -> Maybe ResolvedHow
+parseResolvedHow = \case
+  "marked" -> Just ResolvedByPerson
+  "worked-again" -> Just ResolvedWorkedAgain
+  _ -> Nothing
+
+-- | When and how a problem was resolved.
+data Resolution = Resolution
+  { _resolution_at :: !UTCTime
+  , _resolution_how :: !ResolvedHow
+  }
+  deriving stock (Eq, Show)
+
+-- | A line of the Problems file saying a problem was resolved.
+data ResolveLine = ResolveLine
+  { _resolveLine_problem :: !Text
+    -- ^ The problem's id.
+  , _resolveLine_at :: !UTCTime
+  , _resolveLine_how :: !ResolvedHow
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON ResolveLine where
+  toJSON l = object
+    [ "type" .= ("resolved" :: Text)
+    , "problem" .= _resolveLine_problem l
+    , "at" .= _resolveLine_at l
+    , "how" .= resolvedHowWire (_resolveLine_how l)
+    ]
+
+instance FromJSON ResolveLine where
+  parseJSON = withObject "ResolveLine" $ \o -> do
+    ty <- o .: "type"
+    if ty /= ("resolved" :: Text)
+      then fail "not a resolve line"
+      else do
+        howT <- o .: "how"
+        how <- maybe (fail "unknown way of resolving") pure (parseResolvedHow howT)
+        ResolveLine <$> o .: "problem" <*> o .: "at" <*> pure how
+
+-- | A line of the Problems file.
+data ProblemLine = LineOccurred !Occurrence | LineResolved !ResolveLine
+  deriving stock (Eq, Show)
+
+instance FromJSON ProblemLine where
+  parseJSON v = (LineOccurred <$> parseJSON v) <|> (LineResolved <$> parseJSON v)
 
 -- | The list as the recorded lines build it.
 data ProblemsState = ProblemsState
   { _problemsState_version :: !Int
-    -- ^ How many occurrences were counted. Goes up with every saved line.
+    -- ^ How many lines changed the list. Goes up with every saved line.
   , _problemsState_problems :: !(Map Text Problem)
-    -- ^ By key ('problemKeyText').
+    -- ^ Every problem, resolved or not, by id.
+  , _problemsState_latest :: !(Map Text Text)
+    -- ^ The id of each key's newest problem ('problemKeyText').
   , _problemsState_records :: !(Set Text)
     -- ^ The source records already counted.
-  , _problemsState_failedSessions :: !(Set Text)
-    -- ^ The sessions with an unresolved problem: every session an
-    -- occurrence points at.
   }
   deriving stock (Eq, Show)
 
@@ -480,8 +601,8 @@ emptyProblemsState :: ProblemsState
 emptyProblemsState = ProblemsState
   { _problemsState_version = 0
   , _problemsState_problems = Map.empty
+  , _problemsState_latest = Map.empty
   , _problemsState_records = Set.empty
-  , _problemsState_failedSessions = Set.empty
   }
 
 -- | Has this source record been counted?
@@ -499,29 +620,35 @@ problemKeyText o = T.intercalate "\US"
   where
     src = _occurrence_source o
 
--- | A problem's id: a hash of its key and the episode number. Every problem
--- is in its first episode until problems can be resolved.
-problemIdFor :: Text -> Text
-problemIdFor key =
-  "p_" <> T.take 16 (TE.decodeUtf8 (sha256Hash (TE.encodeUtf8 key))) <> "_1"
+-- | A problem's id: a hash of its key and the episode number.
+problemIdFor :: Text -> Int -> Text
+problemIdFor key episode =
+  "p_" <> T.take 16 (TE.decodeUtf8 (sha256Hash (TE.encodeUtf8 key))) <> "_" <> T.pack (show episode)
 
 -- | Count one occurrence. One for a source record already counted changes
--- nothing.
+-- nothing. A failure later than the key's resolved problem starts a new
+-- problem that says when the earlier one was resolved; an earlier one (a
+-- line written late) is counted into the problem it belongs to.
 applyOccurrence :: Occurrence -> ProblemsState -> ProblemsState
 applyOccurrence o st
   | hasRecord (_occurrence_record o) st = st
-  | otherwise = ProblemsState
+  | otherwise = st
       { _problemsState_version = _problemsState_version st + 1
-      , _problemsState_problems = Map.alter (Just . maybe fresh merge) key (_problemsState_problems st)
+      , _problemsState_problems = Map.insert (_problem_id p') p' (_problemsState_problems st)
+      , _problemsState_latest = Map.insert key (_problem_id p') (_problemsState_latest st)
       , _problemsState_records = Set.insert (_occurrence_record o) (_problemsState_records st)
-      , _problemsState_failedSessions =
-          maybe id Set.insert (_occurrence_sessionId o) (_problemsState_failedSessions st)
       }
   where
     key = problemKeyText o
     at = _occurrence_at o
-    fresh = Problem
-      { _problem_id = problemIdFor key
+    latest = Map.lookup key (_problemsState_latest st) >>= (`Map.lookup` _problemsState_problems st)
+    p' = case latest of
+      Nothing -> fresh 1 Nothing
+      Just p -> case _problem_resolved p of
+        Just r | at > _resolution_at r -> fresh (_problem_episode p + 1) (Just (_resolution_at r))
+        _ -> merge p
+    fresh episode reopened = Problem
+      { _problem_id = problemIdFor key episode
       , _problem_code = _occurrence_code o
       , _problem_source = _occurrence_source o
       , _problem_startedBy = _occurrence_startedBy o
@@ -534,24 +661,92 @@ applyOccurrence o st
       , _problem_newestRecord = _occurrence_record o
       , _problem_providerType = _occurrence_providerType o
       , _problem_detail = _occurrence_detail o
+      , _problem_providerKey = _occurrence_providerKey o
+      , _problem_episode = episode
+      , _problem_reopenedAfter = reopened
+      , _problem_resolved = Nothing
       }
     merge p
       -- The newest occurrence decides the pointers; ties go to the larger
       -- record id so the result does not depend on the order of the lines.
-      | (at, _occurrence_record o) > (_problem_lastAt p, _problem_newestRecord p) = fresh
-          { _problem_firstAt = min at (_problem_firstAt p)
-          , _problem_count = _problem_count p + 1
-          }
+      | (at, _occurrence_record o) > (_problem_lastAt p, _problem_newestRecord p) =
+          (fresh (_problem_episode p) (_problem_reopenedAfter p))
+            { _problem_id = _problem_id p
+            , _problem_firstAt = min at (_problem_firstAt p)
+            , _problem_count = _problem_count p + 1
+            , _problem_resolved = _problem_resolved p
+            }
       | otherwise = p
           { _problem_firstAt = min at (_problem_firstAt p)
           , _problem_count = _problem_count p + 1
           }
 
--- | Rebuild the list from recorded lines.
-replayOccurrences :: [Occurrence] -> ProblemsState
-replayOccurrences = foldl' (flip applyOccurrence) emptyProblemsState
+-- | Resolve a problem. A problem that is unknown or already resolved stays
+-- as it is, so resolving twice is the same as resolving once.
+applyResolve :: ResolveLine -> ProblemsState -> ProblemsState
+applyResolve l st = case Map.lookup pid (_problemsState_problems st) of
+  Just p | isNothing (_problem_resolved p) -> st
+    { _problemsState_version = _problemsState_version st + 1
+    , _problemsState_problems = Map.insert pid p
+        { _problem_resolved = Just Resolution
+            { _resolution_at = _resolveLine_at l
+            , _resolution_how = _resolveLine_how l
+            } }
+        (_problemsState_problems st)
+    }
+  _ -> st
+  where
+    pid = _resolveLine_problem l
 
--- | The problems, most recent failure first (ties by id).
+-- | Apply one line of the file.
+applyLine :: ProblemLine -> ProblemsState -> ProblemsState
+applyLine = \case
+  LineOccurred o -> applyOccurrence o
+  LineResolved l -> applyResolve l
+
+-- | Rebuild the list from recorded occurrences.
+replayOccurrences :: [Occurrence] -> ProblemsState
+replayOccurrences = replayLines . map LineOccurred
+
+-- | Rebuild the list from the file's lines, in the order they were saved.
+replayLines :: [ProblemLine] -> ProblemsState
+replayLines = foldl' (flip applyLine) emptyProblemsState
+
+-- | Every problem, most recent failure first (ties by id).
 problemsNewestFirst :: ProblemsState -> [Problem]
 problemsNewestFirst st =
   sortOn (\p -> (Down (_problem_lastAt p), _problem_id p)) (Map.elems (_problemsState_problems st))
+
+-- | The problems not resolved yet, most recent failure first.
+unresolvedNewestFirst :: ProblemsState -> [Problem]
+unresolvedNewestFirst = filter (isNothing . _problem_resolved) . problemsNewestFirst
+
+-- | The resolved problems, most recent failure first.
+resolvedNewestFirst :: ProblemsState -> [Problem]
+resolvedNewestFirst = filter (isJust . _problem_resolved) . problemsNewestFirst
+
+-- | Something that worked, which shows a failure is over.
+data WorkedAgain
+  = WorkedInSession !Text
+    -- ^ A turn of this session finished without failing.
+  | WorkedOnProvider !Text
+    -- ^ A turn on this provider ('providerKeyOf') finished without failing,
+    -- or a test asked the provider and it answered.
+  | WorkedInSchedule !Text !UTCTime
+    -- ^ A run of this schedule (id, creation time) finished without failing.
+  deriving stock (Eq, Show)
+
+-- | The unresolved problems that what worked at @at@ shows are over: only
+-- ones whose last failure was not later than that.
+problemsWorkedAgain :: WorkedAgain -> UTCTime -> ProblemsState -> [Problem]
+problemsWorkedAgain w at st =
+  [ p | p <- unresolvedNewestFirst st, _problem_lastAt p <= at, covers (_problem_source p) p ]
+  where
+    covers src p = case w of
+      WorkedInSession sid ->
+        _problemSource_kind src == SourceSession && _problemSource_id src == sid
+      WorkedOnProvider key ->
+        isProviderCode (_problem_code p) && _problem_providerKey p == Just key
+      WorkedInSchedule jid created ->
+        _problemSource_kind src == SourceSchedule && _problemSource_id src == jid
+          && _problemSource_createdAt src == Just created

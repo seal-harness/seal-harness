@@ -180,3 +180,68 @@ spec = describe "Seal.Problems" $ do
       reconcileProblems h' paths store now `shouldReturn` 0
       st <- readProblemsState h'
       map _problem_count (problemsNewestFirst st) `shouldBe` [2]
+
+  it "resolves a problem once, keeps it resolved after a restart, and tells the listener once" $
+    withSystemTempDirectory "problems" $ \dir -> do
+      let path = dir </> "problems.jsonl"
+      told <- newIORef (0 :: Int)
+      h <- openProblems path (\_ -> modifyIORef' told (+ 1))
+      _ <- recordOccurrence h (failed "e1")
+      pid <- problemIdOf h
+      first <- resolveProblem h pid (addUTCTime 60 t0)
+      fmap (fmap _resolution_how . _problem_resolved) (resolvedOf first) `shouldBe` Just (Just ResolvedByPerson)
+      second <- resolveProblem h pid (addUTCTime 120 t0)
+      -- The second answer says it was already resolved, at the first time.
+      case second of
+        AlreadyResolved p -> fmap _resolution_at (_problem_resolved p) `shouldBe` Just (addUTCTime 60 t0)
+        other -> expectationFailure ("expected already resolved, got " <> show other)
+      readIORef told `shouldReturn` 2
+      resolveProblem h "p_unknown_1" t0 `shouldReturn` NoSuchProblem
+      saved <- readProblemsState h
+      h' <- openProblems path (\_ -> pure ())
+      readProblemsState h' `shouldReturn` saved
+
+  it "resolves what worked again in one saved change, and lists a later failure as new" $
+    withSystemTempDirectory "problems" $ \dir -> do
+      let path = dir </> "problems.jsonl"
+      told <- newIORef (0 :: Int)
+      h <- openProblems path (\_ -> modifyIORef' told (+ 1))
+      _ <- recordOccurrence h (failed "e1")
+      resolveWorkedAgain h [WorkedInSession "s1", WorkedInSession "s1"] (addUTCTime 60 t0) `shouldReturn` 1
+      resolveWorkedAgain h [WorkedInSession "s1"] (addUTCTime 90 t0) `shouldReturn` 0
+      readIORef told `shouldReturn` 2
+      _ <- recordOccurrence h ((failed "e2") { _occurrence_at = addUTCTime 120 t0 })
+      st <- readProblemsState h
+      map _problem_reopenedAfter (unresolvedNewestFirst st) `shouldBe` [Just (addUTCTime 60 t0)]
+      map (fmap _resolution_how . _problem_resolved) (resolvedNewestFirst st) `shouldBe` [Just ResolvedWorkedAgain]
+
+  it "resolves a schedule's failures when a later run of it works" $
+    withSystemTempDirectory "problems" $ \dir -> do
+      store <- memoryCronStore
+      csCreate store everyMinute
+      h <- openProblems (dir </> "problems.jsonl") (\_ -> pure ())
+      let rec' = recordingCronStore h store
+          run start status = CronRun { crJobId = cjId everyMinute, crSessionId = ""
+                                     , crStartedAt = start, crEndedAt = Just start
+                                     , crStatus = status, crError = Just "no deps", crChangeId = Nothing }
+      csRecordRun rec' (cjId everyMinute) ((run t0 CrRunning) { crEndedAt = Nothing })
+      csUpdateRun rec' (cjId everyMinute) (\r -> if crStartedAt r == t0 then r { crStatus = CrFailed, crEndedAt = Just t0 } else r)
+      (length . unresolvedNewestFirst <$> readProblemsState h) `shouldReturn` 1
+      let later = addUTCTime 120 t0
+      csRecordRun rec' (cjId everyMinute) ((run later CrRunning) { crSessionId = "s9", crEndedAt = Nothing, crError = Nothing })
+      csUpdateRun rec' (cjId everyMinute) (\r -> if crStartedAt r == later then r { crStatus = CrCompleted, crEndedAt = Just later } else r)
+      st <- readProblemsState h
+      length (unresolvedNewestFirst st) `shouldBe` 0
+      map (fmap _resolution_how . _problem_resolved) (resolvedNewestFirst st) `shouldBe` [Just ResolvedWorkedAgain]
+
+problemIdOf :: ProblemsHandle -> IO Text
+problemIdOf h = do
+  st <- readProblemsState h
+  case problemsNewestFirst st of
+    (p : _) -> pure (_problem_id p)
+    [] -> fail "no problem"
+
+resolvedOf :: ResolveOutcome -> Maybe Problem
+resolvedOf = \case
+  Resolved p -> Just p
+  _ -> Nothing

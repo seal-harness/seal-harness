@@ -2,18 +2,25 @@
 -- | The Problems list's file and its in-memory copy.
 --
 -- @\<state\>\/problems.jsonl@ is append-only and written only by the
--- gateway, through this handle. Each line is one 'Occurrence'; the list in
--- memory is 'replayOccurrences' of the lines, so a restart rebuilds exactly
--- what was saved. A line is on disk before the list in memory changes and
--- before anyone is told, so a change nobody saved is never announced.
+-- gateway, through this handle. Each line is one 'Occurrence' or one
+-- 'ResolveLine'; the list in memory is 'replayLines' of the lines, so a
+-- restart rebuilds exactly what was saved. A line is on disk before the
+-- list in memory changes and before anyone is told, so a change nobody
+-- saved is never announced.
 --
 -- No operation an agent runs has this handle: only the gateway's own turn and
--- schedule code records into it.
+-- schedule code records into it, and only the gateway resolves: when a
+-- signed-in person asks ('Seal.Gateway.Problems'), or when the same thing
+-- worked again ('resolveWorkedAgain').
 module Seal.Problems
   ( ProblemsHandle
   , openProblems
   , problemsLogPath
   , recordOccurrence
+  , ResolveOutcome (..)
+  , resolveProblem
+  , resolveWorkedAgain
+  , sessionProviderKey
   , readProblemsState
   , recordingCronStore
   , reconcileProblems
@@ -30,16 +37,17 @@ import Data.Foldable (for_)
 import Data.Map.Strict qualified as Map
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
-import Data.Maybe (mapMaybe)
+import Data.List (nub)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text qualified as T
-import Data.Time (NominalDiffTime, UTCTime, addUTCTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
 import System.Directory (doesDirectoryExist, doesFileExist, getModificationTime, listDirectory)
 import System.FilePath ((</>))
 
 import Seal.Config.Paths (SealPaths (..), sessionsRoot)
 import Seal.Cron.Scheduler (cronStaleAfterSeconds, maxConsecutiveFailures, maxRetainedRuns, reconcileMessage)
 import Seal.Cron.Store (CronStore (..))
-import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..))
+import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..), cronJobIdText)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.Problems.Model
@@ -70,7 +78,7 @@ openProblems path onChange = do
   existed <- doesFileExist path
   repairLogTail path
   rows <- readLogLines path
-  let st = replayOccurrences (mapMaybe A.decodeStrict rows)
+  let st = replayLines (mapMaybe A.decodeStrict rows)
   ProblemsHandle path <$> newMVar () <*> newTVarIO st <*> pure onChange <*> pure existed
 
 -- | Save one occurrence and count it. Returns 'False', and saves nothing,
@@ -100,6 +108,67 @@ saveOccurrence h announce o =
               _problemsHandle_onChange h st' `catch` \(_ :: SomeException) -> pure ()
             pure True
 
+-- | What resolving a problem by hand came to.
+data ResolveOutcome
+  = Resolved !Problem
+    -- ^ It is resolved now.
+  | AlreadyResolved !Problem
+    -- ^ It was resolved before, and stays as it was.
+  | NoSuchProblem
+  deriving stock (Eq, Show)
+
+-- | Resolve a problem because a signed-in person asked. Saved before the
+-- list changes and before anyone is told. Resolving one already resolved
+-- saves nothing and says so. A failed write throws.
+resolveProblem :: ProblemsHandle -> T.Text -> UTCTime -> IO ResolveOutcome
+resolveProblem h pid at =
+  withMVar (_problemsHandle_lock h) $ \() -> do
+    st <- readTVarIO (_problemsHandle_state h)
+    case Map.lookup pid (_problemsState_problems st) of
+      Nothing -> pure NoSuchProblem
+      Just p | Just _ <- _problem_resolved p -> pure (AlreadyResolved p)
+      Just _ -> do
+        st' <- saveLines h st [ResolveLine pid at ResolvedByPerson]
+        pure (maybe NoSuchProblem Resolved (Map.lookup pid (_problemsState_problems st')))
+
+-- | Resolve every unresolved problem that what worked at @at@ shows is over
+-- ('problemsWorkedAgain'), as one saved change. Returns how many.
+resolveWorkedAgain :: ProblemsHandle -> [WorkedAgain] -> UTCTime -> IO Int
+resolveWorkedAgain h worked at =
+  withMVar (_problemsHandle_lock h) $ \() -> do
+    st <- readTVarIO (_problemsHandle_state h)
+    let ids = nub [ _problem_id p | w <- worked, p <- problemsWorkedAgain w at st ]
+    if null ids
+      then pure 0
+      else do
+        _ <- saveLines h st [ ResolveLine pid at ResolvedWorkedAgain | pid <- ids ]
+        pure (length ids)
+
+-- | Append lines, then change the list and tell the listener once. Runs
+-- under the lock. A line is on disk before the list changes; one that can't
+-- be written throws, and the list keeps the lines written before it.
+saveLines :: ProblemsHandle -> ProblemsState -> [ResolveLine] -> IO ProblemsState
+saveLines h st0 ls = do
+  let go st [] = pure st
+      go st (l : rest) = do
+        result <- appendLogLine (_problemsHandle_path h) (BL.toStrict (A.encode l))
+        case result of
+          Left err -> do
+            atomically (writeTVar (_problemsHandle_state h) st)
+            ioError (userError err)
+          Right () -> go (applyResolve l st) rest
+  st' <- go st0 ls
+  atomically (writeTVar (_problemsHandle_state h) st')
+  _problemsHandle_onChange h st' `catch` \(_ :: SomeException) -> pure ()
+  pure st'
+
+-- | The 'providerKeyOf' the provider a session's @session.json@ names, if it
+-- can be read.
+sessionProviderKey :: SealPaths -> T.Text -> IO (Maybe T.Text)
+sessionProviderKey paths sid =
+  fmap providerKeyOf <$> sessionProvider (sessionsRoot paths </> T.unpack sid </> "session.json")
+    `catch` \(_ :: SomeException) -> pure Nothing
+
 -- | The list as saved so far.
 readProblemsState :: ProblemsHandle -> IO ProblemsState
 readProblemsState h = readTVarIO (_problemsHandle_state h)
@@ -108,8 +177,10 @@ readProblemsState h = readTVarIO (_problemsHandle_state h)
 -- shows by itself: a run that could not start, a run cut off when Seal
 -- stopped, and the schedule being switched off after repeated failures. A
 -- run whose turn failed is recorded by the turn. Only rows that become
--- failed through this store are recorded, never older ones. A failure to
--- record is ignored here: the run row is still the record of what happened.
+-- failed through this store are recorded, never older ones. A run that
+-- finishes without failing resolves the schedule's problems from before it.
+-- A failure to record is ignored here: the run row is still the record of
+-- what happened.
 recordingCronStore :: ProblemsHandle -> CronStore -> CronStore
 recordingCronStore h store = store
   { csUpdateRun = \jid f -> do
@@ -117,11 +188,17 @@ recordingCronStore h store = store
       csUpdateRun store jid f
       after <- csListRuns store jid maxRetainedRuns
       mJob <- csRead store jid
-      let wasFailed = Map.fromList [ (crStartedAt r, crStatus r == CrFailed) | r <- before ]
-          newlyFailed = [ r | r <- after, crStatus r == CrFailed
-                            , not (Map.findWithDefault False (crStartedAt r) wasFailed) ]
-      for_ mJob $ \job -> for_ newlyFailed $ \run ->
-        for_ (runOccurrence reconcileMessage job run) record
+      let statusBefore = Map.fromList [ (crStartedAt r, crStatus r) | r <- before ]
+          became st = [ r | r <- after, crStatus r == st
+                          , Map.lookup (crStartedAt r) statusBefore /= Just st ]
+      for_ mJob $ \job -> do
+        for_ (became CrFailed) $ \run ->
+          for_ (runOccurrence reconcileMessage job run) record
+        for_ (became CrCompleted) $ \run -> do
+          now <- getCurrentTime
+          let at = fromMaybe now (crEndedAt run)
+          void (resolveWorkedAgain h [WorkedInSchedule (cronJobIdText (cjId job)) (cjCreatedAt job)] at)
+            `catch` \(_ :: SomeException) -> pure ()
   , csModify = \jid f -> do
       before <- csModify store jid f
       after <- csRead store jid
