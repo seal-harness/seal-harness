@@ -193,6 +193,21 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
             _ -> expectationFailure "no tool-role message emitted (or not an object)"
         Nothing -> expectationFailure "messages missing"
 
+    -- OpenAI refuses a request where anything but the tool messages follows
+    -- an assistant message with tool_calls, and an empty user message.
+    it "puts the tool messages right after the tool calls, then the user's text, and no empty user message" $ do
+      let cr = minimalReq
+            { crMessages =
+                [ textMsg User "go"
+                , Message Assistant [CbToolUse (ToolCallId "c1") (OpName "ASK_HUMAN") (object [])]
+                , Message User [CbToolResult (ToolCallId "c1") [TrpText "yes"] False]
+                , Message Assistant [CbToolUse (ToolCallId "c2") (OpName "ASK_HUMAN") (object [])]
+                , Message User [CbToolResult (ToolCallId "c2") [TrpText "no"] True, CbText "hello"]
+                ]
+            }
+      map roleOf <$> arrAt "messages" (reqObject cr)
+        `shouldBe` Just (map Just ["user", "assistant", "tool", "assistant", "tool", "user"])
+
   describe "mapFinishReason" $ do
     it "maps stop / tool_calls / tool_use / length / content_filter / unknown" $ do
       mapFinishReason "stop"            `shouldBe` StopEnd

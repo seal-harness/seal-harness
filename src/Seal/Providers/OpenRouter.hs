@@ -243,12 +243,16 @@ msgOpenAi (Message role blocks) =
                           , Chat.tool_call_id = i
                           }
                        | CbToolResult (ToolCallId i) parts _ <- blocks ]
-      mainMsg = case role of
-        User -> Chat.User
-          { Chat.content = V.fromList (attachContents <> textContents)
-          , Chat.name = Nothing
-          }
-        Assistant -> Chat.Assistant
+      userContents = attachContents <> textContents
+  in case role of
+       -- A user message carrying tool results: the @tool@ messages first,
+       -- right after the assistant's tool calls (OpenAI refuses anything in
+       -- between), then the user's own content, left out when there is none
+       -- (an empty user message is refused too).
+       User -> toolResultMsgs
+         <> [ Chat.User { Chat.content = V.fromList userContents, Chat.name = Nothing }
+            | not (null userContents) || null toolResultMsgs ]
+       Assistant -> Chat.Assistant
           { Chat.assistant_content =
               if null textContents then Nothing else Just (V.fromList textContents)
           , Chat.tool_calls =
@@ -256,8 +260,7 @@ msgOpenAi (Message role blocks) =
           , Chat.refusal = Nothing
           , Chat.name = Nothing
           , Chat.assistant_audio = Nothing
-          }
-  in mainMsg : toolResultMsgs
+          } : toolResultMsgs
   where
     mkToolCall i n inp =
       OATC.ToolCall_Function
