@@ -1,5 +1,6 @@
 import type { Result } from '../api/client'
 import { createStore, type Store } from '../store'
+import { problemOf } from './problem'
 
 export type DownloadState =
   | { phase: 'idle' }
@@ -25,7 +26,7 @@ export function createDownload(save: (path: string) => Promise<Result<{ truncate
       if (store.get().phase === 'pending') return
       store.set({ phase: 'pending', path })
       const r = await save(path)
-      store.set(r.ok ? { phase: 'done', path, truncated: r.value.truncated } : { phase: 'failed', path, message: r.error.message })
+      store.set(r.ok ? { phase: 'done', path, truncated: r.value.truncated } : { phase: 'failed', path, message: problemOf(r.error).text })
     },
   }
 }

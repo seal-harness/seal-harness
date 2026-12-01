@@ -26,7 +26,16 @@ it('a failed download says it failed, never done', async () => {
   void d.start('/w/s1/a.txt')
   s.calls[0]!.done({ ok: false, error: { kind: 'refused', status: 403, message: 'permission denied' } })
   await tick()
-  expect(d.get()).toEqual({ phase: 'failed', path: '/w/s1/a.txt', message: 'permission denied' })
+  expect(d.get()).toEqual({ phase: 'failed', path: '/w/s1/a.txt', message: "Seal isn't allowed to read this location." })
+})
+
+it("a failed download is worded, never the gateway's own text", async () => {
+  const s = saver()
+  const d = createDownload(s.save)
+  void d.start('/w/s1/a.txt')
+  s.calls[0]!.done({ ok: false, error: { kind: 'failed', status: 500, message: 'exec error: ssh: /home/u/.ssh/known_hosts changed' } })
+  await tick()
+  expect(d.get()).toEqual({ phase: 'failed', path: '/w/s1/a.txt', message: "Seal couldn't read this (server error 500)." })
 })
 
 it('a file cut off by the gateway is reported as only partly saved', async () => {
