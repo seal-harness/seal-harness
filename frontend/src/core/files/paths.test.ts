@@ -1,4 +1,4 @@
-import { childPath, crumbs, inside, normalise } from './paths'
+import { childPath, collapseCrumbs, crumbs, inside, normalise, parent } from './paths'
 
 const ROOT = '/home/me/.cache/seal/workdirs/s1'
 
@@ -27,4 +27,23 @@ it('the breadcrumb runs from the session folder to the open folder', () => {
   ])
   expect(crumbs(ROOT, ROOT)).toEqual([{ name: 's1', path: ROOT }])
   expect(crumbs(ROOT, '/etc')).toEqual([{ name: 's1', path: ROOT }])
+})
+
+it('from the top folder, paths and crumbs have one slash between names', () => {
+  expect(childPath('/', '/', 'home')).toBe('/home')
+  expect(crumbs('/', '/home/rs')).toEqual([{ name: '/', path: '/' }, { name: 'home', path: '/home' }, { name: 'rs', path: '/home/rs' }])
+  expect(crumbs('/', '/')).toEqual([{ name: '/', path: '/' }])
+})
+
+it('the folder holding a path, and the top folder holds itself', () => {
+  expect(parent('/home/rs/a.txt')).toBe('/home/rs')
+  expect(parent('/home')).toBe('/')
+  expect(parent('/')).toBe('/')
+})
+
+it('a long breadcrumb keeps the top and the last folders, with one step for the ones between', () => {
+  const trail = crumbs('/', '/a/b/c/d/e/f')
+  expect(collapseCrumbs(trail, 5).map((c) => c.name)).toEqual(['/', '…', 'd', 'e', 'f'])
+  expect(collapseCrumbs(trail, 5)[1]).toEqual({ name: '…', path: '/a/b/c' })
+  expect(collapseCrumbs(trail.slice(0, 5), 5)).toEqual(trail.slice(0, 5))
 })
