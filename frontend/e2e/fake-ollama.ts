@@ -25,7 +25,7 @@ export function replyTo(text: string): string {
   ].join('\n')
 }
 
-type ChatMessage = { role: string; content?: string }
+type ChatMessage = { role: string; content?: string; tool_calls?: ToolCall[] }
 type ToolCall = { function: { name: string; arguments: Record<string, unknown> } }
 
 function lastUserText(messages: ChatMessage[]): string {
@@ -43,6 +43,29 @@ export function askFor(text: string): ToolCall | null {
   const [question = '', ...choices] = m[1]!.split('|').map((p) => p.trim())
   const options = choices.filter(Boolean).map((label) => ({ label, description: `Answer "${label}"` }))
   return { function: { name: 'ASK_HUMAN', arguments: options.length ? { question, options } : { question } } }
+}
+
+/**
+ * A user message `tool: <text>` makes the model use two tools before it
+ * replies: it lists the running harnesses (read-only, changes nothing), and
+ * calls a tool that does not exist, which fails. So a turn has two steps,
+ * one of them failed.
+ */
+export function toolsFor(text: string): ToolCall[] | null {
+  if (!/^(?:\[[^\]]*\]\s*)?tool:/.test(text)) return null
+  return [
+    { function: { name: 'HARNESS_LIST', arguments: {} } },
+    { function: { name: 'NO_SUCH_TOOL', arguments: { path: 'nothing' } } },
+  ]
+}
+
+/** The reply once the tools of a `tool:` message have answered. */
+export const TOOLS_REPLY = '**Tools used.** Nothing needs changing.'
+
+/** Whether the model's last tool calls were those of a `tool:` message (the message itself may be cut from the history). */
+function afterTools(messages: ChatMessage[]): boolean {
+  const asked = [...messages].reverse().find((m) => m.role === 'assistant')
+  return asked?.tool_calls?.some((c) => c.function.name === 'HARNESS_LIST') ?? false
 }
 
 /** A user message `fail: ...` makes the model answer with an HTTP error. */
@@ -75,8 +98,12 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
           return
         }
         const last = parsed.messages[parsed.messages.length - 1]
-        const ask = last?.role === 'tool' ? null : askFor(lastUserText(parsed.messages))
-        const reply = last?.role === 'tool' ? replyToAnswer(last.content ?? '') : replyTo(lastUserText(parsed.messages))
+        const userText = lastUserText(parsed.messages)
+        const tools = last?.role === 'tool' ? null : toolsFor(userText)
+        const ask = last?.role === 'tool' ? null : askFor(userText)
+        const reply = last?.role !== 'tool' ? replyTo(userText)
+          : afterTools(parsed.messages) ? TOOLS_REPLY
+          : replyToAnswer(last.content ?? '')
         res.setHeader('content-type', 'application/x-ndjson')
         const chunk = (content: string, done: boolean, toolCalls?: ToolCall[]) =>
           JSON.stringify({
@@ -85,12 +112,13 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
             done,
             ...(done ? { done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 } : {}),
           }) + '\n'
-        if (ask) {
+        const calls = tools ?? (ask ? [ask] : null)
+        if (calls) {
           if (parsed.stream === false) {
-            res.end(chunk('', true, [ask]))
+            res.end(chunk('', true, calls))
             return
           }
-          res.write(chunk('', false, [ask]))
+          res.write(chunk('', false, calls))
           res.end(chunk('', true))
           return
         }
