@@ -4,7 +4,7 @@ module Seal.Gateway.BroadcastSpec (spec) where
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Concurrent.STM (TVar)
+import Control.Concurrent.STM (TVar, newTVarIO)
 import Control.Exception (catch, SomeException, ErrorCall (..), throwIO, try)
 import Control.Monad (void)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -12,6 +12,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time.Clock (addUTCTime)
 import Test.Hspec
 
 import Data.Default (def)
@@ -30,6 +31,7 @@ import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Cron.Operations (createJob)
+import Seal.Cron.Scheduler (CronScheduler (..), tick)
 import Seal.Gateway.StreamBroker
   (BrokerEvent (..), StreamBroker, newStreamBroker, subscribe, thinkingSessions)
 
@@ -170,6 +172,26 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       seen `shouldReturn` []
       job <- either (fail . T.unpack) pure =<< createJob base "Daily" "0 8 * * *" Nothing "hello" Nothing Nothing Nothing True False
       _ <- csModify (announceCronWrites mBroker base) (cjId job) id
+      seen `shouldReturn` [BeChanged ChangedSchedules]
+
+    it "a scheduled run through the schedule store open pages follow announces schedules" $ do
+      (mBroker, seen) <- changes
+      base <- memoryCronStore
+      job <- either (fail . T.unpack) pure =<< createJob base "Every minute" "* * * * *" Nothing "hello" Nothing Nothing Nothing True False
+      stop <- newTVarIO False
+      let store = announceCronWrites mBroker base
+          scheduler = CronScheduler
+            { csStore = store
+            , csFireDelegate = \_ -> pure (Right (mkSid "cron-run"))
+            , csClock = pure (addUTCTime 600 (cjCreatedAt job))
+            , csTickInterval = 60
+            , csStopSignal = stop
+            , csMaxConcurrent = 5
+            , csNotifyHuman = \_ -> pure ()
+            }
+      tick scheduler
+      ran <- csRead base (cjId job)
+      fmap cjRunCount ran `shouldBe` Just 1
       seen `shouldReturn` [BeChanged ChangedSchedules]
 
   describe "broadcastToolCall" $ do

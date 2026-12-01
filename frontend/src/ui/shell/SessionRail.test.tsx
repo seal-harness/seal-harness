@@ -83,3 +83,22 @@ it("a row shows its tab's character; a session a harness works in is listed once
   expect(b.map((x) => x.getAttribute('href'))).toEqual(['/sessions/harness/2'])
   expect(within(b[0]!).getByRole('img', { name: 'Tab 2' })).toBeInTheDocument()
 })
+
+it('while live updates are down the list says as of when it is shown', () => {
+  const fake = createFakePorts()
+  const unread: Unread = { get: () => 0, subscribe: () => () => {}, isUnread: () => false }
+  const since = new Date(2026, 10, 30, 9, 41).toISOString()
+  const { rerender } = render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={lists} unread={unread} now={0} shownAsOf={since} />
+    </PortsProvider>,
+  )
+  const nav = screen.getByRole('navigation', { name: 'Sessions' })
+  expect(nav).toHaveTextContent('Shown as of 09:41. Updates again once live updates are back.')
+  rerender(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={lists} unread={unread} now={0} shownAsOf={null} />
+    </PortsProvider>,
+  )
+  expect(nav).not.toHaveTextContent('Shown as of')
+})

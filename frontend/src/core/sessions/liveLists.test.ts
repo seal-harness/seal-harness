@@ -1,5 +1,4 @@
 import type { Result } from '../api/client'
-import { createFakePorts } from '../connection/fakePorts'
 import { createStore } from '../store'
 import type { LiveConnection } from '../stream/live'
 import type { ConnState } from '../connection/socket'
@@ -129,33 +128,21 @@ it('a question or a running turn in a session still listed without a title reloa
   expect(loads).toBe(3)
 })
 
-it('while live updates are down the lists are read again every few seconds, and no more once they are back', async () => {
-  const fake = createFakePorts()
+it('while live updates are down the lists keep what they showed, with no reads; the reconnect catches up once', async () => {
   const state = createStore<ConnState>({ s: 'live' })
   const live = { onFrame: () => () => {}, state } as unknown as LiveConnection
   let loads = 0
-  const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live, fake.ports.clock.setTimer)
+  const madeOffline = { ...empty, recentSessions: [{ id: 'made-offline' }] } as unknown as Lists
+  const lists = createLiveLists(async () => (loads++, { ok: true, value: loads > 1 ? madeOffline : empty }) as Result<Lists>, live)
   const unfollow = lists.follow()
   await tick()
-  fake.advance(10_000)
+  state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
   await tick()
   expect(loads).toBe(1)
-  state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
-  fake.advance(3000)
-  await tick()
-  expect(loads).toBe(2)
-  fake.advance(3000)
-  await tick()
-  expect(loads).toBe(3)
+  expect(lists.get()).toEqual({ phase: 'ready', data: empty })
   state.set({ s: 'live' })
   await tick()
-  expect(loads).toBe(4)
-  fake.advance(9000)
-  await tick()
-  expect(loads).toBe(4)
-  state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
+  expect(loads).toBe(2)
+  expect(lists.get().data?.recentSessions.map((x) => x.id)).toEqual(['made-offline'])
   unfollow()
-  fake.advance(9000)
-  await tick()
-  expect(loads).toBe(4)
 })

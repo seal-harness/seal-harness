@@ -113,12 +113,13 @@ import Seal.Tools.Exec.FileExplorer (mkLocalFileExplorer, mkRemoteFileExplorer)
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Gateway.Server (runGateway)
 import Seal.Providers.OllamaReadinessProbe
-  ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
+  ( ProbesConfig (..), mkOllamaProbes, defaultProbesConfig, defaultTtlMicro, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
-import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, restoreFailedLastTurns)
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceCronWrites, broadcastChanged, restoreFailedLastTurns)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
-import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
+import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking, subscriberCount)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Audit.Log (AuditSink (..), fileAuditSinkWithGit, setAuditLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo, gitShortHead)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -370,11 +371,22 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- the @adProviders@ seam, so an edited @base_url@ takes effect without a
   -- restart.
   let loadProbeCfg = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
+  -- Created here, before the probes, so a change in what Ollama answers can
+  -- tell open pages.
+  broker <- newStreamBroker 1024
   probes <- mkOllamaProbes (defaultProbesConfig mgr loadProbeCfg)
+    { pcOnChange = broadcastChanged (Just broker) ChangedProviders }
   -- Warm the cache at startup, non-blocking: 'oprRefresh' forks and returns, so
   -- the first @\/api\/providers@ is not blank and the HTTP bind is never
   -- delayed.
   oprRefresh probes
+  -- Ollama cannot tell Seal when it starts, stops or gains a model, so while a
+  -- page is open Seal asks it again once the cached answer is due; a changed
+  -- answer is announced (above), and the pages read it again.
+  void (forkIO (forever (do
+    threadDelay defaultTtlMicro
+    watching <- (> 0) <$> subscriberCount broker
+    when watching (oprRefresh probes))))
   let pr = ProviderRuntime
             { prConfigPath  = cfgPath
             , prVault       = rt
@@ -403,7 +415,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- (the scheduler records a Failed run, same as the old stub, but only
   -- for the brief window before sendDeps exists).
   cronSendDepsRef <- newIORef (Nothing :: Maybe SendDeps)
-  broker <- newStreamBroker 1024
+  -- The schedule store the scheduler and its run updates write through: each
+  -- saved change (last run, run count, switching off) tells open pages.
+  let cronStore = announceCronWrites (Just broker) (bCronStore backends0)
   -- Cross-session audit log: set up the process-global audit logger.
   -- Writes monthly-rotated files under @~\/.seal\/audit\/@, capturing the
   -- config repo's git HEAD hash on each write, and tells open pages when an
@@ -511,11 +525,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- in-flight forever — the bug this all exists to fix.
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
-              csUpdateRun (bCronStore backends0) (cjId job)
+              csUpdateRun cronStore (cjId job)
                 (applyRunOutcome now outcome)
               case outcome of
                 Left _ ->
-                  checkAutoDisable (bCronStore backends0) (\_ -> pure ()) now job
+                  checkAutoDisable cronStore (\_ -> pure ()) now job
                 Right _ -> pure ()
               unregisterCronHandler (sessionIdText sid)
             void (forkIO (void (handleSend sendDeps sid Nothing (cjPrompt job))))
@@ -554,7 +568,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                  (ls ("failed sessions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   _ <- (do
           now <- getCurrentTime
-          n <- reconcileStaleRuns (bCronStore backends0) now
+          n <- reconcileStaleRuns cronStore now
           when (n > 0) $
             logIO logger InfoS (ls ("cron: reconciled " <> T.pack (show n)
                                     <> " stale run row(s) at startup"))
@@ -567,7 +581,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- Start the cron scheduler (background thread).
   cronStopSignal <- newTVarIO False
   let cronScheduler = CronScheduler
-        { csStore = bCronStore backends0
+        { csStore = cronStore
         , csFireDelegate = cronFireDelegate
         , csClock = do
             -- Read once per tick, so it also tells the health check the
