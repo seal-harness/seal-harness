@@ -8,6 +8,7 @@ import { NewProviderEditor } from './NewProviderEditor'
 import { ProviderEditor } from './ProviderEditor'
 import { StatePill } from './StatePill'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
+import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
 
 const GROUP = { padding: '16px 16px 4px' }
@@ -15,6 +16,7 @@ const GROUP = { padding: '16px 16px 4px' }
 export function ProvidersPage() {
   const ports = usePorts()
   const [page] = useState(() => createProvidersPage(ports))
+  useFollowChanges('providers', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const [typed, setTyped] = useState(false)

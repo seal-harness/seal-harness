@@ -79,7 +79,7 @@ export type Frame =
       totalCount: number | null
       requestBefore: string | null
     }
-  | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' }
+  | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' | 'providers' }
   | { type: 'overflow' }
   | ProblemsFrame
   | HealthFrame
@@ -146,6 +146,8 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
       return ok({ type: 'changed', what: 'skills' })
     case 'repos-changed':
       return ok({ type: 'changed', what: 'repos' })
+    case 'providers-changed':
+      return ok({ type: 'changed', what: 'providers' })
     case 'lists':
       return decodeLists(v)
     case 'error': {
