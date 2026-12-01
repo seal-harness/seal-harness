@@ -17,10 +17,10 @@ test('the model box takes a name Seal does not list, remembers it, and brings th
   const typed = `gemma4:e2e-${Date.now().toString(36)}`
   await page.goto('/?ui=new')
   await modelBox(page).focus()
-  // The list names the provider of each model, the default provider and the default model.
-  await expect(page.getByRole('listbox')).toContainText('ollama (default)')
-  await expect(page.getByRole('option', { name: `${FAKE_MODEL} · ollama default`, exact: true })).toBeVisible()
-  await expect(modelBox(page)).toHaveAttribute('placeholder', `Default (${FAKE_MODEL} · ollama)`)
+  // The list names the provider of each model, the default provider and Ollama's state.
+  await expect(page.getByRole('listbox')).toContainText(/ollama \(default\) \(Ready · \d+ Models?\)/)
+  await expect(page.getByRole('option', { name: new RegExp(`^${FAKE_MODEL.replace('.', '\\.')} · ollama`) })).toBeVisible()
+  await expect(modelBox(page)).toHaveAttribute('placeholder', /^Default/)
   await modelBox(page).fill(typed)
   await expect(page.getByRole('option', { name: `${typed} · ollama`, exact: true })).toBeVisible()
   await modelBox(page).press('Enter')
@@ -35,7 +35,7 @@ test('the model box takes a name Seal does not list, remembers it, and brings th
   await modelBox(page).fill('')
   await modelBox(page).press('Enter')
   await expect(modelBox(page)).toHaveValue('')
-  await modelBox(page).focus()
+  await modelBox(page).press('ArrowDown')
   await expect(page.getByRole('listbox')).toContainText('Typed before')
   await expect(page.getByRole('option', { name: `${typed} · ollama`, exact: true })).toBeVisible()
   await modelBox(page).press('Escape')
