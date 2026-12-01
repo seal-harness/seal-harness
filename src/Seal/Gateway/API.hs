@@ -145,9 +145,9 @@ import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
-import Seal.Gateway.ToolResultPreview (clampPreviewBytes, previewEntry)
+import Seal.Gateway.ToolResultPreview (Slice (..), clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
-  (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
+  (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
 import Seal.Harness.Id (newHarnessId)
 import Seal.Harness.Registry (HarnessRegistry, snapshot)
@@ -424,6 +424,10 @@ dispatchApi deps req respond =
     -- skipped.
     (m', ["api", "sessions", sid, "transcript"]) | m' == methodGet ->
       respond =<< handleTranscript deps sid req
+    -- GET /api/sessions/:id/transcript/tool-result -> one slice of a tool
+    -- result the transcript route sent shortened.
+    (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
+      respond =<< handleToolResultSlice deps sid req
     -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
     -- ('adSend' = 'Just'), route the message through the real agent loop
     -- (slash registry vs plain turn) and return the outcome. When 'adSend'
@@ -3532,6 +3536,43 @@ handleTranscript deps sidTxt req =
       pure (responseLBS status200 [jsonHeader, timingHeader, hasMoreHdr, totalCountHdr] body)
   where
     msDiff a b = round (realToFrac (b `diffUTCTime` a) * 1000 :: Double)
+
+-- | GET /api/sessions/:id/transcript/tool-result?entry=&block=&part=&offset=&limit=
+-- One slice of a tool-result text part, by UTF-8 byte offset: @text@,
+-- @offset@, @nextOffset@ (null at the end) and @totalBytes@. @limit@ is at
+-- most 'maxSliceBytes' (also its default). The part is read from the same
+-- entries the transcript route serves, so a slice never holds more than
+-- the transcript does. 404 when the session, entry or part isn't there;
+-- 400 for a missing number or an offset that doesn't start a character.
+handleToolResultSlice :: ApiDeps -> Text -> Request -> IO Response
+handleToolResultSlice deps sidTxt req =
+  case (mkSessionId sidTxt, mEntry, num "block", num "part", num "offset") of
+    (Left _, _, _, _, _) -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    (Right sid, Just entryId, Just blockN, Just partN, Just offset) -> do
+      let paths = srPaths (adSessionRuntime deps)
+      active <- readIORef (srActive (adSessionRuntime deps))
+      (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
+      let found = listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ]
+      pure $ case found >>= toolResultText blockN partN of
+        Nothing -> errJson status404 "tool result not found"
+        Just t -> case slicePart offset limit t of
+          Left e -> errJson status400 e
+          Right sl -> jsonOk (object
+            [ "text" .= sliceText sl
+            , "offset" .= sliceOffset sl
+            , "nextOffset" .= sliceNext sl
+            , "totalBytes" .= sliceTotal sl
+            ])
+    _ -> pure (errJson status400 "entry, block, part and offset are required")
+  where
+    num key = parseNatQuery key req
+    limit = maybe maxSliceBytes (max 1 . min maxSliceBytes) (num "limit")
+    mEntry = case lookup "entry" (queryString req) of
+      Just (Just bs) | not (BS.null bs), BS.length bs <= 128 -> either (const Nothing) Just (TE.decodeUtf8' bs)
+      _ -> Nothing
+    entryIdOf = \case
+      Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
+      _ -> Nothing
 
 -- | A non-negative whole number from the query string: digits only, at
 -- most twelve of them, so it can't overflow. 'Nothing' when absent or not

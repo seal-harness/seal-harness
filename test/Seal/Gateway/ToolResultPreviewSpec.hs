@@ -25,6 +25,18 @@ instance Arbitrary Mixed where
 bytes :: Text -> Int
 bytes = BS.length . TE.encodeUtf8
 
+-- | Every slice from offset 0, following nextOffset.
+allSlices :: Int -> Text -> Either Text [Slice]
+allSlices limit t = go (0 :: Int) 0
+  where
+    go n off
+      | n > 1000 = Left "did not end"
+      | otherwise = do
+          s <- slicePart off limit t
+          case sliceNext s of
+            Nothing -> Right [s]
+            Just next -> (s :) <$> go (n + 1) next
+
 toolEntry :: Text -> [Text] -> Value
 toolEntry eid parts = object
   [ "id" .= eid
@@ -80,6 +92,24 @@ spec = describe "Seal.Gateway.ToolResultPreview" $ do
            .&&. TE.decodeUtf8' (TE.encodeUtf8 p) === Right p
            .&&. (T.null rest || bytes p + bytes (T.take 1 rest) > limit)
 
+  it "slices joined give back the original, each at most the limit unless one character is larger" $
+    property $ \(Mixed t) (Positive limit0) ->
+      let limit = 1 + limit0 `mod` 12
+      in case allSlices limit t of
+           Left e -> counterexample (T.unpack e) False
+           Right ss ->
+             T.concat (map sliceText ss) === t
+               .&&. conjoin [ bytes (sliceText s) <= max limit 4 | s <- ss ]
+               .&&. conjoin [ sliceTotal s === bytes t | s <- ss ]
+
+  it "refuses an offset inside a character or past the end" $ do
+    let t = "\233a" :: Text
+    slicePart 1 10 t `shouldSatisfy` either (const True) (const False)
+    slicePart 4 10 t `shouldSatisfy` either (const True) (const False)
+    slicePart (-1) 10 t `shouldSatisfy` either (const True) (const False)
+    fmap sliceText (slicePart 2 10 t) `shouldBe` Right "a"
+    fmap sliceNext (slicePart 3 10 t) `shouldBe` Right Nothing
+
   it "shortens a large tool-result part, says where to load the rest, and drops raw" $ do
     let big = T.replicate 100 "x"
         e = previewEntry 16 (toolEntry "57" ["small", big])
@@ -92,6 +122,7 @@ spec = describe "Seal.Gateway.ToolResultPreview" $ do
         field "ref" short `shouldBe` Just (object ["entryId" .= ("57" :: Text), "block" .= (0 :: Int), "part" .= (1 :: Int)])
       other -> expectationFailure ("unexpected parts: " <> show other)
     field "raw" e `shouldBe` Just (String "")
+    toolResultText 0 1 (toolEntry "57" ["small", big]) `shouldBe` Just big
 
   it "leaves an entry with only small results as it was" $ do
     let e = toolEntry "3" ["small"]

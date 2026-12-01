@@ -99,6 +99,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionsArchived :: SealRoute '[] '[] Bodyless Resp
   RouteSessionsSearch :: SealRoute '[] '[] Bodyless Resp
   RouteSessionTranscript :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
+  RouteSessionToolResult :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionSend   :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionStop   :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionSetupRepo :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
@@ -209,6 +210,7 @@ routeMeta = \case
   RouteSessionsArchived -> Meta (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionsSearch -> Meta (match "sessions" ./ match "search" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionTranscript -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "transcript" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteSessionToolResult -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "transcript" ./ match "tool-result" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionSend -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "send" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteSessionStop -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "stop" ./ end) qend bodyless (resp (one respCodec)) M.post
   RouteSessionSetupRepo -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "setup-repo" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
@@ -301,6 +303,7 @@ allRoutes =
   , Constructed RouteSessionsArchived
   , Constructed RouteSessionsSearch
   , Constructed RouteSessionTranscript
+  , Constructed RouteSessionToolResult
   , Constructed RouteSessionSend
   , Constructed RouteSessionStop
   , Constructed RouteSessionSetupRepo

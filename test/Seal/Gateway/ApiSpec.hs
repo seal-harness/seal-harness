@@ -1934,6 +1934,34 @@ spec = describe "Seal.Gateway.API" $ do
       (short >>= lookupK "totalBytes") `shouldBe` Just (A.toJSON (T.length big))
       (short >>= lookupK "ref") `shouldBe` Just (A.object ["entryId" .= ("2" :: T.Text), "block" .= (0 :: Int), "part" .= (0 :: Int)])
 
+  it "GET /api/sessions/<sid>/transcript/tool-result gives slices that join to the whole result" $
+    withBigToolResult $ \app sidTxt big -> do
+      let ask offset = runAppBody app (testRequestWithQuery ["api", "sessions", sidTxt, "transcript", "tool-result"]
+            [("entry", Just "2"), ("block", Just "0"), ("part", Just "0"), ("offset", Just (BC.pack (show offset))), ("limit", Just "300")])
+          collect :: Int -> Int -> IO [T.Text]
+          collect n offset
+            | n > 10 = error "did not end"
+            | otherwise = do
+                (status, body) <- ask offset
+                status `shouldBe` 200
+                case A.decode body of
+                  Just (A.Object o) -> do
+                    lookupK "offset" o `shouldBe` Just (A.toJSON offset)
+                    lookupK "totalBytes" o `shouldBe` Just (A.toJSON (T.length big))
+                    let text = case lookupK "text" o of Just (A.String t) -> t; _ -> error "no text"
+                    case lookupK "nextOffset" o of
+                      Just (A.Number next) -> (text :) <$> collect (n + 1) (round next)
+                      _ -> pure [text]
+                  _ -> error ("not an object: " <> show body)
+      slices <- collect 0 16
+      map T.length slices `shouldBe` [300, 300, 300, 84]
+      T.concat (T.take 16 big : slices) `shouldBe` big
+      (past, _) <- ask (1001 :: Int)
+      past `shouldBe` 400
+      (other, _) <- runAppBody app (testRequestWithQuery ["api", "sessions", sidTxt, "transcript", "tool-result"]
+        [("entry", Just "1"), ("block", Just "0"), ("part", Just "0"), ("offset", Just "0")])
+      other `shouldBe` 404
+
   it "GET /api/sessions/<sid>/transcript pulls per-entry timestamps from entries.jsonl" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }

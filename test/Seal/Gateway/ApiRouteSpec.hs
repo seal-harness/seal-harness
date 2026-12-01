@@ -16,7 +16,7 @@ import Seal.Gateway.Route (allRoutes, routeMeta, SealRoute (..))
 -- + 4 channel CRUD routes added in the Channel CRUD feature + 4 setup routes
 -- added by the web first-run setup wizard + 5 cron CRUD routes + the session text search route).
 expectedRouteCount :: Int
-expectedRouteCount = 86
+expectedRouteCount = 87
 
 spec :: Spec
 spec = do
