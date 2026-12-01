@@ -1,16 +1,17 @@
 /**
  * Draws one app scene and compares it with the design's reference, pixel
  * for pixel. The result is written to test-results/visual-report/<scene>/:
- * expected.png, actual.png, difference.png and result.json. It is a report,
- * not a gate: a difference doesn't fail the test, but a scene that can't be
- * drawn as intended (an unanswered request, a page that never settles, a
- * reference that doesn't match its hash) does.
+ * expected.png, actual.png, difference.png and result.json. A scene fails
+ * when its screenshot isn't the one approved in approved.json; without an
+ * approval a difference is only reported (approval.ts has the rule). A scene
+ * that can't be drawn as intended (an unanswered request, a page that never
+ * settles, a reference that doesn't match its hash) fails too.
  */
-import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
+import { judge, readApprovals, sha256, type Verdict } from './approval.ts'
 import { compare } from './compare.ts'
 import { NOW } from './fixtures.ts'
 import { ORIGIN, serve, type Api, type Stream } from './serve.ts'
@@ -19,7 +20,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const REPORT_DIR = join(here, '..', '..', 'test-results', 'visual-report')
 
 type ManifestPage = { file: string; title: string; width: number; height: number }
-const manifest = JSON.parse(readFileSync(join(here, 'reference', 'manifest.json'), 'utf8')) as { browser: string; pages: ManifestPage[] }
+export const manifest = JSON.parse(readFileSync(join(here, 'reference', 'manifest.json'), 'utf8')) as { browser: string; pages: ManifestPage[] }
 
 export type Scene = {
   /** The reference's name, e.g. WorkSession.light; a .dark name is drawn with the system set to dark. */
@@ -43,6 +44,9 @@ export type SceneResult = {
   sameSize: boolean
   boxes: { x: number; y: number; width: number; height: number; pixels: number }[]
   browser: string
+  /** SHA-256 of actual.png: what approved.json records once it is approved. */
+  sha256: string
+  verdict: Verdict
 }
 
 /** The committed reference, checked against its hash list first. */
@@ -52,7 +56,7 @@ function reference(name: string): Buffer {
   const sums = readFileSync(join(dir, 'SHA256SUMS'), 'utf8')
   const want = sums.split('\n').find((l) => l.endsWith(`  ${png}`))?.slice(0, 64)
   const data = readFileSync(join(dir, png))
-  const got = createHash('sha256').update(data).digest('hex')
+  const got = sha256(data)
   if (want !== got) throw new Error(`${png} doesn't match its hash in reference/${process.platform}/SHA256SUMS`)
   return data
 }
@@ -92,10 +96,14 @@ export async function drawScene(page: Page, scene: Scene): Promise<SceneResult> 
   writeFileSync(join(out, 'actual.png'), actual)
   writeFileSync(join(out, 'difference.png'), r.image)
   const browser = page.context().browser()?.version() ?? 'unknown'
+  const hash = sha256(actual)
+  const verdict = judge(scene.name, hash, r.differing, readApprovals())
   const result: SceneResult = {
     name: scene.name, title: ref.title, differing: r.differing, total: r.width * r.height,
     largest: r.largest, sameSize: r.sameSize, boxes: r.boxes, browser: `chromium ${browser}`,
+    sha256: hash, verdict,
   }
   writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 1) + '\n')
+  if (verdict.status === 'fail') throw new Error(`${scene.name}: ${verdict.reason}. See ${join(out, 'difference.png')}`)
   return result
 }

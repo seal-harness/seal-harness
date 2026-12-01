@@ -22,21 +22,22 @@ export default function report(): void {
     '',
     `Drawn with ${results[0]!.browser}. Every pixel counts; nothing is masked. See e2e/visual/differences.md for what each difference is.`,
     '',
-    '| Scene | Differing pixels | Share | Largest boxes |',
-    '|---|---:|---:|---|',
-    ...results.map((r) => `| ${r.name} | ${r.differing} | ${((100 * r.differing) / r.total).toFixed(2)}% | ${r.boxes.slice(0, 3).map(box).join('; ')} |`),
+    '| Scene | Differing pixels | Share | Gate | Largest boxes |',
+    '|---|---:|---:|---|---|',
+    ...results.map((r) => `| ${r.name} | ${r.differing} | ${((100 * r.differing) / r.total).toFixed(2)}% | ${r.verdict.status}: ${r.verdict.reason} | ${r.boxes.slice(0, 3).map(box).join('; ')} |`),
     '',
   ].join('\n')
   writeFileSync(join(REPORT_DIR, 'report.md'), md)
   const html = `<!doctype html><meta charset="utf-8"><title>Visual report</title>
-<style>body{font:14px system-ui;margin:16px}img{width:32%;border:1px solid #ccc}h2{margin-top:32px}</style>
+<style>body{font:14px system-ui;margin:16px}img{width:32%;border:1px solid #ccc}h2{margin-top:32px}code{font-size:12px}</style>
 <h1>Visual report</h1><p>${esc(results[0]!.browser)}. Expected, actual, difference.</p>
 ${results.map((r) => `<h2>${esc(r.name)}: ${r.differing} pixels differ</h2><p>${esc(r.title)}</p>
+<p>Gate: ${esc(r.verdict.status)} (${esc(r.verdict.reason)}). Screenshot SHA-256 <code>${r.sha256}</code></p>
 <ul>${r.boxes.slice(0, 8).map((b) => `<li>${esc(box(b))}</li>`).join('')}</ul>
 <a href="${r.name}/expected.png"><img src="${r.name}/expected.png" alt="expected"></a>
 <a href="${r.name}/actual.png"><img src="${r.name}/actual.png" alt="actual"></a>
 <a href="${r.name}/difference.png"><img src="${r.name}/difference.png" alt="difference"></a>`).join('\n')}`
   writeFileSync(join(REPORT_DIR, 'index.html'), html)
   console.log(`visual report: ${join(REPORT_DIR, 'index.html')}`)
-  for (const r of results) console.log(`  ${r.name.padEnd(28)} ${String(r.differing).padStart(8)} pixels differ`)
+  for (const r of results) console.log(`  ${r.name.padEnd(28)} ${String(r.differing).padStart(8)} pixels differ  ${r.verdict.status}`)
 }
