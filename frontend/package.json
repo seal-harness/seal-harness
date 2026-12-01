@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node scripts/write-manifest.mjs",
     "preview": "vite preview",
     "lint": "oxlint -c oxlint.config.ts --deny-warnings src/app src/core src/ui e2e && node scripts/lint/selftest.mjs",
     "test": "node scripts/check-pins.mjs && npm run lint && vitest run --project core --project ui --project old",
