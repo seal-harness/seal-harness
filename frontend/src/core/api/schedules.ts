@@ -130,3 +130,21 @@ const run: Decoder<ScheduleRun> = (v, at) => {
 /** A schedule's runs, newest first; only runs since the schedule was made. */
 export const listScheduleRuns = (ports: Ports, id: string): Promise<Result<ScheduleRun[]>> =>
   request(ports, { method: 'GET', path: `${path(id)}/runs` }, (v, at) => obj({ runs: arr(run) })(v, at).runs)
+
+/**
+ * Seal's verdict on a schedule and time zone: the next three runs when they
+ * can be used, else the code of what is wrong (`invalid_schedule`,
+ * `unknown_time_zone`). An empty list: the schedule never matches a real date.
+ */
+export type SchedulePreview = { valid: true; nextRuns: string[] } | { valid: false; code: string }
+
+const preview: Decoder<SchedulePreview> = (v, at) => {
+  const p = obj({ valid: bool })(v, at)
+  if (p.valid) return { valid: true, nextRuns: obj({ nextRuns: arr(str) })(v, at).nextRuns }
+  return { valid: false, code: obj({ code: str })(v, at).code }
+}
+
+/** Ask Seal about a schedule and time zone. Nothing is saved. An empty zone is UTC. */
+export const previewSchedule = (ports: Ports, schedule: string, timezone: string): Promise<Result<SchedulePreview>> =>
+  request(ports, { method: 'POST', path: '/api/cron/preview', body: { schedule, ...(timezone ? { timezone } : {}) } }, preview)
+

@@ -15,11 +15,12 @@ test('the automation menu opens schedules and channels by their address', async 
   await expect(automation(page)).toBeVisible()
 })
 
-/** Records every request to the automation routes that would change something. */
+/** Records every request to the automation routes that would change something. A schedule preview saves nothing. */
 function writes(page: Page): string[] {
   const seen: string[] = []
   page.on('request', (r) => {
-    if (r.method() !== 'GET' && /\/api\/(cron|channels)/.test(r.url())) seen.push(`${r.method()} ${new URL(r.url()).pathname}`)
+    const path = new URL(r.url()).pathname
+    if (r.method() !== 'GET' && /\/api\/(cron|channels)/.test(path) && path !== '/api/cron/preview') seen.push(`${r.method()} ${path}`)
   })
   return seen
 }
@@ -242,12 +243,30 @@ test('the schedule helper writes the schedule from plain choices, and Cancel cha
   await dialog.getByLabel('At what time').fill('17:30')
   await dialog.getByLabel('Time zone').selectOption('Europe/Berlin')
   await expect(dialog).toContainText('Runs every Friday at 17:30, Europe/Berlin')
+  await expect(dialog.getByRole('status')).toContainText(/^(Fri \d+ \w+, \d\d:30){3}$/)
   await dialog.getByRole('button', { name: 'Technical details' }).click()
   await expect(dialog).toContainText('30 17 * * 5')
   await dialog.getByRole('button', { name: 'Use this schedule' }).click()
   await expect(page.getByLabel('Schedule', { exact: true })).toHaveValue('30 17 * * 5')
   await expect(page.getByLabel('Time zone')).toHaveValue('Europe/Berlin')
   await expect(automation(page).getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  expect(changes).toEqual([])
+})
+
+test("Seal's verdict on the time zone decides: one it refuses is marked and can't be used", async ({ page }) => {
+  await schedule(page, 'e2e-zone', { enabled: true, timezone: 'Europe/Berlin' })
+  const changes = writes(page)
+  await page.goto('/automation/schedules?ui=new')
+  await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-zone/ }).click()
+  await expect(automation(page)).toContainText(/Runs every day at 03:00, Europe\/Berlin\. Next run: (today|tomorrow) \d\d:00\./)
+  // A zone this browser offers but the server doesn't know.
+  await page.route('**/api/cron/preview', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: false, code: 'unknown_time_zone', field: 'timezone', error: 'x' }) }))
+  await page.getByLabel('Time zone').selectOption('Asia/Tokyo')
+  await expect(page.getByLabel('Time zone')).toHaveAccessibleDescription("Seal doesn't know this time zone. Pick another one.")
+  await automation(page).getByRole('button', { name: 'Help me set it up' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Set up the schedule' })
+  await expect(dialog.getByRole('alert')).toHaveText("Seal doesn't know this time zone. Pick another one.")
+  await expect(dialog.getByRole('button', { name: 'Use this schedule' })).toBeDisabled()
   expect(changes).toEqual([])
 })
 

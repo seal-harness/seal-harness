@@ -63,6 +63,7 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
             f={f}
             problems={problems}
             agents={agents.map((a) => a.id)}
+            on={schedule.enabled}
             canBeBlank={{ timezone: !schedule.timezone, agentId: !schedule.agentId }}
             onChange={edit}
           />

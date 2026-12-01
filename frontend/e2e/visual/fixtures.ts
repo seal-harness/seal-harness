@@ -202,6 +202,9 @@ const nightlyRun = (day: string, took: number, status: 'completed' | 'failed', s
   return { startedAt, endedAt: new Date(Date.parse(startedAt) + took * 1000).toISOString(), status, sessionId, manual: false }
 }
 
+/** Seal's next three runs of nightly, from the scenes' now. */
+export const NIGHTLY_PREVIEW = { valid: true, nextRuns: ['2026-12-01T02:00:00Z', '2026-12-02T02:00:00Z', '2026-12-03T02:00:00Z'] }
+
 /** The design's six newest runs of nightly; the two newest failed. */
 export const NIGHTLY_RUNS = {
   runs: [

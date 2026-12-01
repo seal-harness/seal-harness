@@ -19,8 +19,9 @@ const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSched
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
 const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light']
 const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light']
+const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light', 'AutoScheduleHelper.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light', 'WorkNarrowList.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light', 'AutoScheduleHelper.light', 'WorkNarrowList.light']
 
 export const NOTES: NoteSection[] = [
   {
@@ -100,11 +101,19 @@ export const NOTES: NoteSection[] = [
     scenes: both('AutoSchedules'),
     items: [
       '**Times are in the browser\'s time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser\'s time zone."',
-      '**The schedule hint doesn\'t end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.',
       '**Two hints added: "Up to 4,000 characters. It can\'t start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.',
       '**"Last run" doesn\'t say "failed".** The failures count is shown beside it instead.',
       '**"Run now" left out.** Running a schedule on demand isn\'t built.',
       '**"Save changes" is disabled until something changes.** As on SetSkills.',
+    ],
+  },
+  {
+    title: 'AutoScheduleHelper',
+    scenes: ['AutoScheduleHelper.light'],
+    intro: 'The schedule helper opened on nightly. Behind the dialog the page is AutoSchedules, with its differences.',
+    items: [
+      '**The next three runs read 02:00, not 03:00.** They are Seal\'s times shown in the browser\'s time zone, as on AutoSchedules.',
+      '**The time zone reads "Europe/Berlin", not "Europe/Berlin (this server)".** The page doesn\'t know the server\'s own time zone.',
     ],
   },
   {

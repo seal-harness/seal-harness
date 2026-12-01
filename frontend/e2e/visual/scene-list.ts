@@ -9,8 +9,13 @@ import {
   AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
   vaultFails,
   AGENTS, appApi, cacheSession, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
+  AGENTS, appApi, cacheSession, NIGHTLY_PREVIEW, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
 } from './fixtures.ts'
 import type { Scene } from './scene.ts'
+
+const schedulesApi = {
+  ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS, 'POST /api/cron/preview': NIGHTLY_PREVIEW,
+}
 
 const heading = (name: string) => async (page: import('@playwright/test').Page) =>
   expect(page.getByRole('heading', { name }).first()).toBeVisible()
@@ -64,9 +69,23 @@ export const scenes: Scene[] = [
   {
     name: 'AutoSchedules.light',
     path: '/automation/schedules?ui=new',
-    api: { ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS },
+    api: schedulesApi,
     stream: scheduleStream,
-    ready: async (page) => { await expect(page.getByText('Check the dependencies of seal-harness')).toBeVisible() },
+    ready: async (page) => {
+      await expect(page.getByText('Check the dependencies of seal-harness')).toBeVisible()
+      await expect(page.getByText(/Next run: tomorrow/)).toBeVisible()
+    },
+  },
+  {
+    name: 'AutoScheduleHelper.light',
+    path: '/automation/schedules?ui=new',
+    api: schedulesApi,
+    stream: scheduleStream,
+    act: async (page) => {
+      await expect(page.getByText('Check the dependencies of seal-harness')).toBeVisible()
+      await page.getByRole('button', { name: 'Help me set it up' }).click()
+    },
+    ready: async (page) => { await expect(page.getByRole('dialog').getByRole('status')).toContainText('Thu 3 Dec, 02:00') },
   },
   {
     name: 'AutoScheduleRuns.light',

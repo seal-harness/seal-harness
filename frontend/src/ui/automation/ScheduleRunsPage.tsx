@@ -9,7 +9,7 @@ import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { navigate } from '../shell/router'
 import { Check, ChevronLeft, Cross } from '../settings/icons'
-import { runTime } from './time'
+import { inSentence, runTime } from './time'
 
 const GRID = { display: 'grid', gridTemplateColumns: 'minmax(120px, 176px) minmax(0, 310px) 92px minmax(0, 1fr)', alignItems: 'center', columnGap: 16 }
 const HEAD = { ...GRID, minHeight: 41, padding: '0 16px' }
@@ -19,8 +19,6 @@ const SPIN = { width: 12, height: 12 }
 const CARD = { maxWidth: 640 }
 const INLINE = { display: 'inline-flex', alignItems: 'center', gap: 6 }
 
-/** "Today 03:00" in the middle of a sentence. */
-const inSentence = (t: string) => t.replace(/^(Today|Tomorrow|Yesterday)/, (w) => w.toLowerCase())
 
 /** One link that opens a page of the new app in place. */
 function Link({ to, className, label, children }: { to: Route; className?: string; label?: string; children: ReactNode }) {
