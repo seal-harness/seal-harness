@@ -49,6 +49,8 @@ export type MessageRow = {
   attachments?: RowAttachment[]
   /** The reply was stopped before it was finished; left out otherwise. */
   stopped?: true
+  /** The row says a turn failed; left out otherwise. */
+  failed?: true
   streaming: boolean
 }
 
@@ -107,7 +109,8 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
     const stopped = e.direction === 'response' && e.outcome === 'stopped'
     return { kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false, ...(stopped ? { stopped: true as const } : {}) }
   }
-  return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false }
+  const failed = m.kind === 'turn-failure'
+  return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false, ...(failed ? { failed: true as const } : {}) }
 }
 
 function piecesFor(e: WireEntry, messages: readonly Message[], sessionId: string): Piece[] {

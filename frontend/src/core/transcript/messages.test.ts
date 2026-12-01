@@ -84,5 +84,5 @@ it('a message with files lists each one, with where to show and save it, even wi
 it('a turn that failed on an image says so in a fixed sentence', () => {
   const failed: WireEntry = { ...base, id: '5', timestamp: '', direction: 'request', payload: { failure: { headline: 'the model does not accept images', cause: 'images-not-supported', ref: 'r1' } } }
   const [row] = messageRows('s1', [failed])
-  expect(row).toMatchObject({ from: 'seal', text: '⚠ Turn failed. This model does not accept images.' })
+  expect(row).toMatchObject({ from: 'seal', text: '⚠ Turn failed. This model does not accept images.', failed: true })
 })
