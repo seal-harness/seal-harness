@@ -97,3 +97,25 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .files-tree-chevron { display: flex; transition: transform 120ms ease; }
 .seal.is-slim .steps:not(.is-tree) > .files-tree { display: none; }
 .seal.is-slim .steps.is-tree > :not(.files-tree) { display: none; }
+
+/* File text colours (core/files/highlight.ts names these variables). Each one reads at 4.5:1 or more on --sunken. */
+.seal-light {
+  --hl-foreground: var(--text); --hl-background: var(--sunken); --hl-token-comment: var(--faint); --hl-token-punctuation: var(--muted);
+  --hl-token-keyword: #B42344; --hl-token-string: #0A6146; --hl-token-constant: #0B5CAD; --hl-token-function: #7339C4;
+  --hl-token-type: var(--warn); --hl-token-parameter: #A3401A; --hl-token-string-expression: #19706F;
+  --hl-token-inserted: var(--ok); --hl-token-deleted: var(--bad); --hl-token-link: var(--acc-text);
+}
+.seal-dark {
+  --hl-foreground: var(--text); --hl-background: var(--sunken); --hl-token-comment: var(--faint); --hl-token-punctuation: var(--muted);
+  --hl-token-keyword: #FF7B8E; --hl-token-string: #7EDBA8; --hl-token-constant: #7CC4FF; --hl-token-function: #C8A6FF;
+  --hl-token-type: var(--warn); --hl-token-parameter: #FFA27A; --hl-token-string-expression: #6FD3D3;
+  --hl-token-inserted: var(--ok); --hl-token-deleted: var(--bad); --hl-token-link: var(--acc-text);
+}
+.seal .hl-i { font-style: italic; }
+.seal .hl-b { font-weight: 600; }
+.seal .hl-u { text-decoration: underline; }
+.seal .hl-s { text-decoration: line-through; }
+.seal .hl-u.hl-s { text-decoration: underline line-through; }
+/* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
+   paint containment never clips it, and find and select still reach every line. */
+.seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
