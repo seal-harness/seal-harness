@@ -5355,6 +5355,43 @@ spec = describe "Seal.Gateway.API" $ do
             vhGet vh "seal-machine_user-chg" `shouldReturn` Right "abc"
           Nothing -> expectationFailure "vault handle missing"
 
+    it "PUT /api/repos/:id changing sign-in keeps a stored secret the repository only used (not one Seal named for it)" $
+      withSystemTempDirectory "seal-pat" $ \tmp -> do
+        vr <- makeFakeVaultRuntime [("GH_PAT", "shared")]
+        deps <- mkVaultApp vr tmp
+        let app = apiApp deps
+        createReq <- testPost ["api", "repos"]
+          (A.encode (A.object
+            [ "id"       .= ("shr" :: T.Text)
+            , "url"      .= ("https://github.com/owner/shr.git" :: T.Text)
+            , "vcs_kind" .= ("github" :: T.Text)
+            , "credential" .= A.object
+                [ "kind"      .= ("pat" :: T.Text)
+                , "vault_key" .= ("GH_PAT" :: T.Text)
+                ]
+            ]))
+        (createSt, _) <- runAppBody app createReq
+        createSt `shouldBe` 201
+        putReq <- testPut ["api", "repos", "shr"]
+          (A.encode (A.object
+            [ "url"      .= ("https://github.com/owner/shr.git" :: T.Text)
+            , "vcs_kind" .= ("github" :: T.Text)
+            , "credential" .= A.object
+                [ "kind"      .= ("machine_user" :: T.Text)
+                , "vault_key" .= ("seal-machine_user-shr" :: T.Text)
+                , "username"  .= ("bot-account" :: T.Text)
+                ]
+            , "token"    .= ("abc" :: T.Text)
+            ]))
+        (st, _) <- runAppBody app putReq
+        st `shouldBe` 200
+        mh <- readIORef (vrHandleRef vr)
+        case mh of
+          Just vh -> do
+            vhGet vh "GH_PAT" `shouldReturn` Right "shared"
+            vhGet vh "seal-machine_user-shr" `shouldReturn` Right "abc"
+          Nothing -> expectationFailure "vault handle missing"
+
     describe "a sign-in change that fails partway" $ do
       -- The repository starts with a PAT stored under its own key; the
       -- change moves it to a machine user with a new token under a new key.
@@ -6070,6 +6107,28 @@ spec = describe "Seal.Gateway.API" $ do
       case eCfg of
         Right cfg -> rcDefaultProvider cfg `shouldBe` Nothing
         Left e    -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "DELETE /api/providers/ollama resets its saved address and models; another built-in keeps its section" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+          section = ProviderConfig { pcDefaultModel = Just "qwen3", pcBaseUrl = Just "http://gpu-box:11434", pcModels = Just ["qwen3"] }
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcDefaultProvider = Just "ollama"
+        , rcProviders = Map.fromList [("ollama", section), ("openai", section { pcBaseUrl = Nothing })] }
+      vault <- makeFakeVaultRuntime [("OPENAI_API_KEY", "sk-openai")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "ollama"]) `shouldReturn` 204
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "openai"]) `shouldReturn` 204
+      eCfg <- loadRuntimeConfig cfgPath
+      case eCfg of
+        Right cfg -> do
+          Map.member "ollama" (rcProviders cfg) `shouldBe` False
+          Map.member "openai" (rcProviders cfg) `shouldBe` True
+          rcDefaultProvider cfg `shouldBe` Nothing
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
 
   it "DELETE /api/providers/:name leaves another provider's sign-in in place" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
