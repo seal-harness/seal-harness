@@ -66,14 +66,6 @@ test('providers: Ollama can be reset to its defaults', async ({ page }) => {
   }
 })
 
-test('providers: the list is loaded again when the window gets focus back', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
-  await expect(providers(page).getByRole('button', { name: /Ollama \(local\)/ })).toBeVisible()
-  const again = page.waitForRequest((r) => r.method() === 'GET' && r.url().includes('/api/providers/all'))
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await again
-})
-
 test('secrets: a value of only spaces is refused', async ({ page }) => {
   await page.goto('/settings/secrets?ui=new')
   await settings(page).getByRole('region', { name: 'Secrets' }).getByRole('button', { name: /Add (a )?secret/ }).first().click()

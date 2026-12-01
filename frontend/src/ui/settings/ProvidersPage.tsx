@@ -8,14 +8,13 @@ import { NewProviderEditor } from './NewProviderEditor'
 import { ProviderEditor } from './ProviderEditor'
 import { StatePill } from './StatePill'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
-import { useFollowChanges, useRefreshOnFocus } from './useFollowChanges'
+import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
 
 export function ProvidersPage() {
   const ports = usePorts()
   const [page] = useState(() => createProvidersPage(ports))
   useFollowChanges('providers', page.list)
-  useRefreshOnFocus(page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const [typed, setTyped] = useState(false)
