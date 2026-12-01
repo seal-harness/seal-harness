@@ -5,6 +5,7 @@ import '../styles/seal.css'
 import '../styles/app.css'
 import { getLists } from '../core/api/sessions'
 import { noSessions } from '../core/sessions/list'
+import { showsSessions } from '../core/routes'
 import { createGate } from '../core/auth/gate'
 import { createDrafts } from '../core/drafts/drafts'
 import { createSessionCache } from '../core/sessions/cache'
@@ -54,7 +55,7 @@ function App() {
   return (
     <HealthProvider store={health}>
       <AppShell route={route} theme={theme}>
-        <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} />
+        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} activeId={activeId} starting={route.page === 'start'} now={ports.clock.now()} /> : null}
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}

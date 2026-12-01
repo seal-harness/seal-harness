@@ -1,5 +1,5 @@
 import type { Route } from '../../core/routes'
-import { format } from '../../core/routes'
+import { format, showsSessions } from '../../core/routes'
 import { Logo } from '../kit/Logo'
 import { HealthButton } from '../health/HealthButton'
 import { useLayout } from './layout'
@@ -32,7 +32,7 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
     <header className="topbar">
       {narrow ? (
         <div className="topbar-line">
-          <SessionListButton />
+          {showsSessions(route) ? <SessionListButton /> : null}
           {brand}
           <span className="push"><HealthButton /></span>
         </div>

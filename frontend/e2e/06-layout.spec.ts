@@ -182,11 +182,15 @@ for (const size of SIZES) {
 test.describe('between 800 and 1,100 px', () => {
   test.use({ viewport: { width: 1000, height: 800 } })
 
-  test('the session list opens from the top bar, and list and editor stand side by side', async ({ page }) => {
+  test('the session list opens from the top bar on session pages only, and list and editor stand side by side', async ({ page }) => {
+    await page.goto('/?ui=new')
+    await expect(root(page)).toHaveClass(/is-narrow/)
+    await expect(page.getByRole('button', { name: 'Session list', exact: true })).toBeVisible()
     await page.goto('/settings/agents?ui=new')
     await expect(root(page)).toHaveClass(/is-narrow/)
     await expect(root(page)).not.toHaveClass(/is-slim/)
-    await expect(page.getByRole('button', { name: 'Session list', exact: true })).toBeVisible()
+    await expect(page.getByRole('main', { name: 'Settings' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
     // Two lines of 32 px controls, 8 px apart, as drawn.
     const bar = await page.locator('header.topbar').boundingBox()
     const nav = await page.getByRole('navigation', { name: 'Main' }).boundingBox()
@@ -204,6 +208,22 @@ test('in a wide window the session list stands beside the page and there is no l
   await expect(root(page)).not.toHaveClass(/is-narrow/)
   await expect(page.getByRole('navigation', { name: 'Sessions' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
+})
+
+test('the session list stands beside start, session and fork pages, and not beside settings, automation, files or health', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const id = await session(page, 'Rail check')
+  const rail = page.getByRole('navigation', { name: 'Sessions', exact: true })
+  for (const path of ['/', `/sessions/${id}`, `/sessions/${id}/fork/1`]) {
+    await page.goto(`${path}?ui=new`)
+    await expect(page.getByRole('main')).toBeVisible()
+    await expect(rail).toBeVisible()
+  }
+  for (const path of ['/settings/agents', '/settings/appearance', '/automation/schedules', '/automation/channels', '/files', '/health']) {
+    await page.goto(`${path}?ui=new`)
+    await expect(page.getByRole('main')).toBeVisible()
+    await expect(rail).toHaveCount(0)
+  }
 })
 
 test('the Files link in the top bar opens the files page', async ({ page }) => {
