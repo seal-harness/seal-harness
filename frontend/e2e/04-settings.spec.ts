@@ -723,3 +723,38 @@ test('attachments: a lower limit set here refuses a larger file in the message b
     await page.request.put('/api/settings/attachments', { data: { maxFileMb: null } })
   }
 })
+
+test('the theme chosen under Appearance applies at once in every tab and from the first paint', async ({ page }) => {
+  const root = (p: Page) => p.locator('.seal-app')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.goto('/settings/appearance?ui=new')
+  const choices = settings(page).getByRole('radiogroup', { name: 'Theme' })
+  await expect(choices.getByRole('radio', { name: /^System/ })).toBeChecked()
+  const other = await page.context().newPage()
+  await other.emulateMedia({ colorScheme: 'light' })
+  await other.goto('/?ui=new')
+  await expect(root(other)).toHaveClass(/seal-light/)
+
+  await choices.getByRole('radio', { name: /^Dark/ }).check()
+  await expect(root(page)).toHaveClass(/seal-dark/)
+  await expect(root(other)).toHaveClass(/seal-dark/)
+
+  // Before the app's code arrives, the empty page is already drawn dark.
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  // The app's own code (main-*.js) waits; the small loader in front of it runs.
+  await other.route('**/assets/main-*.js', async (route) => {
+    await held
+    await route.continue()
+  })
+  await other.reload({ waitUntil: 'domcontentloaded' })
+  await expect.poll(() => other.evaluate(() => document.documentElement.style.colorScheme)).toBe('dark')
+  await expect(root(other)).toHaveCount(0)
+  release()
+  await expect(root(other)).toHaveClass(/seal-dark/)
+
+  await choices.getByRole('radio', { name: /^System/ }).check()
+  await expect(root(page)).toHaveClass(/seal-light/)
+  await expect(root(other)).toHaveClass(/seal-light/)
+  await other.close()
+})
