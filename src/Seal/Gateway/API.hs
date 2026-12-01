@@ -119,7 +119,7 @@ import Seal.Gateway.Send
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastTurnsStopping)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
-import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson, codeForStatus)
+import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson, apiErrorJsonWith, codeForStatus)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
@@ -2387,20 +2387,22 @@ handleSkillUpdate deps sidTxt body =
         Nothing -> pure (errJson status404 "skill not found")
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
-          Just v  -> case parseSkillRenameId v of
-            Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
-            Just (Right newSid) | newSid /= sid -> do
-              s <- stampSkill newSid v (Just existing)
-              sbUpdate (adSkills deps) s
-              removeOldSkillFile existing s
-              broadcastSkillsChanged (adBroker deps)
-              pure (jsonOk (skillInfoJson s))
-            _ -> do
-              s <- stampSkill sid v (Just existing)
-              sbUpdate (adSkills deps) s
-              removeOldSkillFile existing s
-              broadcastSkillsChanged (adBroker deps)
-              pure (jsonOk (skillInfoJson s))
+          Just v
+            | staleFor (skillFieldsJson existing) v -> pure (staleVersionJson (skillInfoJson existing))
+            | otherwise -> case parseSkillRenameId v of
+                Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
+                Just (Right newSid) | newSid /= sid -> do
+                  s <- stampSkill newSid v (Just existing)
+                  sbUpdate (adSkills deps) s
+                  removeOldSkillFile existing s
+                  broadcastSkillsChanged (adBroker deps)
+                  pure (jsonOk (skillInfoJson s))
+                _ -> do
+                  s <- stampSkill sid v (Just existing)
+                  sbUpdate (adSkills deps) s
+                  removeOldSkillFile existing s
+                  broadcastSkillsChanged (adBroker deps)
+                  pure (jsonOk (skillInfoJson s))
   where
     -- After a rename or a group change the old file is removed, by the
     -- existing skill's own (group-qualified) id. When the new skill was
@@ -3735,7 +3737,11 @@ allowListFromValue _               = AllowAll
 -- match the wire convention used elsewhere). The body is included in full
 -- so the Skills CRUD UI can render + edit it without a second round-trip.
 skillInfoJson :: Skill -> Value
-skillInfoJson s = A.object
+skillInfoJson = withVersion . skillFieldsJson
+
+-- | A skill's fields, without its version.
+skillFieldsJson :: Skill -> Value
+skillFieldsJson s = A.object
   [ "id" .= skillIdText (skId s)
   , "description" .= skDescription s
   , "group" .= skGroup s
@@ -4531,6 +4537,28 @@ noContent = responseLBS status204 [] ""
 errJson :: Status -> Text -> Response
 errJson st msg = responseLBS st [jsonHeader]
   (A.encode (apiErrorJson (codeForStatus st) msg))
+
+-- | The version of a stored item: a hash of its JSON, so any change to the
+-- item gives a new one. Nothing extra is saved.
+itemVersion :: Value -> Text
+itemVersion = TE.decodeUtf8 . sha256Hash . BL.toStrict . A.encode
+
+-- | The item's JSON with its @version@ added.
+withVersion :: Value -> Value
+withVersion v@(A.Object o) = A.Object (KeyMap.insert "version" (A.String (itemVersion v)) o)
+withVersion v = v
+
+-- | Whether a save body names an @if_version@ that the stored item (its JSON
+-- without the version) no longer has. A body without one is never stale.
+staleFor :: Value -> Value -> Bool
+staleFor stored = \case
+  A.Object o | Just (A.String iv) <- KeyMap.lookup "if_version" o -> iv /= itemVersion stored
+  _ -> False
+
+-- | The 409 for a stale save, with the item as it is stored now.
+staleVersionJson :: Value -> Response
+staleVersionJson current = responseLBS status409 [jsonHeader]
+  (A.encode (apiErrorJsonWith ErrStaleVersion "This was changed since it was read. Nothing was saved." current))
 
 -- | An error reply with a specific code instead of the one its status gives.
 errJsonCode :: Status -> ApiErrorCode -> Text -> Response

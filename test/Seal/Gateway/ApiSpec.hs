@@ -63,7 +63,7 @@ import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
-import Seal.Gateway.Stream (StreamHealth (..))
+import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures)
 import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking, subscribe)
 import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..), changedFrameType)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
@@ -716,9 +716,71 @@ changedSpec = describe "changed broadcasts" $ do
       deleteStatus `shouldSatisfy` (\c -> c >= 200 && c < 300)
       seen `shouldReturn` replicate 3 ChangedSchedules
 
+-- | The body of a JSON object reply, or an empty object.
+replyObject :: BL.ByteString -> KeyMap.KeyMap A.Value
+replyObject b = case A.decode b of
+  Just (A.Object o) -> o
+  _ -> KeyMap.empty
+
+-- | A text field of a JSON object.
+textAt :: T.Text -> KeyMap.KeyMap A.Value -> Maybe T.Text
+textAt k o = case lookupK k o of
+  Just (A.String t) -> Just t
+  _ -> Nothing
+
+-- | The @details@ object of an error reply.
+detailsOf :: BL.ByteString -> KeyMap.KeyMap A.Value
+detailsOf b = case lookupK "details" (replyObject b) of
+  Just (A.Object o) -> o
+  _ -> KeyMap.empty
+
+-- | A save that names the version it read is refused when the item was
+-- changed since; without one it is saved as before.
+staleSaveSpec :: Spec
+staleSaveSpec = describe "stale saves" $ do
+  let withApp body = withSystemTempDirectory "seal-stale" $ \tmp -> do
+        deps <- mkDepsFor fakePaths { spState = tmp }
+        body (apiApp deps)
+      createWriter app = do
+        req <- testPost ["api", "skills"] (A.encode (A.object
+          [ "id" .= ("writer" :: T.Text), "description" .= ("first" :: T.Text), "body" .= ("b" :: T.Text) ]))
+        (st, b) <- runAppBody app req
+        st `shouldBe` 201
+        pure (replyObject b)
+      putWriter app fields = do
+        req <- testPut ["api", "skills", "writer"] (A.encode (A.object fields))
+        runAppBody app req
+
+  it "lists versions among the server's features" $
+    gatewayFeatures `shouldContain` ["versions"]
+
+  it "a skill saved with the version it read is saved, with a new version" $ withApp $ \app -> do
+    created <- createWriter app
+    let v1 = textAt "version" created
+    v1 `shouldSatisfy` isJust
+    (st, b) <- putWriter app [ "description" .= ("second" :: T.Text), "if_version" .= v1 ]
+    st `shouldBe` 200
+    textAt "description" (replyObject b) `shouldBe` Just "second"
+    textAt "version" (replyObject b) `shouldSatisfy` (\v -> isJust v && v /= v1)
+
+  it "a skill saved with an older version is refused with the current skill, and stays as it is" $ withApp $ \app -> do
+    created <- createWriter app
+    let v1 = textAt "version" created
+    (st2, theirs) <- putWriter app [ "description" .= ("theirs" :: T.Text), "body" .= ("b" :: T.Text) ]
+    st2 `shouldBe` 200
+    (st, b) <- putWriter app [ "description" .= ("mine" :: T.Text), "body" .= ("b" :: T.Text), "if_version" .= v1 ]
+    st `shouldBe` 409
+    bodyCode b `shouldBe` Just "stale_version"
+    textAt "description" (detailsOf b) `shouldBe` Just "theirs"
+    textAt "version" (detailsOf b) `shouldBe` textAt "version" (replyObject theirs)
+    (_, now) <- runAppBody app (testRequest methodGet ["api", "skills", "writer"])
+    textAt "description" (replyObject now) `shouldBe` Just "theirs"
+
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
   changedSpec
+  staleSaveSpec
   -- Shared temp dir for all mkApp-based tests. POST /api/tabs/new with
   -- kind=provider calls newSession, which writes session.json under
   -- spState/sessions/. With spState="" that resolves to ./sessions/ in the

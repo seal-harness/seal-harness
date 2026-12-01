@@ -10,6 +10,7 @@ module Seal.Gateway.ApiError
   , allApiErrorCodes
   , codeForStatus
   , apiErrorJson
+  , apiErrorJsonWith
   ) where
 
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, object, withText, (.=))
@@ -52,6 +53,9 @@ data ApiErrorCode
     -- ^ Vault setup: the key could not be recorded in the settings.
   | ErrVaultNotOpen
     -- ^ A key could not be saved because no vault is open.
+  | ErrStaleVersion
+    -- ^ A save named the version it was read at, and the item was changed
+    -- since; nothing was saved.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -76,6 +80,7 @@ apiErrorCodeText = \case
   ErrVaultUnreadable -> "vault_unreadable"
   ErrConfigWriteFailed -> "config_write_failed"
   ErrVaultNotOpen -> "vault_not_open"
+  ErrStaleVersion -> "stale_version"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]
@@ -107,3 +112,8 @@ codeForStatus st = case statusCode st of
 -- | An error body: @{"error": <text>, "code": <code>}@.
 apiErrorJson :: ApiErrorCode -> Text -> Value
 apiErrorJson code msg = object [ "error" .= msg, "code" .= code ]
+
+-- | An error body that also carries @details@, e.g. the item as it is
+-- stored now.
+apiErrorJsonWith :: ApiErrorCode -> Text -> Value -> Value
+apiErrorJsonWith code msg details = object [ "error" .= msg, "code" .= code, "details" .= details ]
