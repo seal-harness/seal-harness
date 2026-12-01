@@ -1,4 +1,5 @@
 import { listAgents, type Agent } from '../api/agents'
+import { listProviders, type Provider } from '../api/providers'
 import { isStaleVersion, type Result } from '../api/client'
 import { createSchedule, deleteSchedule, listSchedules, schedule as scheduleDecoder, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
 import { bool, obj, str } from '../decode'
@@ -6,6 +7,7 @@ import type { Ports } from '../ports'
 import { createStore } from '../store'
 import { createSettingsDrafts } from '../settings/drafts'
 import { createItemList } from '../settings/list'
+import { isSetUp, providerLabel } from '../settings/providers'
 import { createSelection } from '../settings/selection'
 import { describeSchedule, scheduleProblem } from './cron'
 
@@ -26,19 +28,68 @@ export const scheduleWords = (s: Pick<Schedule, 'schedule'>): string => describe
 /**
  * The parts of a schedule the form edits. An empty time zone means UTC and
  * an empty agent means Seal's default agent; once set, the gateway can't
- * clear either, so the form only offers other values.
+ * clear either, so the form only offers other values. An empty provider or
+ * model means the default, and either can be cleared again.
  */
-export type ScheduleFields = { name: string; schedule: string; timezone: string; agentId: string; message: string }
+export type ScheduleFields = { name: string; schedule: string; timezone: string; agentId: string; provider: string; model: string; message: string; oneShot: boolean }
 
-const scheduleFields = obj<ScheduleFields>({ name: str, schedule: str, timezone: str, agentId: str, message: str })
+const scheduleFields = obj<ScheduleFields>({ name: str, schedule: str, timezone: str, agentId: str, provider: str, model: str, message: str, oneShot: bool })
 
 export const fieldsOf = (s: Schedule): ScheduleFields => ({
-  name: s.name, schedule: s.schedule, timezone: s.timezone ?? '', agentId: s.agentId ?? '', message: s.message,
+  name: s.name, schedule: s.schedule, timezone: s.timezone ?? '', agentId: s.agentId ?? '',
+  provider: s.provider ?? '', model: s.model ?? '', message: s.message, oneShot: s.oneShot,
 })
 
-const KEYS = ['name', 'schedule', 'timezone', 'agentId', 'message'] as const
+const KEYS = ['name', 'schedule', 'timezone', 'agentId', 'provider', 'model', 'message', 'oneShot'] as const
 
 const same = (a: ScheduleFields, b: ScheduleFields) => KEYS.every((k) => a[k] === b[k])
+
+/** One entry of a select: its value and the words shown. */
+export type Choice = { value: string; text: string }
+
+/** Entries of a select under one heading; a null label: no heading. */
+export type ChoiceGroup = { label: string | null; choices: Choice[] }
+
+/**
+ * The agents to choose from, grouped as the gateway groups them: those
+ * without a group first, then the groups by name, each by id. A stored
+ * agent that no longer exists stays choosable and is marked missing once
+ * the list has loaded.
+ */
+export function agentChoices(agents: readonly Agent[] | undefined, current: string): ChoiceGroup[] {
+  const byGroup = new Map<string | null, Agent[]>()
+  for (const a of [...(agents ?? [])].sort((x, y) => x.id.localeCompare(y.id))) {
+    const g = a.group?.trim() || null
+    byGroup.set(g, [...(byGroup.get(g) ?? []), a])
+  }
+  const text = (a: Agent) => `${a.displayName?.trim() || a.id}${a.isDefault ? ' (default)' : ''}`
+  const groups: ChoiceGroup[] = [...byGroup.entries()]
+    .sort(([a], [b]) => (a === null ? -1 : b === null ? 1 : a.localeCompare(b)))
+    .map(([label, list]) => ({ label, choices: list.map((a) => ({ value: a.id, text: text(a) })) }))
+  if (current && !(agents ?? []).some((a) => a.id === current)) {
+    groups.unshift({ label: null, choices: [{ value: current, text: agents === undefined ? current : `${current} (missing)` }] })
+  }
+  return groups
+}
+
+/**
+ * The providers a schedule can be pinned to: those set up. A stored one that
+ * is no longer set up stays choosable and is marked missing once loaded.
+ */
+export function providerChoices(providers: readonly Provider[] | undefined, current: string): Choice[] {
+  const out = (providers ?? []).filter(isSetUp).map((p) => ({ value: p.name, text: providerLabel(p) }))
+  if (current && !out.some((c) => c.value === current)) {
+    out.unshift({ value: current, text: providers === undefined ? current : `${current} (missing)` })
+  }
+  return out
+}
+
+/** Model names to suggest for a provider: its default, its frequent models, then what it last listed. */
+export function modelChoices(providers: readonly Provider[] | undefined, provider: string): string[] {
+  const p = (providers ?? []).find((x) => x.name === provider)
+  if (!p) return []
+  return [...new Set([...(p.defaultModel ? [p.defaultModel] : []), ...p.models, ...p.listedModels])]
+}
 
 /** Characters as the gateway counts them. */
 const length = (s: string) => [...s].length
@@ -58,9 +109,9 @@ export function fieldProblems(f: ScheduleFields): FieldProblems {
   return out
 }
 
-const newScheduleFields = obj<NewSchedule>({ name: str, schedule: str, timezone: str, agentId: str, message: str, enabled: bool })
+const newScheduleFields = obj<NewSchedule>({ name: str, schedule: str, timezone: str, agentId: str, provider: str, model: str, message: str, enabled: bool, oneShot: bool })
 
-const EMPTY_NEW: NewSchedule = { name: '', schedule: '', timezone: '', agentId: '', message: '', enabled: false }
+const EMPTY_NEW: NewSchedule = { name: '', schedule: '', timezone: '', agentId: '', provider: '', model: '', message: '', enabled: false, oneShot: false }
 
 /** Only the parts that differ from the saved schedule. */
 function changeFrom(saved: ScheduleFields, f: ScheduleFields): ScheduleChange {
@@ -69,7 +120,10 @@ function changeFrom(saved: ScheduleFields, f: ScheduleFields): ScheduleChange {
   if (f.schedule !== saved.schedule) c.schedule = f.schedule.trim()
   if (f.timezone && f.timezone !== saved.timezone) c.timezone = f.timezone
   if (f.agentId && f.agentId !== saved.agentId) c.agentId = f.agentId
+  if (f.provider !== saved.provider) c.provider = f.provider
+  if (f.model !== saved.model) c.model = f.model.trim()
   if (f.message !== saved.message) c.message = f.message
+  if (f.oneShot !== saved.oneShot) c.oneShot = f.oneShot
   return c
 }
 
@@ -77,6 +131,7 @@ function changeFrom(saved: ScheduleFields, f: ScheduleFields): ScheduleChange {
 export function createSchedulesPage(ports: Ports) {
   const list = createItemList(() => listSchedules(ports), (s: Schedule) => s.id)
   const agents = createItemList(() => listAgents(ports), (a: Agent) => a.id)
+  const providers = createItemList(() => listProviders(ports), (p: Provider) => p.name)
   const selection = createSelection(ports.tabStore, 'schedules')
   const drafts = createSettingsDrafts(ports.tabStore, 'schedules', scheduleFields)
   const newDrafts = createSettingsDrafts(ports.tabStore, 'schedules-new', newScheduleFields)
@@ -92,6 +147,7 @@ export function createSchedulesPage(ports: Ports) {
   return {
     list,
     agents,
+    providers,
     selection,
     drafts,
     refused,
@@ -106,7 +162,7 @@ export function createSchedulesPage(ports: Ports) {
     newForm,
     /** Keep what is typed into the new-schedule form in this tab. */
     editNew(f: NewSchedule) {
-      const typed = f.name || f.schedule || f.timezone || f.agentId || f.message || f.enabled
+      const typed = f.name || f.schedule || f.timezone || f.agentId || f.provider || f.model || f.message || f.enabled || f.oneShot
       newDrafts.set('form', typed ? f : null)
     },
     /** Leave the new-schedule form; what was typed in it is dropped. */
@@ -122,7 +178,7 @@ export function createSchedulesPage(ports: Ports) {
       const f = newForm()
       const problem = Object.values(fieldProblems(f))[0]
       if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
-      const r = await createSchedule(ports, { ...f, name: f.name.trim(), schedule: f.schedule.trim() })
+      const r = await createSchedule(ports, { ...f, name: f.name.trim(), schedule: f.schedule.trim(), model: f.model.trim() })
       if (r.ok) {
         list.put(r.value)
         newDrafts.set('form', null)

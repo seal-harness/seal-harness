@@ -9,7 +9,8 @@ import { ScheduleFormFields } from './ScheduleFormFields'
 export function NewScheduleEditor({ page }: { page: SchedulesPage }) {
   const ports = usePorts()
   useStore(page.newDrafts)
-  const agents = useStore(page.agents).data ?? []
+  const agents = useStore(page.agents).data
+  const providers = useStore(page.providers).data
   const f = page.newForm()
   const typed = f.name !== '' || f.schedule !== '' || f.message !== ''
   const problems = fieldProblems(f)
@@ -36,7 +37,8 @@ export function NewScheduleEditor({ page }: { page: SchedulesPage }) {
           <ScheduleFormFields
             f={f}
             problems={shown}
-            agents={agents.map((a) => a.id)}
+            agents={agents}
+            providers={providers}
             canBeBlank={{ timezone: true, agentId: true }}
             onChange={(patch) => page.editNew({ ...f, ...patch })}
           />
