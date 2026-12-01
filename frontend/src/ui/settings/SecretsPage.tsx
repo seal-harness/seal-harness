@@ -11,10 +11,12 @@ import { VaultLocked } from './VaultLocked'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
 import { BackHead } from './steps'
 import { useLeaveGuard } from './useLeaveGuard'
+import { useFollowChanges } from './useFollowChanges'
 
 export function SecretsPage() {
   const ports = usePorts()
   const [page] = useState(() => createSecretsPage(ports))
+  useFollowChanges('secrets', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const [typed, setTyped] = useState(false)
