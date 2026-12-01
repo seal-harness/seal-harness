@@ -10,10 +10,12 @@ import { ChannelEditor } from './ChannelEditor'
 import { ChannelLocked } from './ChannelLocked'
 import { ChannelPill } from './ChannelPill'
 import { NewChannelEditor } from './NewChannelEditor'
+import { useFollowChanges } from '../settings/useFollowChanges'
 
 export function ChannelsPage() {
   const ports = usePorts()
   const [page] = useState(() => createChannelsPage(ports))
+  useFollowChanges('channels', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const drafts = useStore(page.drafts)
