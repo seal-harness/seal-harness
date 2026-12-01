@@ -28,9 +28,19 @@ export default defineConfig({
     headless: true,
     trace: 'retain-on-failure',
   },
+  // The spec that waits for a schedule's run and for Ollama to be asked
+  // again spends most of its two minutes waiting on a gateway of its own.
+  // It is a project of its own, listed first, so a worker starts it at once
+  // and the rest run beside it instead of after it.
   projects: [
     {
+      name: 'waits',
+      testMatch: /34-live-without-reloading\.spec\.ts/,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
       name: 'chromium',
+      testIgnore: /34-live-without-reloading\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
   ],
