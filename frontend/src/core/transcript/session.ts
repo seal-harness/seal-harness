@@ -124,11 +124,11 @@ export function openTranscript(
     older.set({ ...was, state: 'loading' })
     const done = perf.begin('transcript.loadOlder')
     const r = await getWholeTranscript(ports, sessionId, live.previews())
-    if (r.ok) done(r.value.length)
     if (!r.ok) {
       older.set({ ...was, state: 'failed' })
       return
     }
+    done(r.value.length)
     const at = r.value.findIndex((e) => e.id === first.id)
     older.set({ state: 'start', entries: at > 0 ? r.value.slice(0, at) : [] })
   }
