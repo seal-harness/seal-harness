@@ -33,6 +33,23 @@ data ApiErrorCode
   | ErrSettingsUnreadable
     -- ^ The settings file exists but can't be read, so nothing was shown or
     -- changed.
+  | ErrAgeMissing
+    -- ^ Vault setup: the encryption tool is not installed.
+  | ErrNeedsTerminal
+    -- ^ Vault setup: the hardware-key tool needs a terminal.
+  | ErrKeyNoAnswer
+    -- ^ Vault setup: the hardware key did not answer the test.
+  | ErrKeyCheckFailed
+    -- ^ Vault setup: the key failed its encrypt and decrypt test, or the
+    -- recorded key could not be loaded.
+  | ErrVaultExists
+    -- ^ Vault setup: a vault key is already recorded.
+  | ErrSetupInProgress
+    -- ^ Vault setup: another setup is running.
+  | ErrVaultUnreadable
+    -- ^ Vault setup: the vault file can't be opened with the key.
+  | ErrConfigWriteFailed
+    -- ^ Vault setup: the key could not be recorded in the settings.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -48,6 +65,14 @@ apiErrorCodeText = \case
   ErrSessionNotFound -> "session_not_found"
   ErrVaultLocked -> "vault_locked"
   ErrSettingsUnreadable -> "settings_unreadable"
+  ErrAgeMissing -> "age_missing"
+  ErrNeedsTerminal -> "needs_terminal"
+  ErrKeyNoAnswer -> "key_no_answer"
+  ErrKeyCheckFailed -> "key_check_failed"
+  ErrVaultExists -> "vault_exists"
+  ErrSetupInProgress -> "setup_in_progress"
+  ErrVaultUnreadable -> "vault_unreadable"
+  ErrConfigWriteFailed -> "config_write_failed"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]

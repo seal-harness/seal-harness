@@ -238,6 +238,33 @@ spec = describe "Seal.Gateway.Setup API" $ do
           r <- runApp (hApp h4) =<< postJson "/api/setup/vault" [] "{\"backend\":\"local\"}"
           statusCode (responseStatus r) `shouldBe` 500
 
+    it "names each failure by its code, beside the unchanged sentence" $ do
+      let codeOf cfg body = withHarness cfg $ \h -> do
+            (_, _, b) <- runAppBody (hApp h) =<< postJson "/api/setup/vault" [] body
+            pure b
+          local = "{\"backend\":\"local\"}"
+          yubi = "{\"backend\":\"yubikey\"}"
+      missing <- codeOf defaultHarness { hcKeygenMissing = True } local
+      missing `shouldSatisfy` contains "\"code\":\"age_missing\""
+      missing `shouldSatisfy` contains "a required key-generation tool is not installed"
+      tty <- codeOf defaultHarness { hcYubiNeedsTty = True } yubi
+      tty `shouldSatisfy` contains "\"code\":\"needs_terminal\""
+      noAnswer <- codeOf defaultHarness { hcRoundTripFails = True } yubi
+      noAnswer `shouldSatisfy` contains "\"code\":\"key_no_answer\""
+      badKey <- codeOf defaultHarness { hcRoundTripFails = True } local
+      badKey `shouldSatisfy` contains "\"code\":\"key_check_failed\""
+      written <- codeOf defaultHarness { hcWriteFails = True } local
+      written `shouldSatisfy` contains "\"code\":\"config_write_failed\""
+      withHarness defaultHarness $ \h -> do
+        recordKeyIn h Nothing
+        (_, _, exists) <- runAppBody (hApp h) =<< postJson "/api/setup/vault" [] local
+        exists `shouldSatisfy` contains "\"code\":\"vault_exists\""
+      withHarness defaultHarness $ \h -> do
+        BS.writeFile (securityFilePath (hPaths h) <> ".lock") ""
+        (_, _, busy) <- runAppBody (hApp h) =<< postJson "/api/setup/vault" [] local
+        busy `shouldSatisfy` contains "\"code\":\"setup_in_progress\""
+        busy `shouldNotSatisfy` contains (T.pack (spHome (hPaths h)))
+
     it "rejects a non-JSON content type" $
       withHarness defaultHarness $ \h -> do
         resp <- runApp (hApp h) =<< postWith "/api/setup/vault"
@@ -296,6 +323,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
           =<< postJson "/api/setup/vault/reopen" [] "{}"
         statusCode status3 `shouldBe` 422
         body3 `shouldSatisfy` contains "hint"
+        body3 `shouldSatisfy` contains "\"code\":\"vault_unreadable\""
         body3 `shouldSatisfy` contains "identity"
 
     it "opens and unlocks a startup-mode vault" $
@@ -380,6 +408,7 @@ data HarnessConfig = HarnessConfig
   , hcRoundTripFails   :: Bool
   , hcWriteFails       :: Bool
   , hcYubiNeedsTty     :: Bool
+  , hcKeygenMissing    :: Bool
   , hcRealProvisioning :: Bool
   , hcResolverFails    :: Bool
   , hcListFails        :: Maybe Text
@@ -391,6 +420,7 @@ defaultHarness = HarnessConfig
   , hcRoundTripFails = False
   , hcWriteFails = False
   , hcYubiNeedsTty = False
+  , hcKeygenMissing = False
   , hcRealProvisioning = False
   , hcResolverFails = False
   , hcListFails = Nothing
@@ -499,7 +529,9 @@ provisionDepsFor config paths
   | hcRealProvisioning config = defaultProvisionDeps paths
   | otherwise = ProvisionDeps
       { pdKeygen = SetupKeygen
-          { skLocal = pure (Right testKey)
+          { skLocal = pure (if hcKeygenMissing config
+              then Left (ProvisionKeygenMissing "age-keygen")
+              else Right testKey)
           , skYubi  = \_ touch pin ->
               if hcYubiNeedsTty config
                 then pure (Left (ProvisionNeedsTty

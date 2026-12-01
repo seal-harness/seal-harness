@@ -67,7 +67,7 @@ import System.FilePath (takeDirectory)
 
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
-import Seal.Gateway.ApiError (codeForStatus)
+import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
@@ -87,7 +87,7 @@ import Seal.Setup.State
 import Seal.Vault.Backend (parseUnlockMode)
 import Seal.Vault.Provision
   ( ProvisionDeps (..), ProvisionError (..), ProvisionOutcome (..)
-  , SetupEncryptor (..), SetupKeygen (..), parseVaultSpec, provisionVault
+  , SetupEncryptor (..), SetupKeygen (..), VaultSpec (..), parseVaultSpec, provisionVault
   , renderProvisionError, withSetupLock )
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), causeWire, classifyProviderError, headlineFor )
@@ -254,12 +254,12 @@ handleVaultCreate env req
           Right value -> do
             parsed <- parseVaultSpec value
             case parsed of
-              Left err -> pure (provisionErrorResponse err)
+              Left err -> pure (provisionErrorResponse Nothing err)
               Right spec -> do
                 outcome <- provisionVault
                   (sePaths env) (seHandleRef env) (sdProvision (seDeps env)) spec
                 pure $ case outcome of
-                  Left err -> provisionErrorResponse err
+                  Left err -> provisionErrorResponse (Just spec) err
                   Right done -> setupJsonNoStore status201 (object
                     [ "recipient" .= poRecipient done
                     , "key_type" .= poKeyType done
@@ -267,11 +267,37 @@ handleVaultCreate env req
 
 -- | The status mapping the design fixes (§9.2). 409 for "someone else already
 -- holds this state", 422 for "your environment cannot do this", 500 for "we
--- could not write it".
-provisionErrorResponse :: ProvisionError -> Response
-provisionErrorResponse err =
+-- could not write it". The code names the cause, so the page can word it.
+-- The request's backend, when known, tells a hardware key that did not
+-- answer from a key that failed its test.
+provisionErrorResponse :: Maybe VaultSpec -> ProvisionError -> Response
+provisionErrorResponse spec err =
   let (reason, mHint) = renderProvisionError err
-  in setupErr (statusForProvisionError err) reason mHint
+      st = statusForProvisionError err
+  in setupErrCode st (provisionErrorCode spec err st) reason mHint
+
+provisionErrorCode :: Maybe VaultSpec -> ProvisionError -> Status -> ApiErrorCode
+provisionErrorCode spec err st = case err of
+  ProvisionAlreadyExists       -> ErrVaultExists
+  ProvisionInProgress          -> ErrSetupInProgress
+  -- The hardware-key tool is a different program from the one the
+  -- "install age" advice names.
+  ProvisionKeygenMissing _
+    | hardwareKey              -> codeForStatus st
+    | otherwise                -> ErrAgeMissing
+  ProvisionNeedsTty _          -> ErrNeedsTerminal
+  ProvisionRoundTripFailed _
+    | hardwareKey              -> ErrKeyNoAnswer
+    | otherwise                -> ErrKeyCheckFailed
+  ProvisionVaultUnreadable     -> ErrVaultUnreadable
+  ProvisionConfigWriteFailed _ -> ErrConfigWriteFailed
+  ProvisionInvalidInput _      -> codeForStatus st
+  ProvisionKeygenFailed _      -> codeForStatus st
+  ProvisionVaultInitFailed     -> codeForStatus st
+  where
+    hardwareKey = case spec of
+      Just VaultSpecYubiKey {} -> True
+      _ -> False
 
 statusForProvisionError :: ProvisionError -> Status
 statusForProvisionError err = case err of
@@ -301,7 +327,7 @@ handleVaultReopen :: SetupEnv -> IO Response
 handleVaultReopen env = do
   let lockPath = pdLockPath (sdProvision (seDeps env))
   result <- withSetupLock lockPath (reopenAction env)
-  pure (either provisionErrorResponse id result)
+  pure (either (provisionErrorResponse Nothing) id result)
 
 reopenAction :: SetupEnv -> IO (Either ProvisionError Response)
 reopenAction env = do
@@ -334,7 +360,7 @@ reopenConfigured env sec recipient identity = do
       encryptor <- seMk (pdEncryptor (sdProvision (seDeps env)))
         (AgeRecipient recipient) (AgeIdentity identity)
       case encryptor of
-        Left _ -> pure (Right (setupErr status422
+        Left _ -> pure (Right (setupErrCode status422 ErrKeyCheckFailed
           "the recorded vault key cannot be loaded"
           (Just "restore the identity file named in ~/.seal/security.toml, or re-run /vault setup in `seal tui`")))
         Right enc -> do
@@ -345,7 +371,7 @@ reopenConfigured env sec recipient identity = do
           when (mode == UnlockStartup) (void (vhUnlock handle))
           listResult <- vhList handle
           case listResult of
-            Left _ -> pure (Right (setupErr status422
+            Left _ -> pure (Right (setupErrCode status422 ErrVaultUnreadable
               "the vault file cannot be opened with the recorded key"
               (Just "if it holds no secrets yet: mv ~/.seal/config/vault/vault.age \
                     \~/.seal/config/vault/vault.age.bak, then Re-check; otherwise \
@@ -504,8 +530,12 @@ setupJsonNoStore st =
 -- hint is a copy-pasteable next step (a command, a path to repair); it never
 -- carries key material or an identity file's contents.
 setupErr :: Status -> Text -> Maybe Text -> Response
-setupErr st err mHint = setupJson st $ object $
-  ["error" .= err, "code" .= codeForStatus st] <> maybe [] (\h -> ["hint" .= h]) mHint
+setupErr st = setupErrCode st (codeForStatus st)
+
+-- | 'setupErr' with a code of its own instead of the one its status gives.
+setupErrCode :: Status -> ApiErrorCode -> Text -> Maybe Text -> Response
+setupErrCode st code err mHint = setupJson st $ object $
+  ["error" .= err, "code" .= code] <> maybe [] (\h -> ["hint" .= h]) mHint
 
 jsonHeader :: Header
 jsonHeader = (mkHN "Content-Type", "application/json")
