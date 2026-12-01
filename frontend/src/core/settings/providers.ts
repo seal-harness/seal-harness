@@ -227,6 +227,17 @@ export function createProvidersPage(ports: Ports) {
       await reloadUnlessRefused(r)
       return r
     },
+    async clearDefault(): Promise<Result<unknown>> {
+      const r = await setDefaultProvider(ports, null)
+      await reloadUnlessRefused(r)
+      return r
+    },
+    /** Ollama is always there: removing it forgets its saved address and models, and it stays open. */
+    async reset(name: string): Promise<Result<null>> {
+      const r = await removeProvider(ports, name)
+      await reloadUnlessRefused(r)
+      return r
+    },
     async remove(name: string): Promise<Result<null>> {
       const r = await removeProvider(ports, name)
       await reloadUnlessRefused(r)

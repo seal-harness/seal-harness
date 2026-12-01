@@ -47,11 +47,17 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
     if (r.ok) setTested(r.value)
     return r
   }))
+  const keyless = p.auth === 'keyless'
   const [remove] = useState(() => createAction(async () => {
-    const r = await page.remove(p.name)
+    const r = await (keyless ? page.reset(p.name) : page.remove(p.name))
     setAt(ports.clock.now())
     setAsking(false)
-    if (r.ok) onTyped(false)
+    if (r.ok) {
+      onTyped(false)
+      // The list was loaded again; the form shows what Seal has now.
+      const now = keyless ? page.list.get().data?.find((x) => x.name === p.name) : undefined
+      if (now) setForm(formOf(now))
+    }
     return r
   }))
   const saving = useStore(save)
@@ -107,11 +113,11 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
             <span className="hint" id="prModelHint">{listed.length > 0 ? 'Pick one the provider listed, or type the name exactly as the provider writes it.' : 'Type the name exactly as the provider writes it.'}</span>
           </div>
           <ModelTags models={form.models} listed={listed} onChange={(models) => edit({ ...form, models })} />
-          <DefaultToggle provider={p} onMake={() => page.makeDefault(p.name)} />
+          <DefaultToggle provider={p} onMake={() => page.makeDefault(p.name)} onClear={page.clearDefault} />
         </div>
       </div>
       {lockedSave ? null : <SaveFailed state={saving} at={at} />}
-      <SaveFailed state={removing} at={at} title="The provider was not removed" />
+      <SaveFailed state={removing} at={at} title={keyless ? `${name} was not reset` : 'The provider was not removed'} revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {shows === 'save' ? <SaveStatus state={saving} at={at} what="the change" />
@@ -121,9 +127,18 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
         <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => { setLast('save'); if (!testStillHolds(changeOf(p, form))) { test.reset(); setTested(null) } void save.start(form) }}>Save changes</button>
         {changed ? <button type="button" className="btn" onClick={() => edit(formOf(p))}>Revert</button> : null}
         <button type="button" className="btn" disabled={form.key !== '' || testing.phase === 'pending'} aria-describedby="prWhy" onClick={() => { setLast('test'); void test.start(undefined) }}>Test connection</button>
-        {p.auth === 'keyless' ? null : <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove provider</button>}
+        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>{keyless ? 'Reset to defaults' : 'Remove provider'}</button>
       </div>
-      {asking ? (
+      {asking && keyless ? (
+        <ConfirmDialog title={<>Reset {name}?</>} confirm="Reset to defaults" busy={removing.phase === 'pending'}
+          onConfirm={() => void remove.start(undefined)} onCancel={() => setAsking(false)}>
+          <p className="muted">Seal forgets the address, default model and models you saved for {name}, and uses Ollama on this machine with its own default model again.</p>
+          <ul className="muted" style={{ paddingLeft: 20 }}>
+            {p.isDefault ? <li>New sessions have no provider until you choose one for them.</li> : null}
+            <li>Models already downloaded into Ollama are not touched.</li>
+          </ul>
+        </ConfirmDialog>
+      ) : asking ? (
         <ConfirmDialog title={<>Remove {name}?</>} confirm="Remove provider" busy={removing.phase === 'pending'}
           onConfirm={() => void remove.start(undefined)} onCancel={() => setAsking(false)}>
           <p className="muted">This removes {name}'s key from the vault{p.type === 'openai-compatible' && p.name !== 'openai-compatible' ? ' and its settings' : ''}. Other providers and secrets are not touched.</p>
