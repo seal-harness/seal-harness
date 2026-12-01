@@ -60,8 +60,8 @@ it('labels a provider with how ready it is', () => {
     name: 'ollama', type: 'ollama', isDefault: false, defaultModel: null, models: [], baseUrl: null, auth: 'keyless',
     requiresBaseUrl: false, requiresName: false, readiness: null, readinessModels: null, listedModels: [], listedAt: null, ...more,
   })
-  expect(providerChoiceLabel(p({ readiness: 'ready', readinessModels: 1 }))).toBe('Ollama (local) (running · 1 model)')
-  expect(providerChoiceLabel(p({ readiness: 'not-running' }))).toBe('Ollama (local) (not running)')
+  expect(providerChoiceLabel(p({ readiness: 'ready', readinessModels: 1 }))).toBe('Ollama (local) · running · 1 model')
+  expect(providerChoiceLabel(p({ readiness: 'not-running' }))).toBe('Ollama (local) · not running')
   expect(providerChoiceLabel(p({ name: 'anthropic', readiness: 'cloud' }))).toBe('Anthropic')
 })
 

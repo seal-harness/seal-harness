@@ -102,12 +102,12 @@ const READINESS: Partial<Record<NonNullable<Provider['readiness']>, string>> = {
   'no-fitting-model': 'no model fits',
 }
 
-/** A provider in the agent form's list, with how ready it is, e.g. "Ollama (local) (running · 2 models)". */
+/** A provider in the agent form's list, with how ready it is, e.g. "Ollama (local) · running · 2 models". */
 export function providerChoiceLabel(p: Provider): string {
   const label = providerLabel(p)
-  if (p.readiness === 'ready') return `${label} (running${p.readinessModels === null ? '' : ` · ${p.readinessModels} ${p.readinessModels === 1 ? 'model' : 'models'}`})`
+  if (p.readiness === 'ready') return `${label} · running${p.readinessModels === null ? '' : ` · ${p.readinessModels} ${p.readinessModels === 1 ? 'model' : 'models'}`}`
   const note = p.readiness ? READINESS[p.readiness] : undefined
-  return note ? `${label} (${note})` : label
+  return note ? `${label} · ${note}` : label
 }
 
 /** The tools to list as ticks: Seal's own, then any the agent names that Seal doesn't have. */

@@ -4,6 +4,8 @@ import type { ModelOption } from '../../core/sessions/choices'
 import { isSetUp } from '../../core/settings/providers'
 import { Warn } from './icons'
 
+const TOP = { alignItems: 'flex-start' }
+
 /** What Seal knows that the form offers: providers, their models and the tools. Null while not loaded. */
 export type AgentFacts = { providers: Provider[]; models: ModelOption[]; tools: string[] | null }
 
@@ -25,7 +27,7 @@ export function AgentForm({ id, f, onChange, facts, renames }: {
   const ticked = f.tools === 'all' ? [] : f.tools
   return (
     <div className="editor-form">
-      <div className="row-16">
+      <div className="row-16" style={TOP}>
         <div className="field grow">
           <label htmlFor={`${id}Name`}>Name</label>
           <input id={`${id}Name`} className="input mono" type="text" autoComplete="off" value={f.name} onChange={(e) => set({ name: e.target.value })} aria-describedby={`${id}NameHint`} />
@@ -42,13 +44,13 @@ export function AgentForm({ id, f, onChange, facts, renames }: {
         <input id={`${id}Shown`} className="input" type="text" autoComplete="off" value={f.displayName} placeholder={f.name} onChange={(e) => set({ displayName: e.target.value })} aria-describedby={`${id}ShownHint`} />
         <span className="hint" id={`${id}ShownHint`}>Optional. Shown in lists in place of the name.</span>
       </div>
-      <div className="row-16">
+      <div className="row-16" style={TOP}>
         <div className="field grow">
           <label htmlFor={`${id}Prov`}>Provider</label>
           <select id={`${id}Prov`} className="select" value={f.provider} onChange={(e) => set({ provider: e.target.value })}>
             <option value="">None</option>
             {offered.map((p) => <option key={p.name} value={p.name}>{providerChoiceLabel(p)}</option>)}
-            {current ? <option value={current}>{current} (not set up)</option> : null}
+            {current ? <option value={current}>{current} · not set up</option> : null}
           </select>
         </div>
         <div className="field grow">
