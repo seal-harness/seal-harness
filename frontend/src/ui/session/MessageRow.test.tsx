@@ -33,3 +33,10 @@ it('offers no Fork where a fork cannot start, or when Seal cannot fork', () => {
   rerender(<MessageRow row={{ ...reply, forkAt: 4 }} agent="seal-coder" />)
   expect(screen.queryByRole('button', { name: /Fork/ })).toBeNull()
 })
+
+it('thinking is closed under a Thinking button and opens to its text', () => {
+  render(<MessageRow row={{ ...reply, thinking: ['First I check the tests.'] }} agent="seal-coder" />)
+  expect(screen.queryByText('First I check the tests.')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Thinking' }))
+  expect(screen.getByText('First I check the tests.')).toBeInTheDocument()
+})

@@ -119,3 +119,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
    paint containment never clips it, and find and select still reach every line. */
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* Transcript: the row a link leads to, a row's own tools, and an entry as recorded. */
+.seal .msg.is-target { outline: 2px solid var(--acc); outline-offset: 6px; border-radius: 4px; }
+.seal .card-row.is-target { background: var(--acc-soft); }
+.seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
+.seal .row-tools .btn { color: var(--faint); }
+.seal dialog.rawjson { width: 960px; height: calc(100% - 64px); padding: 0; color: var(--text); }
+.seal dialog.rawjson:not([open]) { display: none; }
+.seal dialog.rawjson::backdrop { background: var(--scrim); }
+.seal .rawjson-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.seal .rawjson-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; font-size: 13px; line-height: 20px; }
+.seal .rawjson-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

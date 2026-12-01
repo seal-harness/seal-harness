@@ -55,7 +55,13 @@ export type TranscriptView =
    */
   | { phase: 'ready'; rows: readonly TranscriptRow[]; older: OlderState; gap: GapState; replaced: ReadonlyMap<string, string> }
 
-export type TranscriptStore = Store<TranscriptView> & { retry(): void; loadOlder(): void; retryGap(): void }
+export type TranscriptStore = Store<TranscriptView> & {
+  retry(): void
+  loadOlder(): void
+  retryGap(): void
+  /** A held entry by id, to show it as recorded; left out where entries can't be shown. */
+  entry?(id: string): WireEntry | undefined
+}
 
 /** A transcript that can be kept while another session is shown. */
 export type HeldTranscript = TranscriptStore & { activate(): void; entries(): readonly WireEntry[] }
@@ -147,6 +153,12 @@ export function openTranscript(
     return same ? view : { phase: 'ready', rows, older: state, gap: s.gap, replaced: s.replaced }
   }
 
+  const held = (): readonly WireEntry[] => {
+    const now = stream?.get().entries ?? loaded.get().data ?? []
+    const before = older.get().entries
+    return before.length > 0 ? [...before, ...now] : now
+  }
+
   return {
     get() {
       const r = loaded.get()
@@ -181,11 +193,8 @@ export function openTranscript(
       if (hasLoaded) focus()
       else if (loaded.get().phase === 'failed') loaded.reload()
     },
-    entries() {
-      const held = stream?.get().entries ?? loaded.get().data ?? []
-      const before = older.get().entries
-      return before.length > 0 ? [...before, ...held] : held
-    },
+    entries: held,
     retryGap: () => live.reloadSession(sessionId),
+    entry: (id) => held().find((e) => e.id === id),
   }
 }

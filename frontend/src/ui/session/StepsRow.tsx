@@ -1,11 +1,13 @@
 import { memo, useId, useState } from 'react'
 import { durationText, stepsText, type Step, type StepsRow as Row } from '../../core/transcript/steps'
 import { Check, ChevronDown, ChevronRight, Cross, IdleDot } from '../kit/icons'
+import { RowTools } from './RowTools'
 import { StepResult } from './StepResult'
 
 const MARK = { display: 'flex' }
 const TEXT = { minWidth: 0 }
 const ROW = { flexWrap: 'wrap' } as const
+const INPUT = { margin: 0, padding: '8px 12px', lineHeight: '20px', background: 'var(--sunken)', overflow: 'auto', maxHeight: 360, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', flexBasis: '100%', minWidth: 0 } as const
 
 function StepMark({ step }: { step: Step }) {
   if (step.failed) return <span className="bad" role="img" aria-label="Failed" style={MARK}><Cross /></span>
@@ -13,25 +15,40 @@ function StepMark({ step }: { step: Step }) {
   return <span className="muted" role="img" aria-label="No result yet" style={MARK}><IdleDot /></span>
 }
 
+const toggled = (was: ReadonlySet<string>, key: string) => {
+  const next = new Set(was)
+  if (!next.delete(key)) next.add(key)
+  return next
+}
+
 /**
  * The tools used between two messages, closed: how many, how many failed,
  * how long. Opened, one line per step: its name, a short line of its input
- * and the first line of its result, as text. A step's whole result shows
- * when asked for, and goes again when hidden.
+ * and the first line of its result, as text. A step's whole input and whole
+ * result show when asked for, and go again when hidden. `target` names a
+ * step a link leads to: the row opens with that step's input and result
+ * shown.
  */
-export const StepsRow = memo(function StepsRow({ row, tabIndex = -1 }: { row: Row; tabIndex?: number }) {
-  const [open, setOpen] = useState(false)
-  const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set())
-  const toggle = (key: string) => setShown((was) => {
-    const next = new Set(was)
-    if (!next.delete(key)) next.add(key)
-    return next
-  })
+export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null }: { row: Row; tabIndex?: number; target?: string | null }) {
+  const [open, setOpen] = useState(target !== null)
+  const none = () => new Set<string>()
+  const only = () => (target === null ? none() : new Set([target]))
+  const [shown, setShown] = useState<ReadonlySet<string>>(only)
+  const [inputs, setInputs] = useState<ReadonlySet<string>>(only)
+  const [was, setWas] = useState(target)
+  if (target !== was) {
+    setWas(target)
+    if (target !== null) {
+      setOpen(true)
+      setShown((s) => new Set([...s, target]))
+      setInputs((s) => new Set([...s, target]))
+    }
+  }
   const listId = useId()
   const count = stepsText(row.steps.length)
   return (
-    <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.failed > 0 ? `${count}, ${row.failed} failed` : count}>
-      <button type="button" className="step" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(new Set()) }}>
+    <article className={target !== null ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.failed > 0 ? `${count}, ${row.failed} failed` : count}>
+      <button type="button" className="step" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(none()); setInputs(none()) }}>
         {open ? <ChevronDown /> : <ChevronRight />}
         <span className="strong">{count}</span>
         {row.failed > 0 ? <span className="bad strong">{row.failed} failed</span> : null}
@@ -40,7 +57,7 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1 }: { row: Ro
       {open ? (
         <ul id={listId} className="card" aria-label="Steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
           {row.steps.map((s) => (
-            <li key={s.key} className="card-row" style={ROW}>
+            <li key={s.key} className={s.key === target ? 'card-row is-target' : 'card-row'} style={ROW}>
               <StepMark step={s} />
               <span className="mono strong nowrap">{s.name}</span>
               <span className="col-4 grow" style={TEXT}>
@@ -49,11 +66,18 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1 }: { row: Ro
                   <span className={`clip ${s.failed ? 'bad' : 'muted'}`} title={s.result}>{s.result || 'No output'}</span>
                 ) : !s.done ? <span className="muted">No result yet</span> : null}
               </span>
+              <RowTools anchor={s.anchor} entry={s.entry} title={`Step ${s.name}`} what="step" />
+              {s.full ? (
+                <button type="button" className="btn btn-xs" aria-expanded={inputs.has(s.key)} onClick={() => setInputs((was) => toggled(was, s.key))}>
+                  {inputs.has(s.key) ? 'Hide input' : 'Show input'}
+                </button>
+              ) : null}
               {s.parts !== null ? (
-                <button type="button" className="btn btn-xs" aria-expanded={shown.has(s.key)} onClick={() => toggle(s.key)}>
+                <button type="button" className="btn btn-xs" aria-expanded={shown.has(s.key)} onClick={() => setShown((was) => toggled(was, s.key))}>
                   {shown.has(s.key) ? 'Hide result' : 'Show result'}
                 </button>
               ) : null}
+              {s.full && inputs.has(s.key) ? <pre className="mono" tabIndex={0} aria-label={`Input of ${s.name}`} style={INPUT}>{s.full}</pre> : null}
               {s.parts !== null && shown.has(s.key) ? <StepResult sessionId={row.sessionId} name={s.name} parts={s.parts} /> : null}
             </li>
           ))}

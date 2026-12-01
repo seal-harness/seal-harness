@@ -4,6 +4,8 @@ import { clockTime, tokensText, type MessageRow as Row, type RowAttachment } fro
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
+import { RowTools } from './RowTools'
+import { Disclosure } from './Disclosure'
 
 /** Images as thumbnails that open large in a dialog; other files as a row with a download link. */
 function Attached({ files }: { files: RowAttachment[] }) {
@@ -77,6 +79,17 @@ function Stopped({ at }: { at: string }) {
   )
 }
 
+const THOUGHT = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 } as const
+
+/** What the model thought before it replied, closed until asked for. */
+function Thinking({ text }: { text: string }) {
+  return (
+    <Disclosure label="Thinking">
+      <p className="muted" style={THOUGHT}>{text}</p>
+    </Disclosure>
+  )
+}
+
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 // Fits the meta line without making it taller.
@@ -85,15 +98,16 @@ const META_BUTTON = { height: 16 }
 /**
  * One message: who wrote it, when, and its formatted text. `tabIndex` 0 makes
  * it the transcript's one tab stop. With `onFork`, a reply a fork can start
- * at offers Fork.
+ * at offers Fork. `targeted`: a link the page was opened with leads here.
  */
-export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, onFork }: {
-  row: Row; agent: string; tabIndex?: number; onFork?: (at: number) => void
+export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, onFork, targeted = false }: {
+  row: Row; agent: string; tabIndex?: number; onFork?: (at: number) => void; targeted?: boolean
 }) {
   const forkAt = row.forkAt
   const time = clockTime(row.at)
+  const sender = row.sender ?? agent
   return (
-    <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${row.sender ?? agent}`}>
+    <article className={targeted ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
       <div className="msg-meta">
         <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
           {row.sender ?? agent}
@@ -101,12 +115,15 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
         {time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
         {row.model ? <span className="mono">{row.model}</span> : null}
         {row.tokens !== null ? <span>{tokensText(row.tokens)}</span> : null}
+        <span className="push" />
+        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} /> : null}
         {onFork && forkAt !== undefined ? (
-          <button type="button" className="btn btn-xs btn-quiet push" style={META_BUTTON} aria-label="Fork the session at this reply" title="Start a new session from this point" onClick={() => onFork(forkAt)}>
+          <button type="button" className="btn btn-xs btn-quiet" style={META_BUTTON} aria-label="Fork the session at this reply" title="Start a new session from this point" onClick={() => onFork(forkAt)}>
             Fork
           </button>
         ) : null}
       </div>
+      {row.thinking?.map((t, i) => <Thinking key={i} text={t} />)}
       {row.text ? <Markdown text={row.text} streaming={row.streaming} /> : null}
       {row.attachments ? <Attached files={row.attachments} /> : null}
       {row.stopped ? <Stopped at={row.at} /> : null}
