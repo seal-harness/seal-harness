@@ -76,6 +76,28 @@ it('loads again after a reconnect once they were needed', async () => {
   stop()
 })
 
+it('loads again when the gateway says the limits changed, once they were needed', async () => {
+  const s = source([{ ok: true, value: settings(5) }, { ok: true, value: settings(7) }])
+  const l = createAttachmentLimits(s.load)
+  const frames: ((f: Frame) => void)[] = []
+  const live = { onFrame: (fn: (f: Frame) => void) => { frames.push(fn); return () => {} }, state: createStore<ConnState>({ s: 'live' }) }
+  const stop = l.follow(live)
+  const send = (f: Frame) => frames.forEach((fn) => fn(f))
+  send({ type: 'changed', what: 'attachments' })
+  await tick()
+  expect(s.loads()).toBe(0)
+  l.need()
+  await tick()
+  send({ type: 'changed', what: 'skills' })
+  await tick()
+  expect(s.loads()).toBe(1)
+  send({ type: 'changed', what: 'attachments' })
+  await tick()
+  expect(s.loads()).toBe(2)
+  expect(l.limits()?.maxFileMb).toBe(7)
+  stop()
+})
+
 it('ready resolves once the limits are known, or once their load failed', async () => {
   const s = source([{ ok: false, error: { kind: 'failed', message: 'x' } }, { ok: true, value: settings(3) }])
   const l = createAttachmentLimits(s.load)

@@ -1,22 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { LIMIT_KEYS } from '../../core/api/attachments'
 import { createAttachmentsPage, LIMIT_TEXT, limitsProblem } from '../../core/settings/attachments'
-import { followReconnects } from '../../core/settings/live'
 import { usePorts, useStore } from '../bind/core'
-import { useLive } from '../bind/live'
 import { ChangedElsewhere, ChooseVersion } from './ChangedElsewhere'
 import { SaveFailed, SaveStatus } from './results'
 import { EditorLoadFailed, EditorLoading } from './states'
+import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
 
 /** The limits for files attached to messages. One form, no list. */
 export function AttachmentsPage() {
   const ports = usePorts()
-  const live = useLive()
   const [page] = useState(() => createAttachmentsPage(ports))
-  // The gateway sends no change frame for these limits yet: they load again after a reconnect.
-  useEffect(() => followReconnects(live, page.state.refresh), [live, page])
+  useFollowChanges('attachments', page.state)
   const state = useStore(page.state)
   const drafts = useStore(page.drafts)
   const draft = drafts.items.form

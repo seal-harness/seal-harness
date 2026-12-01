@@ -1,7 +1,7 @@
 import { getAttachmentSettings, type AttachmentLimits, type AttachmentSettings } from '../api/attachments'
 import type { Result } from '../api/client'
 import type { Ports } from '../ports'
-import { followReconnects, type ChangeFeed } from '../settings/live'
+import { followChanges, type ChangeFeed } from '../settings/live'
 import { createStore, type Store } from '../store'
 
 export type AttachmentLimitsSource = Store<AttachmentSettings | null> & {
@@ -16,9 +16,9 @@ export type AttachmentLimitsSource = Store<AttachmentSettings | null> & {
   /** Show what a save answered. */
   put(s: AttachmentSettings): void
   /**
-   * Load again after a reconnect, once they were needed. The gateway sends
-   * no change frame for these limits yet, so a change made elsewhere shows
-   * after the next reconnect, or after a page reload.
+   * Once they were needed, load again when the gateway says they changed,
+   * and after a reconnect, so a change made elsewhere reaches every open
+   * message box.
    */
   follow(live: ChangeFeed): () => void
 }
@@ -67,7 +67,7 @@ export function createAttachmentLimits(load: () => Promise<Result<AttachmentSett
       changes++
       store.set(s)
     },
-    follow: (live) => followReconnects(live, () => { if (wanted) run() }),
+    follow: (live) => followChanges(live, 'attachments', () => { if (wanted) run() }),
   }
 }
 
