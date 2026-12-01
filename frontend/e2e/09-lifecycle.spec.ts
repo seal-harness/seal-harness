@@ -164,23 +164,24 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
   test('the gateway is killed mid-turn and started again: nothing stays Working or "being written"', async () => {
     const id = await killedMidTurn(`Killed mid-turn ${stamp()}`)
     const head = page.locator('.page-head')
-    await expect(head.locator('.pill')).toHaveCount(0, { timeout: 20_000 })
+    // The cut-off turn is recorded as a failure (see the next test): the only pill left says so.
+    await expect(head.locator('.pill')).toHaveText('Failed', { timeout: 20_000 })
     await expect(head.getByRole('button', { name: /Stop/ })).toHaveCount(0)
     await expect(page.locator('.statusbar')).not.toContainText('Working since')
     await expect(page.locator('section.transcript [aria-busy="true"]')).toHaveCount(0)
     await expect(page.locator('.composer')).not.toContainText('A turn is running.')
     await expectSameFacts(page, id, {
       expected: (f) => {
-        expect(f.pill).toBeNull()
-        expect(f.list).toEqual({ group: 'Idle', icon: 'Idle' })
+        expect(f.pill).toBe('Failed')
+        expect(f.list).toEqual({ group: 'Failed', icon: 'Failed' })
         expect(f.transcript.rows.filter((r) => r.writing)).toEqual([])
         expect(f.transcript.rows[2]?.text).toBe('slow: write a long report')
       },
     })
   })
 
-  test.fixme('the gateway is killed mid-turn and started again: the turn says it did not finish', async () => {
-    // After the crash the message stands alone in every view: no reply, no note that the turn was cut off.
+  test('the gateway is killed mid-turn and started again: the turn says it did not finish', async () => {
+    // The text streamed before the crash was never stored, so it is gone; the turn ends with a failure row instead.
     const id = await killedMidTurn(`Killed outcome ${stamp()}`)
     await expectSameFacts(page, id, {
       expected: (f) => {
