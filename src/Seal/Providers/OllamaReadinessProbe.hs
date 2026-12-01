@@ -95,6 +95,9 @@ data ProbesConfig = ProbesConfig
     -- ^ @findExecutable@ seam: tests must not consult the real PATH.
   , pcTotalRam     :: IO (Maybe Word64)
     -- ^ RAM reader seam (WU-B's fit predicate consumes it; WU-A stores it).
+  , pcOnChange     :: IO ()
+    -- ^ Run after a probe whose answer differs from the stored one (the
+    --   readiness or the names of the models), so open pages can be told.
   }
 
 -- | Production seams: the only place a real manager, a real clock and a real
@@ -108,6 +111,7 @@ defaultProbesConfig mgr loadCfg = ProbesConfig
   , pcNow          = getCurrentTime
   , pcIsExecutable = findExecutable . T.unpack
   , pcTotalRam     = readTotalRam
+  , pcOnChange     = pure ()
   }
 
 -- | The cache TTL: 30 s (design D2.5).
@@ -135,6 +139,7 @@ data CacheState = CacheState
   , csFetchedAt :: !(Maybe UTCTime)
   , csInFlight  :: !(Maybe Text)  -- ^ the single-flight key currently probing
   , csProbedKey :: !(Maybe Text)  -- ^ the single-flight key the stored answer is for
+  , csModels    :: ![Text]        -- ^ the model names the stored answer saw
   }
 
 -- | Build the seam. The returned actions close over one cache, so two sessions
@@ -143,7 +148,7 @@ data CacheState = CacheState
 mkOllamaProbes :: ProbesConfig -> IO OllamaProbes
 mkOllamaProbes cfg = do
   cache    <- newIORef CacheState
-    { csReadiness = RdPending, csFetchedAt = Nothing, csInFlight = Nothing, csProbedKey = Nothing }
+    { csReadiness = RdPending, csFetchedAt = Nothing, csInFlight = Nothing, csProbedKey = Nothing, csModels = [] }
   ramCache <- newIORef Nothing
   pure OllamaProbes
     { oprReadiness = readWithRefresh cfg cache
@@ -190,6 +195,7 @@ micros d = round (d * 1_000_000)
 -- | One probe pass: re-read config, take the single-flight slot atomically,
 -- probe, store, release. The slot is released in both the success and the
 -- failure path — a leaked slot would starve every later refresh permanently.
+-- An answer that differs from the stored one runs 'pcOnChange'.
 refresh :: ProbesConfig -> IORef CacheState -> IO ()
 refresh cfg cache = do
   runtimeCfg <- pcReadConfig cfg
@@ -197,14 +203,17 @@ refresh cfg cache = do
       key     = singleFlightKey baseUrl
   claimed <- claimSlot cache key
   when claimed $ do
-    result <- try (probeOnce cfg baseUrl) :: IO (Either SomeException OllamaReadiness)
+    result <- try (probeWithModels cfg baseUrl) :: IO (Either SomeException (OllamaReadiness, [Text]))
     now <- pcNow cfg
-    atomicModifyIORef' cache $ const ( CacheState
-      { csReadiness = fromRight RdUnknown result
+    let (readiness, models) = fromRight (RdUnknown, []) result
+    changed <- atomicModifyIORef' cache $ \old -> ( CacheState
+      { csReadiness = readiness
       , csFetchedAt = Just now
       , csInFlight  = Nothing
       , csProbedKey = Just key
-      }, () )
+      , csModels    = models
+      }, (csReadiness old, csModels old) /= (readiness, models) )
+    when changed (pcOnChange cfg)
 
 -- | The Ollama address the config names, or the default one.
 configuredBaseUrl :: RuntimeConfig -> Text
@@ -220,21 +229,27 @@ claimSlot cache key = atomicModifyIORef' cache $ \st -> case csInFlight st of
 
 -- | One probe: URL-shape/floor validation, then the HTTP round-trip.
 probeOnce :: ProbesConfig -> Text -> IO OllamaReadiness
-probeOnce cfg baseUrl = case hostKindFor baseUrl of
+probeOnce cfg baseUrl = fst <$> probeWithModels cfg baseUrl
+
+-- | One probe, with the names of the models the daemon listed (none when it
+-- listed none or could not be asked).
+probeWithModels :: ProbesConfig -> Text -> IO (OllamaReadiness, [Text])
+probeWithModels cfg baseUrl = case hostKindFor baseUrl of
   -- ollama.com is never probed (D3.2): there is nothing local to observe.
-  OhCloud -> pure RdCloud
+  OhCloud -> pure (RdCloud, [])
   kind -> do
     binary <- binaryPresent cfg kind
     ram    <- pcTotalRam cfg
     tags   <- case probeTargetFor baseUrl of
       Left _    -> pure (Left OpeBlocked)
       Right req -> probeTagsWith cfg req
-    pure (classifyOllamaReadiness OllamaProbe
-      { opHostKind      = kind
-      , opTags          = tags
-      , opBinaryPresent = binary
-      , opTotalRam      = ram
-      })
+    pure ( classifyOllamaReadiness OllamaProbe
+             { opHostKind      = kind
+             , opTags          = tags
+             , opBinaryPresent = binary
+             , opTotalRam      = ram
+             }
+         , either (const []) (map otName) tags )
 
 -- | D3.3: PATH is only meaningful for a loopback URL. Consulting it for a LAN
 -- or remote host would label a Docker-hosted daemon on another machine "not
