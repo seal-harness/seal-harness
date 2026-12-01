@@ -1,4 +1,5 @@
 import type { Result } from '../api/client'
+import { createFakePorts } from '../connection/fakePorts'
 import { createStore } from '../store'
 import type { LiveConnection } from '../stream/live'
 import type { ConnState } from '../connection/socket'
@@ -126,4 +127,35 @@ it('a question or a running turn in a session still listed without a title reloa
   await tick()
   await tick()
   expect(loads).toBe(3)
+})
+
+it('while live updates are down the lists are read again every few seconds, and no more once they are back', async () => {
+  const fake = createFakePorts()
+  const state = createStore<ConnState>({ s: 'live' })
+  const live = { onFrame: () => () => {}, state } as unknown as LiveConnection
+  let loads = 0
+  const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live, fake.ports.clock.setTimer)
+  const unfollow = lists.follow()
+  await tick()
+  fake.advance(10_000)
+  await tick()
+  expect(loads).toBe(1)
+  state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
+  fake.advance(3000)
+  await tick()
+  expect(loads).toBe(2)
+  fake.advance(3000)
+  await tick()
+  expect(loads).toBe(3)
+  state.set({ s: 'live' })
+  await tick()
+  expect(loads).toBe(4)
+  fake.advance(9000)
+  await tick()
+  expect(loads).toBe(4)
+  state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
+  unfollow()
+  fake.advance(9000)
+  await tick()
+  expect(loads).toBe(4)
 })

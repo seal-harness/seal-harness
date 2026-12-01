@@ -2,7 +2,7 @@ import type { AuthStatus } from '../api/auth'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { reportSignedOut } from './signedOut'
-import { createGate, gateScreen, type DeviceResult, type GateState, type PasskeyDevice } from './gate'
+import { createGate, gateScreen, passkeysElsewhere, wrongAddress, type DeviceResult, type GateState, type PasskeyDevice } from './gate'
 
 const status = (p: Partial<AuthStatus> = {}): AuthStatus => ({
   state: 'passkey', authenticated: false, origin: null, rp_id: 'seal.test',
@@ -137,4 +137,42 @@ it('a hint during a sign-in is left to the sign-in', async () => {
   reportSignedOut()
   expect(seen.filter((s) => s === 'GET /api/auth/status')).toHaveLength(1)
   unfollow()
+})
+
+it('signing out asks the server to end this sign-in, then the status says signed out', async () => {
+  let signedIn = true
+  const t = setup((req) => {
+    if (req.path === '/api/auth/status') return { status: 200, body: status({ authenticated: signedIn }) }
+    if (req.path === '/api/auth/logout') { signedIn = false; return { status: 200, body: {} } }
+    return null
+  })
+  await t.gate.refresh()
+  expect(gateScreen(t.gate.get())).toEqual({ kind: 'pass', protected: true })
+  const r = await t.gate.signOut()
+  expect(r.ok).toBe(true)
+  expect(t.seen).toContain('POST /api/auth/logout')
+  expect(gateScreen(t.gate.get())).toEqual({ kind: 'sign-in' })
+})
+
+it('a refused sign-out says why and keeps the app open', async () => {
+  const t = setup((req) =>
+    req.path === '/api/auth/status' ? { status: 200, body: status({ authenticated: true }) }
+    : req.path === '/api/auth/logout' ? { status: 500, body: { error: 'disk full' } } : null)
+  await t.gate.refresh()
+  const r = await t.gate.signOut()
+  expect(r.ok).toBe(false)
+  expect(gateScreen(t.gate.get())).toEqual({ kind: 'pass', protected: true })
+})
+
+it('names the address passkeys are checked at when this page was opened at another', () => {
+  expect(wrongAddress(status({ origin: 'https://seal.test' }), 'http://192.168.1.2:8080')).toBe('https://seal.test')
+  expect(wrongAddress(status({ origin: 'https://seal.test' }), 'https://seal.test')).toBeNull()
+  expect(wrongAddress(status({ origin: null }), 'https://seal.test')).toBeNull()
+})
+
+it('tells passkeys made for another address from no passkeys at all', () => {
+  expect(passkeysElsewhere(status({ usable_credentials: 0, rp_mismatch: true }))).toBe(true)
+  expect(passkeysElsewhere(status({ usable_credentials: 0, rp_mismatch: false }))).toBe(false)
+  expect(passkeysElsewhere(status({ usable_credentials: 1, rp_mismatch: true }))).toBe(false)
+  expect(passkeysElsewhere(status({ state: 'unconfigured', usable_credentials: 0, rp_mismatch: true }))).toBe(false)
 })

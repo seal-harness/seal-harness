@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import type { AuthStatus } from '../../core/api/auth'
 import type { GateFailure, PasskeySupport } from '../../core/auth/gate'
+import { passkeysElsewhere } from '../../core/auth/gate'
+import { LinkField, LinkReceived, WrongAddress } from './linkParts'
 import { BusyLabel, CopyCommand, Details, FailCard, Frame, Heading, Notice, Tries } from './parts'
 import { progress, setupRail } from './rail'
 
@@ -19,6 +21,10 @@ export type PasskeyStepProps = {
   onWaive: () => void
   onCheckAgain: () => void
   onLeave: () => void
+  /** This tab holds an enrolment link's token. */
+  hasLink?: boolean
+  /** A link or code pasted by hand. */
+  onUseLink?: (token: string) => void
 }
 
 function Failure({ failure, onCheckAgain }: { failure: GateFailure; onCheckAgain: () => void }) {
@@ -90,6 +96,12 @@ export function PasskeyStep(p: PasskeyStepProps) {
           : <>This link lets you add one passkey for <span className="code">{p.status.origin ?? p.address}</span>. The passkey is made here and then signs you in from this device.</>}
       </Heading>
       <div className="onb-content">
+        {first && passkeysElsewhere(p.status) ? (
+          <Notice title="The passkeys Seal has were made for another address">
+            <p>They were registered for {p.status.origin ? <span className="code">{p.status.origin}</span> : 'another address'}, so they can't sign in here. Register a new passkey to continue.</p>
+          </Notice>
+        ) : null}
+        <WrongAddress status={p.status} address={p.address} />
         {p.support === 'insecure' ? (
           <Notice title="Passkeys are not available at this address">
             <p>Browsers only allow passkeys on a page served over HTTPS or on the computer that runs Seal, and this page is at <span className="code">{p.address}</span>.</p>
@@ -106,10 +118,12 @@ export function PasskeyStep(p: PasskeyStepProps) {
           <Notice title="Open an enrolment link first">
             <p>To {first ? 'register a passkey' : 'add this device'}, Seal needs a one-time link. In a terminal on the machine that runs Seal, run:</p>
             <CopyCommand command={ENROL} />
-            <p>Open the link it prints in this window, then select Check again.</p>
+            <p>Open the link it prints in this window, then select Check again. Or paste the link here.</p>
             <div><button type="button" className="btn btn-sm" onClick={p.onCheckAgain}>Check again</button></div>
+            {p.onUseLink ? <LinkField replacing={false} onUse={p.onUseLink} /> : null}
           </Notice>
         ) : null}
+        {p.hasLink && p.onUseLink ? <LinkReceived onUse={p.onUseLink} /> : null}
         <div className="row-16">
           <button type="button" className="btn btn-primary" disabled={!canPrompt || p.needsLink || p.busy !== null} onClick={p.onRegister}>
             <BusyLabel busy={registering} idle="Register a passkey" working="Waiting for your passkey…" />
@@ -132,7 +146,9 @@ export function PasskeyStep(p: PasskeyStepProps) {
             </div>
           </Notice>
         ) : null}
-        {p.failure ? <Failure failure={p.failure} onCheckAgain={p.onCheckAgain} /> : (
+        {p.failure ? <Failure failure={p.failure} onCheckAgain={p.onCheckAgain} /> : null}
+        {p.needsLink && linkHidden && p.onUseLink ? <LinkField replacing={false} onUse={p.onUseLink} /> : null}
+        {p.failure ? null : (
           <Details summary="How the passkey is checked. Nothing leaves this machine." lines={[
             'The browser makes the passkey on this device; Seal keeps only its public key.',
             `Passkeys are tied to an address: ${p.status.rp_id ?? 'the address in security.toml'}.`,

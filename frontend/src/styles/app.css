@@ -133,3 +133,20 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal.is-slim .files-body { flex: none; flex-direction: column; }
 .seal .files-download { min-height: 0; padding: 8px 24px; }
 .seal.is-slim .files-download { position: sticky; bottom: 0; padding: 8px 16px; }
+
+/* Shell: the access warning and Sign out in the top bar. */
+.seal .topbar-line > .push { gap: 8px; }
+.seal .topbar-line .access-off { flex-shrink: 1; min-width: 0; }
+.seal .access-off { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 14px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; text-decoration: none; }
+.seal .access-off:hover { background: var(--raised); }
+/* Shell: the session list's footer (archived sessions, what each row shows) and a row's unread count. */
+.seal .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
+.seal .row-fields { position: relative; }
+.seal .row-fields-panel { position: absolute; bottom: 100%; left: 0; right: 0; z-index: 5; margin-bottom: 4px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15); max-height: 320px; overflow-y: auto; }
+.seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
+.seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
+.seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
+.seal .srow-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; }
+.seal .brand-version { font-weight: 400; letter-spacing: 0; color: var(--faint); }

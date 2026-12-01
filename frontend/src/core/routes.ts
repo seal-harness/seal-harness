@@ -150,3 +150,11 @@ export function showsSessions(route: Route): boolean {
 export function currentAppSession(id: string): string {
   return `/session/${encodeURIComponent(id)}?ui=old`
 }
+
+/**
+ * Where the Sessions area leads after `route`: the session page open last
+ * (or the start page), so leaving for another area and coming back keeps it.
+ */
+export function sessionsReturn(last: Route, route: Route): Route {
+  return showsSessions(route) ? route : last
+}

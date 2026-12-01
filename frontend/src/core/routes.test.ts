@@ -1,4 +1,4 @@
-import { currentAppSession, format, normalAddress, parse, showsSessions, type Route } from './routes'
+import { currentAppSession, format, normalAddress, parse, sessionsReturn, showsSessions, type Route } from './routes'
 
 it('each route survives a trip to its path and back', () => {
   const routes: Route[] = [
@@ -101,4 +101,15 @@ it("today's tab and harness addresses lead to the harness pages, under Sessions"
   expect(showsSessions({ page: 'tab', index: 0 })).toBe(true)
   // A session may be named "harness".
   expect(parse('/sessions/harness')).toEqual({ page: 'session', id: 'harness' })
+})
+
+it('the Sessions area returns to the session that was open last', () => {
+  const start: Route = { page: 'start' }
+  const open: Route = { page: 'session', id: 's1' }
+  const files: Route = { page: 'files' }
+  expect(sessionsReturn(start, open)).toEqual(open)
+  expect(sessionsReturn(open, files)).toEqual(open)
+  expect(sessionsReturn(open, { page: 'settings', section: 'access' })).toEqual(open)
+  expect(sessionsReturn(open, start)).toEqual(start)
+  expect(sessionsReturn(open, { page: 'fork', id: 's1', at: 3 })).toEqual({ page: 'fork', id: 's1', at: 3 })
 })

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { format } from '../../core/routes'
-import { groupSessions, sessionOrigin } from '../../core/sessions/list'
+import { groupSessions } from '../../core/sessions/list'
+import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
+import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
 import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
 import type { Unread } from '../../core/sessions/unread'
-import { useStore } from '../bind/core'
+import { usePorts, useStore } from '../bind/core'
+import { RowFieldsChooser } from './RowFieldsChooser'
 import { HarnessGroup } from '../harness/HarnessGroup'
 import { harnessTabs } from '../../core/harness/tabs'
 import { useLayout } from './layout'
@@ -22,7 +25,23 @@ const UnreadDot = () => (
   <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="4" /></svg>
 )
 
-function SessionRow({ s, kind, active, unread, now }: { s: SessionInfo; kind: Kind; active: boolean; unread: boolean; now: number }) {
+/** The row's second line: the chosen facts, each with its full form as a tooltip where it is shortened. */
+function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] }) {
+  const parts = rowParts(s, fields)
+  if (parts.length === 0) return null
+  return (
+    <span className="srow-sub" style={{ display: 'block' }}>
+      {parts.map((p, i) => (
+        <span key={p.field}>{i > 0 ? ' · ' : ''}<span title={p.title}>{p.text}</span></span>
+      ))}
+    </span>
+  )
+}
+
+function SessionRow({ s, kind, active, unread, count, fields, now }: {
+  s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number
+}) {
+  const title = sessionTitle(s)
   return (
     <a
       href={format({ page: 'session', id: s.id })}
@@ -40,22 +59,28 @@ function SessionRow({ s, kind, active, unread, now }: { s: SessionInfo; kind: Ki
         ? <span className="srow-icon acc" role="img" aria-label="Idle, unread"><UnreadDot /></span>
         : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
       <span className="grow">
-        <span className="srow-title" style={{ display: 'block' }}>{sessionTitle(s)}</span>
-        <span className="srow-sub" style={{ display: 'block' }}>{sessionOrigin(s)}</span>
+        <span className="srow-title" style={{ display: 'block' }} title={title}>{title}</span>
+        <RowLine s={s} fields={fields} />
       </span>
-      <span className="srow-age">{formatAge(now, s.lastActive)}</span>
+      <span className="srow-end">
+        <span className="srow-age">{formatAge(now, s.lastActive)}</span>
+        {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
+      </span>
     </a>
   )
 }
 
-function Group({ label, rows, kind, activeId, unread, now }: {
-  label: string; rows: SessionInfo[]; kind: Kind; activeId?: string; unread: (s: SessionInfo) => boolean; now: number
-}) {
+type RowLook = { activeId?: string; unread: (s: SessionInfo) => boolean; counts: Readonly<Record<string, number>>; fields: readonly RowField[]; now: number }
+
+function Group({ label, rows, kind, look }: { label: string; rows: SessionInfo[]; kind: Kind; look: RowLook }) {
   if (rows.length === 0) return null
   return (
     <>
       <div className="rail-group"><span>{label}</span><span>{rows.length}</span></div>
-      {rows.map((s) => <SessionRow key={s.id} s={s} kind={kind} active={s.id === activeId} unread={s.id !== activeId && unread(s)} now={now} />)}
+      {rows.map((s) => (
+        <SessionRow key={s.id} s={s} kind={kind} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
+          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} />
+      ))}
     </>
   )
 }
@@ -124,26 +149,37 @@ function RailPanel({ onClose, children }: { onClose: () => void; children: React
   )
 }
 
-/** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
-export function SessionRail(props: {
-  lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number
+const NO_COUNTS: Readonly<Record<string, number>> = {}
+
+type RailProps = {
+  lists: Lists | undefined; unread: Unread; counts?: Store<Readonly<Record<string, number>>>; activeId?: string; starting?: boolean; now: number
   /** The harness whose page is open. */
   harnessIndex?: number
-}) {
-  const layout = useLayout()
-  // Here, not in the list: the keys work while the narrow list is closed too.
-  useSessionKeys(props.lists, props.activeId)
-  if (!layout.narrow) return <RailList {...props} />
-  if (!layout.railOpen) return null
-  return <RailPanel onClose={layout.hideRail}><RailList {...props} style={IN_PANEL} /></RailPanel>
 }
 
-function RailList({ lists, unread: record, activeId, starting = false, now, style, harnessIndex }: {
-  lists: Lists | undefined; unread: Unread; activeId?: string; starting?: boolean; now: number; style?: CSSProperties; harnessIndex?: number
+/** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
+export function SessionRail(props: RailProps) {
+  const layout = useLayout()
+  const ports = usePorts()
+  // Here, so the narrow list opening and closing doesn't read the choice again.
+  const [fields] = useState(() => createRowFields(ports.sharedStore))
+  // Here, not in the list: the keys work while the narrow list is closed too.
+  useSessionKeys(props.lists, props.activeId)
+  if (!layout.narrow) return <RailList {...props} fields={fields} />
+  if (!layout.railOpen) return null
+  return <RailPanel onClose={layout.hideRail}><RailList {...props} fields={fields} style={IN_PANEL} /></RailPanel>
+}
+
+const EMPTY_STORE = { get: () => NO_COUNTS, subscribe: () => () => {} }
+
+function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex }: RailProps & {
+  fields: ReturnType<typeof createRowFields>; style?: CSSProperties
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
   useStore(record)
-  const unread = (s: SessionInfo) => record.isUnread(s)
+  const counts = useStore(countStore ?? EMPTY_STORE)
+  const fields = useStore(fieldStore)
+  const look: RowLook = { activeId, unread: (s) => record.isUnread(s), counts, fields, now }
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(lists)
   const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
@@ -154,26 +190,29 @@ function RailList({ lists, unread: record, activeId, starting = false, now, styl
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
         <div className="rail-scroll">
-          <Group label="Needs you" rows={g.needsYou} kind="needs-you" activeId={activeId} unread={unread} now={now} />
-          <Group label="Working" rows={g.working} kind="working" activeId={activeId} unread={unread} now={now} />
-          <Group label="Failed" rows={g.failed} kind="failed" activeId={activeId} unread={unread} now={now} />
+          <Group label="Needs you" rows={g.needsYou} kind="needs-you" look={look} />
+          <Group label="Working" rows={g.working} kind="working" look={look} />
+          <Group label="Failed" rows={g.failed} kind="failed" look={look} />
           <HarnessGroup lists={lists} activeIndex={harnessIndex} />
-          <Group label="Idle" rows={g.idle} kind="idle" activeId={activeId} unread={unread} now={now} />
-          {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" activeId={activeId} unread={unread} now={now} />}
+          <Group label="Idle" rows={g.idle} kind="idle" look={look} />
+          {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" look={look} />}
         </div>
       )}
-      {g.archived.length > 0 && (
-        <button
-          type="button"
-          className="srow"
-          style={{ marginTop: 'auto', color: 'var(--muted)' }}
-          aria-expanded={archivedOpen}
-          onClick={() => setArchivedOpen((o) => !o)}
-        >
-          <span className="srow-icon">{archivedOpen ? <ChevronDown /> : <ChevronRight />}</span>
-          <span className="grow">Archived ({g.archived.length})</span>
-        </button>
-      )}
+      <div className="rail-foot">
+        {g.archived.length > 0 && (
+          <button
+            type="button"
+            className="srow"
+            style={{ color: 'var(--muted)' }}
+            aria-expanded={archivedOpen}
+            onClick={() => setArchivedOpen((o) => !o)}
+          >
+            <span className="srow-icon">{archivedOpen ? <ChevronDown /> : <ChevronRight />}</span>
+            <span className="grow">Archived ({g.archived.length})</span>
+          </button>
+        )}
+        {none ? null : <RowFieldsChooser fields={fields} onChange={(f) => fieldStore.set(f)} />}
+      </div>
     </nav>
   )
 }

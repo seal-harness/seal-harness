@@ -17,6 +17,8 @@ export type AuthStatus = {
   /** Where permission to add a passkey would come from right now. `none`
    *  means a link has to be made in the terminal first. */
   enrollment_via: string
+  /** Some passkeys were registered for another address than the one they are checked at now. */
+  rp_mismatch?: boolean
 }
 
 const accessState: Decoder<AccessState> = (v, at) => {
@@ -31,6 +33,7 @@ const authStatus: Decoder<AuthStatus> = obj({
   rp_id: nullable(str),
   usable_credentials: num,
   enrollment_via: str,
+  rp_mismatch: (v) => v === true,
 })
 
 /** Options go to the browser verbatim; only the part we rely on is checked. */

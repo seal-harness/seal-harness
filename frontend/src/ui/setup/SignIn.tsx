@@ -1,8 +1,10 @@
 import type { AuthStatus } from '../../core/api/auth'
 import type { GateFailure, PasskeySupport } from '../../core/auth/gate'
+import { WrongAddress } from './linkParts'
 import { BusyLabel, Details, FailCard, Frame, Heading, Notice, Tries } from './parts'
 
 const ENROL = 'seal access-control enroll'
+const RESET = 'seal access-control reset --yes'
 
 function BelongsTo({ status }: { status: AuthStatus }) {
   if (!status.rp_id) return null
@@ -42,9 +44,11 @@ function SignInFailure({ failure, status }: { failure: GateFailure; status: Auth
 }
 
 /** Signed out of a gateway that has passkeys. */
-export function SignIn({ status, support, busy, failure, onSignIn, onAddDevice }: {
+export function SignIn({ status, support, address, busy, failure, onSignIn, onAddDevice }: {
   status: AuthStatus
   support: PasskeySupport
+  /** This page's address, e.g. `http://192.168.1.20:8080`. */
+  address: string
   busy: boolean
   failure: GateFailure | null
   onSignIn: () => void
@@ -53,12 +57,13 @@ export function SignIn({ status, support, busy, failure, onSignIn, onAddDevice }
   return (
     <Frame
       subtitle="Sign in"
-      foot={<span className="hint">No passkey on this device and no link? In a terminal on the machine that runs Seal, run <span className="code">{ENROL}</span> to create an enrolment link.</span>}
+      foot={<span className="hint">No passkey on this device and no link? In a terminal on the machine that runs Seal, run <span className="code">{ENROL}</span> to create an enrolment link. Lost every passkey? Stop Seal, then run <span className="code">{RESET}</span> to set access up again.</span>}
     >
       <Heading eyebrow="Welcome back" title="Sign in to Seal Harness">
         This page is protected. Use the passkey you registered here: Touch ID, Windows Hello or a security key.
       </Heading>
       <div className="onb-content">
+        <WrongAddress status={status} address={address} />
         {support !== 'ok' ? (
           <Notice title="Passkeys are not available here">
             <p>{support === 'insecure'
