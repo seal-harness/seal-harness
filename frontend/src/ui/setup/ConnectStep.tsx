@@ -1,15 +1,15 @@
 import { useState } from 'react'
 import type { ProviderCard } from '../../core/api/setup'
-import { needsKey, type ConnectInput, type ConnectState } from '../../core/setup/flow'
+import { needsKey, vaultClosed, type ConnectInput, type ConnectState } from '../../core/setup/flow'
 import { BusyLabel, CheckIcon, Details, Frame, Heading, type RailStep } from './parts'
 import { providerName } from './providers'
 import { progress } from './rail'
-import { ConnectResult } from './ConnectResult'
+import { ConnectResult, testOutcome } from './ConnectResult'
 
 const NAME_OK = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const RESERVED = ['all', 'default', 'anthropic', 'ollama', 'ollama-cloud', 'openrouter', 'openai', 'openai-compatible']
 
-export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFinish }: {
+export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFinish, onReopen, onToVault }: {
   rail: RailStep[]
   card: ProviderCard
   state: ConnectState
@@ -17,6 +17,8 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   onTest: () => void
   onBack: () => void
   onFinish: () => void
+  onReopen: () => void
+  onToVault: () => void
 }) {
   const [apiKey, setApiKey] = useState('')
   const [name, setName] = useState('')
@@ -27,16 +29,26 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   const saved = 'saved' in state && state.saved
   const nameOk = !card.requires_name || (NAME_OK.test(name.trim()) && !name.includes('--') && !RESERVED.includes(name.trim()))
   const addressOk = !card.requires_base_url || /^https?:\/\/\S+$/.test(address.trim())
-  const ready = (!keyed || apiKey.trim() !== '' || saved) && nameOk && addressOk
-  const failed = state.phase === 'test-failed' || state.phase === 'failed'
+  const outcome = testOutcome(state)
+  const closed = vaultClosed(state)
+  const rejected = outcome === 'key-rejected'
+  const throttled = outcome === 'rate-limited'
+  const failed = (state.phase === 'test-failed' && !throttled) || state.phase === 'failed'
+  const ready = (!keyed || apiKey.trim() !== '' || (saved && !rejected)) && nameOk && addressOk
   const submit = () => {
     onConnect({ apiKey: apiKey.trim() || undefined, name, baseUrl: address })
     setApiKey('')
   }
   const primary = state.phase === 'connected'
     ? <button type="button" className="btn btn-primary" onClick={onFinish}>Finish setup</button>
-    : failed && saved && apiKey.trim() === ''
-      ? <button type="button" className="btn btn-primary" onClick={onTest}>Test again</button>
+    : throttled
+      ? <button type="button" className="btn btn-primary" onClick={onFinish}>Finish setup (key not tested)</button>
+    : closed === 'locked'
+      ? <button type="button" className="btn btn-primary" onClick={onReopen}>Reopen the vault</button>
+    : closed === 'missing'
+      ? <button type="button" className="btn btn-primary" onClick={onToVault}>Go back to step 2</button>
+    : failed && saved && apiKey.trim() === '' && !rejected
+      ? <button type="button" className="btn btn-primary" onClick={onTest}>{outcome === 'unreachable' ? 'Try again' : 'Test again'}</button>
       : <button type="button" className="btn btn-primary" disabled={working || !ready} onClick={submit}>
           <BusyLabel busy={working} idle={failed ? 'Save and test again' : keyed ? 'Save and test' : `Use ${label} and test`} working="Testing…" />
         </button>
@@ -48,8 +60,12 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
         <>
           {primary}
           <button type="button" className="btn" disabled={working} onClick={onBack}>Back</button>
-          {failed && saved
-            ? <button type="button" className="btn btn-quiet push" onClick={onFinish}>Continue anyway (sessions fail until this is fixed)</button>
+          {throttled
+            ? <span className="hint push">If the key is wrong, sessions fail until you replace it.</span>
+            : closed
+            ? <span className="hint push">Reopening changes nothing in the vault. Keys already in it stay as they are.</span>
+            : failed && saved
+            ? <button type="button" className="btn btn-quiet push" onClick={onFinish}>{outcome === 'unreachable' ? 'Continue anyway (the key stays untested)' : 'Continue anyway (sessions fail until this is fixed)'}</button>
             : <span className="hint push">The test only lists models. Your key is never shown again after saving.</span>}
         </>
       }
@@ -74,15 +90,18 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
         {keyed ? (
           <div className="field"><label htmlFor="connect-key">API key</label>
             <div className="row-12">
-              <input id="connect-key" type="password" autoComplete="off" className={`input grow${saved && state.phase === 'connected' ? ' is-ok' : ''}`} value={apiKey} disabled={working}
+              <input id="connect-key" type="password" autoComplete="off" className={`input grow${saved && state.phase === 'connected' ? ' is-ok' : rejected && apiKey === '' ? ' is-bad' : ''}`} value={apiKey} disabled={working}
+                aria-invalid={rejected && apiKey === '' ? true : undefined} aria-describedby={rejected ? 'connect-key-error' : undefined}
                 placeholder={saved ? 'A key is saved. It isn’t shown again; paste a new one to replace it.' : undefined}
                 onChange={(e) => setApiKey(e.target.value)} />
-              {saved ? <span className="result nowrap"><CheckIcon size={14} />Saved to vault</span> : null}
+              {saved && !rejected ? <span className="result nowrap"><CheckIcon size={14} />Saved to vault</span> : null}
             </div>
-            {saved ? null : <span className="hint">It is hidden as you type.</span>}
+            {rejected ? <span className="field-error" id="connect-key-error">{label} did not accept this key. Paste it again here.</span>
+              : closed ? <span className="hint">Cleared. Paste the key again once the vault is open.</span>
+              : saved ? null : <span className="hint">It is hidden as you type.</span>}
           </div>
         ) : null}
-        <ConnectResult label={label} card={card} state={state} />
+        <ConnectResult label={label} card={card} state={state} name={card.requires_name ? name.trim() : card.id} onToVault={onToVault} onTestAgain={onTest} />
         {state.phase === 'idle' ? <Details summary="What the test will send. Nothing is sent until you press the button." lines={[
           ...(keyed || !card.configured ? ['POST /api/providers: save the provider (and key) to this server'] : []),
           'PUT /api/providers/default: use it for new sessions',

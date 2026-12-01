@@ -4,13 +4,15 @@ import { newSession } from '../../core/api/setup'
 import { createSetupFlow, stepOf } from '../../core/setup/flow'
 import { usePorts, useStore } from '../bind/core'
 import { navigate } from '../shell/router'
+import { connectFailed } from './ConnectResult'
 import { ConnectStep } from './ConnectStep'
 import { DoneStep } from './DoneStep'
-import { FailCard, Frame } from './parts'
+import type { ConnectState } from '../../core/setup/flow'
+import { FailCard, Frame, type RailStep } from './parts'
 import { ProviderStep } from './ProviderStep'
 import { providerName } from './providers'
 import { setupRail } from './rail'
-import { VaultStep } from './VaultStep'
+import { VAULT_FAILED, VaultStep } from './VaultStep'
 
 /**
  * First-run setup, after the access gate. A browser that finds setup already
@@ -43,24 +45,27 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
 
   const card = s.data.providers.find((c) => c.id === s.provider)
   const passkey = isProtected ? { hint: 'Passkey registered' } : { hint: 'Not protected', tone: 'warn' as const }
+  const vaultCode = stepOf(s.data, 'vault')?.code
+  const vaultShut = vaultCode === 'vault_locked' || vaultCode === 'vault_not_open'
   const done = {
     passkey,
-    vault: { hint: 'Vault open' },
+    vault: { hint: vaultShut ? 'Created · locked right now' : 'Vault open', tone: vaultShut ? ('warn' as const) : undefined },
     provider: { hint: card ? providerName(card) : 'Chosen' },
     connect: { hint: s.connect.phase === 'connected' ? 'Connected' : 'Saved, not tested', tone: s.connect.phase === 'connected' ? undefined : ('warn' as const) },
   }
 
   switch (s.page) {
     case 'vault':
-      return <VaultStep rail={setupRail('vault', done, s.vaultFailure !== null)} step={stepOf(s.data, 'vault')} busy={s.vaultBusy} failure={s.vaultFailure}
+      return <VaultStep rail={setupRail('vault', done, s.vaultFailure ? VAULT_FAILED[s.vaultFailure.kind] : false)} step={stepOf(s.data, 'vault')} busy={s.vaultBusy} failure={s.vaultFailure}
         onCreate={(spec) => void flow.createVault(spec)} onReopen={() => void flow.reopenVault()} onReload={() => void flow.reload()} />
     case 'provider':
       return <ProviderStep rail={setupRail('provider', done)} providers={s.data.providers} selected={s.provider} loading={s.load === 'loading'}
         onSelect={flow.selectProvider} onContinue={flow.toConnect} onCheckAgain={() => void flow.reload()} />
     case 'connect':
       if (!card) return null
-      return <ConnectStep rail={setupRail('connect', done, s.connect.phase === 'failed' || s.connect.phase === 'test-failed')} card={card} state={s.connect}
-        onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()} onBack={flow.back} onFinish={() => void flow.finish()} />
+      return <ConnectStep rail={connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect)} card={card} state={s.connect}
+        onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()} onBack={flow.back} onFinish={() => void flow.finish()}
+        onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} />
     case 'done':
       return <DoneStep rail={setupRail('done', done)} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
         onOpen={flow.enter}
@@ -74,4 +79,10 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
           return null
         }} />
   }
+}
+
+/** A throttled test leaves the step current, with a hint that the key isn't tested. */
+function connectRail(rail: RailStep[], state: ConnectState): RailStep[] {
+  if (state.phase !== 'test-failed' || state.cause !== 'provider-rate-limited') return rail
+  return rail.map((r, i) => (i === rail.length - 1 ? { ...r, hint: state.saved ? 'Key saved · not tested' : 'Not tested' } : r))
 }

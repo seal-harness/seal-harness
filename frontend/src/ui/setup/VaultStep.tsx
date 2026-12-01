@@ -3,6 +3,7 @@ import type { SetupStep, VaultSpec } from '../../core/api/setup'
 import type { VaultFailure } from '../../core/setup/flow'
 import { BusyLabel, CopyCommand, Details, FailCard, Frame, Heading, Notice, Tries, type RailStep } from './parts'
 import { progress } from './rail'
+import { ReportButton } from './ReportButton'
 
 type Choice = 'local' | 'yubikey' | 'user'
 
@@ -18,9 +19,20 @@ const WHERE = [
   'Seal encrypts and decrypts a test value before it uses a new vault.',
 ]
 
+/** The rail's line for a failed vault step. */
+export const VAULT_FAILED: Record<VaultFailure['kind'], string> = {
+  'needs-tool': 'Failed: encryption tool missing',
+  'cannot-open': 'Failed: vault can’t be opened',
+  'needs-terminal': 'Failed: needs a terminal',
+  'no-answer': 'Failed: no YubiKey answered',
+  'other': 'Needs attention',
+  'unknown': 'Needs attention',
+}
+
 function Failure({ f, onCheckAgain }: { f: VaultFailure; onCheckAgain: () => void }) {
   const details = { summary: `1 request to this server, ${f.status ? `answered with HTTP ${f.status}` : 'no answer'}: ${f.message}`, lines: [`${f.request} → ${f.status ?? 'no answer'}`, f.message, ...(f.hint ? [f.hint] : [])] }
-  const again = <button type="button" className="btn btn-sm btn-primary" onClick={onCheckAgain}>Check again</button>
+  const report = <ReportButton facts={{ step: 'vault', request: f.request, status: f.status, code: f.code, at: f.at }} />
+  const again = <><button type="button" className="btn btn-sm btn-primary" onClick={onCheckAgain}>Check again</button>{report}</>
   switch (f.kind) {
     case 'needs-tool':
       return (
@@ -50,6 +62,17 @@ function Failure({ f, onCheckAgain }: { f: VaultFailure; onCheckAgain: () => voi
           <div className="muted">Your YubiKey needs a terminal to set up its key. Nothing was created yet.</div>
           <Tries><li>Run this in a terminal on the machine that runs Seal, then press Check again:</li></Tries>
           {f.hint ? <CopyCommand command={f.hint} /> : null}
+        </FailCard>
+      )
+    case 'no-answer':
+      return (
+        <FailCard title="No YubiKey answered" details={details} actions={<><button type="button" className="btn btn-sm btn-primary" onClick={onCheckAgain}>Try again</button>{report}</>}>
+          <div className="muted">Seal asked for a YubiKey and none responded. No vault was created.</div>
+          <Tries>
+            <li>Plug the YubiKey into this machine, then press Try again.</li>
+            <li>Touch the YubiKey when it blinks. It only waits a short time for the touch.</li>
+            <li>No YubiKey at hand? Choose Local key above instead.</li>
+          </Tries>
         </FailCard>
       )
     case 'unknown':
@@ -91,10 +114,12 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   return (
     <Frame subtitle="First-run setup" steps={rail} foot={<span className="hint push">Nothing leaves this machine in this step.</span>}>
       <Heading eyebrow="Step 2 of 4" progress={progress(2, failure !== null)} title="Create your vault">
-        The vault is an encrypted file on this machine that holds your API keys, so they are never written to config in cleartext.{actions.includes('create') ? ' Choose what unlocks it.' : ''}
+        {failure?.kind === 'needs-tool' ? 'The vault is an encrypted file on this machine that holds your API keys. It has not been created yet.'
+          : failure?.kind === 'cannot-open' ? 'The vault is an encrypted file on this machine that holds your API keys. One already exists here from an earlier setup.'
+          : `The vault is an encrypted file on this machine that holds your API keys, so they are never written to config in cleartext.${actions.includes('create') ? ' Choose what unlocks it.' : ''}`}
       </Heading>
       <div className="onb-content">
-        {actions.includes('create') ? (
+        {failure?.kind === 'needs-tool' && !busy ? null : actions.includes('create') ? (
           <>
             <div className="col" role="radiogroup" aria-label="What unlocks the vault">
               {CHOICES.map((c) => (

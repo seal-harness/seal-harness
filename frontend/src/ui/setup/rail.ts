@@ -9,12 +9,12 @@ const STEPS: { id: SetupStepId; title: string; todo: string }[] = [
   { id: 'connect', title: 'Connect it', todo: 'Key and test' },
 ]
 
-/** The four setup steps around the current one. `done` gives the hint for each finished step. */
-export function setupRail(current: SetupStepId | 'done', done: Partial<Record<SetupStepId, { hint: string; tone?: RailStep['tone'] }>>, failed = false): RailStep[] {
+/** The four setup steps around the current one. `done` gives the hint for each finished step; `failed` may name what failed. */
+export function setupRail(current: SetupStepId | 'done', done: Partial<Record<SetupStepId, { hint: string; tone?: RailStep['tone'] }>>, failed: boolean | string = false): RailStep[] {
   const at = current === 'done' ? STEPS.length : STEPS.findIndex((s) => s.id === current)
   return STEPS.map((s, i) => {
     if (i < at) return { title: s.title, state: 'done', hint: done[s.id]?.hint ?? 'Done', tone: done[s.id]?.tone }
-    if (i === at) return { title: s.title, state: failed ? 'failed' : 'current', hint: failed ? 'Needs attention' : 'You are here', tone: failed ? 'warn' : undefined }
+    if (i === at) return { title: s.title, state: failed ? 'failed' : 'current', hint: typeof failed === 'string' ? failed : failed ? 'Needs attention' : 'You are here', tone: failed ? 'warn' : undefined }
     return { title: s.title, state: 'todo', hint: s.todo }
   })
 }

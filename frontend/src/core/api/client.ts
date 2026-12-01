@@ -19,6 +19,8 @@ export type ApiError = {
   hint?: string
   /** A fixed word for why, on routes that send one (attachments). */
   reason?: string
+  /** A fixed word for a state, on routes that send one (a key save with no vault open). */
+  state?: string
 }
 
 /** The vault is locked, so a stored secret couldn't be read or written. */
@@ -32,7 +34,7 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 export const DEFAULT_DEADLINE_MS = 15_000
 
 function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback: string): ApiError {
-  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown; reason?: unknown }
+  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown; reason?: unknown; state?: unknown }
   return {
     kind,
     status,
@@ -40,6 +42,7 @@ function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback
     ...(typeof b.code === 'string' ? { code: b.code } : {}),
     ...(typeof b.hint === 'string' ? { hint: b.hint } : {}),
     ...(typeof b.reason === 'string' ? { reason: b.reason } : {}),
+    ...(typeof b.state === 'string' ? { state: b.state } : {}),
   }
 }
 

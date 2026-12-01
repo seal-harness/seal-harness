@@ -1,6 +1,8 @@
 import type { ProviderCard } from '../../core/api/setup'
-import type { ConnectState } from '../../core/setup/flow'
-import { CheckIcon, Details, FailCard, Tries } from './parts'
+import { vaultClosed, type ConnectState } from '../../core/setup/flow'
+import { testFailureSentence } from '../../core/settings/providers'
+import { CheckIcon, Details, FailCard, Notice, Tries } from './parts'
+import { ReportButton } from './ReportButton'
 
 const STAGE = {
   save: 'The provider was not saved',
@@ -8,8 +10,116 @@ const STAGE = {
   test: 'The test could not run',
 } as const
 
+const STAGE_REQUEST = {
+  save: () => 'POST /api/providers',
+  default: () => 'PUT /api/providers/default',
+  test: (name: string) => `POST /api/providers/${name}/test`,
+} as const
+
+/** How a failed test is shown: each cause with its own screen, else the general card. */
+export type TestOutcome = 'key-rejected' | 'unreachable' | 'rate-limited' | 'other'
+
+export function testOutcome(state: ConnectState): TestOutcome | null {
+  if (state.phase !== 'test-failed') return null
+  switch (state.cause) {
+    case 'provider-key-rejected': return 'key-rejected'
+    case 'provider-unreachable':
+    case 'provider-timeout': return 'unreachable'
+    case 'provider-rate-limited': return 'rate-limited'
+    default: return 'other'
+  }
+}
+
+/** The rail's line for a failed connect step, or false when nothing failed. */
+export function connectFailed(state: ConnectState, label: string): string | false {
+  const closed = vaultClosed(state)
+  if (closed) return closed === 'locked' ? 'Key not saved (vault locked)' : 'Key not saved (no vault)'
+  switch (testOutcome(state)) {
+    case 'key-rejected': return 'Key rejected'
+    case 'unreachable': return `${state.phase === 'test-failed' && state.saved ? 'Key saved · ' : ''}no answer from ${label}`
+    case 'rate-limited': return false
+    case 'other': return 'Needs attention'
+    default: return state.phase === 'failed' ? 'Needs attention' : false
+  }
+}
+
+const reportNote = <span className="hint">You see the report before it is copied.</span>
+
 /** Progress, success or failure of saving and testing the provider. */
-export function ConnectResult({ label, card, state }: { label: string; card: ProviderCard; state: ConnectState }) {
+export function ConnectResult({ label, card, state, name, onToVault, onTestAgain }: {
+  label: string
+  card: ProviderCard
+  state: ConnectState
+  /** The name the provider is saved under. */
+  name: string
+  onToVault: () => void
+  onTestAgain: () => void
+}) {
+  const testRequest = `POST /api/providers/${name}/test`
+  const closed = vaultClosed(state)
+  if (closed && state.phase === 'failed') {
+    const report = <ReportButton facts={{ step: 'connect', request: 'POST /api/providers', status: state.error.status, code: state.error.code ?? null, provider: card.id, at: state.at }} />
+    return closed === 'locked' ? (
+      <FailCard title="The vault is locked, so the key was not saved"
+        details={{ summary: 'The save request was refused because the vault is locked. No test was run.', lines: [`POST /api/providers → ${state.error.status ?? 'no answer'}`] }}
+        actions={<>{report}<button type="button" className="btn btn-sm" onClick={onToVault}>Go back to step 2</button>{reportNote}</>}>
+        <div>The vault is the encrypted file from step 2 that holds your API keys. Seal could not open it, which usually happens after a restart. The key you typed was not stored anywhere, and nothing was sent to {label}.</div>
+        <Tries>
+          <li>Reopen the vault with the button below, then paste the key again.</li>
+          <li>If the vault cannot be reopened, its file may be missing. Go back to step 2 and create it again.</li>
+        </Tries>
+      </FailCard>
+    ) : (
+      <FailCard title="There is no vault, so the key was not saved"
+        details={{ summary: 'The save request was refused because there is no vault file. No test was run.', lines: [`POST /api/providers → ${state.error.status ?? 'no answer'}`] }}
+        actions={<>{report}<button type="button" className="btn btn-sm btn-primary" onClick={onToVault}>Go back to step 2</button>{reportNote}</>}>
+        <div>The vault is the encrypted file from step 2 that holds your API keys. Seal could not find it. The key you typed was not stored anywhere, and nothing was sent to {label}.</div>
+        <Tries><li>Go back to step 2 and create the vault, then paste the key again.</li></Tries>
+      </FailCard>
+    )
+  }
+  const outcome = testOutcome(state)
+  if (state.phase === 'test-failed' && outcome !== 'other') {
+    const report = <ReportButton facts={{ step: 'connect', request: testRequest, code: state.cause, provider: card.id, at: state.at }} />
+    if (outcome === 'key-rejected') {
+      return (
+        <FailCard title={`${label} rejected this key`} meta="Setup is not finished yet"
+          details={{ summary: 'The test request was refused: the key was not accepted', lines: [`${testRequest} → key rejected`] }}
+          actions={<>{report}{reportNote}</>}>
+          <Tries>
+            <li>Paste the key again. A missing last character is the usual cause.</li>
+            <li>Check the key has not been revoked, or create a new one with {label}.</li>
+          </Tries>
+        </FailCard>
+      )
+    }
+    if (outcome === 'unreachable') {
+      return (
+        <FailCard title={`Could not reach ${label}`} meta="Setup is not finished yet"
+          details={{ summary: state.cause === 'provider-timeout' ? 'The test request got no answer in time' : `The test request could not reach ${label}`, lines: [`${testRequest} → ${state.cause === 'provider-timeout' ? 'no answer in time' : 'not reachable'}`] }}
+          actions={<>{report}{reportNote}</>}>
+          <div>{state.saved ? `Your key was saved and was not rejected. Seal got no answer from ${label}, so the key is still untested.` : `Seal got no answer from ${label}.`}</div>
+          <Tries>
+            <li>Check that the machine Seal runs on is online and can reach {label}.</li>
+            <li>Behind a proxy or firewall? Allow outgoing HTTPS from that machine to {label}.</li>
+            <li>If {label} reports an outage, try again later.</li>
+          </Tries>
+        </FailCard>
+      )
+    }
+    return (
+      <>
+        <Notice title={state.saved ? 'The key is saved but untested' : `${label} is set up but untested`}>
+          <div>{label} answered &quot;too many requests&quot;, so Seal couldn&apos;t tell whether the key works. Limits like this often clear within a few minutes.</div>
+        </Notice>
+        <div className="row-12">
+          <button type="button" className="btn btn-sm" onClick={onTestAgain}>Test again</button>
+          <span className="hint">Wait a minute or two first; testing again too soon gets the same answer.</span>
+        </div>
+        <div className="card"><Details inCard summary={`${state.saved ? 'The key was saved; t' : 'T'}he test was answered with "too many requests"`} lines={[`${testRequest} → too many requests`]} /></div>
+      </>
+    )
+  }
   switch (state.phase) {
     case 'saving':
     case 'testing':
@@ -47,7 +157,8 @@ export function ConnectResult({ label, card, state }: { label: string; card: Pro
     case 'test-failed':
       return (
         <FailCard title={`${label} did not pass the test`} meta="Setup is not finished yet"
-          details={{ summary: `The test answered: ${state.message}`, lines: [`POST /api/providers/${card.id}/test → did not pass`, state.message] }}>
+          details={{ summary: `The test answered: ${testFailureSentence(state.cause)}`, lines: [`${testRequest} → did not pass`, testFailureSentence(state.cause)] }}
+          actions={<><ReportButton facts={{ step: 'connect', request: testRequest, code: state.cause, provider: card.id, at: state.at }} />{reportNote}</>}>
           {state.saved ? <div>The settings were saved, but Seal could not list models with them.</div> : null}
           <Tries>
             <li>Paste the key again. A missing last character is the usual cause.</li>
@@ -59,7 +170,8 @@ export function ConnectResult({ label, card, state }: { label: string; card: Pro
     case 'failed':
       return (
         <FailCard title={STAGE[state.stage]} meta="Setup is not finished yet"
-          details={{ summary: state.error.status ? `The request was answered with HTTP ${state.error.status}` : 'The request got no answer', lines: [state.error.message, ...(state.error.hint ? [state.error.hint] : [])] }}>
+          details={{ summary: state.error.status ? `The request was answered with HTTP ${state.error.status}` : 'The request got no answer', lines: [state.error.message, ...(state.error.hint ? [state.error.hint] : [])] }}
+          actions={<><ReportButton facts={{ step: 'connect', request: STAGE_REQUEST[state.stage](name), status: state.error.status, code: state.error.code ?? null, provider: card.id, at: state.at }} />{reportNote}</>}>
           <div>{state.error.kind === 'unknown' ? 'Seal did not answer in time; the step may or may not have happened.' : state.error.message}</div>
           {state.error.hint ? <div className="muted">{state.error.hint}</div> : null}
         </FailCard>

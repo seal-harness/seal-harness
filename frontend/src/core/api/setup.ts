@@ -4,8 +4,8 @@ import { request, type Result } from './client'
 
 export type StepStatus = 'ready' | 'pending' | 'blocked'
 
-/** One step as the server reports it. `actions` names what the step offers now. */
-export type SetupStep = { id: string; required: boolean; status: StepStatus; detail: string | null; actions: string[] }
+/** One step as the server reports it. `code` names its state in one fixed word ('' when not sent); `actions` names what the step offers now. */
+export type SetupStep = { id: string; required: boolean; status: StepStatus; code: string; detail: string | null; actions: string[] }
 
 /** Ollama's observed state; absent for other providers. */
 export type Readiness = 'pending' | 'unknown' | 'not-installed' | 'not-running' | 'no-models' | 'no-fitting-model' | 'ready' | 'cloud'
@@ -37,9 +37,11 @@ const readiness: Decoder<Readiness | null> = (v) => (typeof v === 'string' && (R
 
 const flag: Decoder<boolean> = (v) => v === true
 
+const word: Decoder<string> = (v) => (typeof v === 'string' ? v : '')
+
 const setupState: Decoder<SetupState> = obj({
   required_complete: bool,
-  steps: arr(obj({ id: str, required: bool, status: stepStatus, detail: nullable(str), actions: arr(str) })),
+  steps: arr(obj({ id: str, required: bool, status: stepStatus, code: word, detail: nullable(str), actions: arr(str) })),
   providers: arr(obj({
     id: str, label: str, configured: bool, isDefault: bool, default_model: nullable(str),
     requires_base_url: flag, requires_name: flag, readiness, readiness_models: nullable(num),

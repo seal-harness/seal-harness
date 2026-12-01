@@ -1,7 +1,6 @@
 import type { ProviderCard, SetupState } from '../api/setup'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
-import { testFailureSentence } from '../settings/providers'
 import { createSetupFlow } from './flow'
 
 const card = (p: Partial<ProviderCard>): ProviderCard => ({
@@ -12,8 +11,8 @@ const card = (p: Partial<ProviderCard>): ProviderCard => ({
 const state = (vault: 'ready' | 'pending', provider: 'ready' | 'pending', providers: ProviderCard[] = [card({})]): SetupState => ({
   required_complete: vault === 'ready' && provider === 'ready',
   steps: [
-    { id: 'vault', required: true, status: vault, detail: null, actions: vault === 'ready' ? [] : ['create'] },
-    { id: 'provider', required: true, status: provider, detail: null, actions: ['configure'] },
+    { id: 'vault', required: true, status: vault, code: vault === 'ready' ? 'vault_open' : 'no_vault', detail: null, actions: vault === 'ready' ? [] : ['create'] },
+    { id: 'provider', required: true, status: provider, code: '', detail: null, actions: ['configure'] },
   ],
   providers,
 })
@@ -59,18 +58,22 @@ it('two clicks on Create vault send one request, and a made vault moves on to th
   expect(t.flow.get()).toMatchObject({ page: 'provider', vaultBusy: false, vaultFailure: null })
 })
 
-it('names a missing encryption tool, and keeps other refusals general', async () => {
-  const t = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('pending', 'pending') }
-    : { status: 422, body: { error: 'a required key-generation tool is not installed', hint: 'install age-keygen or age-plugin-yubikey, then retry' } })
-  await t.flow.reload()
-  await t.flow.createVault({ backend: 'local' })
-  expect(t.flow.get().vaultFailure).toMatchObject({ kind: 'needs-tool', status: 422 })
-
-  const u = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('pending', 'pending') }
-    : { status: 409, body: { error: 'another vault setup is already running', hint: 'wait a few seconds and retry' } })
-  await u.flow.reload()
-  await u.flow.createVault({ backend: 'local' })
-  expect(u.flow.get().vaultFailure).toMatchObject({ kind: 'other', message: 'another vault setup is already running', hint: 'wait a few seconds and retry' })
+it('names each vault failure by its code only; a sentence without a code keeps the general card', async () => {
+  const failWith = async (body: Record<string, string>, status = 422, reopen = false) => {
+    const t = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('pending', 'pending') } : { status, body })
+    await t.flow.reload()
+    await (reopen ? t.flow.reopenVault() : t.flow.createVault({ backend: 'local' }))
+    return t.flow.get().vaultFailure
+  }
+  expect(await failWith({ error: 'a required key-generation tool is not installed', code: 'age_missing' })).toMatchObject({ kind: 'needs-tool', code: 'age_missing', status: 422 })
+  expect(await failWith({ error: 'x', code: 'needs_terminal', hint: 'age-plugin-yubikey --generate' })).toMatchObject({ kind: 'needs-terminal' })
+  expect(await failWith({ error: 'x', code: 'key_no_answer' })).toMatchObject({ kind: 'no-answer' })
+  expect(await failWith({ error: 'x', code: 'vault_unreadable' }, 500)).toMatchObject({ kind: 'cannot-open' })
+  expect(await failWith({ error: 'x', code: 'key_check_failed' }, 422, true)).toMatchObject({ kind: 'cannot-open' })
+  expect(await failWith({ error: 'x', code: 'key_check_failed' })).toMatchObject({ kind: 'other' })
+  expect(await failWith({ error: 'a required key-generation tool is not installed' })).toMatchObject({ kind: 'other' })
+  expect(await failWith({ error: 'another vault setup is already running', hint: 'wait a few seconds and retry', code: 'setup_in_progress' }, 409))
+    .toMatchObject({ kind: 'other', message: 'another vault setup is already running', hint: 'wait a few seconds and retry' })
 })
 
 it('a local Ollama that is not running cannot be chosen', async () => {
@@ -99,7 +102,7 @@ it('saves the key, makes the provider the default, then tests; a failed test is 
     'POST /api/providers', 'PUT /api/providers/default', 'POST /api/providers/anthropic/test',
   ])
   expect(bodies[0]).toEqual({ name: 'anthropic', api_key: 'sk-secret' })
-  expect(t.flow.get().connect).toEqual({ phase: 'test-failed', saved: true, message: testFailureSentence('provider-key-rejected') })
+  expect(t.flow.get().connect).toEqual({ phase: 'test-failed', saved: true, cause: 'provider-key-rejected', at: 0 })
   expect(JSON.stringify(t.flow.get().connect)).not.toMatch(/HTTP|\/provider/)
 })
 
@@ -112,3 +115,20 @@ it('a refused save stops before the test and says the key was not saved', async 
   expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', saved: false })
   expect(t.seen).not.toContain('POST /api/providers/anthropic/test')
 })
+
+it('a key refused because the vault is closed can reopen the vault, then the key can be saved again', async () => {
+  let open = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending') }
+    if (req.path === '/api/setup/vault/reopen') { open = true; return { status: 200, body: { opened: true } } }
+    if (req.path === '/api/providers' && !open) return { status: 500, body: { error: 'vault not configured', code: 'vault_not_open', state: 'locked' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({ apiKey: 'sk' })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', error: { code: 'vault_not_open' } })
+  await t.flow.reopenForKey()
+  expect(t.flow.get()).toMatchObject({ page: 'connect', connect: { phase: 'idle' }, vaultFailure: null })
+})
+

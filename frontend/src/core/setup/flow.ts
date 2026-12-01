@@ -2,18 +2,20 @@ import type { ApiError, Result } from '../api/client'
 import { saveProvider, setDefaultProvider, testProvider, type NewProvider } from '../api/providers'
 import { createVault, getSetup, reopenVault, type ProviderCard, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
 import type { Ports } from '../ports'
-import { testFailureSentence } from '../settings/providers'
 import { createStore, type Store } from '../store'
 
 export type SetupPage = 'vault' | 'provider' | 'connect' | 'done'
 
 /**
- * Why the vault wasn't made or opened. The server sends no codes, only fixed
- * sentences, so the two with their own advice are matched on those; anything
- * else keeps the general card with the server's own words.
+ * Why the vault wasn't made or opened. A cause with its own screen is told
+ * only by the code the server sent; anything else keeps the general card
+ * with the server's fixed sentence.
  */
 export type VaultFailure = {
-  kind: 'needs-tool' | 'cannot-open' | 'needs-terminal' | 'other' | 'unknown'
+  kind: 'needs-tool' | 'cannot-open' | 'needs-terminal' | 'no-answer' | 'other' | 'unknown'
+  code: string | null
+  /** When it failed, in ms. */
+  at: number
   message: string
   hint?: string
   status?: number
@@ -25,10 +27,10 @@ export type ConnectState =
   | { phase: 'saving' }
   | { phase: 'testing'; saved: boolean }
   | { phase: 'connected'; saved: boolean; models: number | null }
-  /** The test ran and did not pass; `message` is the provider's answer. */
-  | { phase: 'test-failed'; saved: boolean; message: string }
+  /** The test ran and did not pass; `cause` is its code. */
+  | { phase: 'test-failed'; saved: boolean; cause: string; at: number }
   /** A request failed; `stage` says which, so nothing is claimed beyond it. */
-  | { phase: 'failed'; saved: boolean; stage: 'save' | 'default' | 'test'; error: ApiError }
+  | { phase: 'failed'; saved: boolean; stage: 'save' | 'default' | 'test'; error: ApiError; at: number }
 
 export type SetupFlowState = {
   load: 'loading' | 'ready' | 'failed'
@@ -44,17 +46,31 @@ export type SetupFlowState = {
   connect: ConnectState
 }
 
-const NEEDS_TOOL = 'a required key-generation tool is not installed'
-const NEEDS_TERMINAL = 'this vault backend needs an interactive terminal'
-const CANNOT_OPEN = ['the vault file cannot be opened with the recorded key', 'the vault file could not be opened with the new key']
+export const REOPEN_REQUEST = 'POST /api/setup/vault/reopen'
 
-export function vaultFailure(error: ApiError, request: string): VaultFailure {
-  const base = { message: error.message, request, ...(error.hint ? { hint: error.hint } : {}), ...(error.status ? { status: error.status } : {}) }
+export function vaultFailure(error: ApiError, request: string, at: number): VaultFailure {
+  const base = {
+    code: error.code ?? null, at, message: error.message, request,
+    ...(error.hint ? { hint: error.hint } : {}), ...(error.status ? { status: error.status } : {}),
+  }
   if (error.kind === 'unknown') return { kind: 'unknown', ...base }
-  if (error.message === NEEDS_TOOL) return { kind: 'needs-tool', ...base }
-  if (error.message === NEEDS_TERMINAL) return { kind: 'needs-terminal', ...base }
-  if (CANNOT_OPEN.some((m) => error.message.startsWith(m))) return { kind: 'cannot-open', ...base }
-  return { kind: 'other', ...base }
+  switch (error.code) {
+    case 'age_missing': return { kind: 'needs-tool', ...base }
+    case 'needs_terminal': return { kind: 'needs-terminal', ...base }
+    case 'key_no_answer': return { kind: 'no-answer', ...base }
+    case 'vault_unreadable': return { kind: 'cannot-open', ...base }
+    // On reopen the recorded key is the one that can't open the vault; on create it is a new key that failed its test.
+    case 'key_check_failed': return { kind: request === REOPEN_REQUEST ? 'cannot-open' : 'other', ...base }
+    default: return { kind: 'other', ...base }
+  }
+}
+
+/** A key save refused because no vault is open: the vault is `locked` (reopening helps) or `missing`. */
+export function vaultClosed(state: ConnectState): 'locked' | 'missing' | null {
+  if (state.phase !== 'failed' || state.stage !== 'save') return null
+  if (state.error.code === 'vault_locked') return 'locked'
+  if (state.error.code !== 'vault_not_open') return null
+  return state.error.state === 'missing' ? 'missing' : 'locked'
 }
 
 export const stepOf = (data: SetupState | null, id: string): SetupStep | undefined => data?.steps.find((s) => s.id === id)
@@ -79,6 +95,9 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Save (when needed), make it the default, then test. The key is only passed through. */
   connect(input: ConnectInput): Promise<void>
   test(): Promise<void>
+  /** Reopen the vault after a key save it refused; the key is typed again. */
+  reopenForKey(): Promise<void>
+  toVault(): void
   finish(): Promise<void>
   enter(): void
 }
@@ -123,7 +142,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     if (store.get().vaultBusy) return
     patch({ vaultBusy: true, vaultFailure: null })
     const r = await call()
-    if (!r.ok) { patch({ vaultBusy: false, vaultFailure: vaultFailure(r.error, request) }); return }
+    if (!r.ok) { patch({ vaultBusy: false, vaultFailure: vaultFailure(r.error, request, ports.clock.now()) }); return }
     await reload()
     patch({ vaultBusy: false })
   }
@@ -136,10 +155,11 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     const saved = 'saved' in store.get().connect ? (store.get().connect as { saved: boolean }).saved : false
     patch({ connect: { phase: 'testing', saved } })
     const r = await testProvider(ports, name)
+    const at = ports.clock.now()
     patch({
-      connect: !r.ok ? { phase: 'failed', saved, stage: 'test', error: r.error }
+      connect: !r.ok ? { phase: 'failed', saved, stage: 'test', error: r.error, at }
         : r.value.ok ? { phase: 'connected', saved, models: r.value.models }
-        : { phase: 'test-failed', saved, message: testFailureSentence(r.value.cause) },
+        : { phase: 'test-failed', saved, cause: r.value.cause ?? 'unknown', at },
     })
     void reload()
   }
@@ -149,7 +169,12 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     subscribe: store.subscribe,
     reload,
     createVault: (spec) => runVault('POST /api/setup/vault', () => createVault(ports, spec)),
-    reopenVault: () => runVault('POST /api/setup/vault/reopen', () => reopenVault(ports)),
+    reopenVault: () => runVault(REOPEN_REQUEST, () => reopenVault(ports)),
+    async reopenForKey() {
+      await runVault(REOPEN_REQUEST, () => reopenVault(ports))
+      patch(store.get().vaultFailure ? { page: 'vault' } : { page: 'connect', connect: { phase: 'idle' } })
+    },
+    toVault: () => patch({ page: 'vault', vaultFailure: null }),
     selectProvider: (id) => patch({ provider: id }),
     toConnect() {
       if (providerBlocked(card())) return
@@ -170,12 +195,12 @@ export function createSetupFlow(ports: Ports): SetupFlow {
         if (input.apiKey) p.api_key = input.apiKey
         if (input.baseUrl?.trim()) p.base_url = input.baseUrl.trim()
         const r = await saveProvider(ports, p)
-        if (!r.ok) { patch({ connect: { phase: 'failed', saved: false, stage: 'save', error: r.error } }); return }
+        if (!r.ok) { patch({ connect: { phase: 'failed', saved: false, stage: 'save', error: r.error, at: ports.clock.now() } }); return }
         saved = true
       }
       savedName = name
       const d = await setDefaultProvider(ports, name)
-      if (!d.ok) { patch({ connect: { phase: 'failed', saved, stage: 'default', error: d.error } }); return }
+      if (!d.ok) { patch({ connect: { phase: 'failed', saved, stage: 'default', error: d.error, at: ports.clock.now() } }); return }
       patch({ connect: { phase: 'testing', saved } })
       await test()
     },
