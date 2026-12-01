@@ -1,6 +1,7 @@
 import type { Result } from '../api/client'
 import { getFeatures } from '../api/health'
 import { createRepo, deleteRepo, listRepos, updateRepo, type Repo, type RepoBody, type RepoSignIn } from '../api/repos'
+import { listSecretNames } from '../api/secrets'
 import type { Ports } from '../ports'
 import { createStore } from '../store'
 import type { Drift } from './drafts'
@@ -45,11 +46,18 @@ export const vaultKeyFor = (id: string, kind: RepoSignIn): string => `seal-${kin
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/
 const NAME = /^[A-Za-z0-9._-]+$/
 
-export type NewRepoForm = { host: string; owner: string; name: string; signIn: RepoSignIn; username: string; token: string }
+/**
+ * The Add form. `id` is the name in Seal: null until the person types one,
+ * so it follows the repository name. `secret` names a stored secret to use
+ * as the token instead of pasting one; empty when a token is pasted.
+ */
+export type NewRepoForm = { host: string; owner: string; name: string; signIn: RepoSignIn; username: string; token: string; id: string | null; secret: string }
 
-export const emptyNewRepo = (): NewRepoForm => ({ host: HOSTS[0], owner: '', name: '', signIn: 'deploy_key', username: '', token: '' })
+export const emptyNewRepo = (): NewRepoForm => ({ host: HOSTS[0], owner: '', name: '', signIn: 'deploy_key', username: '', token: '', id: null, secret: '' })
 
 const usesToken = (k: RepoSignIn) => k !== 'deploy_key'
+
+const ID = /^[A-Za-z0-9_-]+$/
 
 function partsProblem(owner: string, name: string): string | null {
   if (!owner.trim() || !name.trim()) return 'Add an owner and a repository name.'
@@ -58,26 +66,41 @@ function partsProblem(owner: string, name: string): string | null {
   return null
 }
 
+/** Whether the name Seal would take from the repository name alone is already used. */
+export const idTaken = (f: NewRepoForm, repos: readonly Repo[]): boolean => repos.some((r) => r.id === repoIdFor(f.name))
+
+/**
+ * The new repository's name in Seal: the one typed, else the repository
+ * name, else, when another repository already has that, owner and name.
+ */
+export function newRepoId(f: NewRepoForm, repos: readonly Repo[]): string {
+  if (f.id !== null) return f.id.trim()
+  return idTaken(f, repos) ? repoIdFor(`${f.owner.trim()}-${f.name.trim()}`) : repoIdFor(f.name)
+}
+
 /** Why the Add form can't be sent yet, or null. An id already in use is refused: Seal would replace that repository. */
 export function newRepoProblem(f: NewRepoForm, repos: readonly Repo[]): string | null {
   const parts = partsProblem(f.owner, f.name)
   if (parts) return parts
-  const id = repoIdFor(f.name)
+  const id = newRepoId(f, repos)
+  if (!ID.test(id)) return 'A name in Seal uses letters, digits, dashes and underscores.'
   if (repos.some((r) => r.id === id)) return `A repository called ${id} is already set up. Creating it again would replace it.`
   if (f.signIn === 'machine_user' && !f.username.trim()) return "Add the bot account's user name."
-  if (usesToken(f.signIn) && !f.token.trim()) return 'Add the access token.'
+  if (usesToken(f.signIn) && !f.secret && !f.token.trim()) return 'Add the access token, or choose a stored secret.'
   return null
 }
 
-export function newRepoBody(f: NewRepoForm): RepoBody {
-  const id = repoIdFor(f.name)
+/** The body for a new repository. A chosen stored secret is used as it is, and no token is sent. */
+export function newRepoBody(f: NewRepoForm, repos: readonly Repo[]): RepoBody {
+  const id = newRepoId(f, repos)
   const token = f.token.trim()
+  const stored = usesToken(f.signIn) && f.secret !== ''
   return {
     id,
     url: addressFor({ host: f.host, owner: f.owner.trim(), name: f.name.trim() }, !usesToken(f.signIn)),
     vcs_kind: 'github',
-    credential: { kind: f.signIn, vault_key: vaultKeyFor(id, f.signIn), ...(f.signIn === 'machine_user' ? { username: f.username.trim() } : {}) },
-    ...(usesToken(f.signIn) ? { token } : { generate_key: true }),
+    credential: { kind: f.signIn, vault_key: stored ? f.secret : vaultKeyFor(id, f.signIn), ...(f.signIn === 'machine_user' ? { username: f.username.trim() } : {}) },
+    ...(!usesToken(f.signIn) ? { generate_key: true } : stored ? {} : { token }),
   }
 }
 
@@ -147,12 +170,13 @@ export function deployKeysPage(r: Repo): string | null {
   return a && a.host === 'github.com' ? `https://github.com/${a.owner}/${a.name}/settings/keys` : null
 }
 
-/** A change from one token sign-in to the other: an access token or a bot account, with its new token. */
+/** A change to another token sign-in: the other kind, or another bot account, with its new token. */
 export type SignInChange = { kind: 'pat' | 'machine_user'; username: string; token: string }
 
 /** Why a sign-in change can't be sent yet, or null. */
 export function signInChangeProblem(r: Repo, c: SignInChange): string | null {
-  if (c.kind === r.signIn) return 'Choose the other way to sign in.'
+  if (c.kind === r.signIn && c.kind === 'pat') return 'Choose the other way to sign in. To replace the token, type it in the form.'
+  if (c.kind === r.signIn && c.username.trim() === (r.username ?? '')) return 'Type the new bot account, or choose the other way to sign in.'
   if (c.kind === 'machine_user' && !c.username.trim()) return "Add the bot account's user name."
   if (!c.token.trim()) return 'Add the access token for the new sign-in.'
   return null
@@ -182,10 +206,23 @@ export function createReposPage(ports: Ports) {
   // Whether this server changes a sign-in without ever leaving the repository without one; read once, when asked.
   const signInChange = createStore<'unknown' | 'offered' | 'not-offered'>('unknown')
   let asked = false
+  // The names of stored secrets, offered as a token instead of pasting one; read once, when asked.
+  const secretNames = createStore<string[]>([])
+  let secretsAsked = false
   return {
     list,
     selection,
     signInChange,
+    secretNames,
+    /** Read the names of the stored secrets. None are offered when the vault can't be read. */
+    loadSecretNames() {
+      if (secretsAsked) return
+      secretsAsked = true
+      void listSecretNames(ports).then((r) => {
+        if (r.ok) secretNames.set(r.value)
+        else secretsAsked = false
+      })
+    },
     /** Find out whether a sign-in change is offered. Until known, and when the server doesn't say, it isn't. */
     checkSignInChange() {
       if (asked) return
@@ -214,7 +251,7 @@ export function createReposPage(ports: Ports) {
     async create(f: NewRepoForm): Promise<Result<Repo>> {
       const problem = newRepoProblem(f, list.get().data ?? [])
       if (problem) return refused(problem)
-      const r = await createRepo(ports, newRepoBody(f))
+      const r = await createRepo(ports, newRepoBody(f, list.get().data ?? []))
       if (r.ok || r.error.kind === 'unknown') await list.reload()
       if (r.ok) selection.choose({ kind: 'item', id: r.value.id })
       return r
