@@ -1,6 +1,8 @@
 import type { Result } from '../api/client'
+import { getFeatures } from '../api/health'
 import { createRepo, deleteRepo, listRepos, updateRepo, type Repo, type RepoBody, type RepoSignIn } from '../api/repos'
 import type { Ports } from '../ports'
+import { createStore } from '../store'
 import type { Drift } from './drafts'
 import { createItemList } from './list'
 import { createSelection } from './selection'
@@ -145,6 +147,31 @@ export function deployKeysPage(r: Repo): string | null {
   return a && a.host === 'github.com' ? `https://github.com/${a.owner}/${a.name}/settings/keys` : null
 }
 
+/** A change from one token sign-in to the other: an access token or a bot account, with its new token. */
+export type SignInChange = { kind: 'pat' | 'machine_user'; username: string; token: string }
+
+/** Why a sign-in change can't be sent yet, or null. */
+export function signInChangeProblem(r: Repo, c: SignInChange): string | null {
+  if (c.kind === r.signIn) return 'Choose the other way to sign in.'
+  if (c.kind === 'machine_user' && !c.username.trim()) return "Add the bot account's user name."
+  if (!c.token.trim()) return 'Add the access token for the new sign-in.'
+  return null
+}
+
+/**
+ * The body for a sign-in change. The new token goes to a secret named for
+ * the new sign-in; Seal stores it, then the repository, and only then
+ * removes the old secret, so a failure on the way keeps the old sign-in.
+ */
+export function signInChangeBody(r: Repo, c: SignInChange): RepoBody {
+  return {
+    url: r.url,
+    vcs_kind: r.vcsKind,
+    credential: { kind: c.kind, vault_key: vaultKeyFor(r.id, c.kind), ...(c.kind === 'machine_user' ? { username: c.username.trim() } : {}) },
+    token: c.token.trim(),
+  }
+}
+
 const refused = (message: string): Result<never> => ({ ok: false, error: { kind: 'refused', message } })
 
 /** The Repositories page. A token passes through `create` or `save` once and is never kept. */
@@ -152,9 +179,38 @@ export function createReposPage(ports: Ports) {
   const list = createItemList(() => listRepos(ports), (r: Repo) => r.id)
   const selection = createSelection(ports.tabStore, 'repositories')
   const find = (id: string) => (list.get().data ?? []).find((r) => r.id === id)
+  // Whether this server changes a sign-in without ever leaving the repository without one; read once, when asked.
+  const signInChange = createStore<'unknown' | 'offered' | 'not-offered'>('unknown')
+  let asked = false
   return {
     list,
     selection,
+    signInChange,
+    /** Find out whether a sign-in change is offered. Until known, and when the server doesn't say, it isn't. */
+    checkSignInChange() {
+      if (asked) return
+      asked = true
+      void getFeatures(ports).then((r) => {
+        signInChange.set(r.ok && r.value.includes('repo-signin-safe') ? 'offered' : 'not-offered')
+        if (!r.ok) asked = false
+      })
+    },
+    /**
+     * Switch a token repository to the other token sign-in, in one change.
+     * Only sent when the server offers it; nothing is sent while the change
+     * has a problem. The list then shows the repository as stored.
+     */
+    async changeSignIn(id: string, c: SignInChange): Promise<Result<Repo>> {
+      if (signInChange.get() !== 'offered') return refused("This server can't change a sign-in safely.")
+      const cur = find(id)
+      if (!cur) return refused('This repository is no longer in the list.')
+      const problem = signInChangeProblem(cur, c)
+      if (problem) return refused(problem)
+      const r = await updateRepo(ports, id, signInChangeBody(cur, c))
+      if (r.ok) list.put(r.value)
+      else if (r.error.kind === 'unknown') await list.reload()
+      return r
+    },
     async create(f: NewRepoForm): Promise<Result<Repo>> {
       const problem = newRepoProblem(f, list.get().data ?? [])
       if (problem) return refused(problem)

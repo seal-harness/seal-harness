@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Repo } from '../../core/api/repos'
-import { formOfRepo, HOSTS, repoChanged, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, splitAddress, type RepoForm, type ReposPage } from '../../core/settings/repos'
+import {
+  formOfRepo, HOSTS, repoChanged, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, signInChangeProblem, splitAddress,
+  type RepoForm, type ReposPage, type SignInChange,
+} from '../../core/settings/repos'
 import { usePorts, useStore } from '../bind/core'
 import { ChangedElsewhere, ChooseVersion } from './ChangedElsewhere'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -9,6 +12,50 @@ import { PublicKeyCard } from './PublicKeyCard'
 import { SaveFailed, SaveStatus } from './results'
 import { SignInOptions } from './SignInOptions'
 import { BackToList } from './steps'
+
+const TOKEN_KINDS = ['pat', 'machine_user'] as const
+
+/**
+ * Asks before switching a token repository to the other token sign-in, then
+ * makes the change in one step. Seal stores the new token before it
+ * switches, so a failure on the way keeps the current sign-in.
+ */
+function ChangeSignIn({ repo: r, page, onClose }: { repo: Repo; page: ReposPage; onClose: () => void }) {
+  const ports = usePorts()
+  const other = r.signIn === 'pat' ? 'machine_user' : 'pat'
+  const [c, setC] = useState<SignInChange>({ kind: other, username: '', token: '' })
+  const [at, setAt] = useState(0)
+  const [change] = useState(() => createAction(async (sent: SignInChange) => {
+    const res = await page.changeSignIn(r.id, sent)
+    setAt(ports.clock.now())
+    if (res.ok) onClose()
+    return res
+  }))
+  const changing = useStore(change)
+  const problem = signInChangeProblem(r, c)
+  return (
+    <ConfirmDialog
+      title={<>Change how Seal signs in to {r.id}?</>}
+      confirm="Change sign-in"
+      busy={problem !== null || changing.phase === 'pending'}
+      onConfirm={() => void change.start(c)}
+      onCancel={onClose}
+    >
+      <p className="muted">Seal stores the new token first, then switches the repository to it, and only then removes the old token. If a step fails, the repository keeps signing in as it does now.</p>
+      <SignInOptions id="rpNewSign" value={c.kind} kinds={TOKEN_KINDS} onChange={(k) => { if (k !== 'deploy_key') setC({ ...c, kind: k }) }} />
+      {c.kind === 'machine_user' ? (
+        <div className="field"><label htmlFor="rpNewUser">Bot account</label><input id="rpNewUser" className="input" type="text" autoComplete="off" spellCheck={false} value={c.username} onChange={(e) => setC({ ...c, username: e.target.value })} /></div>
+      ) : null}
+      <div className="field">
+        <label htmlFor="rpNewToken">Access token for the new sign-in</label>
+        <input id="rpNewToken" className="input" type="password" autoComplete="new-password" spellCheck={false} value={c.token} onChange={(e) => setC({ ...c, token: e.target.value })} />
+      </div>
+      <span className="hint">{problem ?? ''}</span>
+      {changing.phase === 'unknown' ? <p className="warn">No answer from Seal, so it is not known whether the sign-in changed. The list was loaded again and shows what Seal has.</p> : null}
+      <SaveFailed state={changing} at={at} title="The sign-in was not changed" />
+    </ConfirmDialog>
+  )
+}
 
 /** One repository. Its address can change; its sign-in is shown as stored; a token is write-only. */
 export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page: ReposPage; onTyped: (typed: boolean) => void }) {
@@ -42,6 +89,9 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
   }))
   const saving = useStore(save)
   const removing = useStore(remove)
+  const offer = useStore(page.signInChange)
+  const [switching, setSwitching] = useState(false)
+  useEffect(() => page.checkSignInChange(), [page])
   const address = splitAddress(r.url)
   const changed = repoChanged(r, form)
   const problem = repoChangeProblem(r, form)
@@ -70,7 +120,16 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
           ) : (
             <div className="field"><label htmlFor="rpUrl">Address</label><input id="rpUrl" className="input mono" type="text" value={r.url} readOnly /></div>
           )}
-          <SignInOptions id="rpSign" value={r.signIn} />
+          <SignInOptions
+            id="rpSign"
+            value={r.signIn}
+            note={offer !== 'offered' ? undefined
+              : token ? 'To switch between an access token and a bot account, use Change sign-in. The current sign-in keeps working until the new one is stored.'
+              : "A deploy key can't be switched here. To switch, remove this repository and add it again with the new sign-in."}
+          />
+          {offer === 'offered' && token ? (
+            <div className="row-12"><button type="button" className="btn" onClick={() => setSwitching(true)}>Change sign-in…</button></div>
+          ) : null}
           {r.signIn === 'machine_user' ? (
             <div className="field"><label htmlFor="rpUser">Bot account</label><input id="rpUser" className="input" type="text" value={r.username ?? ''} readOnly /></div>
           ) : null}
@@ -97,6 +156,7 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
         {changed ? <button type="button" className="btn" onClick={() => edit(formOfRepo(r))}>Revert</button> : null}
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove repository</button>
       </div>
+      {switching ? <ChangeSignIn repo={r} page={page} onClose={() => setSwitching(false)} /> : null}
       {asking ? (
         <ConfirmDialog title={<>Remove {r.id}?</>} confirm="Remove repository" busy={removing.phase === 'pending'}
           onConfirm={() => void remove.start(undefined)} onCancel={() => setAsking(false)}>

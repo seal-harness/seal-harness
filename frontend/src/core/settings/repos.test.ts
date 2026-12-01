@@ -1,7 +1,7 @@
 import type { Repo } from '../api/repos'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
-import { createReposPage, formOfRepo, newRepoBody, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, splitAddress } from './repos'
+import { createReposPage, formOfRepo, newRepoBody, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeProblem, splitAddress } from './repos'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -103,4 +103,61 @@ it('save refuses a form whose repository changed elsewhere since it started', as
   const r = await page.save('docs', { ...formOfRepo(base), owner: 'mine' }, base)
   expect(r).toMatchObject({ ok: false, error: { kind: 'refused' } })
   expect(fake.requests.map((q) => q.method)).toEqual(['GET'])
+})
+
+/** A gateway that lists `listed` and answers /api/health with `features`; `put` answers a change. */
+function signInGateway(features: string[] | undefined, put: () => { status: number; body: unknown }) {
+  const fake = createFakePorts()
+  fake.ports.http = (req: HttpRequest) => {
+    fake.requests.push(req)
+    if (req.path === '/api/health') return Promise.resolve({ status: 200, body: features === undefined ? { status: 'ok' } : { status: 'ok', features } })
+    if (req.method === 'GET') return Promise.resolve({ status: 200, body: [wire('docs', 'pat', 'https://github.com/acme/docs.git')] })
+    return Promise.resolve(put())
+  }
+  return fake
+}
+
+const toBot = { kind: 'machine_user' as const, username: 'seal-bot', token: ' ghp_new ' }
+
+it('a sign-in change is offered only when the server lists repo-signin-safe; otherwise nothing is sent', async () => {
+  for (const features of [undefined, ['seq', 'versions']]) {
+    const fake = signInGateway(features, () => ({ status: 200, body: {} }))
+    const page = createReposPage(fake.ports)
+    page.checkSignInChange()
+    await tick()
+    expect(page.signInChange.get()).toBe('not-offered')
+    expect(await page.changeSignIn('docs', toBot)).toMatchObject({ ok: false, error: { kind: 'refused' } })
+    expect(fake.requests.filter((q) => q.method === 'PUT')).toEqual([])
+  }
+})
+
+it('a sign-in change sends the new sign-in with its token under its own secret, in one request', async () => {
+  const fake = signInGateway(['repo-signin-safe'], () => ({ status: 200, body: { ...wire('docs', 'machine_user', 'https://github.com/acme/docs.git'), credential: { kind: 'machine_user', vault_key: 'seal-machine_user-docs', username: 'seal-bot' } } }))
+  const page = createReposPage(fake.ports)
+  page.checkSignInChange()
+  await tick()
+  expect(page.signInChange.get()).toBe('offered')
+  expect((await page.changeSignIn('docs', toBot)).ok).toBe(true)
+  expect(fake.requests.filter((q) => q.method === 'PUT')).toEqual([expect.objectContaining({
+    path: '/api/repos/docs',
+    body: { url: 'https://github.com/acme/docs.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'seal-machine_user-docs', username: 'seal-bot' }, token: 'ghp_new' },
+  })])
+  expect(page.list.get().data![0]).toMatchObject({ signIn: 'machine_user', username: 'seal-bot' })
+})
+
+it('a sign-in change that fails on the server is reported as not done, and the list keeps the old sign-in', async () => {
+  const fake = signInGateway(['repo-signin-safe'], () => ({ status: 500, body: { error: 'vault put failed', code: 'internal' } }))
+  const page = createReposPage(fake.ports)
+  page.checkSignInChange()
+  await tick()
+  expect(await page.changeSignIn('docs', toBot)).toMatchObject({ ok: false, error: { kind: 'failed' } })
+  expect(page.list.get().data![0]).toMatchObject({ signIn: 'pat', vaultKey: 'seal-pat-docs' })
+})
+
+it('a sign-in change needs the other sign-in, a bot name for a bot account, and a token', () => {
+  const pat = repo('docs', { signIn: 'pat', url: 'https://github.com/acme/docs.git', vaultKey: 'seal-pat-docs' })
+  expect(signInChangeProblem(pat, { kind: 'pat', username: '', token: 'x' })).toMatch(/other way/)
+  expect(signInChangeProblem(pat, { kind: 'machine_user', username: ' ', token: 'x' })).toMatch(/user name/)
+  expect(signInChangeProblem(pat, { kind: 'machine_user', username: 'bot', token: ' ' })).toMatch(/access token/)
+  expect(signInChangeProblem(pat, toBot)).toBeNull()
 })

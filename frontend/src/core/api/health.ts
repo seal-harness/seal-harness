@@ -33,3 +33,10 @@ const checks: Decoder<HealthChecks> = obj({
 /** Reads what the gateway already knows; nothing is run. */
 export const getHealthChecks = (ports: Ports): Promise<Result<HealthChecks>> =>
   request(ports, { method: 'GET', path: '/api/health/checks' }, checks)
+
+/**
+ * What this server offers, by name (e.g. `repo-signin-safe`). A server
+ * that doesn't send the list offers none of the named features.
+ */
+export const getFeatures = (ports: Ports): Promise<Result<string[]>> =>
+  request(ports, { method: 'GET', path: '/api/health' }, (v, at) => obj({ features: nullable(arr(str)) })(v, at).features ?? [])
