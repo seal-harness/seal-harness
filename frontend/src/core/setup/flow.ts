@@ -69,6 +69,16 @@ export function vaultFailure(error: ApiError, request: string, at: number): Vaul
   }
 }
 
+/**
+ * When Seal refused one field of "My own key", which one and why: its
+ * message then starts with the field's name (`recipient:`, `identity_path:`).
+ */
+export function vaultFieldError(f: VaultFailure | null): { field: 'recipient' | 'identity_path'; message: string } | null {
+  const m = f?.message.match(/^(recipient|identity_path):\s*(.*)$/s)
+  if (!m) return null
+  return { field: m[1] as 'recipient' | 'identity_path', message: m[2] || 'This value was refused.' }
+}
+
 /** A key save refused because no vault is open: the vault is `locked` (reopening helps) or `missing`. */
 export function vaultClosed(state: ConnectState): 'locked' | 'missing' | null {
   if (state.phase !== 'failed' || state.stage !== 'save') return null

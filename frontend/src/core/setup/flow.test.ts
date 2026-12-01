@@ -1,7 +1,7 @@
 import type { ProviderCard, SetupState } from '../api/setup'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
-import { createSetupFlow, unknownSteps } from './flow'
+import { createSetupFlow, unknownSteps, vaultFieldError } from './flow'
 
 const card = (p: Partial<ProviderCard>): ProviderCard => ({
   id: 'anthropic', label: 'anthropic', configured: false, isDefault: false, default_model: null,
@@ -223,4 +223,12 @@ it('a required step this app has no page for is reported until the server says i
   expect(unknownSteps({ ...data, steps: [...data.steps, extra] }).map((s) => s.id)).toEqual(['channels'])
   expect(unknownSteps({ ...data, steps: [...data.steps, { ...extra, status: 'ready' as const }] })).toEqual([])
   expect(unknownSteps({ ...data, steps: [...data.steps, { ...extra, required: false }] })).toEqual([])
+})
+
+it('a refused own key names the field it belongs to', () => {
+  const f = (message: string) => ({ kind: 'other' as const, code: 'invalid_input', at: 0, message, request: 'POST /api/setup/vault' })
+  expect(vaultFieldError(f('recipient: must start with age1'))).toEqual({ field: 'recipient', message: 'must start with age1' })
+  expect(vaultFieldError(f('identity_path: must be absolute'))).toEqual({ field: 'identity_path', message: 'must be absolute' })
+  expect(vaultFieldError(f('another vault setup is already running'))).toBeNull()
+  expect(vaultFieldError(null)).toBeNull()
 })
