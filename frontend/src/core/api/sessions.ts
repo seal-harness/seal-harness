@@ -29,6 +29,10 @@ export const createSession = (
 ): Promise<Result<{ session_id: string }>> =>
   request(ports, { method: 'POST', path: '/api/sessions/new', body: choice }, obj({ session_id: str }))
 
+/** A new session that starts with a copy of the first `at` conversation lines of session `from`. */
+export const createFork = (ports: Ports, from: string, at: number): Promise<Result<{ session_id: string }>> =>
+  request(ports, { method: 'POST', path: '/api/sessions/new', body: { branch_from: from, branch_conv_len: at } }, obj({ session_id: str }))
+
 /** A provider as the new-session page needs it: whether it can be used, and its models. */
 export type ProviderModels = { name: string; configured: boolean; models: string[] }
 
