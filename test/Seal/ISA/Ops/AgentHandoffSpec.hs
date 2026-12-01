@@ -282,7 +282,7 @@ callerMetaWithRepo mRepo = SessionMeta
   , smRepoUrl = mRepo
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = t
   , smLastActive = t
   }

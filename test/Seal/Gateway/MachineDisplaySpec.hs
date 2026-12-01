@@ -90,7 +90,7 @@ meta mM = SessionMeta
   , smRepoUrl         = Nothing
   , smMachine         = mM
   , smRepoBranch      = Nothing
-  , smBranchedFrom    = Nothing
+  , smBranchedFrom    = Nothing, smAgentChosen = False
   , smCreatedAt       = sampleTime
   , smLastActive      = sampleTime
   }

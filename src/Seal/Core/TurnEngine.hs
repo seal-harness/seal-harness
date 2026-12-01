@@ -559,8 +559,7 @@ data TurnFailureNotice = TurnFailureNotice
 --   ('broadcastTabs') when 'shouldAutoTab' is false (the /bg path). Web/CLI
 --   pass @pure ()@.
 -- * @taStartWiring@ — builds the 'AgentStartWiring' for this turn, given
---   the per-turn 'SessionMeta' (after 'autoBindRepoAgent' may have rebound
---   it). The per-surface builders (@webStartWiring@,
+--   the per-turn 'SessionMeta' (re-read at the start of the turn). The per-surface builders (@webStartWiring@,
 --   @channelStartWiring@, @cliStartWiring@) are passed in here; W4
 --   collapses them into a single engine-owned @buildStartWiring@.
 data TurnAdapter = TurnAdapter
@@ -825,16 +824,16 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       wsRoot = seWorkspaceRoot exec
       uioEnv = seUIOEnv exec
   -- [engine] One discovery scan per session (cache-backed): the result
-  -- feeds autoBindRepoAgent AND both per-turn workdir backends, so a turn
+  -- feeds both per-turn workdir backends, so a turn
   -- costs zero extra scans after the first (or after SETUP_REPO).
   metaEnv <- metaCacheEnvFor td paths eSecCfg
   (workdirDefs, workdirSkillsList) <- cachedWorkdirScan (tdExecCache td) sid wfs wsRoot metaEnv
   workdirSkills <- Skill.staticSkillBackend workdirSkillsList
   workdirAgentDefs <- Def.staticAgentDefBackend workdirDefs
-  -- [engine] autoBindRepoAgent (design §5.2 step 3b — currently web-only;
-  -- unifying means channels/CLI gain it, the desired behavioural
-  -- convergence). Runs over the SAME cached defs — no extra scan.
-  autoBindRepoAgentWith workdirDefs paths sid
+  -- [engine] A turn never rebinds the agent: a cloned repository's
+  -- agents.md is bound once, right after the clone (see 'callDispatcher'),
+  -- and only when nobody chose an agent. The meta is re-read so a change
+  -- made since the turn was queued is the one that runs.
   mMetaAfterBind <- loadSessionMeta paths sid
   let meta' = fromMaybe meta mMetaAfterBind
   -- [engine] Workdir-aware backends (per-turn merge; tdBaseBackends is the
@@ -1161,8 +1160,7 @@ mkCloneDepsTurn td = do
 
 -- | Load a session's 'SessionMeta' by id from disk. Returns 'Nothing' when
 -- the session directory or @session.json@ is missing or undecodable. The
--- engine uses this to re-read meta after 'autoBindRepoAgent' may have
--- rebound 'smAgent'.
+-- engine uses this to re-read meta at the start of a turn.
 --
 -- Thin re-export of 'readSessionMeta' (the single reader, in the leaf
 -- "Seal.Session.Meta" module) so the engine's many call sites stay

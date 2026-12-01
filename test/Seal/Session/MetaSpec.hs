@@ -7,6 +7,7 @@ import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import Test.Hspec
 
 import Seal.Agent.Def.Types (mkAgentDefId)
+import Seal.Config.Machines (localMachineName, machineNameText)
 import Seal.Core.Types (mkSessionId, sessionIdText)
 import Seal.Session.Meta (SessionMeta (..))
 
@@ -24,7 +25,7 @@ sampleMeta =
        , smRepoUrl = Nothing
        ,smMachine    = Nothing
        , smRepoBranch = Nothing
-       , smBranchedFrom = Nothing
+       , smBranchedFrom = Nothing, smAgentChosen = False
        , smCreatedAt = sampleTime, smLastActive = sampleTime }
 
 spec :: Spec
@@ -53,6 +54,22 @@ spec = describe "Seal.Session.Meta" $ do
               , "created_at" .= sampleTime
               , "last_active" .= sampleTime ]
     fmap smAgent (decode (encode j)) `shouldBe` Just Nothing
+
+  it "reads a session written without agent_chosen as one whose agent nobody chose" $ do
+    let j = object
+              [ "id" .= ("20260701-120000-042" :: String)
+              , "provider" .= ("anthropic" :: String)
+              , "model" .= ("claude-opus-4-8" :: String)
+              , "created_at" .= sampleTime
+              , "last_active" .= sampleTime ]
+    fmap smAgentChosen (decode (encode j)) `shouldBe` Just False
+
+  it "keeps a session recorded on local on local" $
+    fmap (fmap machineNameText . smMachine) (decode (encode sampleMeta { smMachine = Just localMachineName }))
+      `shouldBe` Just (Just "local")
+
+  it "keeps a chosen agent's mark through JSON" $
+    fmap smAgentChosen (decode (encode sampleMeta { smAgentChosen = True })) `shouldBe` Just True
 
   it "round-trips smAgent = Just aid" $ do
     let aid = fromRight (error "bad agent id") (mkAgentDefId "zoe")

@@ -90,7 +90,7 @@ parentMeta p m = SessionMeta
   , smRepoUrl = Nothing
   , smMachine = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False
   , smCreatedAt = t0
   , smLastActive = t0
   }
