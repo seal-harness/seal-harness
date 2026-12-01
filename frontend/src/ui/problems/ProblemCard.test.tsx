@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { vi } from 'vitest'
 import type { ProblemItem } from '../../core/api/problems'
 import { ProblemCard } from './ProblemCard'
 
@@ -14,6 +15,7 @@ const item = (over: Partial<ProblemItem> = {}): ProblemItem => ({
   entryId: null,
   ref: 'r1',
   providerType: 'ollama',
+  detail: null,
   ...over,
 })
 
@@ -41,4 +43,33 @@ it('a problem without a session offers no link', () => {
   render(<ProblemCard item={item({ sessionId: null, source: { kind: 'schedule', id: 'j', label: 'nightly', available: true } })} now={now} />)
   expect(screen.queryByRole('link')).toBeNull()
   expect(document.body).toHaveTextContent('Schedule: nightly')
+})
+
+it('has no Details disclosure when the problem has no detail', () => {
+  render(<ProblemCard item={item()} now={now} />)
+  expect(screen.queryByRole('button', { name: /Details/ })).toBeNull()
+})
+
+it('shows the detail as plain text, with the reference, only once Details is opened', async () => {
+  const detail = 'the provider returned HTTP 400: {"error":"unknown field stream_options"}\n<b>not markup</b>'
+  render(<ProblemCard item={item({ detail })} now={now} />)
+  const toggle = screen.getByRole('button', { name: /Details/ })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(document.body).not.toHaveTextContent('stream_options')
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const block = screen.getByText(/unknown field stream_options/)
+  expect(block.tagName).toBe('PRE')
+  expect(block.textContent).toBe(detail)
+  expect(block.querySelector('b')).toBeNull()
+  expect(document.body).toHaveTextContent('Reference: r1')
+
+  const writeText = vi.fn(() => Promise.resolve())
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  fireEvent.click(screen.getByRole('button', { name: 'Copy details' }))
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(detail))
+  expect(await screen.findByText('Copied')).toBeInTheDocument()
+
+  fireEvent.click(toggle)
+  expect(document.body).not.toHaveTextContent('stream_options')
 })

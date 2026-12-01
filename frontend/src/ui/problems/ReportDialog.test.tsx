@@ -16,6 +16,7 @@ const item: ProblemItem = {
   entryId: null,
   ref: 'ab12',
   providerType: 'ollama',
+  detail: null,
 }
 
 function show(writeText: (t: string) => Promise<void>) {

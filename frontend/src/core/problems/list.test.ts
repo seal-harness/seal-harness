@@ -12,7 +12,7 @@ const tick = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => 
 const item = (id: string, lastAt: string) => ({
   id, state: 'unresolved', source: { kind: 'session', id: 's-' + id, label: null, available: true },
   cause: { code: 'provider-error', headline: 'the provider returned an error' }, startedBy: 'web',
-  firstAt: lastAt, lastAt, count: 1, sessionId: 's-' + id, entryId: null, ref: 'r', providerType: 'ollama', resolved: null,
+  firstAt: lastAt, lastAt, count: 1, sessionId: 's-' + id, entryId: null, ref: 'r', providerType: 'ollama', detail: null, resolved: null,
 })
 
 type Answer = (q: URLSearchParams, req: HttpRequest) => Promise<HttpResponse> | HttpResponse

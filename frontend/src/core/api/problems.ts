@@ -18,6 +18,12 @@ export type ProblemItem = {
   entryId: string | null
   ref: string | null
   providerType: string | null
+  /**
+   * The failure's own text (a provider's answer, an exception's message),
+   * cleaned of secrets by the server. Plain text, never markup; null when the
+   * server has none. Not part of the copied report.
+   */
+  detail: string | null
 }
 
 export type ProblemCounts = { unresolved: number; resolved: number; unresolvedSince: number | null }
@@ -48,6 +54,7 @@ const item: Decoder<ProblemItem> = obj({
   entryId: nullable(str),
   ref: nullable(str),
   providerType: nullable(str),
+  detail: nullable(str),
 })
 
 const reply: Decoder<ProblemsReply> = obj({
