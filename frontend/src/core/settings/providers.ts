@@ -96,11 +96,16 @@ const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const RESERVED = new Set(['all', 'default', ...Object.keys(NAMES)])
 const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/
 
-/** Why an address can't be used, or null. */
+/** Why an address can't be used, or null. Any http or https address with a host is accepted, as Seal does. */
 export function addressProblem(address: string): string | null {
+  return /^https?:\/\/[^\s/]+/.test(address.trim()) ? null : 'Use an address that starts with https:// or http://.'
+}
+
+/** A warning for plain http to another machine: the key and every prompt cross the network unencrypted. */
+export function addressWarning(address: string): string | null {
   const a = address.trim()
-  if (/^https:\/\/[^\s/]+/.test(a) || LOCAL.test(a)) return null
-  return 'Use an https address, or http only for a server on this machine.'
+  if (!/^http:\/\/[^\s/]+/.test(a) || LOCAL.test(a)) return null
+  return 'This address is plain http on another machine, so the key and everything sent to the model cross the network unencrypted. Use it only on a network you trust.'
 }
 
 export type NewProviderForm = { type: string; name: string; address: string; key: string; model: string }

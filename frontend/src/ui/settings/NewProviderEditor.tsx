@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { isVaultLocked } from '../../core/api/client'
 import {
-  emptyNewProvider, newProviderProblem, offerable, providerLabel, type NewProviderForm, type ProvidersPage,
+  addressWarning, emptyNewProvider, newProviderProblem, offerable, providerLabel, type NewProviderForm, type ProvidersPage,
 } from '../../core/settings/providers'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'
@@ -57,7 +57,9 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
               <div className="field">
                 <label htmlFor="nAddr">Address</label>
                 <input id="nAddr" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://models.example.com/v1" value={form.address} onChange={(e) => edit({ ...form, address: e.target.value })} aria-describedby="nAddrHint" />
-                <span className="hint" id="nAddrHint">Use https, unless it runs on this machine.</span>
+                {addressWarning(form.address)
+                  ? <span className="hint warn" id="nAddrHint">{addressWarning(form.address)}</span>
+                  : <span className="hint" id="nAddrHint">Use https, unless it runs on this machine or on a network you trust.</span>}
               </div>
             </>
           ) : null}
