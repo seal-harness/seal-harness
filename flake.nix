@@ -245,7 +245,7 @@
           src = frontendSrc;
           # Hashes the `deps` tree from package-lock.json. Regenerate when the
           # lockfile changes: `nix run .#prefetch-npm-deps frontend/package-lock.json`.
-          npmDepsHash = "sha256-y8QISsjCxeZiApfFzrk2wfI6tyGAk9MPwcTkALH5iak=";
+          npmDepsHash = "sha256-tUUVbaeSZ5byLB4FA+vuQoYIl8Fz13idST+pecyxRdA=";
           installPhase = ''
             runHook preInstall
             mkdir -p $out

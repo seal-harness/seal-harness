@@ -18,6 +18,9 @@
     "visual:approve": "node e2e/visual/approve.ts"
   },
   "dependencies": {
+    "@shikijs/engine-javascript": "4.6.0",
+    "@shikijs/langs": "4.6.0",
+    "@shikijs/primitive": "4.6.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

@@ -21,6 +21,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
   },
+  // A module worker, so its grammars load as files of their own.
+  worker: { format: 'es' },
   server: {
     allowedHosts: [new URL(origin).hostname],
     proxy: {
