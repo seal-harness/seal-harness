@@ -6,6 +6,7 @@
  *   asks.subscribe(fn)
  *   asks.answer(id, text)   answers an open question; its `state` shows how it went
  *   asks.decide(id, scope)  decides an open approval: once, for_session, always or rejected
+ *   asks.cancel(id)         cancels an open question; the agent hears it was cancelled
  *
  * The list is loaded when the first subscriber arrives, and again each
  * time the live connection catches up on missed updates, and kept up to
@@ -23,7 +24,7 @@
  * with what input.
  */
 
-import { answerQuestion, decideApproval, getQuestions, type ApprovalScope } from '../api/questions'
+import { answerQuestion, cancelQuestion, decideApproval, getQuestions, type ApprovalScope } from '../api/questions'
 import { HIDDEN } from '../transcript/tools'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
@@ -61,6 +62,9 @@ export type OpenAsk = {
 
 const IDLE: AnswerState = { phase: 'idle' }
 
+/** The `answer` of a question's state while its cancel is on the way. */
+export const CANCELLING = '\u0000cancel'
+
 /** The gateway asks an approval as `Allow <TOOL> <input as JSON>? [y/N] `. */
 const GATE = /^Allow (\S+) (.*)\? \[y\/N\]\s*$/s
 
@@ -85,6 +89,7 @@ function toOpen(a: Ask): OpenAsk {
 export type Asks = Store<readonly OpenAsk[]> & {
   answer(askId: string, text: string): Promise<void>
   decide(askId: string, scope: ApprovalScope): Promise<void>
+  cancel(askId: string): Promise<void>
 }
 
 export function openAsks(ports: Ports, sessionId: string, live: LiveConnection): Asks {
@@ -137,6 +142,10 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
   }
   const answer = (id: string, text: string) => reply(id, false, text, () => answerQuestion(ports, sessionId, id, text))
   const decide = (id: string, scope: ApprovalScope) => reply(id, true, scope, () => decideApproval(ports, sessionId, id, scope))
+  const cancel = (id: string) => reply(id, false, CANCELLING, async () => {
+    const r = await cancelQuestion(ports, sessionId, id)
+    return r.ok ? { ok: true as const, value: { accepted: r.value.cancelled } } : r
+  })
 
   /** Reads the list again; it replaces what is shown, keeping questions that arrive meanwhile. */
   const reload = () => {
@@ -171,6 +180,7 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
     get: store.get,
     answer,
     decide,
+    cancel,
     subscribe(fn) {
       if (listeners++ === 0) start()
       const off = store.subscribe(fn)

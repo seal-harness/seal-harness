@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { formatSize } from '../../core/files/format'
-import { clockTime, tokensText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
+import { clockTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
@@ -114,7 +114,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
         </span>
         {time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
         {row.model ? <span className="mono">{row.model}</span> : null}
-        {row.tokens !== null ? <span>{tokensText(row.tokens)}</span> : null}
+        {row.tokens !== null ? <span>{tokensSplitText(row.tokens, row.split)}</span> : null}
         <span className="push" />
         {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} /> : null}
         {onFork && forkAt !== undefined ? (

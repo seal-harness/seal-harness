@@ -4,7 +4,9 @@ import { createFork, sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { createResource } from '../../core/resources/resource'
 import { format, type Route } from '../../core/routes'
-import { agentName } from '../../core/sessions/agentName'
+import { agentName, providerName } from '../../core/sessions/agentName'
+import type { ModelOption } from '../../core/sessions/choices'
+import { modelCommand } from '../../core/sessions/model'
 import { copiedEntries } from '../../core/sessions/fork'
 import { createStart, type StartState } from '../../core/sessions/start'
 import { getWholeTranscript } from '../../core/transcript/load'
@@ -14,6 +16,7 @@ import { usePorts, useStore } from '../bind/core'
 import { navigate } from '../shell/router'
 import { DecisionRow } from './DecisionRow'
 import { MessageRow } from './MessageRow'
+import { ModelPicker } from './ModelPicker'
 import { Outcome } from './NewSessionPage'
 import { PreambleRow } from './PreambleRow'
 import { StepsRow } from './StepsRow'
@@ -54,7 +57,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
     send: (sessionId, text): Promise<Result<unknown>> => sendMessage(ports, sessionId, text),
   }))
   const state = useStore(start)
-  const busy = state.phase === 'creating' || state.phase === 'sending'
+  const busy = state.phase === 'creating' || state.phase === 'preparing' || state.phase === 'sending'
   const blank = draft.text.trim() === ''
   const back: Route = { page: 'session', id }
 
@@ -66,9 +69,16 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
   const shown = useRef(true)
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
+  // The fork keeps the original's model unless another is chosen; it is changed before the first message.
+  const originalProvider = providerName(original)
+  const originalModel: ModelOption | null = originalProvider && original ? { provider: originalProvider, model: original.model } : null
+  const [model, setModel] = useState<ModelOption | null>(null)
+  const chosen = model ?? originalModel
+  const switchTo = model && originalModel && (model.provider !== originalModel.provider || model.model !== originalModel.model) ? modelCommand(model.provider, model.model) : null
   const submit = async (anyway = false) => {
     if (blank) return
-    leaveIfStarted(await start.start(draft.text, {}, { anyway }))
+    const prepare = switchTo ? (sessionId: string) => sendMessage(ports, sessionId, switchTo) : undefined
+    leaveIfStarted(await start.start(draft.text, {}, { anyway, prepare }))
   }
   const cancel = () => { drafts.set(key, ''); navigate(back) }
 
@@ -114,7 +124,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
               </div>
             </section>
           </div>
-          <Outcome state={state} onAnyway={() => void submit(true)} onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)} onOpen={(sid) => open(sid, state.phase === 'not-sent')} />
+          <Outcome state={state} onAnyway={() => void submit(true)} onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)} onSendAnyway={() => void start.sendAnyway(draft.text).then(leaveIfStarted)} onOpen={(sid) => open(sid, state.phase === 'not-sent' || state.phase === 'not-prepared')} />
           <div className="composer">
             <textarea
               rows={1}
@@ -127,6 +137,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
             />
             <div className="composer-bar">
               <span className="t-meta push">Nothing runs until you start the fork</span>
+              <ModelPicker current={chosen} disabled={busy} title="The model the fork uses" onPick={setModel} />
               <button type="button" className="btn btn-sm" disabled={busy} onClick={cancel}>Cancel</button>
               <button type="button" className="btn btn-sm btn-primary" disabled={blank || busy || (state.phase !== 'idle' && state.phase !== 'refused')} onClick={() => void submit()}>
                 {busy && <span className="spin" aria-hidden="true" />}

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ApprovalScope } from '../../core/api/questions'
-import type { Approval, OpenAsk } from '../../core/sessions/asks'
+import { CANCELLING, type Approval, type OpenAsk } from '../../core/sessions/asks'
 
 const Warn = () => (
   <span className="warn" style={{ display: 'flex' }}>
@@ -98,13 +98,27 @@ function ApprovalCard({ ask, approval, agent, onDecide }: { ask: OpenAsk; approv
   )
 }
 
-/** One open question or approval, pinned above the message box. */
-export function AskCard({ ask, agent, onAnswer, onDecide }: { ask: OpenAsk; agent: string; onAnswer: (text: string) => void; onDecide: (scope: ApprovalScope) => void }) {
+/**
+ * One open question or approval, pinned above the message box. A question
+ * can be cancelled (Cancel, or Esc inside the card) when `onCancel` is given.
+ * `hint` says something more about how the answer goes.
+ */
+export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
+  ask: OpenAsk; agent: string; onAnswer: (text: string) => void; onDecide: (scope: ApprovalScope) => void
+  onCancel?: () => void
+  hint?: string
+}) {
   if (ask.approval) return <ApprovalCard ask={ask} approval={ask.approval} agent={agent} onDecide={onDecide} />
   const s = ask.state
   const sending = s.phase === 'sending'
+  const cancel = onCancel && s.phase !== 'closed' && !sending ? onCancel : undefined
   return (
-    <div className="ask" role="region" aria-label="Question">
+    <div
+      className="ask"
+      role="region"
+      aria-label="Question"
+      onKeyDown={(e) => { if (e.key === 'Escape' && cancel) { e.preventDefault(); e.stopPropagation(); cancel() } }}
+    >
       <div className="ask-head"><Warn /><span className="t-head">{agent} is waiting for your answer</span></div>
       <div className="card-pad col-12">
         <div className="t-body">{ask.question}</div>
@@ -135,6 +149,16 @@ export function AskCard({ ask, agent, onAnswer, onDecide }: { ask: OpenAsk; agen
               </div>
             ))}
             <TypedAnswer ask={ask} onAnswer={onAnswer} />
+            {hint && <span className="t-meta">{hint}</span>}
+            {onCancel && (
+              <div className="row">
+                <button type="button" className="btn btn-sm btn-quiet" disabled={sending} onClick={onCancel}>
+                  {sending && s.answer === CANCELLING && <span className="spin" aria-hidden="true" />}
+                  Cancel the question
+                </button>
+                <span className="t-meta">Esc also cancels it. {agent} is told it was cancelled.</span>
+              </div>
+            )}
             <Note ask={ask} />
           </>
         )}

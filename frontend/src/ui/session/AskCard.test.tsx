@@ -108,3 +108,17 @@ it("shows each choice's description beside it, without hovering", () => {
   expect(merge).not.toHaveAttribute('title')
   expect(merge.parentElement).toHaveTextContent('Squash and merge now')
 })
+
+it('a question can be cancelled with its button or with Esc inside the card', () => {
+  let cancelled = 0
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} onCancel={() => cancelled++} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel the question' }))
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+  expect(cancelled).toBe(2)
+})
+
+it('without a way to cancel, the card offers none and Esc does nothing', () => {
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} hint="Your answer goes as a message." />)
+  expect(screen.queryByRole('button', { name: 'Cancel the question' })).toBeNull()
+  expect(screen.getByRole('region', { name: 'Question' })).toHaveTextContent('Your answer goes as a message.')
+})

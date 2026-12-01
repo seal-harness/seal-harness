@@ -1,5 +1,5 @@
 import type { WireEntry } from '../wire/entry'
-import { messageRows, tokensText } from './messages'
+import { messageRows, tokensSplitText, tokensText } from './messages'
 import { resetRenderersForTests } from './rows'
 
 const base = { harness: null, model: null, convLen: null, channel: null, userId: null, internal: null, raw: '' }
@@ -37,7 +37,7 @@ it('lists who wrote each message, when, and its text, after the system prompt an
     { kind: 'preamble', key: '0-sys', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'System prompt', summary: 'be brief', body: 'be brief', mono: false },
     { kind: 'preamble', key: '0-tools', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'Tools', summary: '1 tool: SHOW_HUMAN', body: '[\n  {\n    "name": "SHOW_HUMAN"\n  }\n]', mono: true },
     { kind: 'message', key: '0-user', entry: '0', from: 'you', sender: 'You', at: '2026-11-30T14:02:00Z', model: null, tokens: null, text: 'hello there', streaming: false },
-    { kind: 'message', key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, text: '**Received:** hello', streaming: false },
+    { kind: 'message', key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, split: { in: 18000, out: 400 }, text: '**Received:** hello', streaming: false },
   ])
 })
 
@@ -162,4 +162,9 @@ it('the system prompt and tools rows move to the start when earlier messages loa
   expect(messageRows('s1', later).map((r) => r.key)).toEqual(['2-sys', '2-tools', '2-user', '3'])
   const whole = messageRows('s1', [asked('0', 'hi'), replied('1', [{ type: 'text', text: 'hello' }]), ...later])
   expect(whole.map((r) => r.key)).toEqual(['0-sys', '0-tools', '0-user', '1', '2-user', '3'])
+})
+
+it('says how a reply\'s tokens split into in and out', () => {
+  expect(tokensSplitText(18_400, { in: 18_000, out: 400 })).toBe('18.4k tokens (18k in, 400 out)')
+  expect(tokensSplitText(30)).toBe('30 tokens')
 })

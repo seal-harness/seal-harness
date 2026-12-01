@@ -55,3 +55,14 @@ export const decideApproval = (
     { method: 'POST', path: `${path(sessionId)}/${encodeURIComponent(askId)}/answer`, body: { scope } },
     obj({ accepted: bool }),
   )
+
+/**
+ * Cancels an open question: the agent hears that it was cancelled.
+ * `cancelled: false` means it was no longer open.
+ */
+export const cancelQuestion = (ports: Ports, sessionId: string, askId: string): Promise<Result<{ cancelled: boolean }>> =>
+  request(
+    ports,
+    { method: 'POST', path: `${path(sessionId)}/${encodeURIComponent(askId)}/cancel` },
+    obj({ cancelled: bool }),
+  )
