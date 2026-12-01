@@ -11,10 +11,12 @@ import { StatePill } from './StatePill'
 import { EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
 import { useLeaveGuard } from './useLeaveGuard'
 import { BackToList } from './steps'
+import { useFollowChanges } from './useFollowChanges'
 
 export function AccessPage() {
   const ports = usePorts()
   const [page] = useState(() => createAccessPage(ports, browserPasskeys))
+  useFollowChanges('access', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const status = useStore(page.status)
