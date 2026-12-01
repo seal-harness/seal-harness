@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.ProblemsSpec (spec) where
 
+import Control.Concurrent.MVar (newMVar)
 import Control.Concurrent.STM (newTVarIO)
 import Control.Monad (forM_)
 import Data.Aeson (toJSON)
@@ -110,6 +111,7 @@ spec = describe "Seal.Problems" $ do
       h <- openProblems (dir </> "problems.jsonl") (\_ -> pure ())
       clock <- newIORef t0
       stop <- newTVarIO False
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = recordingCronStore h store
             , csFireDelegate = \_ -> pure (Left "could not start")
@@ -118,6 +120,7 @@ spec = describe "Seal.Problems" $ do
             , csStopSignal = stop
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       forM_ [1 .. 5 :: Int] $ \i -> do
         writeIORef clock (addUTCTime (fromIntegral i * 120) t0)

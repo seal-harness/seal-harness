@@ -9,6 +9,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Control.Concurrent.MVar (newMVar)
 import Control.Monad (forM_)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (mapMaybe)
@@ -86,6 +87,7 @@ spec = describe "Seal.Gateway.Schedules" $ do
         , cjCreatedAt = now, cjUpdatedAt = now }
       clock <- newIORef now
       fired <- newIORef []
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_ -> do
@@ -97,6 +99,7 @@ spec = describe "Seal.Gateway.Schedules" $ do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       forM_ expected $ \t -> do
         writeIORef clock (addUTCTime (-60) t)
@@ -136,6 +139,7 @@ spec = describe "Seal.Gateway.Schedules" $ do
           store <- memoryCronStore
           csCreate store nightly
           calls <- newIORef (0 :: Int)
+          lock <- newMVar ()
           runNow <- newRunNow CronScheduler
             { csStore = store
             , csFireDelegate = \_ -> modifyIORef' calls (+ 1) >> pure (Right (mkSystemSessionId "s9"))
@@ -144,6 +148,7 @@ spec = describe "Seal.Gateway.Schedules" $ do
             , csStopSignal = error "unused"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
           pure (store, calls, scheduleRunNow runNow store "nightly" . A.object . (: []) . ("changeId" A..=))
         status = either (\(st, _, _) -> statusCode st) (const 200)

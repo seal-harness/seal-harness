@@ -7,6 +7,7 @@ module Seal.Command.Serve
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newMVar)
 import Control.Exception (SomeException, catch, try)
 import Control.Monad (when, filterM, void, forever)
 import Data.Foldable (for_, forM_)
@@ -566,6 +567,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                     pure 0)
   -- Start the cron scheduler (background thread).
   cronStopSignal <- newTVarIO False
+  cronStartLock <- newMVar ()
   let cronScheduler = CronScheduler
         { csStore = schedulerStore
         , csFireDelegate = cronFireDelegate
@@ -579,6 +581,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , csStopSignal = cronStopSignal
         , csMaxConcurrent = defaultMaxConcurrent
         , csNotifyHuman = \_msg -> pure ()
+        , csStartLock = cronStartLock
         }
   void (forkIO (startCronScheduler cronScheduler))
   -- "Run now" from the web: the scheduler's own start, one run per change id.

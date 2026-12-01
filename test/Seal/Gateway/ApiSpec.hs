@@ -4,7 +4,7 @@
 module Seal.Gateway.ApiSpec (spec) where
 
 import Control.Exception (try, SomeException)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, takeMVar)
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, replicateM_, void, when)
 import Data.Aeson ((.=))
@@ -637,10 +637,11 @@ scheduleFeaturesSpec = describe "schedule features" $ do
         let paths = fakePaths { spState = tmp </> "state", spConfig = tmp </> "config" }
         base <- mkDepsFor paths
         store <- memoryCronStore
+        lock <- newMVar ()
         runNow <- newRunNow CronScheduler
           { csStore = store, csFireDelegate = \_ -> pure (Right (mkSystemSessionId "run"))
           , csClock = getCurrentTime, csTickInterval = 60, csStopSignal = error "unused"
-          , csMaxConcurrent = 5, csNotifyHuman = \_ -> pure () }
+          , csMaxConcurrent = 5, csNotifyHuman = \_ -> pure (), csStartLock = lock }
         let app = apiApp base { adCronStore = store, adRunNow = Just runNow }
         create <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
         (_, body) <- runAppBody app create

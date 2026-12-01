@@ -8,7 +8,9 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
-import Control.Concurrent.Async (concurrently)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (async, concurrently, wait)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, readMVar, takeMVar, tryPutMVar)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -64,6 +66,7 @@ sampleRun = CronRun
 countingScheduler :: CronStore -> IO (CronScheduler, IORef Int)
 countingScheduler store = do
   calls <- newIORef 0
+  lock <- newMVar ()
   pure ( CronScheduler
            { csStore = store
            , csFireDelegate = \_ -> do
@@ -74,6 +77,7 @@ countingScheduler store = do
            , csStopSignal = error "unused"
            , csMaxConcurrent = 5
            , csNotifyHuman = \_ -> pure ()
+           , csStartLock = lock
            }
        , calls )
 
@@ -132,6 +136,27 @@ runNowSpec = describe "newRunNow" $ do
       other -> expectationFailure ("not started: " <> show other)
     readIORef calls `shouldReturn` 2
 
+  it "starts one run when a due tick and Run now come at the same instant" $ do
+    base <- memoryCronStore
+    csCreate base sampleJob
+    -- Every read of the run rows waits at a gate, so the tick is held
+    -- between its check and its start while Run now arrives.
+    entered <- newEmptyMVar
+    gate <- newEmptyMVar
+    let store = base { csListRuns = \j n -> tryPutMVar entered () >> readMVar gate >> csListRuns base j n }
+    (scheduler, calls) <- countingScheduler store
+    runNow <- newRunNow scheduler
+    ticked <- async (tick scheduler)
+    takeMVar entered
+    asked <- async (runNow sampleJob "c1")
+    threadDelay 20000
+    putMVar gate ()
+    wait ticked
+    outcome <- wait asked
+    outcome `shouldBe` RunNowInProgress
+    readIORef calls `shouldReturn` 1
+    length <$> csListRuns base sampleJobId 10 `shouldReturn` 1
+
   it "recognises a change id after a restart" $
     withSystemTempDirectory "seal-cron-run-now" $ \root -> do
       let cfgRoot = root </> "config"
@@ -172,6 +197,7 @@ spec = do
       store <- memoryCronStore
       csCreate store sampleJob
       fireCount <- newIORef (0 :: Int)
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> do
@@ -182,6 +208,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       count <- readIORef fireCount
@@ -194,6 +221,7 @@ spec = do
       store <- memoryCronStore
       csCreate store sampleJob { cjEnabled = False }
       fireCount <- newIORef (0 :: Int)
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> do
@@ -204,6 +232,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       count <- readIORef fireCount
@@ -212,6 +241,7 @@ spec = do
     it "records error on fire failure" $ do
       store <- memoryCronStore
       csCreate store sampleJob
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> pure (Left "agent def not found")
@@ -220,6 +250,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       runs <- csListRuns store sampleJobId 10
@@ -231,6 +262,7 @@ spec = do
     it "records the session id from a successful fire" $ do
       store <- memoryCronStore
       csCreate store sampleJob
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> pure (Right (mkSystemSessionId "cron-session-42"))
@@ -239,6 +271,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       runs <- csListRuns store sampleJobId 10
@@ -268,6 +301,7 @@ spec = do
             }
       replicateM_ 4 (csRecordRun store sampleJobId failedRun)
       notified <- newIORef False
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> pure (Left "another failure")
@@ -276,6 +310,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_msg -> writeIORef notified True
+            , csStartLock = lock
             }
       tick scheduler
       -- Job should be disabled
@@ -290,6 +325,7 @@ spec = do
     it "auto-disables one-shot job after first fire" $ do
       store <- memoryCronStore
       csCreate store sampleJob { cjOneShot = True }
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> pure (Right (mkSystemSessionId "cron-1"))
@@ -298,6 +334,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       mJob <- csRead store sampleJobId
@@ -319,6 +356,7 @@ spec = do
             }
       csRecordRun store sampleJobId runningRun
       fireCount <- newIORef (0 :: Int)
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> do
@@ -329,6 +367,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       count <- readIORef fireCount
@@ -339,6 +378,7 @@ spec = do
       store <- memoryCronStore
       csCreate store sampleJob
       seen <- newIORef ([] :: [CronRunStatus])
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \job -> do
@@ -350,6 +390,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       readIORef seen `shouldReturn` [CrPending]
@@ -357,6 +398,7 @@ spec = do
     it "keeps exactly one run row per fire (no append-per-status)" $ do
       store <- memoryCronStore
       csCreate store sampleJob
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_ -> pure (Right (mkSystemSessionId "cron-1"))
@@ -365,6 +407,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       runs <- csListRuns store sampleJobId 10
@@ -376,6 +419,7 @@ spec = do
       store <- memoryCronStore
       csCreate store sampleJob
       fireCount <- newIORef (0 :: Int)
+      lock <- newMVar ()
       let mkSched clock = CronScheduler
             { csStore = store
             , csFireDelegate = \_ -> do
@@ -386,6 +430,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick (mkSched (pure sampleTime))
       -- The delegate returns a session id and the turn then finishes; here the
@@ -414,6 +459,7 @@ spec = do
       runs <- csListRuns store sampleJobId 10
       map crStatus runs `shouldSatisfy` all (== CrFailed)
       fireCount <- newIORef (0 :: Int)
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_ -> do
@@ -424,6 +470,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       readIORef fireCount `shouldReturn` 1
@@ -441,6 +488,7 @@ spec = do
         [1 .. 5 :: Int]
       csCreate store sampleJob
       fireCount <- newIORef (0 :: Int)
+      lock <- newMVar ()
       let scheduler = CronScheduler
             { csStore = store
             , csFireDelegate = \_ -> do
@@ -451,6 +499,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick scheduler
       readIORef fireCount `shouldReturn` 1
@@ -466,6 +515,7 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let completeRun outcome =
             csUpdateRun store sampleJobId (applyRunOutcome sampleTime outcome)
+      lock <- newMVar ()
       let mkSched clock = CronScheduler
             { csStore = store
             , csFireDelegate = \_job -> do
@@ -480,6 +530,7 @@ spec = do
             , csStopSignal = error "unused in tick"
             , csMaxConcurrent = 5
             , csNotifyHuman = \_ -> pure ()
+            , csStartLock = lock
             }
       tick (mkSched (pure sampleTime))
       runs <- csListRuns store sampleJobId 10

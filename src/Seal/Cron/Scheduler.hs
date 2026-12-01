@@ -25,7 +25,7 @@ module Seal.Cron.Scheduler
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (newMVar, withMVar)
+import Control.Concurrent.MVar (MVar, withMVar)
 import Data.List (find)
 import Control.Concurrent.STM (TVar, readTVarIO)
 import Control.Monad (unless, void, when)
@@ -81,6 +81,9 @@ data CronScheduler = CronScheduler
   , csStopSignal    :: TVar Bool
   , csMaxConcurrent :: Int
   , csNotifyHuman   :: Text -> IO ()     -- ^ SHOW_HUMAN callback
+  , csStartLock     :: MVar ()
+    -- ^ Held while a run is checked for and its row saved, by the tick and
+    -- by Run now alike, so a job never gets two overlapping runs.
   }
 
 -- | Start the cron scheduler. Forks a thread that ticks every
@@ -116,15 +119,20 @@ fireIfDue scheduler now job = do
     Just nextFire
       | nextFire > now -> pure ()  -- next scheduled fire is still in the future
       | otherwise -> do
-          -- Check overlap: previous run still pending/running
-          runs <- csListRuns (csStore scheduler) (cjId job) 1
-          case runs of
-            (r:_) | isRunActive now r -> pure ()  -- overlap, skip
-            _ -> do
-              -- Check max concurrent
-              activeCount <- countActiveRuns scheduler now
-              when (activeCount < csMaxConcurrent scheduler) $ do
-                fireJob scheduler now job
+          -- Check and save the Pending row under the start lock, so a
+          -- Run now at the same instant can't start a second run.
+          started <- withMVar (csStartLock scheduler) $ \_ -> do
+            -- Check overlap: previous run still pending/running
+            runs <- csListRuns (csStore scheduler) (cjId job) 1
+            case runs of
+              (r:_) | isRunActive now r -> pure False  -- overlap, skip
+              _ -> do
+                -- Check max concurrent
+                activeCount <- countActiveRuns scheduler now
+                if activeCount < csMaxConcurrent scheduler
+                  then recordPending scheduler now job >> pure True
+                  else pure False
+          when started (launchRun scheduler now job True)
 
 -- | Count currently active runs (Pending or Running) across all jobs.
 countActiveRuns :: CronScheduler -> UTCTime -> IO Int
@@ -137,17 +145,15 @@ countActiveRuns scheduler now = do
       runs <- csListRuns (csStore scheduler) (cjId job) 10
       pure (length (filter (isRunActive now) runs))
 
--- | Fire a single job: record a Pending run, call the fire delegate,
--- update the run status on completion.
-fireJob :: CronScheduler -> UTCTime -> CronJob -> IO ()
-fireJob scheduler now job = do
+-- | Save a scheduled run's Pending row, before its start.
+recordPending :: CronScheduler -> UTCTime -> CronJob -> IO ()
+recordPending scheduler now job = do
   -- Persist the run BEFORE firing. The dispatcher's ACK-before-execute
   -- principle applies here for the same reason: a completion callback can
   -- arrive as soon as the turn starts, and it can only update a row that
   -- already exists. (The original code only wrote a row after the delegate
   -- returned, so a fast turn's completion matched nothing and the job wedged.)
   csRecordRun (csStore scheduler) (cjId job) (pendingRun (cjId job) now Nothing)
-  launchRun scheduler now job True
 
 -- | A run row before its session exists. The session id is stamped once
 -- the delegate returns one.
@@ -203,18 +209,17 @@ data RunNowOutcome
 -- looked up first, so a request sent again (a retry, a second tab, after a
 -- restart) starts nothing new. A job with an open run starts nothing.
 --
--- Requests are taken one at a time, so two at once can't both pass the
--- checks. The scheduler's own tick is not part of that order: a tick in
--- the same instant could still start its due run beside this one.
+-- The checks and the saved Pending row happen under 'csStartLock', the
+-- same lock the tick takes, so neither another request nor a due run can
+-- start beside this one.
 newRunNow :: CronScheduler -> IO (CronJob -> Text -> IO RunNowOutcome)
-newRunNow scheduler = do
-  lock <- newMVar ()
+newRunNow scheduler =
   pure $ \job changeId -> do
     let store = csStore scheduler
         jid = cjId job
         withId = find ((== Just changeId) . crChangeId)
     now <- csClock scheduler
-    decided <- withMVar lock $ \_ -> do
+    decided <- withMVar (csStartLock scheduler) $ \_ -> do
       runs <- csListRuns store jid maxRetainedRuns
       case withId runs of
         Just r -> pure (Left (RunNowRepeated r))
