@@ -60,8 +60,9 @@ import Seal.Gateway.Send
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
   , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
-  , SendMode (..), parseSendMode, webTurnCaps )
+  , SendMode (..), parseSendMode, webTurnCaps, hostKeyConfirmWeb )
 import Seal.Tools.Args (branchNameText)
+import Seal.Tools.Exec.HostKeyAdoption (ConfirmOutcome (..))
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), failedSessions, needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
 import Seal.Logging.Logger (testSealLogger)
@@ -69,7 +70,7 @@ import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
   ( AskOutcome (..), AskReply (..), AskReplyStore, ApprovalScope (..)
   , AskKind (..), QuestionOption (..), askGate, askHumanWithOptions, askIdText
-  , deliverAnswer
+  , cancelSessionAsks, deliverAnswer
   , newApprovalCache, newAskReplyStore, pendingForSession
   , PendingQuestionInfo (..) )
 import Data.ByteString.Lazy qualified as BL
@@ -994,6 +995,35 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           pure ()
         _ -> expectationFailure "expected exactly one pending ask"
       takeMVar done
+
+  describe "hostKeyConfirmWeb" $ do
+    it "asks like any other question: the frame names its kind and the session waits on it" $ do
+      store <- newAskReplyStore 0
+      broker <- newStreamBroker 10
+      let sid = mkSid "host-key-ask"
+      asked <- newEmptyMVar
+      _ <- subscribe broker sid (\case
+             BeAsk _ v -> putMVar asked v
+             _ -> pure ()) (pure ())
+      result <- newEmptyMVar
+      _ <- forkIO (hostKeyConfirmWeb (Just broker) store sid "Trust the key of build-box?" >>= putMVar result)
+      frame <- takeMVar asked
+      (case frame of
+         A.Object o -> KeyMap.lookup (fromText "kind") o
+         _ -> Nothing) `shouldBe` Just (A.String "ask_human")
+      waitFor 2000000 (needsYouSessions broker) (== Set.singleton sid) `shouldReturn` True
+      ps <- pendingForSession store sid
+      for_ ps $ \p -> deliverAnswer store (pqiId p) (AskReply ScopeOnce "Trust this key")
+      takeMVar result `shouldReturn` Confirmed
+
+    it "a cancelled question rejects the key" $ do
+      store <- newAskReplyStore 0
+      let sid = mkSid "host-key-cancel"
+      result <- newEmptyMVar
+      _ <- forkIO (hostKeyConfirmWeb Nothing store sid "Trust?" >>= putMVar result)
+      waitFor 2000000 (pendingForSession store sid) (not . null) `shouldReturn` True
+      cancelSessionAsks store sid
+      takeMVar result `shouldReturn` Rejected
 
   describe "webAskCaps ccSend streaming (rate-limited BeEntryUpdate)" $ do
     it "ccSend coalesces rapid deltas into one BeEntryUpdate (time-gated)" $ do

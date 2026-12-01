@@ -39,6 +39,7 @@ module Seal.Gateway.Send
   , mkWebTurnDepsFor
   , mkHostKeyAdoptionWeb
   , parseTrustReply
+  , hostKeyConfirmWeb
   , webAskCaps
   , webTurnCaps
   , SessionWakeMutex
@@ -364,25 +365,52 @@ mkHostKeyAdoptionWeb st broker store sid =
     , hkcNotify    = notify
     })
   where
-    opts = [ QuestionOption "Trust this key" "Trust this key"
-           , QuestionOption "Reject" "Reject" ]
-    confirm _ prompt = do
-      r <- timeout (120 * 1000000)
-             (askHumanWithOptions store sid prompt opts (\qid ->
-                for_ broker $ \b -> broadcast b (BeAsk sid (object
-                  [ "id" .= askIdText qid, "question" .= prompt
-                  , "options" .= opts ]))))
-      pure $ case r of
-        Nothing -> HKA.ConfirmTimedOut
-        Just (Left AoTimedOut) -> HKA.ConfirmTimedOut
-        Just (Left _) -> HKA.Rejected
-        Just (Right t) -> if parseTrustReply t then HKA.Confirmed else HKA.Rejected
+    confirm _ = hostKeyConfirmWeb broker store sid
     notify _ name =
       for_ broker $ \b -> broadcast b (BeEntryRecorded sid (object
         [ "id" .= ("adoption-" <> machineNameText name)
         , "role" .= ("assistant" :: Text)
         , "content" .= ("pinned host key for machine \"" <> machineNameText name <> "\".")
         ]))
+
+-- | Ask whether to trust a machine's host key, the way any other question
+-- is asked: the browser gets the same ask frame and needs-you count, Stop
+-- cancels it (a rejection), and no answer within two minutes times out.
+hostKeyConfirmWeb :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Text -> IO HKA.ConfirmOutcome
+hostKeyConfirmWeb broker store sid prompt = do
+  r <- timeout (120 * 1000000)
+         (askHumanWithOptions store sid prompt opts (announceAsk broker store sid prompt opts AkAskHuman)
+            `finally` reportSessionAsks broker store sid)
+  pure $ case r of
+    Nothing -> HKA.ConfirmTimedOut
+    Just (Left AoTimedOut) -> HKA.ConfirmTimedOut
+    Just (Left _) -> HKA.Rejected
+    Just (Right t) -> if parseTrustReply t then HKA.Confirmed else HKA.Rejected
+  where
+    opts = [ QuestionOption "Trust this key" "Trust this key"
+           , QuestionOption "Reject" "Reject" ]
+
+-- | Tell every browser a question or approval is open, then how many the
+-- session now waits on.
+announceAsk :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Text -> [QuestionOption] -> AskKind -> AskId -> IO ()
+announceAsk mBroker store sid q opts kind qid = for_ mBroker $ \broker -> do
+  broadcast broker (BeAsk sid (object
+    [ "id" .= askIdText qid
+    , "question" .= q
+    , "options" .= opts
+    , "kind" .= kind
+    ]))
+  reportSessionAsks mBroker store sid
+
+-- | Every browser learns how many questions and approvals the session waits
+-- on: when one opens, and once it is closed in any way (answered, cancelled,
+-- timed out).
+reportSessionAsks :: Maybe StreamBroker -> AskReplyStore -> SessionId -> IO ()
+reportSessionAsks mBroker store sid = do
+  open <- pendingForSession store sid
+  broadcastNeedsYou mBroker sid
+    (length [ () | p <- open, pqiKind p == AkAskHuman ])
+    (length [ () | p <- open, pqiKind p == AkGate ])
 
 parseTrustReply :: Text -> Bool
 parseTrustReply t =
@@ -1163,24 +1191,8 @@ webTurnCaps mBroker store sid mTurnId = do
             for_ mBroker (`clearLiveReply` sid)
             pure (Map.fromList (("responseId", A.String rid) : [ ("turnId", A.String t) | Just t <- [mTurnId] ]))
         , ccPrompt = \(AskPrompt q opts kind) -> do
-            let notify qid = case mBroker of
-                  Nothing -> pure ()
-                  Just broker -> do
-                    broadcast broker (BeAsk sid (object
-                      [ "id" .= askIdText qid
-                      , "question" .= q
-                      , "options" .= opts
-                      , "kind" .= kind
-                      ]))
-                    reportNeedsYou
-                -- Every browser learns how many questions and approvals
-                -- the session now waits on: when this one opens, and once
-                -- it is closed in any way (answered, cancelled, timed out).
-                reportNeedsYou = do
-                  open <- pendingForSession store sid
-                  broadcastNeedsYou mBroker sid
-                    (length [ () | p <- open, pqiKind p == AkAskHuman ])
-                    (length [ () | p <- open, pqiKind p == AkGate ])
+            let notify = announceAsk mBroker store sid q opts kind
+                reportNeedsYou = reportSessionAsks mBroker store sid
             outcome <- (case kind of
               AkGate -> askGate store sid q Nothing notify
               AkAskHuman -> do
