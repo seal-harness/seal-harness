@@ -2,7 +2,12 @@ import type { ApiError, Result } from '../api/client'
 import { createStore, type Store } from '../store'
 
 /** What a person chose for the new session; a field left out uses Seal's default. */
-export type StartChoice = { agent?: string; provider?: string; model?: string }
+export type StartChoice = { agent?: string; provider?: string; model?: string; machine?: string }
+
+/** The choice with the machine to run on; none leaves it to Seal's default machine. */
+export function onMachine(choice: StartChoice, machine: string | null): StartChoice {
+  return machine === null ? choice : { ...choice, machine }
+}
 
 export type StartApi = {
   create(choice: StartChoice): Promise<Result<{ session_id: string }>>

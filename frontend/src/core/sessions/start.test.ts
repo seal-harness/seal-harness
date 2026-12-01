@@ -1,5 +1,5 @@
 import type { Result } from '../api/client'
-import { createStart, type StartApi } from './start'
+import { createStart, onMachine, type StartApi } from './start'
 
 type Pending<T> = { resolve(r: Result<T>): void }
 
@@ -136,4 +136,12 @@ it('a failed setup keeps the message unsent; Send anyway sends it to the same se
   expect(sends.map((s) => s.id)).toEqual(['s5'])
   sends[0]!.done.resolve({ ok: true, value: null })
   expect(await anyway).toEqual({ phase: 'started', sessionId: 's5' })
+})
+
+it('sends the chosen machine with the create, and no machine when none was chosen', async () => {
+  const { api, creates } = fakeApi()
+  void createStart(api).start('On the builder', onMachine({ agent: 'coder' }, 'builder'))
+  void createStart(api).start('Anywhere', onMachine({ agent: 'coder' }, null))
+  expect(creates.map((c) => c.choice)).toEqual([{ agent: 'coder', machine: 'builder' }, { agent: 'coder' }])
+  expect(Object.keys(creates[1]!.choice as object)).not.toContain('machine')
 })

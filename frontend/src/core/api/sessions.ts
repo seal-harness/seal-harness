@@ -25,7 +25,7 @@ export const sendMessage = (ports: Ports, sessionId: string, message: string, at
 /** Create an empty session. Fields left out use Seal's defaults. */
 export const createSession = (
   ports: Ports,
-  choice: { agent?: string; provider?: string; model?: string },
+  choice: { agent?: string; provider?: string; model?: string; machine?: string },
 ): Promise<Result<{ session_id: string }>> =>
   request(ports, { method: 'POST', path: '/api/sessions/new', body: choice }, obj({ session_id: str }))
 

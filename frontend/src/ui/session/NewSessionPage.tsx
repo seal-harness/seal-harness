@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { listAgents } from '../../core/api/agents'
+import { listMachines } from '../../core/api/machines'
 import type { Result } from '../../core/api/client'
 import { listProviders } from '../../core/api/providers'
 import { listRepos } from '../../core/api/repos'
@@ -8,13 +9,16 @@ import { createSession, listProviderModels, sendMessage } from '../../core/api/s
 import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
 import { isCommand, type Drafts } from '../../core/drafts/drafts'
+import { chosenMachine, machinePicker } from '../../core/machines/picker'
 import { createResource } from '../../core/resources/resource'
+import { followChanges } from '../../core/settings/live'
 import { NO_AGENT } from '../../core/sessions/agentName'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
 import { branchProblem, repoProblem, repoSuggestions } from '../../core/sessions/repo'
 import { needsSetup, prepareSession, type AgentFile, type SessionSetup, type SetupApi } from '../../core/sessions/setup'
-import { createStart, type StartState } from '../../core/sessions/start'
+import { createStart, onMachine, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
+import { useLive } from '../bind/live'
 import { navigate } from '../shell/router'
 import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
 
@@ -147,6 +151,13 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const [reposRes] = useState(() => createResource(() => listRepos(ports)))
   const [historyRes] = useState(() => createResource(() => getRepoHistory(ports)))
   const suggestions = repoSuggestions((useStore(reposRes).data ?? []).map((r) => r.url), useStore(historyRes).data ?? [])
+  // The machine picker is shown only when there is more than one machine to choose; none chosen leaves it to Seal.
+  const live = useLive()
+  const [machinesRes] = useState(() => createResource(() => listMachines(ports)))
+  useEffect(() => followChanges(live, 'machines', machinesRes.reload), [live, machinesRes])
+  const picker = machinePicker(useStore(machinesRes).data)
+  const [machineChoice, setMachineChoice] = useState<string | null>(null)
+  const machine = chosenMachine(picker, machineChoice)
   const [repo, setRepo] = useState('')
   const [branch, setBranch] = useState('')
   const [frontMatter, setFrontMatter] = useState(true)
@@ -198,7 +209,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     if (blank || filesStop || setupProblem) return
     const setup: SessionSetup = { repo: hasRepo ? { url: repo, branch } : null, agent: chosenAgent, agentFile, frontMatter }
     const prepare = needsSetup(setup) ? (id: string) => prepareSession(setupApi, id, setup) : undefined
-    leaveIfStarted(await start.start(draft.text, startChoice(agents, chosenAgent, model), { anyway, prepare }))
+    leaveIfStarted(await start.start(draft.text, onMachine(startChoice(agents, chosenAgent, model), machine), { anyway, prepare }))
   }
   const def = defaultAgentId(agents)
   const provider = startChoice(agents, chosenAgent, model).provider ?? defaultProvider
@@ -257,6 +268,16 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
                   onChange={(e) => { setBranch(e.target.value); start.reset() }}
                 />
               </label>
+            )}
+            {picker.shown && (
+              <Picker
+                label="Machine"
+                mono
+                value={machine ?? ''}
+                disabled={busy}
+                onChange={(v) => setMachineChoice(v === '' ? null : v)}
+                options={[{ value: '', text: picker.defaultName ? `Default (${picker.defaultName})` : 'Default' }, ...picker.names.map((n) => ({ value: n, text: n }))]}
+              />
             )}
             <span className="push" />
             <AttachButton tray={tray} disabled={busy} />
