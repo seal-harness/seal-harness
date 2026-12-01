@@ -418,6 +418,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     const card = page.getByRole('article', { name: 'Turn failed' })
     await expect(card).toContainText('The agent stopped partway. Commands it had already run and files it had already changed stay as they are.')
     const asked = (await seenSince(page)).length
+    await expect(messages(page).filter({ hasText: text })).toHaveCount(1)
     const shown = await messages(page).count()
 
     const box = page.getByRole('textbox', { name: /^Message to / })
