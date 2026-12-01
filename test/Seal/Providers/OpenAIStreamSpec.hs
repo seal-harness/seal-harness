@@ -114,6 +114,35 @@ spec = do
         , StreamToolEnd (ToolCallId "call_b") (OpName "FILE_READ") (object [])
         , StreamDone StopToolUse (Usage 0 0) ]
 
+    -- Some servers send each complete call as its own chunk, all at index 0.
+    it "starts a new tool call when a piece at the same index brings another id" $ do
+      let whole i n a = toStrictJson (textDelta (object ["tool_calls" .=
+            [object ["index" .= (0 :: Int), "id" .= (i :: Text), "function" .= object ["name" .= (n :: Text), "arguments" .= (a :: Text)]]]]))
+      (evs, st) <- decoded
+            [ whole "call_a" "ASK_HUMAN" "{\"question\":\"which?\"}"
+            , whole "call_b" "FILE_READ" "{}"
+            , toStrictJson (textDelta (object ["tool_calls" .= [object ["index" .= (0 :: Int), "id" .= ("" :: Text), "function" .= object ["arguments" .= ("" :: Text)]]]]))
+            , "[DONE]" ]
+      evs `shouldBe`
+        [ StreamToolStart (ToolCallId "call_a") (OpName "ASK_HUMAN")
+        , StreamToolDelta (ToolCallId "call_a") "{\"question\":\"which?\"}"
+        , StreamToolStart (ToolCallId "call_b") (OpName "FILE_READ")
+        , StreamToolDelta (ToolCallId "call_b") "{}" ]
+      finishChunks st `shouldBe`
+        [ StreamToolEnd (ToolCallId "call_a") (OpName "ASK_HUMAN") (object ["question" .= ("which?" :: Text)])
+        , StreamToolEnd (ToolCallId "call_b") (OpName "FILE_READ") (object [])
+        , StreamDone StopToolUse (Usage 0 0) ]
+
+    it "keeps one tool call when a later piece repeats its id" $ do
+      let piece d = toStrictJson (textDelta (object ["tool_calls" .= [object (("index" .= (0 :: Int)) : d)]]))
+      (_, st) <- decoded
+            [ piece ["id" .= ("call_a" :: Text), "function" .= object ["name" .= ("NOW" :: Text), "arguments" .= ("{" :: Text)]]
+            , piece ["id" .= ("call_a" :: Text), "function" .= object ["arguments" .= ("}" :: Text)]]
+            , "[DONE]" ]
+      finishChunks st `shouldBe`
+        [ StreamToolEnd (ToolCallId "call_a") (OpName "NOW") (object [])
+        , StreamDone StopToolUse (Usage 0 0) ]
+
     it "gives a tool call without arguments an empty object" $ do
       (_, st) <- decoded
             [ toStrictJson (textDelta (object ["tool_calls" .= [object ["index" .= (0 :: Int), "id" .= ("c" :: Text), "function" .= object ["name" .= ("NOW" :: Text)]]]]))

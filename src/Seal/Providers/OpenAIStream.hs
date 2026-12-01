@@ -97,6 +97,8 @@ lastOr = foldl' (\_ x -> x)
 -- | One tool call being assembled.
 data ToolAcc = ToolAcc
   { _toolAcc_id :: !Text
+  , _toolAcc_given :: !Bool
+    -- ^ whether the id came from the provider (else it is made up from the index)
   , _toolAcc_name :: !Text
   , _toolAcc_args :: ![Text]
     -- ^ argument pieces, newest first
@@ -106,7 +108,8 @@ data ToolAcc = ToolAcc
 
 -- | What the reply has said so far that is needed to close it.
 data ChunkState = ChunkState
-  { _chunkState_tools :: !(Map.Map Int ToolAcc)
+  { _chunkState_tools :: !(Map.Map (Int, Int) ToolAcc)
+    -- ^ keyed by the provider's index, then by the order of the calls at it
   , _chunkState_finish :: !(Maybe Text)
   , _chunkState_usage :: !(Maybe Usage)
   , _chunkState_done :: !Bool
@@ -168,7 +171,10 @@ decodeChoice st c =
       (st2, toolEvents) = foldl' toolStep (st1, []) calls
   in (st2, thinking <> texts <> toolEvents)
 
--- | Add one tool-call piece; @pos@ stands in for a missing @index@.
+-- | Add one tool-call piece; @pos@ stands in for a missing @index@. A piece
+-- that brings an id other than the one its index's call has starts a new
+-- call at that index: some servers send each complete call as its own
+-- chunk, every one at index 0.
 toolStep :: (ChunkState, [StreamEvent]) -> (Int, Value) -> (ChunkState, [StreamEvent])
 toolStep (st, evs) (pos, Object tc) =
   let idx = fromMaybe pos (field "index" tc >>= intOf)
@@ -178,23 +184,31 @@ toolStep (st, evs) (pos, Object tc) =
       str k obj = case field k obj of
         Just (String t) -> Just t
         _ -> Nothing
-      old = Map.lookup idx (_chunkState_tools st)
-      acc0 = fromMaybe (ToolAcc ("call_" <> T.pack (show idx)) "" [] False) old
-      acc1 = acc0
-        { _toolAcc_id = case (old, str "id" tc) of
-            (Nothing, Just i) | not (T.null i) -> i
-            _ -> _toolAcc_id acc0
-        , _toolAcc_name = _toolAcc_name acc0 <> fromMaybe "" (str "name" fn)
-        }
+      givenId = case str "id" tc of
+        Just i | not (T.null i) -> Just i
+        _ -> Nothing
+      latest = case Map.lookupLE (idx, maxBound) (_chunkState_tools st) of
+        Just (k@(i, _), acc) | i == idx -> Just (k, acc)
+        _ -> Nothing
+      (key, old) = case latest of
+        Just ((_, n), acc)
+          | Just i <- givenId, _toolAcc_given acc, i /= _toolAcc_id acc -> ((idx, n + 1), Nothing)
+          | otherwise -> ((idx, n), Just acc)
+        Nothing -> ((idx, 0), Nothing)
+      acc0 = fromMaybe (ToolAcc ("call_" <> T.pack (show idx)) False "" [] False) old
+      acc1 = case (givenId, _toolAcc_given acc0) of
+        (Just i, False) -> acc0 { _toolAcc_id = i, _toolAcc_given = True }
+        _ -> acc0
+      acc1' = acc1 { _toolAcc_name = _toolAcc_name acc1 <> fromMaybe "" (str "name" fn) }
       piece = fromMaybe "" (str "arguments" fn)
-      startNow = not (_toolAcc_started acc1) && not (T.null (_toolAcc_name acc1))
-      started = _toolAcc_started acc1 || startNow
-      acc2 = acc1 { _toolAcc_args = if T.null piece then _toolAcc_args acc1 else piece : _toolAcc_args acc1
-                  , _toolAcc_started = started }
+      startNow = not (_toolAcc_started acc1') && not (T.null (_toolAcc_name acc1'))
+      started = _toolAcc_started acc1' || startNow
+      acc2 = acc1' { _toolAcc_args = if T.null piece then _toolAcc_args acc1' else piece : _toolAcc_args acc1'
+                   , _toolAcc_started = started }
       tcid = ToolCallId (_toolAcc_id acc2)
       new = [ StreamToolStart tcid (OpName (_toolAcc_name acc2)) | startNow ]
          <> [ StreamToolDelta tcid piece | started, not (T.null piece) ]
-  in (st { _chunkState_tools = Map.insert idx acc2 (_chunkState_tools st) }, evs <> new)
+  in (st { _chunkState_tools = Map.insert key acc2 (_chunkState_tools st) }, evs <> new)
 toolStep acc _ = acc
 
 -- | The events that close a complete reply: each tool call with its parsed
