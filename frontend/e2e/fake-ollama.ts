@@ -59,6 +59,18 @@ export function toolsFor(text: string): ToolCall[] | null {
   ]
 }
 
+/** A user message `show: <text>` makes the model show the text to the human through SHOW_HUMAN. */
+export function showFor(text: string): ToolCall | null {
+  const m = /^(?:\[[^\]]*\]\s*)?show:\s*(.*)$/s.exec(text)
+  return m ? { function: { name: 'SHOW_HUMAN', arguments: { message: m[1]! } } } : null
+}
+
+/** A user message `think: <text>` makes the model think before it replies; this is the thought. */
+export function thoughtFor(text: string): string | null {
+  const m = /^(?:\[[^\]]*\]\s*)?think:\s*(.*)$/s.exec(text)
+  return m ? `Thinking about ${m[1]!}` : null
+}
+
 /** The reply once the tools of a `tool:` message have answered. */
 export const TOOLS_REPLY = '**Tools used.** Nothing needs changing.'
 
@@ -113,15 +125,16 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
         const last = parsed.messages[parsed.messages.length - 1]
         const userText = lastUserText(parsed.messages)
         const tools = last?.role === 'tool' ? null : toolsFor(userText)
-        const ask = last?.role === 'tool' ? null : askFor(userText)
+        const ask = last?.role === 'tool' ? null : (askFor(userText) ?? showFor(userText))
+        const thought = last?.role === 'tool' ? null : thoughtFor(userText)
         const reply = last?.role !== 'tool' ? (promptHasReply(userText, parsed.messages) ?? replyTo(userText))
           : afterTools(parsed.messages) ? TOOLS_REPLY
           : replyToAnswer(last.content ?? '')
         res.setHeader('content-type', 'application/x-ndjson')
-        const chunk = (content: string, done: boolean, toolCalls?: ToolCall[]) =>
+        const chunk = (content: string, done: boolean, toolCalls?: ToolCall[], thinking?: string) =>
           JSON.stringify({
             model: FAKE_MODEL,
-            message: { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) },
+            message: { role: 'assistant', content, ...(thinking ? { thinking } : {}), ...(toolCalls ? { tool_calls: toolCalls } : {}) },
             done,
             ...(done ? { done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 } : {}),
           }) + '\n'
@@ -139,6 +152,7 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
           res.end(chunk(reply, true))
           return
         }
+        if (thought) res.write(chunk('', false, undefined, thought))
         // `slow:` makes a long reply, so a test has time to stop the turn.
         const slow = /^(?:\[[^\]]*\]\s*)?slow:/.test(lastUserText(parsed.messages))
         const text = slow ? `${reply}\n\n${'More detail follows. '.repeat(200)}` : reply

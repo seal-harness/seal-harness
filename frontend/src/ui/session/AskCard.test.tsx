@@ -101,3 +101,10 @@ it('an open question without choices asks for an answer in the field', () => {
   fireEvent.keyDown(field, { key: 'Enter' })
   expect(answers).toEqual(['staging'])
 })
+
+it("shows each choice's description beside it, without hovering", () => {
+  render(<AskCard ask={ask({ options: [{ label: 'Merge', description: 'Squash and merge now' }, { label: 'Wait' }] })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const merge = screen.getByRole('button', { name: 'Merge' })
+  expect(merge).not.toHaveAttribute('title')
+  expect(merge.parentElement).toHaveTextContent('Squash and merge now')
+})

@@ -175,6 +175,19 @@ describe('earlier messages', () => {
     await frames(1)
     expect(document.querySelector('.topline')).toBeNull()
   })
+
+  it('Go to start takes the reader to the first row, loading earlier messages first', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'more')
+    await readAt(m, 0.8)
+    const asked = m.olderAsked()
+    document.querySelector<HTMLButtonElement>('.tostart button')!.click()
+    await frames(2)
+    expect(m.olderAsked()).toBe(asked + 1)
+    m.prepend(makeRows(5, 3, 'old'))
+    await frames(3)
+    expect(m.scroller.scrollTop).toBe(0)
+    expect(keyAt(m, 0)).toBe(m.rows()[0]!.key)
+  })
 })
 
 describe('a bounded number of rows on the page', () => {

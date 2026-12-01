@@ -15,6 +15,7 @@ import { navigate } from '../shell/router'
 import { DecisionRow } from './DecisionRow'
 import { MessageRow } from './MessageRow'
 import { Outcome } from './NewSessionPage'
+import { PreambleRow } from './PreambleRow'
 import { StepsRow } from './StepsRow'
 
 const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
@@ -102,6 +103,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
                   rows.map((row) =>
                     row.kind === 'message' ? <MessageRow key={row.key} row={row} agent={agent} />
                     : row.kind === 'decision' ? <DecisionRow key={row.key} row={row} />
+                    : row.kind === 'preamble' ? <PreambleRow key={row.key} row={row} />
                     : <StepsRow key={row.key} row={row} />,
                   )
                 )}

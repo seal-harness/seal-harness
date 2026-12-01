@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { TranscriptRow as Row } from '../../core/transcript/messages'
+import { anchorFromHash, anchorTarget, entryJson, permalink } from '../../core/transcript/audit'
 import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/keys'
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { GapState } from '../../core/stream/reduce'
@@ -17,7 +18,11 @@ import { DecisionRow } from './DecisionRow'
 import { failedMessage } from '../../core/drafts/sendAgain'
 import { FailureRow, type SendAgain } from './FailureRow'
 import { MessageRow } from './MessageRow'
+import { PreambleRow } from './PreambleRow'
+import { RawJsonDialog } from './RawJsonDialog'
+import { AuditContext, type Audit } from './RowTools'
 import { StepsRow } from './StepsRow'
+import { copyText } from '../platform/clipboard'
 
 const SPIN = { width: 12, height: 12 }
 const EMPTY = { justifyContent: 'flex-start', padding: 0 }
@@ -25,6 +30,8 @@ const EMPTY = { justifyContent: 'flex-start', padding: 0 }
 const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
 const NO_ROWS: readonly Row[] = []
 const NO_REPLACED: ReadonlyMap<string, string> = new Map()
+// A link to a steps row as a whole names none of its steps.
+const NO_STEP = ''
 // Read by assistive technology only.
 const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
 
@@ -34,6 +41,12 @@ const isTyping = (t: EventTarget | null) =>
 const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M4 4 L12 12 M12 4 L4 12" />
+  </svg>
+)
+
+const Up = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <path d="M3 10 L8 5 L13 10" />
   </svg>
 )
 
@@ -141,6 +154,12 @@ export function Transcript({
   const pending = useRef<ReadingPlace | null>(initialPlace?.at === 'row' ? initialPlace : null)
   // Where a remembered place that could only partly be shown left the view.
   const placedAt = useRef<number | null>(null)
+  // The row a link in the address leads to; it wins over the remembered place.
+  const [anchor, setAnchor] = useState(() => anchorFromHash(window.location.hash))
+  // Where to go once the rows are there: the row a link leads to, or the start of the session.
+  const goal = useRef<{ to: 'anchor' | 'start'; asked: boolean; focus: boolean } | null>(anchor ? { to: 'anchor', asked: false, focus: false } : null)
+  if (anchor) pending.current = null
+  const [raw, setRaw] = useState<{ title: string; text: string } | null>(null)
   const [, redraw] = useState(0)
   /** Changes the rows on the page, keeping the reader's place. */
   const showRange = (next: RowRange) => {
@@ -178,6 +197,31 @@ export function Transcript({
     }
   }, [controller, transcript, slim])
 
+  useEffect(() => {
+    const onHash = () => {
+      const next = anchorFromHash(window.location.hash)
+      setAnchor(next)
+      goal.current = next ? { to: 'anchor', asked: false, focus: false } : null
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  const audit = useMemo<Audit>(() => ({
+    async copyLink(to) {
+      const url = permalink(window.location.href, to)
+      const ok = await copyText(url)
+      // The row copied is the one the address leads to now; it is in view already.
+      window.history.replaceState(window.history.state, '', url)
+      setAnchor(to)
+      return ok
+    },
+    showRaw(id, title) {
+      const e = transcript.entry?.(id)
+      if (e) setRaw({ title, text: entryJson(e) })
+    },
+  }), [transcript, setAnchor, setRaw])
+
   const view = useStore(transcript)
   const rows = view.phase === 'ready' ? view.rows : NO_ROWS
   shownRows.current = rows
@@ -188,6 +232,7 @@ export function Transcript({
   const keys = useMemo(() => rows.map((r) => r.key), [rows])
   const { start, end } = place(keys, range.current)
   range.current = fix(keys, range.current)
+  const target = useMemo(() => (anchor ? anchorTarget(rows, anchor) : null), [rows, anchor])
 
   // At most one look at the edges per drawn frame, after the frame's changes.
   useEffect(() => {
@@ -272,6 +317,55 @@ export function Transcript({
     } else placedAt.current = null
   }
 
+  /** Puts the row on the page around `key` when it isn't; true when it is there. */
+  const reveal = (key: string): boolean => {
+    const scroller = boxRef.current
+    const content = contentRef.current
+    if (!scroller || !content) return false
+    if (rowTop(scroller, content, key) !== null) return true
+    const at = keys.indexOf(key)
+    range.current = { first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) }
+    redraw((n) => n + 1)
+    return false
+  }
+
+  /**
+   * Goes to the row a link leads to, or to the start of the session, once
+   * it is loaded: earlier messages are loaded first when it is older.
+   */
+  const goToGoal = () => {
+    const want = goal.current
+    if (!want || rows.length === 0) return
+    const key = want.to === 'start' ? (older === 'start' ? keys[0] : undefined) : target?.key
+    if (key === undefined) {
+      // Asked already: wait for the earlier messages, unless loading them failed.
+      if (older === 'start' || (older === 'failed' && want.asked)) goal.current = null
+      else if (older !== 'loading' && !want.asked) {
+        want.asked = true
+        transcript.loadOlder()
+      }
+      return
+    }
+    if (!reveal(key)) return
+    const scroller = boxRef.current
+    const content = contentRef.current
+    const top = scroller && content ? rowTop(scroller, content, key) : null
+    if (top === null) return
+    goal.current = null
+    pending.current = null
+    keeper.current?.placeAt(want.to === 'start' ? 0 : Math.max(0, top - 16), true)
+    if (want.focus) {
+      setCurrent(key)
+      content?.querySelector<HTMLElement>(`[data-scroll-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true })
+    }
+  }
+
+  /** Takes the reader to the very start of the session, loading what is not loaded yet. */
+  const toStart = (focus: boolean) => {
+    goal.current = { to: 'start', asked: false, focus }
+    redraw((n) => n + 1)
+  }
+
   /** Takes the reader to the first message that arrived while they read. */
   const toFirstNew = () => {
     const key = seen.current && firstNew(rows, seen.current)
@@ -325,7 +419,7 @@ export function Transcript({
         go(stepRow(keys, onRow ?? tabStop, action === 'next' ? 1 : -1))
         break
       case 'first':
-        go(keys[0])
+        toStart(true)
         break
       case 'last':
         keeper.current?.jumpToEnd()
@@ -361,6 +455,7 @@ export function Transcript({
 
   // Every change to the rows is settled before the browser draws it.
   useLayoutEffect(() => {
+    goToGoal()
     goToPlace()
     keeper.current?.apply()
   })
@@ -382,6 +477,7 @@ export function Transcript({
           onKeyDown={onKeyDown}
           onFocus={onFocus}
         >
+          <AuditContext.Provider value={transcript.entry ? audit : null}>
           <div ref={contentRef} style={ROWS}>
             {view.phase === 'loading' ? (
               <span className="result is-working" role="status">
@@ -393,24 +489,37 @@ export function Transcript({
             ) : view.rows.length === 0 ? (
               <div className="empty" style={EMPTY}><span className="muted">No messages yet.</span></div>
             ) : (
-              rows.slice(start, end).map((row) => (
-              <Fragment key={drawKey(row, replaced)}>
-                {row.key === newSince ? <NewSince /> : null}
-                {row.kind === 'message' && row.failed ? (
-                  <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} tabIndex={row.key === tabStop ? 0 : -1} />
-                ) : row.kind === 'message' ? (
-                  <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} onFork={onFork} />
-                ) : row.kind === 'decision' ? (
-                  <DecisionRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />
-                ) : (
-                  <StepsRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />
-                )}
-              </Fragment>
-            ))
+              rows.slice(start, end).map((row) => {
+                const tab = row.key === tabStop ? 0 : -1
+                const targeted = target?.key === row.key
+                return (
+                  <Fragment key={drawKey(row, replaced)}>
+                    {row.key === newSince ? <NewSince /> : null}
+                    {row.kind === 'message' && row.failed ? (
+                      <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} tabIndex={tab} targeted={targeted} />
+                    ) : row.kind === 'message' ? (
+                      <MessageRow row={row} agent={agent} tabIndex={tab} onFork={onFork} targeted={targeted} />
+                    ) : row.kind === 'decision' ? (
+                      <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
+                    ) : row.kind === 'preamble' ? (
+                      <PreambleRow row={row} tabIndex={tab} targeted={targeted} />
+                    ) : (
+                      <StepsRow row={row} tabIndex={tab} target={targeted ? target.step ?? NO_STEP : null} />
+                    )}
+                  </Fragment>
+                )
+              })
             )}
           </div>
+          </AuditContext.Provider>
         </section>
         <span id={helpId} style={UNSEEN}>{READING_KEYS_HELP}</span>
+        {!nearTop && rows.length > 0 ? (
+          <div className="tostart">
+            <button type="button" className="btn btn-sm" onClick={() => toStart(false)}><Up />Go to start</button>
+          </div>
+        ) : null}
+        {raw ? <RawJsonDialog title={raw.title} text={raw.text} onClose={() => setRaw(null)} /> : null}
         {mode === 'reading' && rows.length > 0 ? (
           <JumpToLatest fresh={seen.current ? countNew(rows, seen.current) : 0} onFresh={toFirstNew} onJump={jump} />
         ) : null}

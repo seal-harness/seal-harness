@@ -29,9 +29,9 @@ it('tool uses between two messages are one steps row, with each step, its result
   expect(rows[1]).toEqual({
     kind: 'steps', key: 'steps-1-call_0', sessionId: 's1', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003,
     steps: [
-      { key: '1-call_0', name: 'HARNESS_LIST', input: '', result: '[]', parts: [{ text: '[]', more: null }], done: true, failed: false },
+      { key: '1-call_0', name: 'HARNESS_LIST', input: '', full: '', anchor: 'tc-call_0', entry: '1', result: '[]', parts: [{ text: '[]', more: null }], done: true, failed: false },
       {
-        key: '1-call_1', name: 'NO_SUCH_TOOL', input: 'nothing', result: 'OpNotFound (OpName "NO_SUCH_TOOL")',
+        key: '1-call_1', name: 'NO_SUCH_TOOL', input: 'nothing', full: '{\n  "path": "nothing"\n}', anchor: 'tc-call_1', entry: '1', result: 'OpNotFound (OpName "NO_SUCH_TOOL")',
         parts: [{ text: 'OpNotFound (OpName "NO_SUCH_TOOL")', more: null }], done: true, failed: true,
       },
     ],

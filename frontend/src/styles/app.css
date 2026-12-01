@@ -150,3 +150,19 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
 .seal .srow-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; }
 .seal .brand-version { font-weight: 400; letter-spacing: 0; color: var(--faint); }
+
+/* Transcript: the row a link leads to, a row's own tools, and an entry as recorded. */
+.seal .msg.is-target { outline: 2px solid var(--acc); outline-offset: 6px; border-radius: 4px; }
+.seal .card-row.is-target { background: var(--acc-soft); }
+.seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
+.seal .row-tools .btn { color: var(--faint); }
+.seal dialog.rawjson { width: 960px; height: calc(100% - 64px); padding: 0; color: var(--text); }
+.seal dialog.rawjson:not([open]) { display: none; }
+.seal dialog.rawjson::backdrop { background: var(--scrim); }
+.seal .rawjson-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.seal .rawjson-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; font-size: 13px; line-height: 20px; }
+.seal .tostart { position: absolute; z-index: 1; top: 40px; right: 32px; }
+.seal .tostart .btn { background: var(--surface); }
+.seal.is-narrow .tostart { top: 40px; right: 16px; }
+.seal.is-slim .tostart { position: sticky; top: 8px; align-self: flex-end; height: 0; overflow: visible; }
+.seal .rawjson-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

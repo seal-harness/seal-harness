@@ -1,0 +1,48 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import type { StepsRow as Steps } from '../../core/transcript/steps'
+import { AuditContext, type Audit } from './RowTools'
+import { RawJsonDialog } from './RawJsonDialog'
+import { StepsRow } from './StepsRow'
+
+const steps: Steps = {
+  kind: 'steps', key: 'steps-1-t1', sessionId: 's1', entry: '2', at: '', streaming: false, failed: 0, ms: null,
+  steps: [{ key: '1-t1', name: 'WRITE_FILE', input: 'a.txt', full: '{\n  "path": "a.txt",\n  "content": "line one\\nline two"\n}', anchor: 'tc-t1', entry: '1', result: 'ok', parts: [{ text: 'ok', more: null }], done: true, failed: false }],
+}
+
+function withAudit(ui: React.ReactNode) {
+  const said: string[] = []
+  const audit: Audit = {
+    copyLink: (a) => { said.push(`link ${a}`); return Promise.resolve(true) },
+    showRaw: (e, t) => { said.push(`raw ${e} ${t}`) },
+  }
+  render(<AuditContext.Provider value={audit}>{ui}</AuditContext.Provider>)
+  return said
+}
+
+it("a step shows its whole input when asked, and offers a link to it and its entry as recorded", async () => {
+  const said = withAudit(<StepsRow row={steps} />)
+  fireEvent.click(screen.getByRole('button', { name: /1 step/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show input' }))
+  expect(screen.getByLabelText('Input of WRITE_FILE')).toHaveTextContent('"content": "line one\\nline two"')
+  fireEvent.click(screen.getByRole('button', { name: 'Copy link to this step' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show the recorded JSON of this step' }))
+  expect(await screen.findByText('Link copied')).toBeInTheDocument()
+  expect(said).toEqual(['link tc-t1', 'raw 1 Step WRITE_FILE'])
+})
+
+it('a link to a step opens its row with the input and result shown', () => {
+  render(<StepsRow row={steps} target="1-t1" />)
+  expect(screen.getByLabelText('Input of WRITE_FILE')).toBeInTheDocument()
+  expect(screen.getByLabelText('Result of WRITE_FILE')).toHaveTextContent('ok')
+})
+
+it('the recorded JSON shows as a tree with JSON in strings opened, or as text, and Escape closes it', () => {
+  let closed = 0
+  render(<RawJsonDialog title="Message from You" text={'{"payload":"{\\"model\\":\\"llama3.2\\"}","n":1}'} onClose={() => { closed++ }} />)
+  const tree = screen.getByLabelText('Formatted JSON')
+  expect(tree).toHaveTextContent('"model": "llama3.2"')
+  fireEvent.click(screen.getByRole('tab', { name: 'Raw' }))
+  expect(screen.getByRole('tabpanel')).toHaveTextContent('"model": "llama3.2"')
+  fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
+  expect(closed).toBe(1)
+})
