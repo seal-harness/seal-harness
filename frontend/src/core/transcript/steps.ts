@@ -1,0 +1,72 @@
+/**
+ * Tool uses in a row, between messages, as one row of steps: how many, how
+ * many failed, and how long they took; opened, each step's name and a short
+ * line of its input and result.
+ */
+
+import { inputLine, resultLine, type Call, type Result } from './tools'
+
+/** One tool use and, once it is back, its result. */
+export type Step = {
+  key: string
+  name: string
+  /** One short line of the input; empty when there is nothing safe to say. */
+  input: string
+  /** The first line of the result; null until the result is back or when it is not shown. */
+  result: string | null
+  /** The result is back. */
+  done: boolean
+  failed: boolean
+}
+
+/** Tool uses in a row, between messages. */
+export type StepsRow = {
+  kind: 'steps'
+  key: string
+  /** The newest entry the steps came from. */
+  entry: string
+  /** When the first step began. */
+  at: string
+  streaming: false
+  steps: readonly Step[]
+  failed: number
+  /** From the first step to the last result; null while no result is back. */
+  ms: number | null
+}
+
+/** "1 step", "23 steps". */
+export const stepsText = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`
+
+/** "under 1 s", "1.2 s", "42 s", "6 min 12 s", "1 h 5 min". */
+export function durationText(ms: number): string {
+  if (ms < 1000) return 'under 1 s'
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s} s`
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
+}
+
+/** The step for a tool use and its result, once back. */
+export function stepOf(call: Call, result: Result | undefined): Step {
+  return {
+    key: `${call.entry}-${call.id}`,
+    name: call.name,
+    input: inputLine(call.name, call.input),
+    result: result ? resultLine(call.name, result.text) : null,
+    done: result !== undefined,
+    failed: result?.failed ?? false,
+  }
+}
+
+/** Tool uses in a row as one steps row, from the first use to the newest result. */
+export function stepsRow(calls: readonly Call[], steps: readonly Step[], results: readonly (Result | undefined)[], newestEntry: string): StepsRow {
+  const first = calls[0]!
+  const start = Date.parse(first.at)
+  const ends = results.flatMap((r) => (r ? [Date.parse(r.at)] : [])).filter((t) => !Number.isNaN(t))
+  const ms = ends.length > 0 && !Number.isNaN(start) ? Math.max(...ends) - start : null
+  return {
+    kind: 'steps', key: `steps-${first.entry}-${first.id}`, entry: newestEntry, at: first.at, streaming: false,
+    steps, failed: steps.filter((s) => s.failed).length, ms,
+  }
+}

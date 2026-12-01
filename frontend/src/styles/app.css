@@ -40,3 +40,5 @@ html, body, #root { height: 100%; margin: 0; }
   border: 2px dashed var(--acc); border-radius: 10px; background: var(--acc-soft); color: var(--acc-text); pointer-events: none; }
 /* An attached image in the transcript: a fixed-size thumbnail, so the row's height is known before it loads. */
 .seal .att-thumb { display: block; width: 160px; height: 120px; object-fit: cover; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
+/* A step row (tool steps, a decision) is drawn in the text colour; as a button it would take the browser's own. */
+.seal .step { color: var(--text); }

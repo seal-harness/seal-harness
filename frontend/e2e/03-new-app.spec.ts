@@ -232,6 +232,42 @@ test('an answered question stays in the transcript with the answer chosen, live 
   expect(await order()).toEqual(live)
 })
 
+test('tools used in a turn show as one closed steps row that opens to each step, the failed one marked', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
+  const id = created.session_id as string
+  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' })).toContainText('No messages yet.')
+  await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'tool: look around' } })
+  const messages = page.getByRole('region', { name: 'Messages' })
+  // Live, without a reload.
+  const steps = messages.getByRole('article', { name: '2 steps, 1 failed' })
+  await expect(steps).toBeVisible()
+  await expect(messages.getByRole('article').filter({ hasText: 'Tools used.' })).toBeVisible()
+  const check = async () => {
+    const toggle = steps.getByRole('button', { name: /2 steps/ })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(steps.getByRole('list', { name: 'Steps' })).toHaveCount(0)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const items = steps.getByRole('list', { name: 'Steps' }).getByRole('listitem')
+    await expect(items).toHaveCount(2)
+    await expect(items.nth(0)).toContainText('HARNESS_LIST')
+    await expect(items.nth(0).getByRole('img', { name: 'Done' })).toBeVisible()
+    await expect(items.nth(1)).toContainText('NO_SUCH_TOOL')
+    await expect(items.nth(1).getByRole('img', { name: 'Failed' })).toBeVisible()
+    await toggle.click()
+    await expect(steps.getByRole('list', { name: 'Steps' })).toHaveCount(0)
+  }
+  await check()
+  // Between the message and the reply, also after a reload.
+  const labels = () => messages.getByRole('article').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
+  expect((await labels())[1]).toBe('2 steps, 1 failed')
+  await page.reload()
+  await expect(steps).toBeVisible()
+  expect((await labels())[1]).toBe('2 steps, 1 failed')
+  await check()
+})
+
 test('a question answered elsewhere first says it is no longer open', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
   // Pass the live stream through, but hold back the frame that would close the card,

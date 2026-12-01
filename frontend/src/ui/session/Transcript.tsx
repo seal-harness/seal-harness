@@ -15,6 +15,7 @@ import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { DecisionRow } from './DecisionRow'
 import { MessageRow } from './MessageRow'
+import { StepsRow } from './StepsRow'
 
 const SPIN = { width: 12, height: 12 }
 const EMPTY = { justifyContent: 'flex-start', padding: 0 }
@@ -387,8 +388,10 @@ export function Transcript({
                 {row.key === newSince ? <NewSince /> : null}
                 {row.kind === 'message' ? (
                   <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />
-                ) : (
+                ) : row.kind === 'decision' ? (
                   <DecisionRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />
+                ) : (
+                  <StepsRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />
                 )}
               </Fragment>
             ))

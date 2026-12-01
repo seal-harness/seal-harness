@@ -1,0 +1,94 @@
+import type { WireEntry } from '../wire/entry'
+import { messageRows, type StepsRow, type TranscriptRow } from './messages'
+import { resetRenderersForTests } from './rows'
+import { durationText, stepsText } from './steps'
+import { inputLine, resultLine } from './tools'
+
+const base = { harness: null, model: null, convLen: null, channel: null, userId: null, internal: null, raw: '' }
+
+const said = (id: string, text: string): WireEntry => ({ ...base, id, timestamp: '2026-12-01T06:57:42.786Z', direction: 'request', payload: { messages: [{ role: 'user', content: [{ type: 'text', text }] }] } })
+const response = (id: string, at: string, content: unknown[]): WireEntry => ({ ...base, id, timestamp: at, direction: 'response', model: 'llama3.2', payload: { content } })
+const results = (id: string, at: string, blocks: unknown[]): WireEntry => ({ ...base, id, timestamp: at, direction: 'request', payload: { messages: [{ role: 'user', content: blocks }] } })
+const use = (id: string, name: string, input: unknown = {}) => ({ type: 'tool_use', id, name, input })
+const result = (useId: string, text: string, isError = false) => ({ type: 'tool_result', tool_use_id: useId, is_error: isError, content: [{ type: 'text', text }] })
+
+// As a real turn records it: two tools asked for at once, their results, then the reply.
+const used = response('1', '2026-12-01T06:57:42.792Z', [use('call_0', 'HARNESS_LIST'), use('call_1', 'NO_SUCH_TOOL', { path: 'nothing' })])
+const back = results('2', '2026-12-01T06:57:44.795Z', [result('call_0', '[]'), result('call_1', 'OpNotFound (OpName "NO_SUCH_TOOL")', true)])
+const reply = response('3', '2026-12-01T06:57:44.907Z', [{ type: 'text', text: '**Tools used for:** look around' }])
+const turn = [said('0', 'tool: look around'), used, back, reply]
+
+beforeEach(() => resetRenderersForTests())
+
+const shape = (rows: readonly TranscriptRow[]) => rows.map((r) => (r.kind === 'message' ? `${r.from}: ${r.text}` : r.kind))
+const stepsIn = (rows: readonly TranscriptRow[]) => rows.filter((r): r is StepsRow => r.kind === 'steps')
+
+it('tool uses between two messages are one steps row, with each step, its result, and the failed one marked', () => {
+  const rows = messageRows('s1', turn)
+  expect(shape(rows)).toEqual(['you: tool: look around', 'steps', 'agent: **Tools used for:** look around'])
+  expect(rows[1]).toEqual({
+    kind: 'steps', key: 'steps-1-call_0', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003,
+    steps: [
+      { key: '1-call_0', name: 'HARNESS_LIST', input: '', result: '[]', done: true, failed: false },
+      { key: '1-call_1', name: 'NO_SUCH_TOOL', input: 'nothing', result: 'OpNotFound (OpName "NO_SUCH_TOOL")', done: true, failed: true },
+    ],
+  })
+})
+
+it('steps appear as they happen: first without results, then with them, under the same key', () => {
+  const early = stepsIn(messageRows('s1', [said('0', 'tool: look around'), used]))
+  expect(early).toHaveLength(1)
+  expect(early[0]).toMatchObject({ key: 'steps-1-call_0', failed: 0, ms: null })
+  expect(early[0]!.steps.map((s) => [s.done, s.result])).toEqual([[false, null], [false, null]])
+  const later = stepsIn(messageRows('s1', [said('0', 'tool: look around'), used, back]))
+  expect(later[0]).toMatchObject({ key: 'steps-1-call_0', failed: 1 })
+})
+
+it('tool uses across several responses without text between them stay one row; text between starts a new one', () => {
+  const second = response('3', '2026-12-01T06:57:45Z', [use('call_0', 'FILE_READ', { path: 'src/Main.hs' })])
+  const secondBack = results('4', '2026-12-01T06:57:46Z', [result('call_0', 'module Main where\nmain = pure ()')])
+  const talk = response('5', '2026-12-01T06:57:47Z', [{ type: 'text', text: 'Now the tests.' }, use('call_0', 'SHELL_EXEC', { command: 'make test' })])
+  const talkBack = results('6', '2026-12-01T06:57:58Z', [result('call_0', 'ok\n[exit code: 2]')])
+  const rows = messageRows('s1', [said('0', 'go'), used, back, second, secondBack, talk, talkBack])
+  expect(shape(rows)).toEqual(['you: go', 'steps', 'agent: Now the tests.', 'steps'])
+  const [first, last] = stepsIn(rows)
+  expect(first!.steps.map((s) => [s.name, s.input, s.result])).toEqual([
+    ['HARNESS_LIST', '', '[]'], ['NO_SUCH_TOOL', 'nothing', 'OpNotFound (OpName "NO_SUCH_TOOL")'], ['FILE_READ', 'src/Main.hs', 'module Main where …'],
+  ])
+  expect(first!.entry).toBe('4')
+  // A non-zero exit code fails the step even when the tool did not say so.
+  expect(last).toMatchObject({ key: 'steps-5-call_0', failed: 1, steps: [{ name: 'SHELL_EXEC', input: 'make test', failed: true }] })
+})
+
+it('rows stay the same objects while nothing they show changes; a result changes only its own steps row', () => {
+  const go = said('0', 'go')
+  const before = messageRows('s1', [go, used])
+  const after = messageRows('s1', [go, used, back])
+  expect(after[0]).toBe(before[0])
+  expect(after[1]).not.toBe(before[1])
+  const again = messageRows('s1', [go, used, back, reply])
+  expect(again[1]).toBe(after[1])
+  expect((again[1] as StepsRow).steps[0]).toBe((after[1] as StepsRow).steps[0])
+})
+
+it('a tool that handles secrets shows neither its input nor its result', () => {
+  const secret = response('1', '2026-12-01T06:57:42Z', [use('call_0', 'SECRET_MANAGE', { action: 'get', name: 'GITHUB_TOKEN' })])
+  const secretBack = results('2', '2026-12-01T06:57:43Z', [result('call_0', 'ghp_secret')])
+  const [row] = stepsIn(messageRows('s1', [secret, secretBack]))
+  expect(row!.steps[0]).toMatchObject({ name: 'SECRET_MANAGE', input: '', result: null, done: true })
+})
+
+it('input and result lines are one short line of plain text', () => {
+  expect(inputLine('SHELL_EXEC', { command: 'echo  a\n  b' })).toBe('echo a b')
+  expect(inputLine('SHELL_EXEC', { command: 'x'.repeat(300) })).toHaveLength(120)
+  expect(inputLine('FILE_WRITE', { content: 'the whole file' })).toBe('')
+  expect(inputLine('SHELL_EXEC', 'not an object')).toBe('')
+  expect(resultLine('SHELL_EXEC', '\n\n<b>first</b>\nsecond')).toBe('<b>first</b> …')
+  expect(resultLine('SHELL_EXEC', '')).toBe('')
+  expect(resultLine('SHELL_EXEC', 'y'.repeat(300))).toMatch(/^y{119}…$/)
+})
+
+it('counts and durations read like the design', () => {
+  expect([stepsText(1), stepsText(23)]).toEqual(['1 step', '23 steps'])
+  expect([durationText(40), durationText(1200), durationText(42_000), durationText(372_000), durationText(3_900_000)]).toEqual(['under 1 s', '1.2 s', '42 s', '6 min 12 s', '1 h 5 min'])
+})

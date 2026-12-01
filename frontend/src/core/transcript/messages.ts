@@ -1,6 +1,7 @@
 /**
  * The rows a session page lists: the messages (who wrote each one, when,
- * and its text), and the questions answered and approvals decided. Built on the transcript renderer;
+ * and its text), the questions answered and approvals decided, and the
+ * tools used between messages, as steps. Built on the transcript renderer;
  * a row object stays the same while what it shows is unchanged, so React
  * redraws only what changed.
  */
@@ -9,9 +10,11 @@ import { attachmentUrl } from '../api/attachments'
 import type { WireEntry } from '../wire/entry'
 import { answerRow, approvalOf, type DecisionRow } from './decisions'
 import { rendererFor, type Message } from './rows'
+import { stepOf, stepsRow, type Step, type StepsRow } from './steps'
 import { callsOf, resultsOf, type Call, type Result } from './tools'
 
 export type { DecisionRow } from './decisions'
+export type { Step, StepsRow } from './steps'
 
 /** A file attached to a message, with where to show it from and where to save it from. */
 export type RowAttachment = {
@@ -48,7 +51,7 @@ export type MessageRow = {
 }
 
 /** Any row of the transcript. */
-export type TranscriptRow = MessageRow | DecisionRow
+export type TranscriptRow = MessageRow | DecisionRow | StepsRow
 
 /** What one entry adds, in order: rows, tool uses and tool results. */
 type Piece = { row: MessageRow | DecisionRow } | { call: Call } | { result: Result }
@@ -115,7 +118,17 @@ function piecesFor(e: WireEntry, messages: readonly Message[], sessionId: string
 
 // Rows made from tool uses are kept by what they were made from, so an
 // unchanged row stays the same object.
+const stepCache = new WeakMap<Call, { result: Result | undefined; step: Step }>()
+const stepsCache = new WeakMap<Call, StepsRow>()
 const answerCache = new WeakMap<Result, { call: Call | undefined; row: DecisionRow }>()
+
+function cachedStep(call: Call, result: Result | undefined): Step {
+  const had = stepCache.get(call)
+  if (had && had.result === result) return had.step
+  const step = stepOf(call, result)
+  stepCache.set(call, { result, step })
+  return step
+}
 
 function cachedAnswer(call: Call | undefined, result: Result): DecisionRow {
   const had = answerCache.get(result)
@@ -152,16 +165,39 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[]): T
       }
     }
   }
+  const order = new Map(entries.map((e, i) => [e.id, i]))
   const rows: TranscriptRow[] = []
+  let group: Call[] = []
+  const flush = () => {
+    if (group.length === 0) return
+    const results = group.map((c) => resultOf.get(c))
+    const steps = group.map((c, i) => cachedStep(c, results[i]))
+    const newest = [...group.map((c) => c.entry), ...results.flatMap((r) => (r ? [r.entry] : []))]
+      .reduce((a, b) => ((order.get(b) ?? -1) > (order.get(a) ?? -1) ? b : a))
+    const had = stepsCache.get(group[0]!)
+    const same = had && had.entry === newest && had.steps.length === steps.length && had.steps.every((s, i) => s === steps[i])
+    const row = same ? had : stepsRow(group, steps, results, newest)
+    stepsCache.set(group[0]!, row)
+    rows.push(row)
+    group = []
+  }
   for (const e of entries) {
     for (const p of piecesOf.get(e) ?? []) {
-      if ('row' in p) rows.push(p.row)
-      else if ('result' in p) {
+      if ('row' in p) {
+        flush()
+        rows.push(p.row)
+      } else if ('call' in p) {
+        if (p.call.name !== ASK) group.push(p.call)
+      } else {
         const call = callOf.get(p.result)
-        if (call?.name === ASK) rows.push(cachedAnswer(call, p.result))
+        if (call?.name === ASK) {
+          flush()
+          rows.push(cachedAnswer(call, p.result))
+        }
       }
     }
   }
+  flush()
   return rows
 }
 

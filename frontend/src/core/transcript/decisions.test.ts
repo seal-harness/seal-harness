@@ -46,6 +46,10 @@ it('a question that ended without an answer says so and shows no answer', () => 
   expect(rows[1]).toMatchObject({ kind: 'decision', outcome: 'Not answered', ok: false, question: 'Which colour?', answer: null })
 })
 
+it('a question is not a step', () => {
+  expect(messageRows('s1', answered).some((r) => r.kind === 'steps')).toBe(false)
+})
+
 it('the same tool id in a later turn is a new question with its own answer', () => {
   const again = [
     ...answered,

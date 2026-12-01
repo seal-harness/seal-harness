@@ -36,6 +36,16 @@ export function inputLine(name: string, input: unknown): string {
   return ''
 }
 
+/** The first line of a result with text, marked when there is more. */
+export function resultLine(name: string, text: string): string | null {
+  if (HIDDEN.has(name)) return null
+  const lines = text.split('\n').filter((l) => l.trim())
+  const first = lines[0]
+  if (first === undefined) return ''
+  const line = oneLine(first)
+  return lines.length > 1 && !line.endsWith('…') ? `${line} …` : line
+}
+
 /** A tool use, as the response that asked for it records it. */
 export type Call = { id: string; name: string; input: unknown; entry: string; at: string }
 /** A tool result, as the next request records it. */
