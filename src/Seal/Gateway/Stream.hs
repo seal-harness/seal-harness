@@ -544,7 +544,7 @@ clampLimit = min 200 . max 1 . fromMaybe 50
 -- | What the server can do, for a client to decide what to show. The same
 -- list is in the @hello@ frame and @GET /api/health@.
 gatewayFeatures :: [Text]
-gatewayFeatures = ["seq", "response-ids", "state", "problems"]
+gatewayFeatures = ["seq", "response-ids", "state", "problems", "fork"]
 
 -- | The restart id and @afterSeq@ a @focus@ op may carry; 'Nothing' when it
 -- has no @afterSeq@.

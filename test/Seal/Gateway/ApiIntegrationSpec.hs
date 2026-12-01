@@ -375,6 +375,8 @@ healthSpec = describe "Seal.Gateway.ApiIntegration (restart id and features on h
     (case body of
        Just (A.Object o) -> KeyMap.lookup (Key.fromText "features") o
        _ -> Nothing) `shouldBe` Just (A.toJSON gatewayFeatures)
+    -- Fork: POST /api/sessions/new with branch fields, no tab needed.
+    gatewayFeatures `shouldContain` ["fork"]
 
 -- | The session state route: what a session is doing right now.
 stateSpec :: Spec
