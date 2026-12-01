@@ -57,6 +57,13 @@ it('with nothing typed, lists Default, then every model grouped by provider, mar
   ])
 })
 
+it('says the models are loading while its lists load', () => {
+  const loading = { ...box, providers: [], options: [], typedBefore: [], loading: true }
+  expect(texts(modelRows(loading, '', null))).toEqual(['default:Default (llama3.2 · ollama)', 'loading:Loading models…'])
+  expect(texts(modelRows({ ...box, loading: true }, '', null)).at(-1)).toBe('loading:Loading models…')
+  expect(texts(modelRows(box, '', null))).not.toContain('loading:Loading models…')
+})
+
 it('shows the whole list again while the box still shows the current choice', () => {
   const current = { provider: 'mockai', model: 'mock-gpt' }
   expect(modelRows(box, 'mock-gpt · mockai', current)).toHaveLength(8)

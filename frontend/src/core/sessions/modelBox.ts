@@ -26,6 +26,8 @@ export type ModelFacts = {
   typedBefore: readonly string[]
   /** What an empty box means, e.g. "Default (llama3.2 · ollama)". */
   defaultText: string
+  /** The providers or their models are still being read. */
+  loading?: boolean
 }
 
 export type ModelRow =
@@ -33,6 +35,7 @@ export type ModelRow =
   | { kind: 'default'; text: string }
   | { kind: 'pick'; choice: ModelOption; text: string; note: 'default' | null }
   | { kind: 'typed'; choice: ModelOption; text: string }
+  | { kind: 'loading'; text: string }
 
 export const choiceLabel = (m: ModelOption): string => `${m.model} · ${m.provider}`
 
@@ -84,7 +87,8 @@ function typingProvider(f: ModelFacts, current: ModelOption | null): string | nu
  * The list under the box. While the box is empty or still shows the current
  * choice, everything: Default, each provider's models, then the names typed
  * before. Once something is typed, the typed name with each provider that
- * doesn't list it, then the known models that contain it.
+ * doesn't list it, then the known models that contain it. While the lists
+ * load, a last row says so.
  */
 export function modelRows(f: ModelFacts, query: string, current: ModelOption | null): ModelRow[] {
   const q = query.trim()
@@ -120,6 +124,7 @@ export function modelRows(f: ModelFacts, query: string, current: ModelOption | n
       for (const o of before) rows.push({ kind: 'pick', choice: o, text: choiceLabel(o), note: null })
     }
   }
+  if (f.loading) rows.push({ kind: 'loading', text: 'Loading models…' })
   return rows
 }
 

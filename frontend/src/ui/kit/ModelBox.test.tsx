@@ -64,3 +64,10 @@ it('a click picks a model; an emptied box goes back to the default', () => {
   expect(seen).toEqual([{ provider: 'ollama', model: 'llama3.2' }, null])
   expect(box).toHaveValue('')
 })
+
+it('says the models are loading while its lists load, and nothing there can be picked', () => {
+  render(<ModelBox facts={{ ...facts, providers: [], options: [], loading: true }} value={null} onChange={() => undefined} />)
+  fireEvent.focus(screen.getByRole('combobox', { name: 'Model' }))
+  const loading = screen.getByRole('option', { name: 'Loading models…' })
+  expect(loading).toHaveAttribute('aria-disabled', 'true')
+})
