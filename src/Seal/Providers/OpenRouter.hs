@@ -40,6 +40,9 @@ module Seal.Providers.OpenRouter
   , mapFinishReason
   , bearerHeaders
   , sendChatCompletion
+  , encodeStreamRequest
+  , streamChatCompletion
+  , replyBrokeOffText
   , httpErrorText
   , httpTransportErrorText
   , chatCompletionTimeoutMicro
@@ -47,12 +50,16 @@ module Seal.Providers.OpenRouter
   , modelAcceptsImages
   ) where
 
-import Control.Exception (try)
-import Data.Aeson (Value, Value (Null), decode, eitherDecode, encode, withObject, (.:))
+import Control.Exception (IOException, SomeException, fromException, try, tryJust)
+import Control.Monad (foldM)
+import Data.Aeson (Value, Value (Null, Object), decode, eitherDecode, encode, object, toJSON, withObject, (.:), (.=))
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Base64 qualified as B64
 import Data.ByteString.Lazy qualified as BL
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
@@ -62,10 +69,10 @@ import Data.Text.Encoding.Error qualified as TEE
 import Data.Vector qualified as V
 import Network.HTTP.Client
   ( HttpException (..), Manager, RequestBody (RequestBodyLBS), Response
-  , httpLbs, parseRequest, requestBody, requestHeaders, responseBody
-  , responseStatus, responseTimeout, responseTimeoutMicro
-  , HttpExceptionContent (..) )
-import Network.HTTP.Types (statusCode)
+  , brConsume, brRead, brReadSome, httpLbs, parseRequest, requestBody, requestHeaders
+  , responseBody, responseHeaders, responseStatus, responseTimeout, responseTimeoutMicro
+  , withResponse, HttpExceptionContent (..) )
+import Network.HTTP.Types (hContentType, statusCode)
 import Network.HTTP.Types.Header (RequestHeaders)
 
 import qualified OpenAI.V1.Chat.Completions as Chat
@@ -83,14 +90,19 @@ import Seal.Providers.Class
   , attachmentPart
   , Message
   , pattern Message
-  , Provider (complete, listModels, supportsImages)
+  , Provider (complete, listModels, streamComplete, supportsImages)
   , Role (Assistant, User)
-  , StopReason (StopEnd, StopMaxTokens, StopOther, StopToolUse)
+  , StopReason (StopEnd)
+  , StreamEvent (..)
+  , StreamOutcome (StreamOutcome)
   , ToolChoice (ToolAuto, ToolNone)
   , ToolDefinition (ToolDefinition)
   , ToolResultPart (TrpText)
   , Usage (Usage, uInput, uOutput)
   )
+import Seal.Providers.OpenAIStream
+  ( decodeChunk, feedSse, finishChunks, finishSse, initialChunkState, initialSseState
+  , mapFinishReason, replyComplete, replyDone )
 import Seal.Security.Secrets (ApiKey, withApiKey)
 
 -- Provider type -------------------------------------------------------------
@@ -225,18 +237,6 @@ msgOpenAi (Message role blocks) =
 
 -- Pure response mapping -----------------------------------------------------
 
--- | Map a finish-reason string to our 'StopReason'. OpenRouter follows the
--- OpenAI convention (@stop@ / @length@ / @tool_calls@); an unrecognized value
--- (including @content_filter@) maps to 'StopOther' rather than failing — the
--- caller can still use the partial response.
-mapFinishReason :: Text -> StopReason
-mapFinishReason r
-  | r == "stop"        = StopEnd
-  | r == "tool_calls"  = StopToolUse
-  | r == "tool_use"     = StopToolUse
-  | r == "length"      = StopMaxTokens
-  | otherwise          = StopOther r
-
 -- | Decode an OpenAI 'Chat.ChatCompletionObject' into our
 -- 'CompletionResponse'. An empty @choices@ array is a graceful 'Left' (some
 -- upstream error conditions return no choices). The first choice is taken;
@@ -354,6 +354,124 @@ sendChatCompletion mgr baseUrl hdrs req = do
                              (TE.decodeUtf8With TEE.lenientDecode
                                (BL.toStrict (responseBody resp)))))
 
+-- | Like 'encodeRequest', but asking for the reply as server-sent events,
+-- with the usage in a last chunk (@stream_options.include_usage@; a provider
+-- that does not send it leaves the usage at zero).
+encodeStreamRequest :: CompletionRequest -> Value
+encodeStreamRequest cr = case toJSON (encodeRequest cr) of
+  Object o -> Object
+    ( KeyMap.insert "stream" (toJSON True)
+    . KeyMap.insert "stream_options" (object ["include_usage" .= True])
+    $ o )
+  other -> other
+
+-- | The error for a reply that started and then stopped before it said it
+-- was finished. It names the endpoint, and on purpose none of the words
+-- that mark a connection failure: the provider was reached, and retrying
+-- would send the person's text again on top of what they already saw.
+replyBrokeOffText :: Text -> Text
+replyBrokeOffText baseUrl =
+  "the reply from " <> baseUrl <> " broke off before it finished"
+
+-- | POST @<baseUrl>/chat/completions@ asking for a streamed reply, and hand
+-- each 'StreamEvent' to @k@ as it is read ('False' from @k@ ends the reply
+-- early, as a clean stop). A server-sent-events body is read event by event;
+-- a server that ignores @stream@ and answers with one JSON completion is
+-- read whole. Once a 2xx answer has started, losing the connection, or a
+-- body that ends before the reply says it is finished, is
+-- 'replyBrokeOffText' — not a connection failure.
+streamChatCompletion
+  :: Manager -> Text -> RequestHeaders -> CompletionRequest
+  -> (StreamEvent -> IO Bool) -> IO (Either Text StreamOutcome)
+streamChatCompletion mgr baseUrl hdrs cr k = do
+  result <- try $ do
+    initReq <- parseRequest (T.unpack ("POST " <> baseUrl <> "/chat/completions"))
+    let httpReq = initReq
+          { requestBody = RequestBodyLBS (encode (encodeStreamRequest cr))
+          , requestHeaders = hdrs
+          , responseTimeout = responseTimeoutMicro chatCompletionTimeoutMicro
+          }
+    withResponse httpReq mgr $ \resp ->
+      let code = statusCode (responseStatus resp)
+          body = responseBody resp
+      in if code < 200 || code > 299
+           then do
+             raw <- brReadSome body 4096
+             pure (Left (httpErrorText code
+                     (TE.decodeUtf8With TEE.lenientDecode (BL.toStrict raw))))
+           else do
+             read' <- tryJust bodyFailure
+               (if isEventStream resp then readEvents body else readWhole body)
+             pure (fromRight (Left (replyBrokeOffText baseUrl)) read')
+  pure (either (Left . httpTransportErrorText baseUrl) id result)
+  where
+    isEventStream resp =
+      maybe False (BS.isPrefixOf "text/event-stream") (lookup hContentType (responseHeaders resp))
+
+    readEvents body = go initialSseState initialChunkState
+      where
+        go sse st = do
+          bytes <- brRead body
+          if BS.null bytes
+            then finish st (finishSse sse) >>= \case
+              Step (Right st') | replyComplete st' -> close st'
+              Step (Right _) -> pure (Left (replyBrokeOffText baseUrl))
+              Step (Left e) -> pure (Left e)
+              Ended outcome -> pure outcome
+            else do
+              let (sse', payloads) = feedSse sse bytes
+              finish st payloads >>= \case
+                Step (Right st') | replyDone st' -> close st'
+                Step (Right st') -> go sse' st'
+                Step (Left e) -> pure (Left e)
+                Ended outcome -> pure outcome
+        finish st = foldM step (Step (Right st))
+        step (Step (Right st)) payload = case decodeChunk st payload of
+          Left e -> pure (Step (Left e))
+          Right (st', events) -> emit events >>= \case
+            True -> pure (Step (Right st'))
+            False -> pure (Ended (Right (StreamOutcome StopEnd (Usage 0 0))))
+        step other _ = pure other
+        close st = emitFinal (finishChunks st)
+
+    readWhole body = do
+      raw <- BL.fromChunks <$> brConsume body
+      case eitherDecode raw of
+        Left e -> pure (Left (T.pack e))
+        Right obj -> case decodeResponse baseUrl obj of
+          Left e -> pure (Left e)
+          Right (CompletionResponse blocks stop usage) -> do
+            _ <- emit (concatMap blockEvents blocks)
+            emitFinal [StreamDone stop usage]
+
+    -- True while the consumer wants more.
+    emit [] = pure True
+    emit (e : es) = k e >>= \more -> if more then emit es else pure False
+
+    emitFinal events = do
+      _ <- emit events
+      pure (Right (case [ StreamOutcome s u | StreamDone s u <- events ] of
+        (o : _) -> o
+        [] -> StreamOutcome StopEnd (Usage 0 0)))
+
+    blockEvents = \case
+      CbText t | not (T.null t) -> [StreamTextChunk t]
+      CbToolUse i n v -> [StreamToolStart i n, StreamToolEnd i n v]
+      _ -> []
+
+    -- Losing the connection while the body is read. Asynchronous exceptions
+    -- (a stop, a timeout) are not caught.
+    bodyFailure :: SomeException -> Maybe ()
+    bodyFailure e
+      | Just (_ :: HttpException) <- fromException e = Just ()
+      | Just (_ :: IOException) <- fromException e = Just ()
+      | otherwise = Nothing
+
+-- | How far reading a streamed body got: still going, or ended early.
+data ReadStep st
+  = Step !(Either Text st)
+  | Ended !(Either Text StreamOutcome)
+
 -- | Render a non-2xx response into a user-facing message. 429 (rate limit)
 -- and 401 (auth) get friendlier, actionable hints; other codes keep the full
 -- response body (the body carries no secret).
@@ -394,12 +512,23 @@ instance Provider OpenRouter where
         pure (either (const True) (fromMaybe True . modelAcceptsImages model) r)
 
   complete prov cr = case orApiKey prov of
-    Nothing ->
-      pure (Left ("the endpoint " <> orBaseUrl prov
-        <> " needs an API key \x2014 run /vault setup then /provider add"))
+    Nothing -> pure (Left (needsKeyText prov))
     Just key ->
       withApiKey key $ \bytes ->
         sendChatCompletion (orManager prov) (orBaseUrl prov) (bearerHeaders bytes) (encodeRequest cr)
+
+  -- The reply is asked for as a stream, so a person sees it grow while it
+  -- is written (the same as with Ollama).
+  streamComplete prov cr k = case orApiKey prov of
+    Nothing -> pure (Left (needsKeyText prov))
+    Just key ->
+      withApiKey key $ \bytes ->
+        streamChatCompletion (orManager prov) (orBaseUrl prov) (bearerHeaders bytes) cr k
+
+-- | The error for a provider with no API key: nothing is sent.
+needsKeyText :: OpenRouter -> Text
+needsKeyText prov =
+  "the endpoint " <> orBaseUrl prov <> " needs an API key \x2014 run /vault setup then /provider add"
 
 -- | @GET {base}\/models@ — the OpenAI-compatible model-list endpoint.
 listModelsHttp :: Manager -> Text -> RequestHeaders -> IO (Either Text [ModelId])

@@ -133,6 +133,7 @@ library
         Seal.Providers.OllamaReadinessProbe
         Seal.Providers.Registry
         Seal.Providers.OpenRouter
+        Seal.Providers.OpenAIStream
         Seal.Util.AesonUtils
         Seal.Util.AppendLog
         Seal.Util.AtomicJson
@@ -710,6 +711,7 @@ test-suite tests
         Seal.TestHelpers.TimingFormatter
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort
+        Seal.TestHelpers.RawHttpServer
         Seal.TestHelpers.ScriptProvider
         Seal.TestHelpers.ApiTestHarness
         Seal.Providers.AnthropicSpec
@@ -721,6 +723,7 @@ test-suite tests
         Seal.Command.ServeWiringSpec
         Seal.Providers.ContextWindowSpec
         Seal.Providers.OpenRouterSpec
+        Seal.Providers.OpenAIStreamSpec
         Seal.Providers.RegistrySpec
         Seal.Vault.BackendSpec
         Seal.Vault.ProvisionSpec

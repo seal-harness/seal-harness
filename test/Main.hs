@@ -216,6 +216,7 @@ import qualified Seal.Providers.Anthropic.OAuthSpec
 import qualified Seal.Providers.ClassSpec
 import qualified Seal.Channels.ConfigSpec
 import qualified Seal.Providers.OpenRouterSpec
+import qualified Seal.Providers.OpenAIStreamSpec
 import qualified Seal.Providers.OllamaSpec
 import qualified Seal.Providers.OllamaReadinessSpec
 import qualified Seal.Providers.OllamaReadinessProbeSpec
@@ -471,6 +472,7 @@ specs = do
   Seal.Providers.OllamaReadinessProbeSpec.spec
   Seal.Command.ServeWiringSpec.spec
   Seal.Providers.OpenRouterSpec.spec
+  Seal.Providers.OpenAIStreamSpec.spec
   Seal.Providers.RegistrySpec.spec
   Seal.Agent.LoopSpec.spec
   Seal.Agent.ImagesSpec.spec
