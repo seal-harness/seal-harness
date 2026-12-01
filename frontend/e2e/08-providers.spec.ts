@@ -271,10 +271,14 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
 
   test('a tool call from the provider asks the person, and the answer goes back', async ({ page }) => {
     const name = await provider(page)
+    const before = (await seenSince(page)).length
     const id = await startSession(page, name, `ask: Which branch should I use? | main | develop ${Date.now()}`)
+    // The call came streamed, in pieces (see fake-openai.ts).
+    expect(await seenSince(page, before)).toContainEqual(expect.objectContaining({ path: '/v1/chat/completions', stream: true }))
     await gatewayRecorded(page, `/api/sessions/${id}/questions`, 'Which branch should I use?', 'the question')
     const card = page.getByRole('region', { name: 'Question' })
     await expect(card).toContainText('Which branch should I use?', { timeout: 20_000 })
+    await expect(card.getByRole('button', { name: 'develop' })).toBeVisible()
     await card.getByRole('button', { name: 'main' }).click()
     await expect(card).toHaveCount(0)
     const reply = messages(page).filter({ hasText: 'Answer received:' })

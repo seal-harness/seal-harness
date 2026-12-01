@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Server } from 'node:http'
 import { FAKE_MODEL, startFakeOllama } from './fake-ollama'
+import { GOOD_KEY, startFakeOpenAI, type FakeOpenAI } from './fake-openai'
 import { freePort, ownGateway, type OwnGateway } from './lifecycleGateway'
 import { addVirtualPasskey } from './passkey'
 import { allRows, expectSameFacts, openSession, settled } from './sameFacts'
@@ -19,12 +20,15 @@ import { allRows, expectSameFacts, openSession, settled } from './sameFacts'
 test.setTimeout(180_000)
 
 let ollama: { url: string; server: Server }
+let openai: FakeOpenAI
 
 test.beforeAll(async () => {
   ollama = await startFakeOllama()
+  openai = await startFakeOpenAI()
 })
 test.afterAll(async () => {
   ollama.server.close()
+  await openai?.close()
 })
 
 const stamp = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`
@@ -190,6 +194,28 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
         expect(rows.at(-1)?.text, 'the turn ends with a row saying it did not finish').toMatch(/interrupt|stopped|failed|did not finish|restart/i)
       },
     })
+  })
+
+  test('a restart while a question waits: the next message gets a normal reply from an OpenAI-compatible provider', async () => {
+    // Such providers refuse a conversation with a tool call that has no result, as the
+    // stand-in does; the question cut off by the restart must not break the session.
+    const name = `openai-${stamp()}`
+    expect((await page.request.post('/api/providers', {
+      data: { name, type: 'openai-compatible', base_url: openai.url, api_key: GOOD_KEY, default_model: 'mock-gpt' },
+    })).status()).toBe(201)
+    const created = await (await page.request.post('/api/sessions/new', { data: { provider: name, model: 'mock-gpt' } })).json()
+    const id = created.session_id as string
+    expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'ask: Proceed? | Yes | No' } })).ok()).toBe(true)
+    await expect.poll(async () => JSON.stringify(await (await page.request.get(`/api/sessions/${id}/questions`)).json()), { timeout: 30_000 })
+      .toContain('Proceed?')
+    await gw.kill()
+    await gw.start()
+    await turnEnded(page, id)
+    expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'hello after the restart' } })).ok()).toBe(true)
+    await turnEnded(page, id)
+    await openSession(page, id)
+    await expect(page.locator('section.transcript article').last()).toContainText(/Received: (\[web\] )?hello after the restart/, { timeout: 20_000 })
+    await expect(page.locator('section.transcript article').last()).not.toContainText('Turn failed')
   })
 
   test('a reconnect after more than 50 missed entries across a restart shows exactly what a fresh page shows', async () => {

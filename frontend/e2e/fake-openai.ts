@@ -37,6 +37,10 @@ import type { AddressInfo } from 'node:net'
  *               a word every 60 ms, ending with `data: [DONE]`; otherwise in one piece.
  * ask:          A tool call to ASK_HUMAN (`ask: question | choice | choice`);
  *               once the tool result comes back the reply quotes the answer.
+ *               With `"stream": true` the call comes as SSE chunks: its id and
+ *               name first, then its arguments in pieces.
+ * tool:         A tool call to SHELL_EXEC (`tool: <command>`), streamed like `ask:`;
+ *               once the result comes back the reply quotes it ("**Tool result:** …").
  * fail:         Starts a 200 reply, then cuts the connection halfway through.
  *               A reply that fails midway. With `"stream": true` the first half
  *               comes as SSE chunks (so the person sees it) before the cut.
@@ -44,6 +48,11 @@ import type { AddressInfo } from 'node:net'
  *               on a provider whose key is otherwise fine.
  *
  * A leading `[channel:user] ` tag in front of the marker is ignored.
+ *
+ * ── Like OpenAI, every chat completion is checked first ──────────────────
+ * An assistant message with `tool_calls` must be followed directly by one
+ * `tool` message per call, and a `tool` message must answer such a call;
+ * otherwise the answer is OpenAI's 400 (`invalid_request_error`).
  */
 
 export const OPENAI_MODELS = ['mock-gpt', 'mock-gpt-mini'] as const
@@ -64,7 +73,12 @@ export function replyToAnswer(answer: string): string {
   return `**Answer received:** ${answer}`
 }
 
-type ChatMessage = { role: string; content?: unknown; tool_calls?: unknown[] }
+export function replyToTool(result: string): string {
+  return `**Tool result:** ${result}`
+}
+
+type ToolCall = { id?: string; function?: { name?: string } }
+type ChatMessage = { role: string; content?: unknown; tool_calls?: ToolCall[]; tool_call_id?: string }
 type ChatRequest = { model?: string; stream?: boolean; stream_options?: { include_usage?: boolean }; messages?: ChatMessage[] }
 
 /** What the mock saw, for tests that want to check the request itself. */
@@ -102,7 +116,7 @@ function lastUserText(messages: ChatMessage[]): string {
 }
 
 function marker(text: string): string | null {
-  const m = /^(stream|ask|fail|error):/.exec(text)
+  const m = /^(stream|ask|tool|fail|error):/.exec(text)
   return m ? m[1]! : null
 }
 
@@ -157,14 +171,61 @@ function completion(model: string, message: Record<string, unknown>, finish: str
   }
 }
 
+let calls = 0
+const callId = () => `call_${Date.now().toString(36)}${(calls++).toString(36)}`
+
 function askCall(text: string) {
   const [question = '', ...choices] = text.replace(/^ask:\s*/, '').split('|').map((p) => p.trim())
   const options = choices.filter(Boolean).map((label) => ({ label, description: `Answer "${label}"` }))
   return {
-    id: `call_${Date.now().toString(36)}`,
+    id: callId(),
     type: 'function',
     function: { name: 'ASK_HUMAN', arguments: JSON.stringify(options.length ? { question, options } : { question }) },
   }
+}
+
+function shellCall(text: string) {
+  return { id: callId(), type: 'function', function: { name: 'SHELL_EXEC', arguments: JSON.stringify({ command: text.replace(/^tool:\s*/, '') }) } }
+}
+
+/**
+ * OpenAI's checks on tool messages: the problem with the conversation, or
+ * null. Each assistant message with `tool_calls` must be followed directly by
+ * a `tool` message for each call, and each `tool` message must answer one.
+ */
+function toolPairingProblem(messages: ChatMessage[]): { message: string; param: string } | null {
+  let open = new Set<string>()
+  for (const [i, m] of messages.entries()) {
+    if (m.role === 'tool') {
+      if (!m.tool_call_id || !open.delete(m.tool_call_id)) {
+        return { message: "Invalid parameter: messages with role 'tool' must be a response to a preceeding message with 'tool_calls'.", param: `messages.[${i}].role` }
+      }
+      continue
+    }
+    if (open.size > 0) {
+      return {
+        message: `An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. The following tool_call_ids did not have response messages: ${[...open].join(', ')}`,
+        param: `messages.[${i}].role`,
+      }
+    }
+    open = new Set((m.role === 'assistant' ? m.tool_calls ?? [] : []).map((c) => c.id ?? ''))
+  }
+  if (open.size > 0) {
+    return {
+      message: `An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. The following tool_call_ids did not have response messages: ${[...open].join(', ')}`,
+      param: `messages.[${messages.length}].role`,
+    }
+  }
+  return null
+}
+
+/** The name of the call a `tool` message answers. */
+function calledName(messages: ChatMessage[], toolCallId: string | undefined): string | undefined {
+  for (const m of messages) {
+    const call = m.tool_calls?.find((c) => c.id === toolCallId)
+    if (call) return call.function?.name
+  }
+  return undefined
 }
 
 /**
@@ -195,18 +256,55 @@ async function streamReply(res: ServerResponse, req: ChatRequest, model: string,
   res.end('data: [DONE]\n\n')
 }
 
+/**
+ * A tool call as SSE chunks, as OpenAI streams one: the id and name first,
+ * then the arguments a few characters at a time, then the finish reason.
+ */
+async function streamToolCall(res: ServerResponse, req: ChatRequest, model: string, call: ReturnType<typeof askCall>): Promise<void> {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+  const id = `chatcmpl-${Date.now().toString(36)}`
+  const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+    `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+  res.write(chunk({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.function.name, arguments: '' } }] }, null))
+  const args = call.function.arguments
+  for (let i = 0; i < args.length; i += 8) {
+    if (res.destroyed) return
+    res.write(chunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(i, i + 8) } }] }, null))
+    await sleep(5)
+  }
+  res.write(chunk({}, 'tool_calls'))
+  if (req.stream_options?.include_usage === true) {
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [], usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 } })}\n\n`)
+  }
+  res.end('data: [DONE]\n\n')
+}
+
+async function toolCallReply(res: ServerResponse, req: ChatRequest, model: string, call: ReturnType<typeof askCall>): Promise<void> {
+  if (req.stream === true) await streamToolCall(res, req, model, call)
+  else json(res, 200, completion(model, { content: null, tool_calls: [call] }, 'tool_calls'))
+}
+
 async function chat(req: ChatRequest, res: ServerResponse): Promise<void> {
   const model = req.model ?? OPENAI_MODELS[0]
   const messages = req.messages ?? []
+  const problem = toolPairingProblem(messages)
+  if (problem) {
+    json(res, 400, { error: { message: problem.message, type: 'invalid_request_error', param: problem.param, code: null } })
+    return
+  }
   const last = messages[messages.length - 1]
   if (last?.role === 'tool') {
-    json(res, 200, completion(model, { content: replyToAnswer(textOf(last.content)) }, 'stop'))
+    const result = textOf(last.content)
+    json(res, 200, completion(model, { content: calledName(messages, last.tool_call_id) === 'ASK_HUMAN' ? replyToAnswer(result) : replyToTool(result) }, 'stop'))
     return
   }
   const text = lastUserText(messages)
   switch (marker(text)) {
     case 'ask':
-      json(res, 200, completion(model, { content: null, tool_calls: [askCall(text)] }, 'tool_calls'))
+      await toolCallReply(res, req, model, askCall(text))
+      return
+    case 'tool':
+      await toolCallReply(res, req, model, shellCall(text))
       return
     case 'error':
       res.writeHead(500, { 'content-type': 'text/plain' })
