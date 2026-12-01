@@ -16,7 +16,8 @@ const FAINT_MARK = { width: 20, display: 'flex', justifyContent: 'center', flexS
 function Row({ row }: { row: CheckRow }) {
   const s = row.status
   const mark =
-    s === 'ok' ? <span className="mark mark-ok" role="img" aria-label="Working"><Check /></span>
+    row.fact !== null ? <span className="faint" role="img" aria-label={row.fact} style={FAINT_MARK}><IdleDot /></span>
+    : s === 'ok' ? <span className="mark mark-ok" role="img" aria-label="Working"><Check /></span>
     : s === 'attention' ? <span className="mark mark-warn" role="img" aria-label="Needs attention"><WarnTriangle /></span>
     : s === 'failed' ? <span className="mark mark-bad" role="img" aria-label="Not working"><Cross /></span>
     : <span className="faint" role="img" aria-label={s === 'not_applicable' ? 'Not in use' : s === 'not_checked' ? 'Not checked' : 'Unknown'} style={FAINT_MARK}><IdleDot /></span>
@@ -29,7 +30,8 @@ function Row({ row }: { row: CheckRow }) {
         {row.title && <span className={titleClass}>{row.title}</span>}
         <span className="muted">{row.detail}</span>
       </span>
-      {s === 'ok' && <span className="pill pill-ok"><Check />Working</span>}
+      {row.fact !== null ? <span className="pill">{row.fact}</span>
+        : s === 'ok' && <span className="pill pill-ok"><Check />Working</span>}
       {s === 'not_applicable' && <span className="pill">Not in use</span>}
     </div>
   )

@@ -55,6 +55,8 @@ export type CheckRow = {
   /** A short strong line for rows that aren't simply working. */
   title: string | null
   detail: string
+  /** A word for a row that states a setting rather than whether something works ("Off"). */
+  fact: string | null
 }
 
 const ORDER = ['access', 'vault', 'provider', 'channels', 'schedules']
@@ -64,10 +66,11 @@ const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFini
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
 /** The sentence for a check, from its fixed code and its counts only. */
-function detailFor(c: HealthCheck, time: (iso: string) => string): { title: string | null; detail: string } {
+function detailFor(c: HealthCheck, time: (iso: string) => string): { title: string | null; detail: string; fact?: string } {
   const at = c.checkedAt ? time(c.checkedAt) : null
   switch (c.code) {
-    case 'access_open': return { title: null, detail: 'Anyone who can reach this address can use Seal.' }
+    // A choice the owner made, not a fault: the row says Off, as the top bar does.
+    case 'access_open': return { title: 'Access control is off', detail: 'Anyone who can reach this address can use Seal.', fact: 'Off' }
     case 'passkey_required': {
       const keys = n(c.data.passkeys)
       return { title: null, detail: `This page is protected.${keys === null ? '' : ` ${plural(keys, 'passkey is', 'passkeys are')} registered.`}` }
@@ -99,12 +102,12 @@ export function checkRows(data: HealthChecks, time: (iso: string) => string): Ch
   const rank = (id: string) => { const i = ORDER.indexOf(id); return i < 0 ? ORDER.length : i }
   return [...data.checks]
     .sort((a, b) => rank(a.id) - rank(b.id))
-    .map((c) => ({ id: c.id, label: LABELS[c.id] ?? 'Other', status: c.status, ...detailFor(c, time) }))
+    .map((c) => ({ id: c.id, label: LABELS[c.id] ?? 'Other', status: c.status, fact: null, ...detailFor(c, time) }))
 }
 
 /** The browser's own row: whether live updates reach this page. */
 export function liveRow(c: ConnState): CheckRow {
-  if (c.s === 'live') return { id: 'live', label: 'Live updates', status: 'ok', title: null, detail: 'Connected.' }
-  if (c.s === 'connecting') return { id: 'live', label: 'Live updates', status: 'not_checked', title: 'Connecting…', detail: 'This page updates by itself once connected.' }
-  return { id: 'live', label: 'Live updates', status: 'attention', title: 'Reconnecting', detail: 'Live updates are disconnected. This page may be out of date.' }
+  if (c.s === 'live') return { id: 'live', label: 'Live updates', status: 'ok', title: null, detail: 'Connected.', fact: null }
+  if (c.s === 'connecting') return { id: 'live', label: 'Live updates', status: 'not_checked', title: 'Connecting…', detail: 'This page updates by itself once connected.', fact: null }
+  return { id: 'live', label: 'Live updates', status: 'attention', title: 'Reconnecting', detail: 'Live updates are disconnected. This page may be out of date.', fact: null }
 }

@@ -84,6 +84,12 @@ it('the page reads the checks once, then once more per burst of health frames', 
   expect(reads).toBe(3)
 })
 
+it('access control being off reads as a setting, Off, never as working', () => {
+  const [row] = checkRows({ ...checks, checks: [{ id: 'access', status: 'ok', code: 'access_open', checkedAt: null, data: {} }] }, () => '')
+  expect(row).toMatchObject({ label: 'Access', fact: 'Off', title: 'Access control is off', detail: 'Anyone who can reach this address can use Seal.' })
+  expect(checkRows(checks, () => '')[0]!.fact).toBeNull()
+})
+
 it('words each check from its code; a check that was not run never reads as working', () => {
   const rows = checkRows(checks, () => '14:03')
   expect(rows.map((r) => r.label)).toEqual(['Access', 'Vault', 'Provider', 'Channels'])
