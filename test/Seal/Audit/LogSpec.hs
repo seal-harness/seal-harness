@@ -4,6 +4,7 @@ module Seal.Audit.LogSpec (spec) where
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Time (UTCTime (..), Day (..), secondsToDiffTime)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
@@ -169,6 +170,14 @@ spec = do
               content `shouldSatisfy` ("id=my-skill" `isInfixOf`)
               content `shouldSatisfy` ("git=a1b2c3d" `isInfixOf`)
             [] -> expectationFailure "no audit file was created"
+
+      it "tells the sink's observer the opcode and action of each recorded entry" $
+        withSystemTempDirectory "seal-audit" $ \dir -> do
+          seen <- newIORef []
+          let sink = (fileAuditSink dir) { asOnWrite = \op a -> modifyIORef' seen ((op, a) :) }
+          withAuditLogger sink $ \_ ->
+            globalAuditWrite (UTCTime (ModifiedJulianDay 61359) 0) Nothing (OpName "SECRET_MANAGE") (Just "put") "MY_KEY"
+          readIORef seen `shouldReturn` [(OpName "SECRET_MANAGE", Just "put")]
 
       it "writes nothing when only a no-op logger is set" $ do
         withSystemTempDirectory "seal-audit" $ \dir -> do

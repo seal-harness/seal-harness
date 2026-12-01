@@ -27,6 +27,7 @@ module Seal.Gateway.Broadcast
   , announceSkillWrites
   , announceAgentDefWrites
   , announceCronWrites
+  , announceAudited
   , broadcastToolCall
   , wrapCapsForAskStatus
   , turnActivityJson
@@ -243,6 +244,17 @@ announceCronWrites mBroker cs = cs
   , csDelete = \x -> csDelete cs x >> announce
   }
   where announce = broadcastChanged mBroker ChangedSchedules
+
+-- | Announce the area an audited agent write changed. The vault is shared by
+-- reference, not handed to turns as a store, so SECRET_MANAGE is seen here,
+-- in the audit entry the agent loop records after a successful put or
+-- delete. The frame carries no secret name. Skills and agent definitions are
+-- announced by their stores ('announceAgentWrites'), so they are not
+-- announced again here.
+announceAudited :: Maybe StreamBroker -> OpName -> Maybe Text -> IO ()
+announceAudited mBroker (OpName op) _
+  | op == "SECRET_MANAGE" = broadcastChanged mBroker ChangedSecrets
+  | otherwise = pure ()
 
 -- | Wrap a 'ChannelCaps' so that 'ccPrompt' (the blocking ask primitive
 -- used by @ASK_HUMAN@ and the Untrusted confirmation gate) broadcasts a

@@ -103,10 +103,10 @@ import Seal.Providers.OllamaReadinessProbe
   ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
-import Seal.Gateway.Broadcast (announceAgentWrites)
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
-import Seal.Audit.Log (fileAuditSinkWithGit, setAuditLogger)
+import Seal.Audit.Log (AuditSink (..), fileAuditSinkWithGit, setAuditLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo, gitShortHead)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
@@ -361,10 +361,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       cfgRoot = spConfig paths
   ensureConfigRepo cfgRoot
   let repo = openConfigRepo cfgRoot
-  -- Cross-session audit log: set up the process-global audit logger.
-  -- Writes monthly-rotated files under @~\/.seal\/audit\/@, capturing the
-  -- config repo's git HEAD hash on each write.
-  setAuditLogger (fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
   embedding <- resolveEmbeddingBackend (rcEmbedding cfg) (spHome paths)
   backends0 <- newBackends paths repo embedding
   -- Publish the sub-agent runtime so an interrupt during the gateway run can
@@ -380,6 +376,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- for the brief window before sendDeps exists).
   cronSendDepsRef <- newIORef (Nothing :: Maybe SendDeps)
   broker <- newStreamBroker 1024
+  -- Cross-session audit log: set up the process-global audit logger.
+  -- Writes monthly-rotated files under @~\/.seal\/audit\/@, capturing the
+  -- config repo's git HEAD hash on each write, and tells open pages when an
+  -- audited agent write changed what they show.
+  setAuditLogger ((fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
+    { asOnWrite = announceAudited (Just broker) })
   -- The Problems list: failures recorded by the turn engine and the
   -- scheduler, written only by this process.
   problems <- openProblems (problemsLogPath paths) (announceProblems broker)

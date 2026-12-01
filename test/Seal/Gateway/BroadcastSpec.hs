@@ -20,7 +20,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types (mkSessionId, OpName (..), SessionId)
-import Seal.Gateway.Broadcast (announceAgentDefWrites, announceCronWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Skills.Backend qualified as Skill
 import Seal.Skills.Types (mkSkillId)
@@ -141,6 +141,15 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       seen `shouldReturn` []
       adbDelete (announceAgentDefWrites mBroker base) aid
       seen `shouldReturn` [BeAgentDefsChanged]
+
+    it "an audited secret write announces secrets; audited skill and agent writes are left to their stores" $ do
+      (mBroker, seen) <- changes
+      announceAudited mBroker (OpName "SKILL_MANAGE") (Just "write")
+      announceAudited mBroker (OpName "AGENT_DEF_MANAGE") (Just "delete")
+      announceAudited mBroker (OpName "MEMORY_MANAGE") (Just "write")
+      seen `shouldReturn` []
+      announceAudited mBroker (OpName "SECRET_MANAGE") (Just "put")
+      seen `shouldReturn` [BeChanged ChangedSecrets]
 
     it "a saved schedule change announces schedules; a failed one does not" $ do
       (mBroker, seen) <- changes
