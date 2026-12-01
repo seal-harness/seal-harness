@@ -65,7 +65,7 @@ import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking, subscribe)
-import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..))
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..), changedFrameType)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -645,6 +645,21 @@ changedSpec = describe "changed broadcasts" $ do
       (deleteStatus, _) <- runAppBody app del
       deleteStatus `shouldSatisfy` (\c -> c >= 200 && c < 300)
       seen `shouldReturn` replicate 4 ChangedProviders
+
+  it "secrets: a store, an update and a delete each announce secrets with no name in the frame; a refused store does not" $ do
+    vault <- makeFakeVaultRuntime []
+    (deps, seen) <- withChangeCapture =<< mkProviderTestDeps "/tmp/seal-changed-secrets" "/tmp/seal-changed-secrets" vault
+    let app = apiApp deps
+    refused <- testPost ["api", "secrets"] (A.encode (A.object [ "name" .= ("" :: T.Text), "value" .= ("v" :: T.Text) ]))
+    runAppStatus app refused `shouldReturn` 400
+    seen `shouldReturn` []
+    store <- testPost ["api", "secrets"] (A.encode (A.object [ "name" .= ("API_KEY" :: T.Text), "value" .= ("s3cret" :: T.Text) ]))
+    runAppStatus app store `shouldReturn` 201
+    update <- testPut ["api", "secrets", "API_KEY"] (A.encode (A.object [ "value" .= ("n3w" :: T.Text) ]))
+    runAppStatus app update `shouldReturn` 200
+    runAppStatus app (testRequest methodDelete ["api", "secrets", "API_KEY"]) `shouldReturn` 204
+    seen `shouldReturn` replicate 3 ChangedSecrets
+    changedFrameType ChangedSecrets `shouldBe` "secrets-changed"
 
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do

@@ -792,19 +792,19 @@ dispatchApi deps req respond =
     -- missing/empty name or value. 500 when the vault is unconfigured/locked.
     (m', ["api", "secrets"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleSecretPut deps body
+      respond =<< announceSaved deps ChangedSecrets =<< handleSecretPut deps body
     -- PUT /api/secrets/:name -> update a secret (upsert). Body: {value}.
     -- The name is taken from the path. Returns 200 + {"name": ...}.
     -- 400 on a missing/empty value. 500 when the vault is
     -- unconfigured/locked.
     (m', ["api", "secrets", sname]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleSecretUpdate deps sname body
+      respond =<< announceSaved deps ChangedSecrets =<< handleSecretUpdate deps sname body
     -- DELETE /api/secrets/:name -> remove a secret. Idempotent (204
     -- whether or not the key existed). 500 when the vault is
     -- unconfigured/locked.
     (m', ["api", "secrets", sname]) | m' == methodDelete ->
-      respond =<< handleSecretDelete deps sname
+      respond =<< announceSaved deps ChangedSecrets =<< handleSecretDelete deps sname
     -- T11: GET /api/providers -> every provider Seal knows how to build, each
     -- flagged with whether it is *configured* (has a usable credential or is
     -- keyless). The frontend renders all supported providers in the "new tab"

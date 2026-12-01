@@ -58,12 +58,14 @@ data BrokerEvent
 -- access rules); no name or value ever rides on the frame.
 data ChangedArea
   = ChangedProviders
+  | ChangedSecrets
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The wire @type@ of a 'BeChanged' frame, in the @\<area\>-changed@ form
 -- the existing invalidation frames use.
 changedFrameType :: ChangedArea -> Text
 changedFrameType = \case
+  ChangedSecrets -> "secrets-changed"
   ChangedProviders -> "providers-changed"
 
 -- | The focus op the client sends to change its focused session. Accepts
