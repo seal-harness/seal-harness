@@ -31,8 +31,8 @@ import Network.Wai
   , queryString, setRequestBodyChunks )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory
-  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable
-  , removeDirectoryRecursive )
+  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, emptyPermissions, findExecutable
+  , listDirectory, removeDirectoryRecursive, setOwnerReadable, setOwnerWritable, setPermissions )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
@@ -51,7 +51,7 @@ import Seal.Telegram.Config (TelegramConfig (..), defaultTelegramConfig)
 import Seal.Command.Skill (skillCommandSpec)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerModels, saveRuntimeConfig)
 import Seal.Config.Paths
-  ( SealPaths (..), sessionConversationPath, sessionDir, sessionMetaPath
+  ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
   , sessionWorkdir, sshAgentsDir )
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -470,6 +470,15 @@ healthField key mv = case mv of
 -- every caller (200 + a non-empty @session_id@ + no tab inserted — the
 -- handler must not touch TabsHandle, headless or not) and hands the decoded
 -- meta back so a test can assert on the persisted channel label.
+-- | A bare session made through POST /api/sessions/new on @app@.
+postSessionNewIn :: Application -> A.Value -> IO SessionId
+postSessionNewIn app body = do
+  (status, respBody) <- runAppBody app =<< testPost ["api", "sessions", "new"] (A.encode body)
+  status `shouldBe` 200
+  case A.decode respBody of
+    Just (A.Object o) | Just (A.String t) <- lookupK "session_id" o, Right sid <- mkSessionId t -> pure sid
+    _ -> fail ("no session_id in " <> show respBody)
+
 postSessionNewMeta :: A.Value -> IO SessionMeta
 postSessionNewMeta body = withSystemTempDirectory "seal-api-new-session" $ \d -> do
   createDirectoryIfMissing True (d </> "sessions")
@@ -913,6 +922,64 @@ spec = describe "Seal.Gateway.API" $ do
     -- 6. The child does not inherit the parent's repo metadata.
     meta <- readSessionMeta pathsB childSid
     smRepoUrl meta `shouldBe` Nothing
+
+  it "POST /api/sessions/new with branch fields forks without a tab, even with all 36 tabs in use" $ do
+    dir <- withSystemTempDirectory "seal-api-fork" $ \d -> do
+      createDirectoryIfMissing True (d </> "sessions")
+      pure d
+    let pathsF = fakePaths { spState = dir }
+    deps <- mkDepsFor pathsF
+    replicateM_ 36 $ do
+      hid <- newHarnessId
+      void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
+    let appF = apiApp deps
+    parent <- postSessionNewIn appF (A.object [])
+    BS.writeFile (sessionConversationPath pathsF parent)
+      (BS.concat [ userConvLine "one", userConvLine "two", userConvLine "three" ])
+    -- Session ids are minted to the millisecond.
+    threadDelay 20000
+    (status, body) <- runAppBody appF =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (2 :: Int) ]))
+    status `shouldBe` 200
+    child <- case A.decode body of
+      Just (A.Object o) | Just (A.String t) <- lookupK "session_id" o, Right c <- mkSessionId t -> pure c
+      _ -> fail ("no session_id in " <> show body)
+    BS.readFile (sessionConversationPath pathsF child)
+      `shouldReturn` BS.concat [ userConvLine "one", userConvLine "two" ]
+    BS.readFile (sessionConversationPath pathsF parent)
+      `shouldReturn` BS.concat [ userConvLine "one", userConvLine "two", userConvLine "three" ]
+    (_, listBody) <- runAppBody appF (testRequest methodGet ["api", "sessions"])
+    let infos = fromMaybe [] (A.decode listBody :: Maybe [A.Object])
+        childInfo = [ o | o <- infos, lookupK "id" o == Just (A.String (sessionIdText child)) ]
+    map (lookupK "branchedFrom") childInfo `shouldBe` [Just (A.String (sessionIdText parent))]
+
+  it "a fork that fails partway leaves no folder behind" $ do
+    dir <- withSystemTempDirectory "seal-api-fork-fail" $ \d -> do
+      createDirectoryIfMissing True (d </> "sessions")
+      pure d
+    let pathsF = fakePaths { spState = dir }
+    appF <- apiApp <$> mkDepsFor pathsF
+    parent <- postSessionNewIn appF (A.object [])
+    BS.writeFile (sessionConversationPath pathsF parent) (userConvLine "one")
+    -- The conversation is copied, then reading the entries fails.
+    let entries = sessionEntriesPath pathsF parent
+    BS.writeFile entries "{}\n"
+    setPermissions entries emptyPermissions
+    threadDelay 20000
+    status <- runAppStatus appF =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (1 :: Int) ]))
+    setPermissions entries (setOwnerReadable True (setOwnerWritable True emptyPermissions))
+    status `shouldBe` 500
+    listDirectory (dir </> "sessions") `shouldReturn` [T.unpack (sessionIdText parent)]
+
+  it "POST /api/sessions/new refuses a fork of an unknown session, or one without a length" $ do
+    app <- mkApp
+    unknown <- runAppStatus app =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= ("20260101-000000-000" :: T.Text), "branch_conv_len" .= (1 :: Int) ]))
+    unknown `shouldBe` 404
+    noLen <- runAppStatus app =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= ("20260101-000000-000" :: T.Text) ]))
+    noLen `shouldBe` 400
 
   it "POST /api/tabs/new with kind=shell returns 501" $ do
     app <- mkApp

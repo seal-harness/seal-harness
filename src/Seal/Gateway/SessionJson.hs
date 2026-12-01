@@ -109,6 +109,8 @@ sessionInfoJson mSnippet facts m = object
   -- no response reported usage.
   , "tokensTotal" .= sefTokensTotal facts
   , "sealFrontMatter" .= smSealFrontMatter m
+  -- The session this one was forked from; null when it wasn't forked.
+  , "branchedFrom" .= (sessionIdText <$> smBranchedFrom m)
   ]
 
 -- | Build the 'SessionInfo' JSON for a session, reading the first user

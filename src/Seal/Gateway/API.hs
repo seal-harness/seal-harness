@@ -162,7 +162,7 @@ import Seal.Providers.OllamaReadiness
   ( OllamaReadiness (..), readinessWire )
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.SourceControl.Repo
   ( RepoCredential (..), RepoId, SourceRepo (..), hostAllowed, mkRepoId
   , parseCredentialKind, parseRepoHost, parseVcsKind, repoCredentialKindText
@@ -173,7 +173,7 @@ import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
 import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked))
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
-import Seal.Session.Branch (branchSession)
+import Seal.Session.Branch (branchSession, forkSession)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
@@ -1557,8 +1557,44 @@ parseLabelBody body =
 -- because 'Seal.Core.TurnEngine.shouldAutoTab' is @False@ for that label),
 -- anything else @"web"@. Everything else — no tab, one broadcast — is
 -- identical for both.
+--
+-- With @branch_from@ (a session id) and @branch_conv_len@ the new session is
+-- a fork of that session: see 'handleSessionFork'.
 handleSessionNew :: ApiDeps -> A.Value -> IO Response
-handleSessionNew deps v = do
+handleSessionNew deps v = case (parseBranchFrom v, parseBranchConvLen v) of
+  (Just _, Nothing) ->
+    pure (errJson status400
+           "branch_from requires branch_conv_len (the conversation \
+           \length to inherit from the parent session)")
+  (Just parentSid, Just n) -> handleSessionFork deps parentSid n
+  (Nothing, _) -> handleBareSessionNew deps v
+
+-- | A fork made without a tab: a new session that starts with the first
+-- @n@ conversation lines of @parentSid@, keeps its provider, model and
+-- agent, and links back to it. Tabs in use don't matter, and a fork that
+-- fails leaves no folder ('forkSession'). 404 when the parent is unknown.
+handleSessionFork :: ApiDeps -> SessionId -> Int -> IO Response
+handleSessionFork deps parentSid n = do
+  let paths = srPaths (adSessionRuntime deps)
+  mParent <- readSessionMeta paths parentSid
+  case mParent of
+    Nothing -> pure (errJson status404 "session not found")
+    Just parent -> do
+      fresh <- newSessionMeta paths (smProvider parent) (smModel parent) "web" (smAgent parent)
+      let child = fresh
+            { smAgentName = smAgentName parent
+            , smSystemOverride = smSystemOverride parent
+            , smSealFrontMatter = smSealFrontMatter parent
+            }
+      r <- forkSession paths parentSid n child
+      case r of
+        Left err -> pure (errJson status500 err)
+        Right forked -> do
+          triggerBroadcast deps
+          pure (jsonOk (object [ "session_id" .= sessionIdText (smId forked) ]))
+
+handleBareSessionNew :: ApiDeps -> A.Value -> IO Response
+handleBareSessionNew deps v = do
   let paths = srPaths (adSessionRuntime deps)
       cfgPath = srConfigPath (adSessionRuntime deps)
   eCfg <- loadRuntimeConfig cfgPath
