@@ -71,7 +71,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
         />
       ) : null}
       {draft && !(saving.phase === 'refused' && isStaleVersion(saving.error)) ? <SaveFailed state={saving} at={at} /> : null}
-      <SaveFailed state={removing} at={at} title="The skill was not deleted" />
+      <SaveFailed state={removing} at={at} title="The skill was not deleted" edited={draft !== undefined} revert={draft !== undefined} again="press Delete skill again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {drift === 'changed' ? <ChooseVersion />

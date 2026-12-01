@@ -95,7 +95,7 @@ export function AgentEditor({ agent, page, facts }: { agent: Agent; page: Agents
         />
       ) : null}
       {draft ? <SaveFailed state={saving} at={at} /> : null}
-      <SaveFailed state={removing} at={at} title="The agent was not deleted" />
+      <SaveFailed state={removing} at={at} title="The agent was not deleted" edited={draft !== undefined} revert={draft !== undefined} again="press Delete agent again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {drift === 'changed' ? <ChooseVersion />
