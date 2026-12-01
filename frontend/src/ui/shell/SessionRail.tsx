@@ -4,6 +4,7 @@ import { groupSessions } from '../../core/sessions/list'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
+import { clockTime } from '../../core/transcript/messages'
 import { sessionTitle, type Lists, type SessionInfo } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
 import type { Unread } from '../../core/sessions/unread'
@@ -155,6 +156,8 @@ type RailProps = {
   lists: Lists | undefined; unread: Unread; counts?: Store<Readonly<Record<string, number>>>; activeId?: string; starting?: boolean; now: number
   /** The harness whose page is open. */
   harnessIndex?: number
+  /** While live updates are down: when the list was last current, as an ISO time. */
+  shownAsOf?: string | null
 }
 
 /** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
@@ -172,7 +175,7 @@ export function SessionRail(props: RailProps) {
 
 const EMPTY_STORE = { get: () => NO_COUNTS, subscribe: () => () => {} }
 
-function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex }: RailProps & {
+function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex, shownAsOf }: RailProps & {
   fields: ReturnType<typeof createRowFields>; style?: CSSProperties
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
@@ -186,6 +189,7 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   return (
     <nav className="rail" aria-label="Sessions" style={style}>
       <NewSessionButton current={starting} />
+      {shownAsOf ? <p className="t-meta rail-asof">Shown as of {clockTime(shownAsOf)}. Updates again once live updates are back.</p> : null}
       {none ? (
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (

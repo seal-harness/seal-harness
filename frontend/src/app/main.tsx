@@ -20,6 +20,7 @@ import { AutomationPage } from '../ui/automation/AutomationPage'
 import { PortsProvider, usePorts, useStore } from '../ui/bind/core'
 import { LiveProvider, useLive } from '../ui/bind/live'
 import { FilesPage } from '../ui/files/FilesPage'
+import { useOfflineSince } from '../ui/session/OfflineNotice'
 import { browserPorts } from '../ui/platform/browserPorts'
 import { browserPasskeys } from '../ui/platform/passkeyDevice'
 import { HarnessPage } from '../ui/harness/HarnessPage'
@@ -43,7 +44,7 @@ function App() {
   const theme = useTheme()
   const route = useRoute()
   const live = useLive()
-  const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live, (ms, fn) => ports.clock.setTimer(ms, fn)))
+  const [listsResource] = useState(() => createLiveLists(() => getLists(ports), live))
   useEffect(() => listsResource.follow(), [listsResource])
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   // Sessions opened recently stay in memory, so switching back shows them at once.
@@ -51,6 +52,7 @@ function App() {
   const [health] = useState(() => createHealthSummary(ports, live))
   useEffect(() => health.follow(), [health])
   const lists = useStore(listsResource).data
+  const offlineSince = useOfflineSince()
   const activeId = route.page === 'session' ? route.id : undefined
   const shown = useRef(activeId)
   shown.current = activeId
@@ -61,7 +63,7 @@ function App() {
   return (
     <HealthProvider store={health}>
       <AppShell route={route} theme={theme}>
-        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} counts={counts} activeId={activeId} harnessIndex={route.page === 'harness' ? route.index : undefined} starting={route.page === 'start'} now={ports.clock.now()} /> : null}
+        {showsSessions(route) ? <SessionRail lists={lists} unread={unread} counts={counts} activeId={activeId} harnessIndex={route.page === 'harness' ? route.index : undefined} starting={route.page === 'start'} now={ports.clock.now()} shownAsOf={offlineSince} /> : null}
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}

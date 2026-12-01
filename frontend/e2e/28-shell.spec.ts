@@ -59,14 +59,19 @@ test('session rows show their whole title on hover, and the details on each row 
   await expect(row.locator('.srow-sub')).toHaveText(/^Web app · ollama/)
 })
 
-test('while live updates are down, the session list still shows a new session', async ({ page }) => {
-  await page.routeWebSocket(() => true, (ws) => ws.close())
+test('while live updates are down the session list says as of when, and catches up once they are back', async ({ page }) => {
+  let down = true
+  await page.routeWebSocket(() => true, (ws) => { if (down) ws.close(); else ws.connectToServer() })
   await page.goto('/?ui=new')
   const rail = page.getByRole('navigation', { name: 'Sessions' })
-  await expect(page.getByRole('status').filter({ hasText: /Reconnecting|Connecting/ }).first()).toBeVisible()
+  await expect(rail.getByText(/^Shown as of \d\d:\d\d\. Updates again once live updates are back\.$/)).toBeVisible()
   const title = `Made while offline ${Date.now()}`
-  await sessionWithTurn(page, title)
-  await expect(rail.getByRole('link', { name: new RegExp(title) })).toBeVisible({ timeout: 15_000 })
+  await replied(page, await sessionWithTurn(page, title))
+  // Nothing is read on a timer meanwhile: the list keeps what it showed.
+  await expect(rail.getByRole('link', { name: new RegExp(title) })).toHaveCount(0)
+  down = false
+  await expect(rail.getByRole('link', { name: new RegExp(title) })).toBeVisible({ timeout: 30_000 })
+  await expect(rail.getByText(/^Shown as of/)).toHaveCount(0)
 })
 
 test('a session archived and restored after it was read shows no unread dot', async ({ page }) => {

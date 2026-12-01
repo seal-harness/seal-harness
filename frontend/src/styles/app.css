@@ -192,3 +192,6 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal button.list-group:hover { color: var(--text); }
 .seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
   overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+
+/* shell: the session list while live updates are down */
+.seal .rail-asof { padding: 4px 8px 8px; margin: 0; }
