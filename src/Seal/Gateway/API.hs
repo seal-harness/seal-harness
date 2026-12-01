@@ -27,7 +27,7 @@ import Data.ByteString.Base64 qualified as B64
 import Data.Char (isControl)
 import Data.ByteString.Lazy qualified as BL
 import Control.Exception (SomeException, try)
-import Control.Monad (void, replicateM, unless, when, forM_)
+import Control.Monad (filterM, void, replicateM, unless, when, forM_)
 import Control.Applicative ((<|>))
 import Control.Concurrent (MVar, withMVar, newMVar)
 import System.IO.Unsafe (unsafePerformIO)
@@ -3645,19 +3645,21 @@ handleFilesList deps req = do
             | T.null pathTxt -> pure (errJson status400 "path is required")
             | otherwise -> case validateFilePath pathTxt of
                 Left e -> pure (errJson status400 e)
-                Right path -> do
+                Right path -> unlessBlocked deps path $ do
                   eListing <- feListDirectory (adFileExplorer deps) path
                   case eListing of
                     Left err -> pure (fileExplorerErrResponse err)
                     Right listing -> do
                       -- Optional batched rail listings: one extra SSH round
-                      -- trip for N directories instead of N.
-                      let extra = filter (not . T.null) (parsePathsQuery req)
+                      -- trip for N directories instead of N. A blocked
+                      -- location is left out of the batch.
+                      extra <- filterM (fmap isNothing . checkBlockedPath deps)
+                        (map (joinPath . lexicalCollapse . splitDirectories . T.unpack)
+                          (filter (not . T.null) (parsePathsQuery req)))
                       eRail <-
                         if null extra
                           then pure (Right [])
-                          else feListDirectories (adFileExplorer deps)
-                                 (map (joinPath . lexicalCollapse . splitDirectories . T.unpack) extra)
+                          else feListDirectories (adFileExplorer deps) extra
                       case eRail of
                         -- No `paths` (or the batch failed): keep the ORIGINAL
                         -- response shape so existing clients are unaffected.
@@ -3684,7 +3686,7 @@ handleFileContent deps req = do
           | T.null pathTxt -> pure (errJson status400 "path is required")
           | otherwise -> case validateFilePath pathTxt of
               Left e -> pure (errJson status400 e)
-              Right path -> do
+              Right path -> unlessBlocked deps path $ do
                 eContent <- feReadFile (adFileExplorer deps) path
                 case eContent of
                   Left err -> pure (fileExplorerErrResponse err)
@@ -3723,7 +3725,7 @@ handleFileDownload deps req = do
           | T.null pathTxt -> pure (errJson status400 "path is required")
           | otherwise -> case validateFilePath pathTxt of
               Left e -> pure (errJson status400 e)
-              Right path ->
+              Right path -> unlessBlocked deps path $
                 case (wantsInline req, inlineMediaTypeFor path) of
                   (True, Just mt) -> serveInline deps path mt
                   _ -> serveAttachment deps path
@@ -3754,9 +3756,7 @@ serveAttachment deps path = do
 
 -- | The inline image response: real @Content-Type@, @inline@ disposition,
 -- still @nosniff@ so the browser trusts our declared type over the bytes.
--- Honors the SEC-B3 blocked-path check, which the attachment arm deliberately
--- skips: an attachment never renders, so a path resolving into a blocked
--- location is only a confidentiality problem once the browser draws it.
+-- The caller ('handleFileDownload') has already refused a blocked location.
 --
 -- The body is streamed ('responseStream') one bounded chunk at a time instead
 -- of being read whole and concatenated. Reading the whole file would hold
@@ -3765,10 +3765,6 @@ serveAttachment deps path = do
 -- preview ceiling.
 serveInline :: ApiDeps -> FilePath -> InlineMediaType -> IO Response
 serveInline deps path mt = do
-  mBlocked <- checkBlockedPath deps path
-  case mBlocked of
-    Just resp -> pure resp
-    Nothing -> do
       eStat <- feStatFile (adFileExplorer deps) path
       case eStat of
         Left err -> pure (fileExplorerErrResponse err)
@@ -4021,6 +4017,12 @@ checkBlockedPath deps path =
           Just _ -> do
             allowed <- isUnderWorkdirsRoot deps canon
             pure (if allowed then Nothing else Just (errJson status403 "blocked_path"))
+
+-- | Run the action only when 'checkBlockedPath' lets the path through;
+-- otherwise answer its 403 @blocked_path@. Every file route goes through
+-- this, so listing, showing and downloading refuse the same locations.
+unlessBlocked :: ApiDeps -> FilePath -> IO Response -> IO Response
+unlessBlocked deps path act = checkBlockedPath deps path >>= maybe act pure
 
 -- | Whether a canonical path sits inside the harness's per-session workdir
 -- cache. The root is canonicalized through the same file-explorer handle as
