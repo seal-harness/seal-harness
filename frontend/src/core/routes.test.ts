@@ -27,8 +27,7 @@ it("today's paths lead to their new place", () => {
 })
 
 it('unknown or broken paths lead to the start page', () => {
-  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/sessions/a/fork/x', '/sessions/a/fork/-1', '/sessions/a/fork/1.5', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3']) {
-  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3', '/automation/schedules/x', '/automation/channels/x/runs']) {
+  for (const p of ['/nope', '/sessions', '/sessions/a/b', '/sessions/a/fork/x', '/sessions/a/fork/-1', '/sessions/a/fork/1.5', '/settings/unknown', '/sessions/%E0%A4%A', '/tab/3', '/automation/schedules/x', '/automation/channels/x/runs']) {
     expect(parse(p)).toEqual({ page: 'start' })
   }
 })

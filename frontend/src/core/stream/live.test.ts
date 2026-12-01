@@ -264,7 +264,7 @@ it('one reconnect loads the session once, however many signals say to and howeve
 
 it('keeps what the server says it can do, from its latest hello', () => {
   const t = setup()
-  expect(t.live.features.get()).toEqual([])
+  expect(t.live.features.get()).toBeNull()
   t.lastSocket().open()
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq', 'fork'] })
   expect(t.live.features.get()).toEqual(['seq', 'fork'])
@@ -301,6 +301,8 @@ it('a server that does not offer them gets no size, and whole results', async ()
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq'] })
   expect(sent(t).every((m) => !('previewBytes' in m))).toBe(true)
   expect(t.live.previews()).toBe(false)
+})
+
 it('keeps what the server offers from its latest hello, for pages opened later', () => {
   const t = setup()
   expect(t.live.features.get()).toBeNull()

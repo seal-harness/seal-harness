@@ -13,7 +13,7 @@ import { lastSeenFor } from '../../core/sessions/lastSeen'
 import type { openTranscript } from '../../core/transcript/session'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
-import { useLive } from '../bind/live'
+import { useFeature, useLive } from '../bind/live'
 import { navigate } from '../shell/router'
 import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
@@ -68,7 +68,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       },
     }
   })
-  const canFork = useStore(live.features).includes('fork')
+  const canFork = useFeature('fork')
   const [fork] = useState(() => (at: number) => navigate({ page: 'fork', id, at }))
   return (
     <main className="main" aria-label="Session">

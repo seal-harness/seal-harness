@@ -62,7 +62,6 @@ function App() {
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
-        {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} runsOf={route.runsOf} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
         {route.page === 'problems' ? (route.section === 'health' ? <HealthPage /> : <ProblemsPage lists={lists} />) : null}

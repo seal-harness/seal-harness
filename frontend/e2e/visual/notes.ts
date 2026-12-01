@@ -15,13 +15,9 @@ export type NoteSection = {
 }
 
 const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.dark`])
-const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light']
+const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleRuns.light', 'AutoScheduleHelper.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light']
-const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light']
-const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light', 'AutoScheduleHelper.light']
-const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'AutoScheduleRuns.light', 'AutoScheduleHelper.light', 'WorkNarrowList.light']
+const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleRuns.light', 'AutoScheduleHelper.light']
 
 export const NOTES: NoteSection[] = [
   {

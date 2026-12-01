@@ -6,10 +6,8 @@
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import {
-  AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
-  vaultFails,
-  AGENTS, appApi, cacheSession, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
-  AGENTS, appApi, cacheSession, NIGHTLY_PREVIEW, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream, scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS,
+  AGENTS, appApi, cacheSession, connectAnswers, failedSession, forkDraft, NIGHTLY_PREVIEW, NIGHTLY_RUNS, NIGHTLY_WITH_NEXT, NO_SESSIONS, quietStream,
+  scheduleStream, SCHEDULES, SIGN_IN_NEEDED, SKILLS, PROVIDERS, vaultFails,
 } from './fixtures.ts'
 import type { Scene } from './scene.ts'
 
