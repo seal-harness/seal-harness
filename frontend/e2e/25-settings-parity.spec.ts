@@ -38,8 +38,9 @@ test('providers: the default cannot be unticked, only moved to another provider'
 })
 
 test('providers: Ollama can be reset to its defaults', async ({ page }) => {
-  const before = (await (await page.request.get('/api/providers/all')).json()) as { name: string; baseUrl: string | null }[]
-  const address = before.find((p) => p.name === 'ollama')?.baseUrl ?? ''
+  const before = (await (await page.request.get('/api/providers/all')).json()) as { name: string; baseUrl: string | null; defaultModel: string | null; models: string[] | null }[]
+  const ollama = before.find((p) => p.name === 'ollama')
+  const address = ollama?.baseUrl ?? ''
   try {
     await page.goto('/settings/providers?ui=new')
     await providers(page).getByRole('button', { name: /Ollama \(local\)/ }).click()
@@ -52,9 +53,12 @@ test('providers: Ollama can be reset to its defaults', async ({ page }) => {
     await expect(page.getByLabel('Address')).not.toHaveValue(address)
     await expect(page.getByRole('heading', { name: 'Ollama (local)' })).toBeVisible()
   } finally {
-    // The worker's gateway reaches the scripted Ollama at this address.
-    await page.request.put('/api/providers/ollama', { data: { base_url: address } })
+    // The worker's gateway reaches the scripted Ollama at this address. The
+    // reset also forgot the default model and the models Ollama listed,
+    // which the specs after this one offer: put them back too.
+    await page.request.put('/api/providers/ollama', { data: { base_url: address, default_model: ollama?.defaultModel, models: ollama?.models ?? [] } })
     await page.request.put('/api/providers/default', { data: { provider: 'ollama' } })
+    expect((await page.request.post('/api/providers/ollama/test', { data: {} })).ok()).toBe(true)
   }
 })
 
