@@ -28,6 +28,9 @@ module Seal.Gateway.Send
   , handleAskCancel
   , webCallDispatcher
   , mkWebTurnDeps
+  , mkWebTurnDepsFor
+  , mkHostKeyAdoptionWeb
+  , parseTrustReply
   , webAskCaps
   , SessionWakeMutex
   , newSessionWakeMutex
@@ -49,6 +52,8 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Foldable (for_)
+import System.Timeout (timeout)
 import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
 
@@ -75,11 +80,11 @@ import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
-  ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..)
-  , AskReply (..), AskReplyStore
-  , askGate, askHumanWithOptions, askIdText, cancelAsk, deliverAnswer
-  , gateDeliveryWord, lookupAskKind, parseAskId, sentinelCancelled, sentinelTimedOut
-  , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope )
+  ( AskId, ApprovalCache, AskOutcome (..), ApprovalScope (..), AskReply (..)
+  , AskReplyStore, AskKind (..), QuestionOption (..), askGate
+  , askHumanWithOptions, askIdText, cancelAsk, deliverAnswer, parseAskId
+  , deliverNextAnswerResolvedId, approvalScopeText, gateDeliveryWord
+  , lookupAskKind, sentinelCancelled, sentinelTimedOut, parseApprovalScope )
 import Seal.Handles.Transcript (pendingCompletionCount)
 import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
@@ -94,6 +99,7 @@ import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastToolCall)
+import Seal.Config.Machines (machineNameText)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.SourceControl.Registry (RepoRegistryHandle)
@@ -108,7 +114,11 @@ import Seal.Session.Lock
 import Seal.Session.Log (appendSessionLog)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
-import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption)
+import Seal.Tools.Exec.HostKeyAdoption
+  ( HostKeyAdoption, defaultHostKeyPaths, isSelfKeyBlob, probeHostKey, queryPinnedHost )
+import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
+import Seal.Tools.Exec.HostKeyAdoption.Internal
+  ( AdoptionState, HostKeyAdoptionConfig (..), newHostKeyAdoption )
 import Seal.Tools.Exec.Remote (RemoteRunner)
 import Seal.ISA.Ops.Agent (AgentWorkerBuilder)
 import Seal.Logging.Logger (SealLogger)
@@ -216,7 +226,7 @@ data SendDeps = SendDeps
     -- API integration tests inject a recording fake so the composed ssh
     -- argv — the fully-rendered remote command — is observable without a
     -- live SSH host.
-  , sdHostKeyAdoption :: Maybe HostKeyAdoption
+  , sdHostKeyAdoption :: Maybe (SessionId -> IO HostKeyAdoption)
     -- ^ Optional TOFU host-key adoption capability (mirrors
     -- 'TurnDeps.tdHostKeyAdoption'). 'Nothing' in tests / when no
     -- human-interaction surface is wired.
@@ -297,13 +307,58 @@ mkWebTurnDeps deps = TurnDeps
   , tdBaseBackends = sdBackends deps
   , tdExecCache    = sdExecCache deps
   , tdRemoteRunner = sdRemoteRunner deps
-  , tdHostKeyAdoption = sdHostKeyAdoption deps
+  , tdHostKeyAdoption = Nothing
   , tdMkWorker    = sdMkWorker deps
   , tdResolveProviderOverride = sdResolveProviderOverride deps
   , tdMkWorkerStubDepth = sdMkWorkerStubDepth deps
   , tdOnIdleCompletion = if sdEnableIdleWake deps then Just (wakeIdleSession deps) else Nothing
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
   }
+
+-- | Like 'mkWebTurnDeps' but resolves the per-session adoption handle. Tests
+-- keep using the pure builder (adoption 'Nothing').
+mkWebTurnDepsFor :: SendDeps -> SessionId -> IO TurnDeps
+mkWebTurnDepsFor deps sid = do
+  mAdopt <- traverse ($ sid) (sdHostKeyAdoption deps)
+  pure (mkWebTurnDeps deps) { tdHostKeyAdoption = mAdopt }
+
+-- | Build the web/chat adoption handle for one session over the shared state.
+mkHostKeyAdoptionWeb
+  :: AdoptionState -> Maybe StreamBroker -> AskReplyStore
+  -> SessionId -> IO HostKeyAdoption
+mkHostKeyAdoptionWeb st broker store sid =
+  pure (newHostKeyAdoption st sid HostKeyAdoptionConfig
+    { hkcProbe     = probeHostKey
+    , hkcPinLookup = queryPinnedHost
+    , hkcSelfKey   = isSelfKeyBlob defaultHostKeyPaths
+    , hkcConfirm   = confirm
+    , hkcNotify    = notify
+    })
+  where
+    opts = [ QuestionOption "Trust this key" "Trust this key"
+           , QuestionOption "Reject" "Reject" ]
+    confirm _ prompt = do
+      r <- timeout (120 * 1000000)
+             (askHumanWithOptions store sid prompt opts (\qid ->
+                for_ broker $ \b -> broadcast b (BeAsk sid (object
+                  [ "id" .= askIdText qid, "question" .= prompt
+                  , "options" .= opts ]))))
+      pure $ case r of
+        Nothing -> HKA.ConfirmTimedOut
+        Just (Left AoTimedOut) -> HKA.ConfirmTimedOut
+        Just (Left _) -> HKA.Rejected
+        Just (Right t) -> if parseTrustReply t then HKA.Confirmed else HKA.Rejected
+    notify _ name =
+      for_ broker $ \b -> broadcast b (BeEntryRecorded sid (object
+        [ "id" .= ("adoption-" <> machineNameText name)
+        , "role" .= ("assistant" :: Text)
+        , "content" .= ("pinned host key for machine \"" <> machineNameText name <> "\".")
+        ]))
+
+parseTrustReply :: Text -> Bool
+parseTrustReply t =
+  T.toLower (T.strip t) `elem`
+    ["y", "yes", "trust", "trust this key"]
 
 -- | Per-session wake-up mutex: a map from 'SessionId' to an 'MVar ()'.
 -- The first wake-up takes the MVar (non-blocking); subsequent wake-ups
@@ -431,8 +486,8 @@ wakeIdleSession deps sid = loop (0 :: Int)
                     Just meta -> do
                       globalLogIO DebugS (ls ("[idle-diag] wakeIdleSession: triggering synthetic turn for sid=" <> sessionIdText sid))
                       caps <- webAskCaps (sdBroker deps) (sdAskReply deps) sid
-                      let td = mkWebTurnDeps deps
-                          adapter = mkWebTurnAdapter deps td caps
+                      td <- mkWebTurnDepsFor deps sid
+                      let adapter = mkWebTurnAdapter deps td caps
                       -- The synthetic message is a minimal prompt; the real
                       -- content the LLM sees comes from the sidecar completions
                       -- injected by runTurnBody.
@@ -768,7 +823,7 @@ loadSessionMeta = readSessionMeta
 -- send on a channel-origin tab also delivers the reply to the channel.
 plainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO (Either Text ())
 plainTurn deps meta mSrc t = do
-  let td = mkWebTurnDeps deps
+  td <- mkWebTurnDepsFor deps (smId meta)
   caps <- webAskCaps (sdBroker deps) (sdAskReply deps) (smId meta)
   let adapter = mkWebTurnAdapter deps td caps
   outcome <- runSessionTurn td adapter meta mSrc t
@@ -793,8 +848,8 @@ runSlash deps meta mSrc fullLine = do
   askCaps <- webAskCaps (sdBroker deps) (sdAskReply deps) (smId meta)
   let caps = askCaps { ccSend = \t' -> modifyMVar_ outVar (\acc -> pure (acc <> [t'])) }
       sid = smId meta
-      td = mkWebTurnDeps deps
-      -- W5: build a per-request call dispatcher that closes over the
+  td <- mkWebTurnDepsFor deps sid
+  let -- W5: build a per-request call dispatcher that closes over the
       -- request's explicit sid (no srActive swap). The sdRegistry is
       -- rebuilt per-request by replacing the call/skill specs with
       -- per-request versions; the rest of the specs are reused as-is.
@@ -869,8 +924,8 @@ newSessionIdIfChangedFrom deps beforeSid = do
 -- claim it). Mirrors 'plainTurn' but takes the caller's caps.
 plainTurnWithCaps :: SendDeps -> SessionMeta -> Maybe MessageSource -> ChannelCaps -> Text -> IO (Either Text ())
 plainTurnWithCaps deps meta mSrc caps t = do
-  let td = mkWebTurnDeps deps
-      adapter = mkWebTurnAdapter deps td caps
+  td <- mkWebTurnDepsFor deps (smId meta)
+  let adapter = mkWebTurnAdapter deps td caps
   outcome <- runSessionTurn td adapter meta mSrc t
   pure (case toError outcome of
           Just err -> Left err
@@ -1056,8 +1111,8 @@ handleSetupRepo deps sid url mBranch =
           -- Dispatch SETUP_REPO via the audited path (records into the
           -- transcript + broadcasts the entry so the frontend sees it).
           -- W5: the dispatcher takes the explicit sid (no srActive swap).
-          let td = mkWebTurnDeps deps
-              dispatcher = webCallDispatcher deps td sid
+          td <- mkWebTurnDepsFor deps sid
+          let dispatcher = webCallDispatcher deps td sid
               payload = setupRepoInput cleanUrl (fmap branchNameText validBranch)
           res <- dispatcher (OpName "SETUP_REPO") payload
           case res of

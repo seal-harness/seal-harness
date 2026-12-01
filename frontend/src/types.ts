@@ -52,6 +52,11 @@ export interface SessionInfo {
   /** Communications channel name of the session origin (e.g. "signal",
    *  "telegram", "cli"), or null when no source was recorded. */
   channel: string | null
+  /** The execution machine this session runs on. Always present: a session
+   *  that recorded none reports the machine it resolves to (the configured
+   *  default, else the implicit `local`), never null — so the sidebar never
+   *  has a blank column and consumers never branch. */
+  machine: string
   /** Channel user id of the session origin, or null when the channel
    *  carries no user id (e.g. `seal tui` → the `cli` channel). */
   channelUserId: string | null
@@ -830,4 +835,59 @@ export interface CronJobUpdateInput {
 /** The outcome of a cron create/update mutation. */
 export type CronMutationResult =
   | { ok: true; job: CronJobDetail }
+  | { ok: false; error: string }
+
+// ── Machine CRUD ───────────────────────────────────────────────────────
+
+/** A machine entry in the GET /api/machines list response. Mirrors the
+ *  backend's per-entry JSON in the `machines` array. */
+export interface MachineSummary {
+  name: string
+  host: string | null
+  user: string | null
+  port: number | null
+  workspace: string | null
+  is_default: boolean
+  is_local: boolean
+  selectable: boolean
+  /** For an unusable machine, the reason text. null when selectable. */
+  reason: string | null
+  /** "host · user" for display, or "this machine" for local. */
+  summary: string | null
+}
+
+/** A machine's full config as returned by GET /api/machines/:name. */
+export interface MachineDetail {
+  name: string
+  host: string
+  user: string
+  port: number
+  workspace: string
+  is_default: boolean
+  is_local: boolean
+}
+
+/** POST /api/machines request body. `port` is optional (defaults to 22
+ *  when absent or null on the server). */
+export interface MachineCreateInput {
+  name: string
+  host: string
+  user: string
+  port?: number
+  workspace: string
+}
+
+/** PUT /api/machines/:name request body (partial patch). All fields
+ *  optional — absent fields preserve the existing value. */
+export interface MachineUpdateInput {
+  host?: string
+  user?: string
+  port?: number
+  workspace?: string
+}
+
+/** The outcome of a machine create or update mutation (matches
+ *  CronMutationResult). */
+export type MachineMutationResult =
+  | { ok: true; machine: MachineDetail }
   | { ok: false; error: string }

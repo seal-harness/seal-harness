@@ -12,13 +12,19 @@ module Seal.Gateway.SessionJson
   , sessionWire
   , sessionInfoJson
   , sessionInfoJsonWithSnippet
+  , resolveFallbackMachine
   ) where
 
 import Data.Aeson (Value, object, (.=))
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 
 import Seal.Agent.Def.Types (agentDefIdText)
-import Seal.Config.Paths (SealPaths)
+import Seal.Config.Machines
+  ( MachineName, MachineRegistry (..), localMachineName, machineNameText
+  , resolveRegistryForSecurity )
+import Seal.Config.Paths (SealPaths, securityFilePath)
+import Seal.Config.Security (loadSecurityConfig)
 import Seal.Core.Types (sessionIdText)
 import Seal.Gateway.Transcript
   (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..))
@@ -78,9 +84,17 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe Text -> Maybe Text -> Maybe Int -> SessionMeta -> Value
-sessionInfoJson mSnippet mLastUserMessageAt mTokensUsed m = object
-  [ "id" .= sessionIdText (smId m)
+sessionInfoJson :: Maybe MachineName -> Maybe Text -> Maybe Text -> Maybe Int -> SessionMeta -> Value
+sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed m = object
+  -- The machine is NEVER null (design §5.6): a legacy session that recorded
+  -- none reports the machine it RESOLVES to. 'smMachine' is the raw record;
+  -- when it is absent the caller-supplied fallback (the registry's default,
+  -- else the implicit local) supplies the resolved name. Without a fallback
+  -- (a caller with no registry, e.g. a unit test) "local" is the documented
+  -- legacy value rather than a blank.
+  [ "machine" .= maybe (maybe "local" machineNameText mFallback)
+                       machineNameText (smMachine m)
+  , "id" .= sessionIdText (smId m)
   , "agent" .= ( smAgentName m <|> (agentDefIdText <$> smAgent m) )
   , "runtime" .= ("session:" <> smProvider m)
   , "model" .= smModel m
@@ -110,11 +124,33 @@ sessionInfoJson mSnippet mLastUserMessageAt mTokensUsed m = object
 -- The timestamp and token usage come from a SINGLE parse of @entries.jsonl@
 -- ('sessionEntryFactsFast'), so adding the token count does not add a read of
 -- that file to this per-session hot path.
-sessionInfoJsonWithSnippet :: SealPaths -> SessionMeta -> IO Value
-sessionInfoJsonWithSnippet paths m = do
+sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionMeta -> IO Value
+sessionInfoJsonWithSnippet mFallback paths m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
-  pure (sessionInfoJson mSnippet
+  pure (sessionInfoJson mFallback mSnippet
           (sefLastUserMessageAt facts)
           (sefTokensUsed facts)
           m)
+
+-- | The machine a session that recorded none resolves to: the registry's
+-- default, else the implicit @local@ when permitted. 'Nothing' when the
+-- install has no selectable machine at all.
+defaultMachineName :: MachineRegistry -> Maybe MachineName
+defaultMachineName reg = case regDefault reg of
+  Just d | Map.member d (regMachines reg) -> Just d
+  _ -> if Map.member localMachineName (regMachines reg)
+         then Just localMachineName
+         else Nothing
+
+-- | Resolve the display fallback ONCE per snapshot/request (never per
+-- session). A missing or malformed config degrades to 'Nothing' — the sidebar
+-- must never fail because the machine display could not be resolved.
+resolveFallbackMachine :: SealPaths -> IO (Maybe MachineName)
+resolveFallbackMachine paths = do
+  eSec <- loadSecurityConfig (securityFilePath paths)
+  case eSec of
+    Left _ -> pure Nothing
+    Right sec -> do
+      eReg <- resolveRegistryForSecurity paths sec
+      pure (either (const Nothing) defaultMachineName eReg)

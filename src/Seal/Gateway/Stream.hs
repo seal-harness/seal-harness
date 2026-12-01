@@ -232,6 +232,10 @@ streamApp guard broker pending = do
             sendTextData conn (A.encode (object
               [ "type" .= ("repos-changed" :: Text)
               ]))
+          sendEvent BeMachinesChanged =
+            sendTextData conn (A.encode (object
+              [ "type" .= ("machines-changed" :: Text)
+              ]))
       let defaultSid = case mkSessionId "default" of Right s -> s; Left _ -> error "sid"
           closeConn = sendClose conn ("subscriber evicted" :: Text)
       subSessionRef <- subscribe broker defaultSid sendEvent closeConn

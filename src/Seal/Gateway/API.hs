@@ -10,6 +10,8 @@ module Seal.Gateway.API
   , rebindNewResponse
   , parseSetupRepoBody
   , handleSetupRepoResponse
+  , validateMachineInput
+  , validateNewMachine
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -27,6 +29,8 @@ import Data.ByteString.Lazy qualified as BL
 import Control.Exception (SomeException, try)
 import Control.Monad (void, replicateM, when, forM_)
 import Control.Applicative ((<|>))
+import Control.Concurrent (MVar, withMVar, newMVar)
+import System.IO.Unsafe (unsafePerformIO)
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
@@ -79,13 +83,18 @@ import Seal.Config.Paths
   ( SealPaths (..), repoKeysDir, securityFilePath, sessionMetaPath, sessionWorkdir
   , workdirsRoot )
 import Seal.Config.Security
-  ( SecurityConfig, untrustedExecConfigFromSecurity )
+  ( SecurityConfig )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
-import Seal.Tools.Exec.Untrusted
-  ( UntrustedExecConfig (..), UntrustedExecMode (..) )
+
+import Seal.Config.Machines
+  ( MachineName, MachineRegistry (..), MachineTarget (..), localMachineName
+  , machineNameText, mkMachineName, resolveRegistryForSecurity
+  , MachinesConfig(..), MachineFileConfig(..), loadMachinesConfig, saveMachinesConfig
+  , isLoopbackHost, RejectReason(..) )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
-import Seal.Session.Workdir (mkSessionExec, remoteSessionWorkdirPath, SessionExec (..))
+import Seal.Session.Workdir
+  ( mkSessionExecFor, remoteSessionWorkdirPath, SessionExec (..) )
 import Seal.SourceControl.Clone (CloneDeps (..))
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.Security.Path (lexicalCollapse, blockedSegment)
@@ -93,6 +102,8 @@ import Seal.Tools.Exec.FileExplorer
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, setSessionAbort)
+import Seal.Tools.Exec.Machine (resolveRegistryTarget)
+import Seal.Tools.Exec.Types (SshConfig (..), getSshHost, getSshUser, getRemotePath)
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
@@ -108,13 +119,13 @@ import Seal.Gateway.Send
   ( SendDeps (..), handleSend, mkWebMessageSource, parseSendBody
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJson )
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged)
+import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastMachinesChanged)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHardeningCsp)
 import Seal.Gateway.SessionJson
-  ( sessionInfoJsonWithSnippet, tabToJson )
+  ( resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson )
 import Seal.Gateway.Stream (StreamHealth (..), streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Gateway.Setup
@@ -139,7 +150,8 @@ import Seal.Providers.OllamaReadiness
   ( OllamaReadiness (..), readinessWire )
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Machine (machineForSession, renderMachineConfigError)
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.SourceControl.Repo
   ( RepoCredential (..), RepoId, SourceRepo (..), hostAllowed, mkRepoId
   , parseCredentialKind, parseRepoHost, parseVcsKind, repoCredentialKindText
@@ -323,6 +335,33 @@ dispatchApi deps req respond =
     -- menu to report.
     (m', ["api", "commands"]) | m' == methodGet ->
       respond =<< handleCommands deps
+    -- GET /api/machines -> the execution machines registry for the web UI.
+    -- Returns the extended { machines: [...], default } shape with per-entry
+    -- config fields (host, user, port, workspace, is_local, selectable,
+    -- reason, summary). Identity (SSH key path) is never exposed.
+    (m', ["api", "machines"]) | m' == methodGet ->
+      respond =<< handleMachines deps
+    -- GET /api/machines/:name -> full config for one machine. 404 for unknown.
+    (m', ["api", "machines", name]) | m' == methodGet ->
+      respond =<< handleMachineGet deps name
+    -- POST /api/machines -> create a new machine. 201 on success,
+    -- 400 on validation error, 409 on duplicate name.
+    (m', ["api", "machines"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMachineCreate deps body
+    -- PUT /api/machines/default -> set/clear default machine.
+    -- Literal "default" must precede :name capture (same as providers/agents).
+    (m', ["api", "machines", "default"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< handleMachineDefault deps body
+    -- PUT /api/machines/:name -> update (partial patch). 404 for unknown,
+    -- 400 for "local".
+    (m', ["api", "machines", name]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< handleMachineUpdate deps name body
+    -- DELETE /api/machines/:name -> delete. 204 idempotent. 400 for "local".
+    (m', ["api", "machines", name]) | m' == methodDelete ->
+      respond =<< handleMachineDelete deps name
     (m', ["api", "tabs"]) | m' == methodGet -> do
       tl <- snapshotTabs (adTabsHandle deps)
       let tabsJson = map tabToJson (tlTabs tl)
@@ -344,14 +383,18 @@ dispatchApi deps req respond =
     -- filters those out, and 'listArchivedSessions' returns them via
     -- @/api/sessions/archived@.
     (m', ["api", "sessions"]) | m' == methodGet -> do
-      metas <- listSessions (srPaths (adSessionRuntime deps))
-      infos <- mapM (sessionInfoJsonWithSnippet (srPaths (adSessionRuntime deps))) metas
+      let paths = srPaths (adSessionRuntime deps)
+      metas <- listSessions paths
+      machineFallback <- resolveFallbackMachine paths
+      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
     -- GET /api/sessions/archived -> the archived sessions (those carrying an
     -- @archived@ marker file). Same shape as /api/sessions.
     (m', ["api", "sessions", "archived"]) | m' == methodGet -> do
-      metas <- listArchivedSessions (srPaths (adSessionRuntime deps))
-      infos <- mapM (sessionInfoJsonWithSnippet (srPaths (adSessionRuntime deps))) metas
+      let paths = srPaths (adSessionRuntime deps)
+      metas <- listArchivedSessions paths
+      machineFallback <- resolveFallbackMachine paths
+      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
     -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
     -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are
@@ -1128,6 +1171,13 @@ collectBody req = go []
         then pure (BL.fromChunks (reverse acc))
         else go (chunk : acc)
 
+-- | Flatten 'Maybe (Maybe a)' to 'Maybe a'. Used for optional JSON fields
+-- parsed with Aeson '.:?' which returns @Maybe (Maybe a)@ — absent is
+-- @Nothing@, present is @Just (Maybe a)@.
+flattenMaybe :: Maybe (Maybe a) -> Maybe a
+flattenMaybe Nothing = Nothing
+flattenMaybe (Just x) = x
+
 -- | Enrich an inbound 'MessageSource' with the web gateway's
 -- passkey / client-ip information without rejecting the source.
 augmentMessageSource :: MessageSource -> Maybe Text -> Maybe Text -> MessageSource
@@ -1202,23 +1252,35 @@ parseSetupRepoBody body =
       Just (A.String b) | not (T.null (T.strip b)) -> Just b
       _ -> Nothing
 
--- | Agent-metadata cache env for API-driven scans. Remote mode only —
--- in local mode the workdir is local and the legacy crawl costs nothing.
--- Prefers the SendDeps runner seam so remote-mode integration tests stay
--- hermetic; production passes Nothing there and gets the real runner.
-metaCacheEnvForApi :: ApiDeps -> Maybe MetaCacheEnv
+-- | Agent-metadata cache env for API-driven scans, or 'Nothing' when there is
+-- no remote machine to cache against.
+--
+-- __IO now, because the coordinates moved.__ Before this feature the single
+-- remote came straight out of the already-loaded 'SecurityConfig'. Now every
+-- machine lives in @machines.toml@, so answering "what are the session
+-- machine's coordinates" means reading that file — and the machine registry is
+-- boot-only config, which is why it is re-read here rather than snapshotted on
+-- 'ApiDeps' (an operator who adds a machine should not have to restart).
+--
+-- In local mode the workdir IS local, so the per-file crawl has no SSH round
+-- trips to amortize and there is deliberately no cache: 'Nothing'.
+metaCacheEnvForApi :: ApiDeps -> IO (Maybe MetaCacheEnv)
 metaCacheEnvForApi deps = case adSend deps of
-  Just sendDeps | sdIsRemote sendDeps ->
-    case untrustedExecConfigFromSecurity (adSecurityConfig deps) of
-      Just (UntrustedExecConfig UemRemote (Just sshCfg)) ->
-        Just MetaCacheEnv
-          { mceRunner    = fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)
-          , mceSshCfg    = sshCfg
-          , mceCacheRoot = agentMetaCacheDir (adPaths deps)
+  Just sendDeps | sdIsRemote sendDeps -> do
+    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    pure $ case eReg of
+      Left _ -> Nothing
+      Right reg -> case resolveRegistryTarget reg Nothing of
+        Right (_, MtSsh sshCfg) -> Just MetaCacheEnv
+          { mceRunner      = fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)
+          , mceSshCfg      = sshCfg
+          , mceCacheRoot   = agentMetaCacheDir paths
           , mceRunTransfer = rsyncTransferIO sshCfg
           }
-      _ -> Nothing
-  _ -> Nothing
+        _ -> Nothing
+  _ -> pure Nothing
+  where
+    paths = adPaths deps
 
 -- | Build the @POST /api/sessions/:id/setup-repo@ response from the
 -- 'Either' returned by 'Seal.Gateway.Send.handleSetupRepo': 400 carrying
@@ -1299,6 +1361,7 @@ handleTabNew deps v =
           mAgent = parseAgentField v
           mBranchFrom = parseBranchFrom v
           mBranchLen  = parseBranchConvLen v
+          mMachine    = parseMachineField v
       case (mBranchFrom, mBranchLen) of
         -- A client that sends branch_from IS branching. Silently handing
         -- it an empty session is the exact bug this feature fixes, so a
@@ -1308,13 +1371,13 @@ handleTabNew deps v =
           pure (errJson status400
                  "branch_from requires branch_conv_len (the conversation \
                  \length to inherit from the parent session)")
-        (Nothing, _) -> plainProviderSession deps paths provider model mAgent
+        (Nothing, _) -> plainProviderSession deps paths provider model mAgent mMachine
         (Just parentSid, Just n) -> do
           parentExists <- doesFileExist (sessionMetaPath paths parentSid)
           if not parentExists
             then pure (errJson status404 "session not found")
             else do
-              meta <- newSessionMeta paths provider model "web" mAgent
+              meta <- newSessionMeta paths provider model "web" mAgent mMachine
               let sid = smId meta
               eSeed <- branchSession paths parentSid sid n
               case eSeed of
@@ -1357,9 +1420,10 @@ handleTabNew deps v =
 -- stay readable. Mints, inserts the tab, then persists — the original
 -- ordering, unchanged.
 plainProviderSession
-  :: ApiDeps -> SealPaths -> Text -> Text -> Maybe AgentDefId -> IO Response
-plainProviderSession deps paths provider model mAgent = do
-  meta <- newSessionMeta paths provider model "web" mAgent
+  :: ApiDeps -> SealPaths -> Text -> Text -> Maybe AgentDefId
+  -> Maybe MachineName -> IO Response
+plainProviderSession deps paths provider model mAgent mMachine = do
+  meta <- newSessionMeta paths provider model "web" mAgent mMachine
   let sid = smId meta
   res <- insertTabH (adTabsHandle deps) (BoundSession sid) KindProvider Nothing
   case res of
@@ -1375,6 +1439,69 @@ parseBranchFrom v = case v of
   A.Object o -> case KeyMap.lookup (Key.fromText "branch_from") o of
     Just (A.String t) -> either (const Nothing) Just (mkSessionId (T.strip t))
     _                 -> Nothing
+  _ -> Nothing
+
+-- | Read the optional @machine@ field from a new-tab body.
+--
+-- Parsed as raw text and handed to 'mkMachineName' by the store; a name that
+-- does not validate is stored as-is and then rejected by the resolver on the
+-- first turn, which is the same treatment an unknown name gets from the model.
+-- The picker only ever offers names from @GET \/api\/machines@, so an invalid
+-- value here means a hand-written request.
+parseMachineField :: Value -> Maybe MachineName
+parseMachineField v =
+  case parseMaybe (withObject "body" (.:? "machine")) v
+         :: Maybe (Maybe Text) of
+    Just (Just raw) | not (T.null (T.strip raw)) -> toName (T.strip raw)
+    _                                           -> Nothing
+  where
+    toName t
+      -- `local` is reserved: 'mkMachineName' refuses it by design, so it comes
+      -- from the registry's own constant rather than a parse.
+      | t == "local" = Just localMachineName
+      | otherwise = case mkMachineName t of
+          Right nm -> Just nm
+          Left _   -> Nothing
+
+-- | Validate an optional @machine@ field from a session-creation body against
+-- the LIVE machine registry, so the chat-channel @/new@ path fails exactly as
+-- the registry @/new@ path does: an unknown or forbidden name is a @400@ here,
+-- before any session is minted, rather than a session that resolves to the
+-- default machine on its first turn.
+--
+-- 'Right Nothing' means the field was absent or blank — the session records no
+-- machine and the configured default keeps deciding.
+resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineName))
+resolveMachineFromBody deps v = case lookupMachineText v of
+  Nothing -> pure (Right Nothing)
+  Just raw -> do
+    let paths = srPaths (adSessionRuntime deps)
+    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    pure $ case eReg of
+      Left err -> Left ("could not read machines.toml: " <> err)
+      Right reg
+        | raw == "local" ->
+            if Map.member localMachineName (regMachines reg)
+              then Right (Just localMachineName)
+              else Left (unknownMachineMsg raw reg)
+        | otherwise -> case mkMachineName raw of
+            Right nm
+              | Map.member nm (regMachines reg) -> Right (Just nm)
+            _ -> Left (unknownMachineMsg raw reg)
+  where
+    unknownMachineMsg raw reg =
+      "unknown execution machine \"" <> raw <> "\". Selectable machines: "
+        <> T.intercalate ", "
+             [ machineNameText nm | nm <- Map.keys (regMachines reg) ]
+        <> "."
+
+-- | Read the raw optional @machine@ text from a request body. Absent, blank,
+-- or non-string yields 'Nothing'.
+lookupMachineText :: A.Value -> Maybe Text
+lookupMachineText v = case v of
+  A.Object o -> case KeyMap.lookup (Key.fromText "machine") o of
+    Just (A.String t) | not (T.null (T.strip t)) -> Just (T.strip t)
+    _ -> Nothing
   _ -> Nothing
 
 -- | Parse the optional @branch_conv_len@ field: a non-negative
@@ -1442,21 +1569,25 @@ parseLabelBody body =
 -- identical for both.
 handleSessionNew :: ApiDeps -> A.Value -> IO Response
 handleSessionNew deps v = do
-  let paths = srPaths (adSessionRuntime deps)
-      cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg <- loadRuntimeConfig cfgPath
-  let cfg = fromRight defaultRuntimeConfig eCfg
-  (mDefAgent, mDefProv, mDefModel) <- resolveDefaultAgent (adAgentDefs deps) cfg
-  let (cfgProv, cfgModel) = defaultSessionSelection cfg
-      provider = fromMaybe (fromMaybe cfgProv mDefProv) (lookupBodyStr "provider")
-      model    = fromMaybe (fromMaybe cfgModel mDefModel) (lookupBodyStr "model")
-      mAgent = case lookupBodyStr "agent" of
-        Just t  -> eitherToMaybe (mkAgentDefId t)
-        Nothing -> mDefAgent
-      channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
-  meta <- newSession paths provider model channel mAgent
-  triggerBroadcast deps
-  pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))
+  eMachine <- resolveMachineFromBody deps v
+  case eMachine of
+    Left err -> pure (errJson status400 err)
+    Right mMachine -> do
+      let paths = srPaths (adSessionRuntime deps)
+          cfgPath = srConfigPath (adSessionRuntime deps)
+      eCfg <- loadRuntimeConfig cfgPath
+      let cfg = fromRight defaultRuntimeConfig eCfg
+      (mDefAgent, mDefProv, mDefModel) <- resolveDefaultAgent (adAgentDefs deps) cfg
+      let (cfgProv, cfgModel) = defaultSessionSelection cfg
+          provider = fromMaybe (fromMaybe cfgProv mDefProv) (lookupBodyStr "provider")
+          model    = fromMaybe (fromMaybe cfgModel mDefModel) (lookupBodyStr "model")
+          mAgent = case lookupBodyStr "agent" of
+            Just t  -> eitherToMaybe (mkAgentDefId t)
+            Nothing -> mDefAgent
+          channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
+      meta <- newSession paths provider model channel mAgent mMachine
+      triggerBroadcast deps
+      pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))
   where
     objOf (A.Object o) = Just o
     objOf _            = Nothing
@@ -1495,38 +1626,45 @@ handleSessionRebindNew deps sidTxt body =
   case mkSessionId sidTxt of
     Left e  -> pure (errJson status400 ("invalid session id: " <> e))
     Right oldSid -> do
-      let paths = srPaths (adSessionRuntime deps)
-          mp = sessionMetaPath paths oldSid
-      exists <- doesFileExist mp
-      if not exists
-        then pure (errJson status404 "session not found")
-        else do
-          mOldMeta <- decodeFileStrict mp :: IO (Maybe SessionMeta)
-          case mOldMeta of
-            Nothing -> pure (errJson status404 "session not found")
-            Just oldMeta -> do
-              eCfg <- loadRuntimeConfig (srConfigPath (adSessionRuntime deps))
-              let cfg = fromRight defaultRuntimeConfig eCfg
-              (mDefAgent, _, _) <- resolveDefaultAgent (adAgentDefs deps) cfg
-              let provider = fromMaybe (smProvider oldMeta) (bodyStr "provider" body)
-                  model    = fromMaybe (smModel oldMeta) (bodyStr "model" body)
-                  channel  = fromMaybe "web" (bodyStr "channel" body)
-              meta <- newSession paths provider model channel mDefAgent
-              let newSid = smId meta
-                  newSidTxt = sessionIdText newSid
-              snap <- snapshotTabs (adTabsHandle deps)
-              case [ t | t <- tlTabs snap, tRef t == BoundSession oldSid ] of
-                []       -> do
-                  triggerBroadcast deps
-                  pure (jsonOk (rebindNewResponse
-                    newSidTxt Nothing False Nothing provider model))
-                (tab : _) -> do
-                  let idx = tabIndexToInt (tIndex tab)
-                  r <- rebindTabH (adTabsHandle deps) (tIndex tab) (BoundSession newSid)
-                  triggerBroadcast deps
-                  pure (jsonOk $ case r of
-                    Left e   -> rebindNewResponse newSidTxt (Just idx) False (Just e) provider model
-                    Right () -> rebindNewResponse newSidTxt (Just idx) True Nothing provider model)
+      -- Validate the optional machine BEFORE minting: an unknown or forbidden
+      -- name must fail at /new time with the valid choices, exactly as the
+      -- registry /new path does, rather than mint a session that cannot run.
+      eMachine <- resolveMachineFromBody deps body
+      case eMachine of
+        Left err -> pure (errJson status400 err)
+        Right mMachine -> do
+          let paths = srPaths (adSessionRuntime deps)
+              mp = sessionMetaPath paths oldSid
+          exists <- doesFileExist mp
+          if not exists
+            then pure (errJson status404 "session not found")
+            else do
+              mOldMeta <- decodeFileStrict mp :: IO (Maybe SessionMeta)
+              case mOldMeta of
+                Nothing -> pure (errJson status404 "session not found")
+                Just oldMeta -> do
+                  eCfg <- loadRuntimeConfig (srConfigPath (adSessionRuntime deps))
+                  let cfg = fromRight defaultRuntimeConfig eCfg
+                  (mDefAgent, _, _) <- resolveDefaultAgent (adAgentDefs deps) cfg
+                  let provider = fromMaybe (smProvider oldMeta) (bodyStr "provider" body)
+                      model    = fromMaybe (smModel oldMeta) (bodyStr "model" body)
+                      channel  = fromMaybe "web" (bodyStr "channel" body)
+                  meta <- newSession paths provider model channel mDefAgent mMachine
+                  let newSid = smId meta
+                      newSidTxt = sessionIdText newSid
+                  snap <- snapshotTabs (adTabsHandle deps)
+                  case [ t | t <- tlTabs snap, tRef t == BoundSession oldSid ] of
+                    []       -> do
+                      triggerBroadcast deps
+                      pure (jsonOk (rebindNewResponse
+                        newSidTxt Nothing False Nothing provider model))
+                    (tab : _) -> do
+                      let idx = tabIndexToInt (tIndex tab)
+                      r <- rebindTabH (adTabsHandle deps) (tIndex tab) (BoundSession newSid)
+                      triggerBroadcast deps
+                      pure (jsonOk $ case r of
+                        Left e   -> rebindNewResponse newSidTxt (Just idx) False (Just e) provider model
+                        Right () -> rebindNewResponse newSidTxt (Just idx) True Nothing provider model)
 
 -- | The response body of @POST \/api\/sessions\/:id\/new@. Pure, so the
 -- rebind-failure branch (reachable only via an out-of-range race or a
@@ -1570,6 +1708,420 @@ handleCommands deps = case adSend deps of
         [ "name" .= n
         , "synopsis" .= csSynopsis spec
         ]
+
+-- | A global write lock serializing all @machines.toml@ mutations. Matches the
+-- 'configWriteLock' pattern in "Seal.Config.File" — a top-level
+-- @unsafePerformIO (newMVar ())@ with @{-# NOINLINE #-}@. Prevents the
+-- lost-update race when two browser tabs mutate @machines.toml@ concurrently.
+{-# NOINLINE machinesWriteLock #-}
+machinesWriteLock :: MVar ()
+machinesWriteLock = unsafePerformIO (newMVar ())
+
+-- | Handle @GET \/api\/machines@ — the execution machines registry for the
+-- web UI. Returns a rich per-entry shape: each machine has its config fields
+-- (host, user, port, workspace), selection status, a reason if unusable, and a
+-- display summary. The top-level @default@ field (string or null) is preserved
+-- for the new-tab picker's backward compat.
+--
+-- A malformed @machines.toml@ yields an empty machine list rather than a 500.
+-- The picker's job is to show what may be chosen; if nothing can be resolved,
+-- showing nothing (and letting the first tool call explain why) is better than
+-- a request that fails in a way the UI cannot render.
+handleMachines :: ApiDeps -> IO Response
+handleMachines deps = do
+  eReg <- resolveRegistryForSecurity (srPaths (adSessionRuntime deps))
+                                     (adSecurityConfig deps)
+  case eReg of
+    Left _ -> pure (jsonNoStore status200 (A.encode emptyPayload))
+    Right reg -> pure (jsonNoStore status200 (A.encode (payload reg)))
+  where
+    emptyPayload = object
+      [ "machines" .= ([] :: [Value])
+      , "default"  .= (Nothing :: Maybe Text) ]
+
+    payload reg =
+      let selectableEntries = map (machineEntryJson reg) (Map.toList (regMachines reg))
+          rejectedEntries = map (machineRejectedEntryJson reg) (Map.toList (regRejected reg))
+          entries = selectableEntries <> rejectedEntries
+      in object
+        [ "machines" .= entries
+        , "default"  .= fmap machineNameText (regDefault reg) ]
+
+-- | Build a JSON entry for one selectable machine in the list response.
+machineEntryJson :: MachineRegistry -> (MachineName, MachineTarget) -> Value
+machineEntryJson reg (nm, tgt) =
+  case tgt of
+    MtLocal -> object
+      [ "name" .= machineNameText nm
+      , "host" .= (Nothing :: Maybe Text)
+      , "user" .= (Nothing :: Maybe Text)
+      , "port" .= (Nothing :: Maybe Int)
+      , "workspace" .= (Nothing :: Maybe Text)
+      , "is_default" .= (regDefault reg == Just nm)
+      , "is_local" .= True
+      , "selectable" .= True
+      , "reason" .= (Nothing :: Maybe Text)
+      , "summary" .= ("this machine" :: Text)
+      ]
+    MtSsh sc -> object
+      [ "name" .= machineNameText nm
+      , "host" .= sshHostText sc
+      , "user" .= sshUserText sc
+      , "port" .= scPort sc
+      , "workspace" .= sshWorkspaceText sc
+      , "is_default" .= (regDefault reg == Just nm)
+      , "is_local" .= False
+      , "selectable" .= True
+      , "reason" .= (Nothing :: Maybe Text)
+      , "summary" .= (sshHostText sc <> " \183 " <> sshUserText sc)
+      ]
+
+-- | Build a JSON entry for a rejected machine (configured but unusable).
+machineRejectedEntryJson :: MachineRegistry -> (MachineName, RejectReason) -> Value
+machineRejectedEntryJson reg (nm, reason) =
+  object
+    [ "name" .= machineNameText nm
+    , "host" .= (Nothing :: Maybe Text)
+    , "user" .= (Nothing :: Maybe Text)
+    , "port" .= (Nothing :: Maybe Int)
+    , "workspace" .= (Nothing :: Maybe Text)
+    , "is_default" .= (regDefault reg == Just nm)
+    , "is_local" .= (nm == localMachineName)
+    , "selectable" .= False
+    , "reason" .= strippedReason nm reason
+    , "summary" .= (Nothing :: Maybe Text)
+    ]
+
+-- | Strip the "machines.toml: machine \"x\" is unusable: " prefix from
+-- 'renderMachineConfigError' so the UI doesn't repeat the name.
+strippedReason :: MachineName -> RejectReason -> Text
+strippedReason nm r =
+  let full = renderMachineConfigError nm r
+      marker = "is unusable: "
+  in case T.breakOn marker full of
+       (_, rest) | not (T.null rest) -> T.strip (T.drop (T.length marker) rest)
+       _                             -> full
+
+-- | Extract the host Text from an 'SshConfig'.
+sshHostText :: SshConfig -> Text
+sshHostText sc = getSshHost (scHost sc)
+
+-- | Extract the user Text from an 'SshConfig'.
+sshUserText :: SshConfig -> Text
+sshUserText sc = getSshUser (scUser sc)
+
+-- | Extract the workspace Text from an 'SshConfig'.
+sshWorkspaceText :: SshConfig -> Text
+sshWorkspaceText sc = getRemotePath (scWorkspace sc)
+
+-- | Handle @GET \/api\/machines\/:name@ — full config for one machine.
+-- Returns 404 for unknown machines. Special-cases @local@ with a synthetic
+-- detail (is_local true, host "this machine", empty user/workspace, port 0).
+handleMachineGet :: ApiDeps -> Text -> IO Response
+handleMachineGet deps name
+  | name == "local" = do
+      let paths = srPaths (adSessionRuntime deps)
+      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      let isDef = case eReg of
+            Right reg -> regDefault reg == Just localMachineName
+            Left _ -> False
+      pure (jsonOk (localDetailJson isDef))
+  | otherwise = do
+      let paths = srPaths (adSessionRuntime deps)
+      eCfg <- loadMachinesConfig paths
+      case eCfg of
+        Left _ -> pure (errJson status404 "machine not found")
+        Right cfg ->
+          case Map.lookup name (mcMachines cfg) of
+            Nothing -> pure (errJson status404 "machine not found")
+            Just mfc -> do
+              eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+              let isDef = case eReg of
+                    Right reg -> case mkMachineName name of
+                      Right mn -> regDefault reg == Just mn
+                      Left _ -> False
+                    Left _ -> False
+              pure (jsonOk (machineDetailJson name mfc isDef False))
+
+-- | The synthetic detail for the @local@ machine.
+localDetailJson :: Bool -> Value
+localDetailJson isDef = object
+  [ "name" .= ("local" :: Text)
+  , "host" .= ("this machine" :: Text)
+  , "user" .= ("" :: Text)
+  , "port" .= (0 :: Int)
+  , "workspace" .= ("" :: Text)
+  , "is_default" .= isDef
+  , "is_local" .= True
+  ]
+
+-- | Build a machine detail JSON object (the GET /:name and POST/PUT response).
+machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Value
+machineDetailJson name mfc isDef isLocal = object
+  [ "name" .= name
+  , "host" .= fromMaybe "" (mfcHost mfc)
+  , "user" .= fromMaybe "" (mfcUser mfc)
+  , "port" .= fromMaybe 22 (mfcPort mfc)
+  , "workspace" .= fromMaybe "" (mfcWorkspace mfc)
+  , "is_default" .= isDef
+  , "is_local" .= isLocal
+  ]
+
+-- | Pure validation of machine input fields (the create path). Returns
+-- 'Left' with a human-readable error message on validation failure, or
+-- 'Right' with a validated 'MachineFileConfig' (identity always 'Nothing' —
+-- the CRUD API never sets it).
+--
+-- Validation rules:
+--
+--   1. Name via 'mkMachineName' (rejects @"local"@, @"."@, @".."@, leading
+--      dash\/dot, invalid chars, too long).
+--   2. Additionally reject @"default"@ (route collision with
+--      @PUT \/api\/machines\/default@).
+--   3. Host required (non-empty), 'isLoopbackHost' rejects loopback.
+--   4. User required (non-empty).
+--   5. Workspace required (non-empty).
+--   6. Port optional, 1-65535, defaults to 22.
+validateMachineInput
+  :: Text          -- ^ name
+  -> Text          -- ^ host
+  -> Text          -- ^ user
+  -> Maybe Int     -- ^ port (optional, defaults to 22)
+  -> Text          -- ^ workspace
+  -> Either Text MachineFileConfig
+validateMachineInput name host user mPort workspace = do
+  -- 1. Name validation via mkMachineName
+  _ <- case mkMachineName name of
+    Left e -> Left e
+    Right mn -> Right mn
+  -- 2. Reject "default" (route collision)
+  if name == "default"
+    then Left "machine name \"default\" is reserved"
+    else do
+      -- 3. Host required + loopback check
+      let trimmedHost = T.strip host
+      if T.null trimmedHost
+        then Left "host is required"
+        else if isLoopbackHost trimmedHost
+          then Left ("host \"" <> trimmedHost <> "\" is this machine")
+          else do
+            -- 4. User required
+            let trimmedUser = T.strip user
+            if T.null trimmedUser
+              then Left "user is required"
+              else do
+                -- 5. Workspace required
+                let trimmedWs = T.strip workspace
+                if T.null trimmedWs
+                  then Left "workspace is required"
+                  else do
+                    -- 6. Port range
+                    let port = fromMaybe 22 mPort
+                    if port < 1 || port > 65535
+                      then Left "port must be between 1 and 65535"
+                      else Right MachineFileConfig
+                        { mfcHost = Just trimmedHost
+                        , mfcUser = Just trimmedUser
+                        , mfcPort = Just port
+                        , mfcIdentity = Nothing
+                        , mfcWorkspace = Just trimmedWs
+                        }
+
+-- | Wrap 'validateMachineInput' with a 409 collision check against the
+-- existing 'MachinesConfig'. Returns 'Either (Status, Text) MachineFileConfig'
+-- so the handler can distinguish 400 (validation) from 409 (duplicate).
+validateNewMachine
+  :: MachinesConfig
+  -> Text
+  -> Text
+  -> Text
+  -> Maybe Int
+  -> Text
+  -> Either (Status, Text) MachineFileConfig
+validateNewMachine cfg name host user mPort workspace =
+  case validateMachineInput name host user mPort workspace of
+    Left e -> Left (status400, e)
+    Right mfc ->
+      if Map.member name (mcMachines cfg)
+        then Left (status409, "machine already exists: " <> name)
+        else Right mfc
+
+-- | Handle @POST \/api\/machines@ — create a new machine. Validates via
+-- 'validateNewMachine', inserts into @machines.toml@, returns 201 with the
+-- machine detail. 400 on validation error, 409 on duplicate name.
+handleMachineCreate :: ApiDeps -> BL.ByteString -> IO Response
+handleMachineCreate deps body =
+  case A.decode body :: Maybe A.Value of
+    Nothing -> pure (errJson status400 "invalid JSON body")
+    Just v -> do
+      let mName = parseMaybe (withObject "machine" (.: "name")) v
+          mHost = parseMaybe (withObject "machine" (.: "host")) v
+          mUser = parseMaybe (withObject "machine" (.: "user")) v
+          mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
+          mWorkspace = parseMaybe (withObject "machine" (.: "workspace")) v
+      case (mName, mHost, mUser, mWorkspace) of
+        (Nothing, _, _, _) -> pure (errJson status400 "name is required")
+        (_, Nothing, _, _) -> pure (errJson status400 "host is required")
+        (_, _, Nothing, _) -> pure (errJson status400 "user is required")
+        (_, _, _, Nothing) -> pure (errJson status400 "workspace is required")
+        (Just name, Just host, Just user, Just workspace) ->
+          withMVar machinesWriteLock $ \_ -> do
+            let paths = srPaths (adSessionRuntime deps)
+            eCfg0 <- loadMachinesConfig paths
+            case eCfg0 of
+              Left e -> pure (errJson status500 e)
+              Right cfg0 -> case validateNewMachine cfg0 name host user mPort workspace of
+                Left (st, msg) -> pure (errJson st msg)
+                Right mfc -> do
+                  let cfg1 = cfg0 { mcMachines = Map.insert name mfc (mcMachines cfg0) }
+                  eRes <- saveMachinesConfig paths cfg1
+                  case eRes of
+                    Left e -> pure (errJson status500 e)
+                    Right () -> do
+                      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                      let isDef = case eReg of
+                            Right reg -> case mkMachineName name of
+                              Right mn -> regDefault reg == Just mn
+                              Left _ -> False
+                            Left _ -> False
+                      broadcastMachinesChanged (adBroker deps)
+                      pure (jsonCreated (machineDetailJson name mfc isDef False))
+
+-- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
+-- patch semantics: absent fields preserve the existing value. @mfcIdentity@ is
+-- always preserved from the existing config (never touched by the CRUD API).
+-- 404 for unknown machines, 400 for @local@.
+handleMachineUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
+handleMachineUpdate deps name body
+  | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
+  | otherwise =
+      withMVar machinesWriteLock $ \_ -> do
+        let paths = srPaths (adSessionRuntime deps)
+        eCfg0 <- loadMachinesConfig paths
+        case eCfg0 of
+          Left e -> pure (errJson status500 e)
+          Right cfg0 ->
+            case Map.lookup name (mcMachines cfg0) of
+              Nothing -> pure (errJson status404 "machine not found")
+              Just existing -> case A.decode body :: Maybe A.Value of
+                Nothing -> pure (errJson status400 "invalid JSON body")
+                Just v -> do
+                  let mHost = flattenMaybe $ parseMaybe (withObject "machine" (.:? "host")) v
+                      mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
+                      mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
+                      mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
+                  case validatePatch mHost mUser mPort mWorkspace of
+                    Left e -> pure (errJson status400 e)
+                    Right () -> do
+                      let merged = MachineFileConfig
+                            { mfcHost = mHost <|> mfcHost existing
+                            , mfcUser = mUser <|> mfcUser existing
+                            , mfcPort = mPort <|> mfcPort existing
+                            , mfcIdentity = mfcIdentity existing
+                            , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
+                            }
+                          cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
+                      eRes <- saveMachinesConfig paths cfg1
+                      case eRes of
+                        Left e -> pure (errJson status500 e)
+                        Right () -> do
+                          eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                          let isDef = case eReg of
+                                Right reg -> case mkMachineName name of
+                                  Right mn -> regDefault reg == Just mn
+                                  Left _ -> False
+                                Left _ -> False
+                          broadcastMachinesChanged (adBroker deps)
+                          pure (jsonOk (machineDetailJson name merged isDef False))
+
+-- | Validate the present fields in a partial-patch update. Only non-empty
+-- values are checked; a present-but-empty string is a validation error.
+validatePatch :: Maybe Text -> Maybe Text -> Maybe Int -> Maybe Text -> Either Text ()
+validatePatch mHost mUser mPort mWorkspace =
+  case mHost of
+    Just h | T.null (T.strip h) -> Left "host must not be empty"
+    Just h | isLoopbackHost h -> Left ("host \"" <> h <> "\" is this machine")
+    _ -> case mUser of
+      Just u | T.null (T.strip u) -> Left "user must not be empty"
+      _ -> case mWorkspace of
+        Just w | T.null (T.strip w) -> Left "workspace must not be empty"
+        _ -> case mPort of
+          Just p | p < 1 || p > 65535 -> Left "port must be between 1 and 65535"
+          _ -> Right ()
+
+-- | Handle @DELETE \/api\/machines\/:name@ — delete a machine. 204 idempotent
+-- (a missing machine is not an error). Clears @mcDefault@ if the deleted
+-- machine was the default. 400 for @local@.
+handleMachineDelete :: ApiDeps -> Text -> IO Response
+handleMachineDelete deps name
+  | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
+  | otherwise =
+      withMVar machinesWriteLock $ \_ -> do
+        let paths = srPaths (adSessionRuntime deps)
+        eCfg0 <- loadMachinesConfig paths
+        case eCfg0 of
+          Left e -> pure (errJson status500 e)
+          Right cfg0 -> do
+            let cfg1 = cfg0 { mcMachines = Map.delete name (mcMachines cfg0) }
+                cfg2 = if mcDefault cfg0 == Just name
+                         then cfg1 { mcDefault = Nothing }
+                         else cfg1
+            eRes <- saveMachinesConfig paths cfg2
+            case eRes of
+              Left e -> pure (errJson status500 e)
+              Right () -> broadcastMachinesChanged (adBroker deps) >> pure noContent
+
+-- | Handle @PUT \/api\/machines\/default@ — set or clear the default machine.
+-- Body: @{"name": "linux-builder"}@ or @{"name": null}@. Validates the name
+-- against the resolved registry (includes @local@ when @allow_localhost@).
+-- 400 for an unknown or unselectable machine.
+handleMachineDefault :: ApiDeps -> BL.ByteString -> IO Response
+handleMachineDefault deps body =
+  case A.decode body :: Maybe A.Value of
+    Nothing -> pure (errJson status400 "invalid JSON body")
+    Just v -> do
+      let mName = flattenMaybe $ parseMaybe (withObject "default" (.:? "name")) v
+      let paths = srPaths (adSessionRuntime deps)
+      withMVar machinesWriteLock $ \_ -> do
+        eCfg0 <- loadMachinesConfig paths
+        case eCfg0 of
+          Left e -> pure (errJson status500 e)
+          Right cfg0 -> case mName of
+            Nothing -> do
+              let cfg1 = cfg0 { mcDefault = Nothing }
+              eRes <- saveMachinesConfig paths cfg1
+              case eRes of
+                Left e -> pure (errJson status500 e)
+                Right () -> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
+            Just name
+              | T.null name -> do
+                  let cfg1 = cfg0 { mcDefault = Nothing }
+                  eRes <- saveMachinesConfig paths cfg1
+                  case eRes of
+                    Left e -> pure (errJson status500 e)
+                    Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
+              | otherwise -> do
+                  eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                  case eReg of
+                    Left e -> pure (errJson status500 e)
+                    Right reg -> do
+                      -- Check membership against the resolved registry. The
+                      -- @local@ machine is in @regMachines@ (when
+                      -- @allow_localhost@ is on) but @mkMachineName "local"@
+                      -- returns 'Left' (reserved), so we compare by raw text
+                      -- via 'machineNameText' instead. This lets the operator
+                      -- set @local@ as the default (design §2.8).
+                      let isInRegistry = any (\mn -> machineNameText mn == name)
+                                      (Map.keys (regMachines reg))
+                      if isInRegistry
+                        then do
+                          let cfg1 = cfg0 { mcDefault = Just name }
+                          eRes <- saveMachinesConfig paths cfg1
+                          case eRes of
+                            Left e -> pure (errJson status500 e)
+                            Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= name]))
+                        else pure (errJson status400 ("unknown machine: " <> name))
+
 
 -- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
 -- via 'updateSessionArchived'. Returns 200 {ok:true} on success, 404 when
@@ -1642,6 +2194,11 @@ handleSessionAgents deps sid = do
       -- instance the turn engine uses) so the remote mkdir -p bootstrap and
       -- the workdir discovery scan each run once per session, not once per
       -- frontend fetch. The adMkSessionExec seam (tests) bypasses the cache.
+      -- This session's recorded machine, so the exec (and therefore the
+      -- discovery scan) follows the machine the session is on rather than the
+      -- current default.
+      mSessionMeta <- readSessionMeta paths sid
+      let mMachine = mSessionMeta >>= smMachine
       (exec, mCache) <- case adMkSessionExec deps of
         Just mk -> do
           e <- mk sid
@@ -1649,14 +2206,14 @@ handleSessionAgents deps sid = do
         Nothing -> case adSend deps of
           Just sendDeps -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner (sdHostKeyAdoption sendDeps)
+            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Just (sdExecCache sendDeps))
           Nothing -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- mkSessionExec paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing
+            e <- mkSessionExecFor paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Nothing)
+      metaEnv <- metaCacheEnvForApi deps
       let wfs = seWorkdirFs exec
-          metaEnv = metaCacheEnvForApi deps
       workdirBackend <- case mCache of
         Just cache -> do
           -- One shared scan; serve the union from a static backend.
@@ -1707,21 +2264,22 @@ handleSessionWorkdir deps sid = do
   if not exists
     then pure (errJson status404 "session not found")
     else do
-      let wdPath = case untrustedExecConfigFromSecurity (adSecurityConfig deps) of
-            Nothing ->
-              -- Local mode: the workdir is on the same machine as the
-              -- gateway, so the absolute path is directly usable.
-              T.pack (sessionWorkdir paths sid)
-            Just uec -> case uecRemote uec of
-              Just sshCfg ->
-                -- Remote mode with a configured SSH workspace: the
-                -- workdir is on the remote machine.
-                remoteSessionWorkdirPath sshCfg sid
-              Nothing ->
-                -- Remote mode without a complete remote block
-                -- (fail-closed at the executor level): fall back to the
-                -- local path shape so the frontend has something to show.
-                T.pack (sessionWorkdir paths sid)
+      -- The workdir lives on the session's execution machine, and "the
+      -- session's" is its /recorded/ machine ('smMachine') — not the current
+      -- default, which may have moved since. A resumed session therefore reports
+      -- the path where its work actually is. 'machineForSession' is the same
+      -- resolver the turn engine uses, so the two cannot disagree about where a
+      -- session runs.
+      mSessionMeta <- readSessionMeta paths sid
+      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      let wdPath = case (mSessionMeta, eReg) of
+            (Just meta, Right reg) -> case machineForSession reg meta of
+              Right (_, MtSsh sshCfg) -> remoteSessionWorkdirPath sshCfg sid
+              _ -> T.pack (sessionWorkdir paths sid)
+            -- An unresolvable machine falls back to the local path shape, so the
+            -- frontend always has something to show. 'handleSessionAgents' is
+            -- where an unusable machine surfaces as an error.
+            _ -> T.pack (sessionWorkdir paths sid)
       pure (jsonLBS status200 (A.encode (object ["path" .= wdPath])))
 
 -- | Parse the @archived@ boolean field from a PUT /api/sessions/:id/archived
@@ -4044,6 +4602,16 @@ jsonOk v = jsonLBS status200 (A.encode v)
 -- | A response with a raw JSON bytestring + CORS headers.
 jsonLBS :: Status -> BL.ByteString -> Response
 jsonLBS st = responseLBS st [jsonHeader]
+
+-- | A JSON response with @Cache-Control: no-store@ so the browser never
+-- serves a stale cached copy. Used for endpoints whose response changes
+-- when the underlying config file is mutated (e.g. GET /api/machines).
+jsonNoStore :: Status -> BL.ByteString -> Response
+jsonNoStore st = responseLBS st [jsonHeader, noStoreHeader]
+
+-- | The @Cache-Control: no-store@ header.
+noStoreHeader :: Header
+noStoreHeader = (mkHN "Cache-Control", "no-store")
 
 -- | A 204 No Content (no body).
 noContent :: Response

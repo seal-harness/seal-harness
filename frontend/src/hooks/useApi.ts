@@ -23,6 +23,11 @@ import type {
   CronJobInput,
   CronJobUpdateInput,
   CronMutationResult,
+  MachineSummary,
+  MachineDetail,
+  MachineCreateInput,
+  MachineUpdateInput,
+  MachineMutationResult,
   SessionInfo,
   SkillInfo,
   SkillInput,
@@ -1028,6 +1033,10 @@ export interface CreateTabBody {
    *  id). Sent only alongside `branch_from`. */
   branch_conv_len?: number
   harness_id?: string
+  /** Execution machine for the new session. Omitted means "the configured
+   *  default", which is NOT the same as recording the current default: an
+   *  operator who later changes `default` moves sessions that never chose. */
+  machine?: string
 }
 
 /** Create a new tab via the unified POST /api/tabs/new endpoint. For
@@ -1843,6 +1852,134 @@ export function useCronJobs() {
   const refresh = useCallback(() => setRefreshCount((n) => n + 1), [])
 
   return { jobs, loaded, error, refresh }
+}
+
+// ── Machine CRUD ───────────────────────────────────────────────────────
+
+/** The wire shape of GET /api/machines (list): `{ machines: [...],
+ *  default: string|null }`. The `machines` array carries per-entry config
+ *  fields; `default` is the top-level default machine name. */
+interface MachinesListWire {
+  machines: MachineSummary[]
+  default: string | null
+}
+
+/** Fetch all machines (list with per-entry config fields). Returns null
+ *  on any failure. */
+export async function fetchMachines(): Promise<MachineSummary[] | null> {
+  const data = await fetchJson<MachinesListWire>('/api/machines')
+  return data?.machines ?? null
+}
+
+/** Fetch a single machine by name (full config). Returns null on any
+ *  failure (including 404). */
+export async function fetchMachine(name: string): Promise<MachineDetail | null> {
+  return fetchJson<MachineDetail>(`/api/machines/${encodeURIComponent(name)}`)
+}
+
+/** Read the backend's `{"error": "..."}` body for a machine mutation. */
+async function machineMutationError(res: Response): Promise<string> {
+  const body = await res.json().catch(() => null)
+  if (body && typeof body.error === 'string' && body.error.length > 0) return body.error
+  return `HTTP ${res.status}`
+}
+
+/** Create a new machine. Returns the created machine detail on success,
+ *  or the backend's error message on failure. */
+export async function createMachine(input: MachineCreateInput): Promise<MachineMutationResult> {
+  try {
+    const res = await fetch('/api/machines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+    if (!res.ok) return { ok: false, error: await machineMutationError(res) }
+    return { ok: true, machine: await res.json() as MachineDetail }
+  } catch {
+    return { ok: false, error: 'network error' }
+  }
+}
+
+/** Update an existing machine (partial patch — absent fields preserve the
+ *  existing value). Returns the updated machine detail on success, or the
+ *  backend's error message on failure. */
+export async function updateMachine(name: string, input: MachineUpdateInput): Promise<MachineMutationResult> {
+  try {
+    const res = await fetch(`/api/machines/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+    if (!res.ok) return { ok: false, error: await machineMutationError(res) }
+    return { ok: true, machine: await res.json() as MachineDetail }
+  } catch {
+    return { ok: false, error: 'network error' }
+  }
+}
+
+/** Delete a machine by name. Returns true when the backend accepted the
+ *  delete (204 — idempotent). */
+export async function deleteMachine(name: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/machines/${encodeURIComponent(name)}`, { method: 'DELETE' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+/** Set or clear the default machine. Pass a name to set, or null to clear.
+ *  Returns true on success. */
+export async function setDefaultMachine(name: string | null): Promise<boolean> {
+  try {
+    const res = await fetch('/api/machines/default', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+/** Polled list of machines. Uses a 10 s poll interval (longer than cron's
+ *  3 s) because machine config only changes when the operator edits it
+ *  via this UI (mutations trigger `refresh()` immediately), and the slow
+ *  poll catches external TOML edits. */
+/** List of execution machines. Re-fetches on the `machines-changed` WS
+ * invalidation frame (same as repos/skills/agents). Mutations call
+ * refresh() immediately. */
+export function useMachines() {
+  const [machines, setMachines] = useState<MachineSummary[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [error, setError] = useState(false)
+  const [refreshCount, setRefreshCount] = useState(0)
+
+  const refresh = useCallback(() => setRefreshCount((n) => n + 1), [])
+
+  const fetchMachinesData = useCallback(async () => {
+    const data = await fetchMachines()
+    if (data) {
+      setMachines(data)
+      setError(false)
+    } else {
+      setError(true)
+    }
+    setLoaded(true)
+  }, [])
+
+  useEffect(() => {
+    fetchMachinesData()
+  }, [fetchMachinesData, refreshCount])
+
+  // Re-fetch when the WS signals machines changed.
+  useEffect(() => {
+    const unsub = streamClient().onMachinesChanged(() => refresh())
+    return unsub
+  }, [refresh])
+
+  return { machines, loaded, error, refresh }
 }
 
 // ── File Explorer ───────────────────────────────────────────────────────

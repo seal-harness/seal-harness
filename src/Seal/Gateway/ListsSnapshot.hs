@@ -27,7 +27,8 @@ import Control.Concurrent.Async (mapConcurrently)
 import Seal.Config.Paths (SealPaths)
 import Seal.Gateway.Types.Core (SessionId, sessionIdText)
 import Seal.Gateway.Types.ListsSnapshot (ListsSnapshotWire (..))
-import Seal.Gateway.SessionJson (sessionInfoJsonWithSnippet, tabToJson)
+import Seal.Gateway.SessionJson
+  (resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson)
 import Seal.Session.Store (listArchivedSessions, listSessions)
 import Seal.Tabs (snapshotTabs, TabsHandle)
 import Seal.Tabs.Partition (PartitionedSessions (..), partitionSessions)
@@ -45,14 +46,18 @@ buildListsSnapshot tabsH paths thinkingSids = do
   recent   <- listSessions paths
   archived <- listArchivedSessions paths
   let ps = partitionSessions tl recent archived
+  -- Resolve the display fallback once for the whole snapshot: a session that
+  -- recorded no machine shows the registry default (e.g. `arrakis`), not the
+  -- hardcoded `local`, which can be forbidden by allow_localhost = false.
+  machineFallback <- resolveFallbackMachine paths
   -- Parallelize the per-session JSON construction (each session reads its
   -- transcript files). With 700+ sessions this turns ~10s of sequential
   -- I/O into ~0.6s of 16-way concurrent I/O. 'mapConcurrently' spawns one
   -- thread per session; for the expected single-user scale (hundreds, not
   -- millions) this is fine — the OS scheduler handles the concurrency.
-  recentJson   <- mapConcurrently (sessionInfoJsonWithSnippet paths) (psRecentSessions ps)
-  archivedJson <- mapConcurrently (sessionInfoJsonWithSnippet paths) (psArchivedSessions ps)
-  tabbedJson   <- mapConcurrently (sessionInfoJsonWithSnippet paths) (psTabSessions ps)
+  recentJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psRecentSessions ps)
+  archivedJson <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psArchivedSessions ps)
+  tabbedJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psTabSessions ps)
   pure ListsSnapshotWire
     { lswTabs = tabsJson
     , lswRecentSessions = recentJson
