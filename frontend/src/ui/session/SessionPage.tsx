@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { setArchived } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
+import { boxHasDraft, putBack } from '../../core/drafts/sendAgain'
 import { createArchive } from '../../core/sessions/archive'
 import { agentName, providerName } from '../../core/sessions/agentName'
 import { openAsks } from '../../core/sessions/asks'
@@ -15,7 +16,9 @@ import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
+import { useTray } from './Attachments'
 import { Composer } from './Composer'
+import type { SendAgain } from './FailureRow'
 import { FilesPanel } from './FilesPanel'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
 import { PageHead } from './PageHead'
@@ -51,6 +54,19 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const listedArchived = lists ? isArchived(lists, id) : false
   useEffect(() => archive.listed(listedArchived), [archive, listedArchived])
   const archived = archive.shown(listedArchived)
+  const tray = useTray(id)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const [sendAgain] = useState<SendAgain>(() => {
+    const target = { sessionId: id, drafts, tray }
+    return {
+      hasDraft: () => boxHasDraft(target),
+      put: (message) => {
+        const missing = putBack(ports, target, message)
+        box.current?.focus()
+        return missing
+      },
+    }
+  })
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -65,7 +81,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} />}
           {(open.length > 0 || offlineSince) && (
             <div className="dock">
@@ -73,7 +89,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
               {open.map((a) => <AskCard key={a.id} ask={a} agent={agent} sessionId={id} onAnswer={(text) => void asks.answer(a.id, text)} />)}
             </div>
           )}
-          <Composer sessionId={id} drafts={drafts} label={agent} provider={providerName(session)} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
+          <Composer sessionId={id} drafts={drafts} tray={tray} box={box} label={agent} provider={providerName(session)} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
           <StatusBar status={state} offlineSince={offlineSince} tokensTotal={session?.tokensTotal ?? null} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}

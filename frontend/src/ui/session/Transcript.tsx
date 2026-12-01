@@ -14,6 +14,8 @@ import { useSlim } from '../shell/useNarrow'
 import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { DecisionRow } from './DecisionRow'
+import { failedMessage } from '../../core/drafts/sendAgain'
+import { FailureRow, type SendAgain } from './FailureRow'
 import { MessageRow } from './MessageRow'
 import { StepsRow } from './StepsRow'
 
@@ -110,11 +112,14 @@ export function Transcript({
   agent,
   place: placeKeeper,
   seen: seenRecord,
+  sendAgain = null,
 }: {
   transcript: TranscriptStore
   agent: string
   place?: PlaceKeeper
   seen?: SeenRecord
+  /** Lets a failed turn's card put its message back in the box. */
+  sendAgain?: SendAgain | null
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   // What scrolls the transcript: the transcript itself, or the page in a slim window.
@@ -388,7 +393,9 @@ export function Transcript({
               rows.slice(start, end).map((row) => (
               <Fragment key={drawKey(row, replaced)}>
                 {row.key === newSince ? <NewSince /> : null}
-                {row.kind === 'message' ? (
+                {row.kind === 'message' && row.failed ? (
+                  <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} tabIndex={row.key === tabStop ? 0 : -1} />
+                ) : row.kind === 'message' ? (
                   <MessageRow row={row} agent={agent} tabIndex={row.key === tabStop ? 0 : -1} />
                 ) : row.kind === 'decision' ? (
                   <DecisionRow row={row} tabIndex={row.key === tabStop ? 0 : -1} />

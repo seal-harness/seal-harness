@@ -1,12 +1,12 @@
-import { useState } from 'react'
+import { useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { sendMessage } from '../../core/api/sessions'
 import { attachmentLimits } from '../../core/attachments/limits'
-import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
+import { sendRefusalText, TRAY_BLOCK_TEXT, type Tray } from '../../core/attachments/tray'
 import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import type { SendBlock } from '../../core/sessions/sending'
 import { usePorts, useStore } from '../bind/core'
-import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
+import { AttachButton, AttachedFiles, DropHint, useDropAndPaste } from './Attachments'
 
 const BLOCKED: Record<SendBlock, string> = {
   offline: 'Sending is off until live updates are back',
@@ -15,8 +15,11 @@ const BLOCKED: Record<SendBlock, string> = {
 }
 
 /** The message box. It owns only its draft, so typing redraws nothing else. */
-export function Composer({ sessionId, drafts, label, provider = null, readOnly = false, blocked = null }: {
+export function Composer({ sessionId, drafts, tray, box, label, provider = null, readOnly = false, blocked = null }: {
   sessionId: string; drafts: Drafts; label: string
+  /** The files going with the message (see useTray). */
+  tray: Tray
+  box?: Ref<HTMLTextAreaElement>
   /** The provider that receives attached images. */
   provider?: string | null
   /** An archived session takes no messages; its draft is kept. */
@@ -28,7 +31,6 @@ export function Composer({ sessionId, drafts, label, provider = null, readOnly =
   const draft = useStore(drafts.draft(sessionId))
   const [send] = useState(() => createAction((m: { text: string; ids: string[] }) => sendMessage(ports, sessionId, m.text, m.ids)))
   const state = useStore(send)
-  const tray = useTray(sessionId)
   const files = useStore(tray)
   const drop = useDropAndPaste(tray, !readOnly)
   const pending = state.phase === 'pending'
@@ -68,6 +70,7 @@ export function Composer({ sessionId, drafts, label, provider = null, readOnly =
     <div className={readOnly ? 'composer is-off' : 'composer'} {...drop.zone}>
       <DropHint over={drop.over} />
       <textarea
+        ref={box}
         rows={1}
         aria-label={`Message to ${label}`}
         placeholder={readOnly ? 'Restore this session to write a message' : `Message ${label}…`}
