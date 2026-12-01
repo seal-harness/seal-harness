@@ -93,6 +93,11 @@ it('an existing list can never be switched to anyone, and a set limit cannot be 
   expect(channelProblems({ ...fieldsOf(listed), limit: '2.5' }, listed, 'telegram').limit).toMatch(/whole number/)
 })
 
+it('a label emptied while editing is refused; a channel saved without one may stay without one', () => {
+  expect(channelProblems({ ...fieldsOf(tg()), label: '  ' }, tg(), 'telegram').label).toBe('Add a label.')
+  expect(channelProblems(fieldsOf(tg({ label: null })), tg({ label: null }), 'telegram')).toEqual({})
+})
+
 it('a refused save keeps the draft and sends nothing while a field is wrong', async () => {
   const g = gateway((req) => req.method === 'GET' ? { status: 200, body: [tg()] } : { status: 404, body: { error: 'channel not found: team' } })
   const page = createChannelsPage(g.ports)
