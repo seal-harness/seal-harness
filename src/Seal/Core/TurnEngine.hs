@@ -962,6 +962,9 @@ reportTurnFailure td tHandle meta mSrc paths failure = do
   entryId <- harnessIdToText <$> newHarnessId
   runDuty "broadcast" (broadcastTurnFailure (tdBroker td) sid failure) ()
   saved <- runDuty "record" (True <$ recordFailure tHandle entryId now failure) False
+  -- Pages following the session get the entry live, like any other entry.
+  when saved $
+    runDuty "entry" (broadcastNewEntries (tdBroker td) paths sid (smModel meta) (smCreatedAt meta)) ()
   runDuty "fanout"    (fanoutFailure (tdReplies td) sid (renderForChat failure)) ()
   -- After the entry, so the Problems list only points at what was written.
   for_ (tdOnTurnFailure td) $ \onFailure ->

@@ -2623,6 +2623,27 @@ turnFailureSpec = describe "turn-failure visibility" $ do
         [f] -> erCorrelation f `shouldSatisfy` maybe False (not . T.null)
         _   -> expectationFailure "expected exactly one failure entry"
 
+  it "sends the failure entry live to pages following the session" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-live"
+      seedSession paths sid
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      broker <- newStreamBroker 10
+      eventsRef <- newIORef ([] :: [BrokerEvent])
+      _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+      let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      let refs = [ r | e <- entries, erHarness e == Just "turn-failure", Just r <- [erCorrelation e] ]
+      length refs `shouldBe` 1
+      sent <- readIORef eventsRef
+      [ () | BeEntryRecorded s v <- sent, s == sid, r <- refs, r `T.isInfixOf` T.pack (show v) ]
+        `shouldSatisfy` (not . null)
+
   it "tells the failure listener once, with the entry it saved" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
       let paths = tfPaths tmp
