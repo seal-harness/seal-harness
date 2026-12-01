@@ -10,8 +10,10 @@
  *   b.setShowHidden(true)    names starting with "." too; kept for the tab
  *
  * Unlike the session's panel nothing confines the paths: the gateway
- * decides what may be read. A link is still never followed, so what the
- * page shows is always where the address says.
+ * decides what may be read. A link listed in a folder is never followed
+ * from the page, and a file reached through a link isn't shown. A folder
+ * link typed into the address is listed, though: the gateway reads it as
+ * the folder it points to, as it always has.
  */
 
 import { listFolder, readFileText, type FileEntry, type FileText } from '../api/files'

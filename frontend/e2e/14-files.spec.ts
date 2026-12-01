@@ -27,35 +27,35 @@ const addressOf = (path: string) => new RegExp(`/files\\?(?:ui=new&)?path=${enco
 async function openFolder(page: Page, dir: string) {
   await page.goto(filesUrl(dir))
   const list = page.getByRole('region', { name: 'Folder' })
-  await expect(list.getByRole('button', { name: /notes\.txt/ })).toBeVisible({ timeout: 15_000 })
+  await expect(list.getByRole('link', { name: /notes\.txt/ })).toBeVisible({ timeout: 15_000 })
   return list
 }
 
 test('browse: folders first, hidden files on request, into a folder and back by the breadcrumb', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
   const list = await openFolder(page, dir)
-  const rows = list.getByRole('button').filter({ hasText: /sub|notes|README|data|pixel|hidden/ })
+  const rows = list.getByRole('link').filter({ hasText: /sub|notes|README|data|pixel|hidden/ })
   await expect(rows.first()).toContainText('sub')
   await expect(list.getByText('.hidden')).toHaveCount(0)
   await list.getByLabel('Show hidden').check()
-  await expect(list.getByRole('button', { name: /\.hidden/ })).toBeVisible()
+  await expect(list.getByRole('link', { name: /\.hidden/ })).toBeVisible()
 
-  await list.getByRole('button', { name: /^sub/ }).click()
+  await list.getByRole('link', { name: /^sub/ }).click()
   await expect(page).toHaveURL(addressOf(`${dir}/sub`))
-  await expect(list.getByRole('button', { name: /inner\.txt/ })).toBeVisible()
+  await expect(list.getByRole('link', { name: /inner\.txt/ })).toBeVisible()
   const base = dir.split('/').pop()!
   await list.getByRole('navigation', { name: 'Folder path' }).getByRole('button', { name: base }).click()
-  await expect(list.getByRole('button', { name: /notes\.txt/ })).toBeVisible()
+  await expect(list.getByRole('link', { name: /notes\.txt/ })).toBeVisible()
 
   // Back in the browser's history goes back into the folder.
   await page.goBack()
-  await expect(list.getByRole('button', { name: /inner\.txt/ })).toBeVisible()
+  await expect(list.getByRole('link', { name: /inner\.txt/ })).toBeVisible()
 })
 
 test('text is shown as written, and the address names the file so a reload shows it again', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
   const list = await openFolder(page, dir)
-  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  await list.getByRole('link', { name: /notes\.txt/ }).click()
   const file = page.getByRole('region', { name: 'File notes.txt' })
   await expect(file.getByLabel('Text of notes.txt')).toHaveText('first line\n<b>not bold</b>\n')
   await expect(page).toHaveURL(addressOf(`${dir}/notes.txt`))
@@ -67,7 +67,7 @@ test('Markdown is shown as written, Rendered draws it with links as text; JSON i
   const dir = await fixture(gateway.home)
   await writeFile(join(dir, 'README.md'), '# Project title\n\nSome *words* here, [docs](https://example.com/docs) and [a file](/api/x/../files/download?path=/etc/hosts).\n')
   const list = await openFolder(page, dir)
-  await list.getByRole('button', { name: /README\.md/ }).click()
+  await list.getByRole('link', { name: /README\.md/ }).click()
   const file = page.getByRole('region', { name: 'File README.md' })
   await expect(file.getByLabel('Text of README.md')).toContainText('# Project title')
   await expect(file.getByRole('heading', { name: 'Project title' })).toHaveCount(0)
@@ -78,7 +78,7 @@ test('Markdown is shown as written, Rendered draws it with links as text; JSON i
   // A link to the gateway's own routes isn't a link at all: it stays as written.
   await expect(file).toContainText('[a file](/api/x/../files/download?path=/etc/hosts)')
 
-  await list.getByRole('button', { name: /data\.json/ }).click()
+  await list.getByRole('link', { name: /data\.json/ }).click()
   await expect(page.getByLabel('Text of data.json')).toHaveText('{\n  "name": "seal",\n  "list": [\n    1,\n    2\n  ]\n}')
 })
 
@@ -91,14 +91,14 @@ test('code is coloured by its language, its text unchanged; text of an unknown k
   for (const [name, text] of Object.entries(sources)) await writeFile(join(dir, name), text)
   const list = await openFolder(page, dir)
   for (const [name, source] of Object.entries(sources)) {
-    await list.getByRole('button', { name: new RegExp(name.replace('.', '\\.')) }).click()
+    await list.getByRole('link', { name: new RegExp(name.replace('.', '\\.')) }).click()
     const text = page.getByRole('region', { name: `File ${name}` }).getByLabel(`Text of ${name}`)
     const keyword = text.locator('span[style*="--hl-token-keyword"]').first()
     await expect(keyword).toHaveText(/^(const|module)$/, { timeout: 15_000 })
     await expect(keyword).not.toHaveCSS('color', await text.evaluate((e) => getComputedStyle(e).color))
     await expect(text).toHaveText(source)
   }
-  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  await list.getByRole('link', { name: /notes\.txt/ }).click()
   const plain = page.getByLabel('Text of notes.txt')
   await expect(plain).toHaveAttribute('data-language', 'text')
   await expect(plain.locator('span')).toHaveCount(0)
@@ -108,7 +108,7 @@ test('code is coloured by its language, its text unchanged; text of an unknown k
 test('an image is drawn, and opens large with no link to the file; its Download is checked', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
   const list = await openFolder(page, dir)
-  await list.getByRole('button', { name: /pixel\.png/ }).click()
+  await list.getByRole('link', { name: /pixel\.png/ }).click()
   const img = page.getByRole('region', { name: 'File pixel.png' }).getByRole('img', { name: 'pixel.png' })
   await expect(img).toBeVisible()
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBe(1)
@@ -135,7 +135,7 @@ test('download fetches the file in checked chunks and saves it whole', async ({ 
   const chunks: string[] = []
   page.on('request', (r) => { if (r.url().includes('/api/files/download/chunk')) chunks.push(r.url()) })
   const list = await openFolder(page, dir)
-  await list.getByRole('button', { name: /big\.bin/ }).click()
+  await list.getByRole('link', { name: /big\.bin/ }).click()
   const file = page.getByRole('region', { name: 'File big.bin' })
   await expect(file.getByText("This file isn't text. Download it to open it.")).toBeVisible()
   const saved = page.waitForEvent('download')
@@ -145,7 +145,7 @@ test('download fetches the file in checked chunks and saves it whole', async ({ 
   const got = await readFile((await d.path())!)
   expect(createHash('sha256').update(got).digest('hex')).toBe(createHash('sha256').update(big).digest('hex'))
   expect(chunks).toHaveLength(2)
-  await expect(file.getByRole('status').filter({ hasText: 'Downloaded big.bin.' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Download', exact: true }).getByRole('status')).toHaveText('Downloaded big.bin.')
 })
 
 test('a file over the size limit asks first, and Cancel fetches nothing', async ({ page, gateway }) => {
@@ -159,7 +159,7 @@ test('a file over the size limit asks first, and Cancel fetches nothing', async 
     await route.fulfill({ response: res, json: { ...body, size: 3_200_000_000, chunkCount: 763 } })
   })
   const list = await openFolder(page, dir)
-  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  await list.getByRole('link', { name: /notes\.txt/ }).click()
   await page.getByRole('region', { name: 'File notes.txt' }).getByRole('button', { name: 'Download' }).click()
   const ask = page.getByRole('dialog', { name: 'notes.txt is 3.0 GB. Download it all?' })
   await expect(ask).toBeVisible()
@@ -186,11 +186,11 @@ test('a folder like .ssh opens by address and again after a reload, with its war
   page.on('request', (r) => { if (r.isNavigationRequest()) paths.push(new URL(r.url()).pathname) })
   await page.goto(filesUrl(ssh))
   const list = page.getByRole('region', { name: 'Folder' })
-  await expect(list.getByRole('button', { name: /config/ })).toBeVisible({ timeout: 15_000 })
+  await expect(list.getByRole('link', { name: /config/ })).toBeVisible({ timeout: 15_000 })
   await expect(list.locator('.files-warning')).toHaveText('This directory contains sensitive files')
   await expect(list.locator('.files-warning')).toBeInViewport()
   await page.reload()
-  await expect(list.getByRole('button', { name: /config/ })).toBeVisible({ timeout: 15_000 })
+  await expect(list.getByRole('link', { name: /config/ })).toBeVisible({ timeout: 15_000 })
   await expect(page).toHaveURL(addressOf(ssh))
   expect(paths.length).toBeGreaterThan(1)
   for (const p of paths) expect(p).toBe('/files')
@@ -200,22 +200,25 @@ test('the folder tree: folders above the address are open, a folder opens and cl
   const dir = await fixture(gateway.home)
   await openFolder(page, dir)
   const tree = page.getByRole('navigation', { name: 'Folder tree' })
-  const homeName = gateway.home.split('/').pop()!
-  const home = tree.getByRole('button', { name: homeName, exact: true })
-  const mine = tree.getByRole('button', { name: dir.split('/').pop()!, exact: true })
+  // The rows are found by their path: the tree lists all of /tmp, and finding one of thousands of
+  // rows by its accessible name takes the browser long enough to run out the time on a busy machine.
+  const row = (path: string) => tree.locator(`a.files-tree-row[title="${path}"]`)
+  const home = row(gateway.home)
+  const mine = row(dir)
   // Each folder down from / is listed after the one above it, through big folders like /tmp.
   await expect(home).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
   await expect(mine).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 })
+  await expect(mine).toHaveAccessibleName(dir.split('/').pop()!)
 
   await mine.click()
   await expect(mine).toHaveAttribute('aria-expanded', 'true')
-  const sub = tree.getByRole('button', { name: 'sub', exact: true })
+  const sub = row(`${dir}/sub`)
   await sub.click()
   await expect(page).toHaveURL(addressOf(`${dir}/sub`))
   await expect(sub).toHaveAttribute('aria-expanded', 'true')
-  await expect(tree.getByRole('button', { name: 'inner.txt', exact: true })).toBeVisible()
+  await expect(row(`${dir}/sub/inner.txt`)).toBeVisible()
   // Hidden names stay hidden in the tree too until Show hidden is on.
-  await expect(tree.getByText('.hidden')).toHaveCount(0)
+  await expect(row(`${dir}/.hidden`)).toHaveCount(0)
 
   // Closed by hand: stays closed, also after a reload.
   await home.click()
@@ -238,10 +241,10 @@ test('on a narrow window the folder tree opens from Folders and leads back to th
   await list.getByRole('button', { name: 'Folders' }).click()
   await expect(tree).toBeVisible()
   await expect(list).toBeHidden()
-  await tree.getByRole('button', { name: dir.split('/').pop()!, exact: true }).click()
-  await expect(list.getByRole('button', { name: /notes\.txt/ })).toBeVisible()
+  await tree.locator(`a.files-tree-row[title="${dir}"]`).click()
+  await expect(list.getByRole('link', { name: /notes\.txt/ })).toBeVisible()
   await expect(tree).toBeHidden()
-  await list.getByRole('button', { name: /notes\.txt/ }).click()
+  await list.getByRole('link', { name: /notes\.txt/ }).click()
   await expect(page.getByRole('region', { name: 'File notes.txt' })).toBeVisible()
   await expect(list).toBeHidden()
 })

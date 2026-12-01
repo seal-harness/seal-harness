@@ -11,7 +11,7 @@ const FOLDERS: Record<string, FileEntry[]> = { '/': [dir('srv'), file('notes'), 
 
 const flush = () => act(() => new Promise<void>((r) => setTimeout(r, 0)))
 
-it('folders open and close in place and lead there; a file leads there; a link is listed but not a button', async () => {
+it('folders open and close in place and lead there; a file leads there; a link is listed but not a link', async () => {
   const f = createFakePorts()
   f.answerHttp((req) => {
     const path = new URL(req.path, 'http://x').searchParams.get('path') ?? ''
@@ -23,19 +23,40 @@ it('folders open and close in place and lead there; a file leads there; a link i
   render(<FolderTree tree={tree} showHidden={false} selected="/notes" onOpen={(p) => went.push(p)} />)
   await flush()
   const nav = screen.getByRole('navigation', { name: 'Folder tree' })
-  const srv = within(nav).getByRole('button', { name: 'srv' })
+  const srv = within(nav).getByRole('link', { name: 'srv' })
   expect(srv).toHaveAttribute('aria-expanded', 'false')
-  expect(within(nav).getByRole('button', { name: 'notes' })).toHaveAttribute('aria-current', 'true')
-  expect(within(nav).queryByRole('button', { name: 'data' })).toBeNull()
+  expect(within(nav).getByRole('link', { name: 'notes' })).toHaveAttribute('aria-current', 'true')
+  expect(within(nav).queryByRole('link', { name: 'data' })).toBeNull()
   expect(within(nav).getByText('data')).toBeInTheDocument()
 
   fireEvent.click(srv)
   await flush()
   expect(srv).toHaveAttribute('aria-expanded', 'true')
-  expect(within(nav).getByRole('button', { name: 'a.txt' })).toBeInTheDocument()
-  fireEvent.click(within(nav).getByRole('button', { name: 'a.txt' }))
+  expect(within(nav).getByRole('link', { name: 'a.txt' })).toBeInTheDocument()
+  fireEvent.click(within(nav).getByRole('link', { name: 'a.txt' }))
   fireEvent.click(srv)
   expect(srv).toHaveAttribute('aria-expanded', 'false')
-  expect(within(nav).queryByRole('button', { name: 'a.txt' })).toBeNull()
+  expect(within(nav).queryByRole('link', { name: 'a.txt' })).toBeNull()
   expect(went).toEqual(['/srv', '/srv/a.txt', '/srv'])
+})
+
+it('every row is a link to its place; a click with a modifier is left to the browser and changes nothing here', async () => {
+  const f = createFakePorts()
+  f.answerHttp((req) => {
+    const path = new URL(req.path, 'http://x').searchParams.get('path') ?? ''
+    return { status: 200, body: { path, entries: FOLDERS[path] ?? [], truncated: false, warning: null } }
+  })
+  const tree = openFolderTree(f.ports)
+  tree.start()
+  const went: string[] = []
+  render(<FolderTree tree={tree} showHidden={false} selected={null} onOpen={(p) => went.push(p)} />)
+  await flush()
+  const nav = screen.getByRole('navigation', { name: 'Folder tree' })
+  const srv = within(nav).getByRole('link', { name: 'srv' })
+  expect(srv).toHaveAttribute('href', '/files?path=%2Fsrv')
+  expect(within(nav).getByRole('link', { name: 'notes' })).toHaveAttribute('href', '/files?path=%2Fnotes')
+  expect(fireEvent.click(srv, { metaKey: true })).toBe(true)
+  await flush()
+  expect(srv).toHaveAttribute('aria-expanded', 'false')
+  expect(went).toEqual([])
 })
