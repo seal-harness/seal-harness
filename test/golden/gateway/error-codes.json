@@ -16,5 +16,6 @@
   "vault_exists",
   "setup_in_progress",
   "vault_unreadable",
-  "config_write_failed"
+  "config_write_failed",
+  "vault_not_open"
 ]

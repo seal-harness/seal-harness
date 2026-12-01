@@ -52,7 +52,7 @@ import Seal.Command.Skill (skillCommandSpec)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerModels, saveRuntimeConfig)
 import Seal.Config.Paths
   ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
-  , sessionWorkdir, sshAgentsDir )
+  , sessionWorkdir, sshAgentsDir, vaultFilePath )
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.Types
@@ -5598,6 +5598,28 @@ spec = describe "Seal.Gateway.API" $ do
       (st4, b4) <- runAppBody app chanReq
       st4 `shouldBe` 500
       bodyCode b4 `shouldBe` Just "vault_locked"
+
+  it "a key saved while no vault is open says whether the vault is locked or missing" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig (cfgRoot </> "config.toml") defaultRuntimeConfig
+      vault <- vaultRuntimeFromHandle Nothing
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      let paths = fakePaths { spConfig = cfgRoot }
+          app = apiApp deps0 { adPaths = paths }
+          save = testPost ["api", "providers"]
+            (A.encode (A.object [ "name" .= ("openai" :: T.Text), "api_key" .= ("sk-new" :: T.Text) ]))
+      (st1, b1) <- runAppBody app =<< save
+      st1 `shouldBe` 500
+      bodyCode b1 `shouldBe` Just "vault_not_open"
+      bodyField "state" b1 `shouldBe` Just "missing"
+      createDirectoryIfMissing True (cfgRoot </> "vault")
+      BS.writeFile (vaultFilePath paths) "sealed"
+      (_, b2) <- runAppBody app =<< save
+      bodyCode b2 `shouldBe` Just "vault_not_open"
+      bodyField "state" b2 `shouldBe` Just "locked"
 
   it "an unreadable settings file is reported with the settings_unreadable code" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do

@@ -81,9 +81,9 @@ import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath, sessionWorkdir
-  , workdirsRoot )
+  , vaultFilePath, workdirsRoot )
 import Seal.Config.Security
-  ( SecurityConfig, untrustedExecConfigFromSecurity )
+  ( SecurityConfig (scVaultPath), untrustedExecConfigFromSecurity )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
 import Seal.Tools.Exec.Untrusted
@@ -3936,13 +3936,28 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
   Just key | not (T.null key) -> do
     mh <- readIORef (vrHandleRef (adVault deps))
     case mh of
-      Nothing -> pure (Left (errJson status500 "vault not configured \x2014 run /vault setup"))
+      Nothing -> Left <$> vaultNotOpenJson deps
       Just vh -> do
         r <- vhPut vh vKey (TE.encodeUtf8 key)
         pure $ case r of
           Left e  -> Left (vaultErrJson e)
           Right _ -> Right ()
   _ -> pure (Right ())
+
+-- | The reply when a key can't be saved because no vault is open: the
+-- @vault_not_open@ code, and whether the vault file exists (@locked@:
+-- reopening it helps) or not (@missing@: it has to be made first). The
+-- message is the one this reply always had.
+vaultNotOpenJson :: ApiDeps -> IO Response
+vaultNotOpenJson deps = do
+  let path = maybe (vaultFilePath (adPaths deps)) T.unpack
+        (scVaultPath (adSecurityConfig deps))
+  exists <- doesFileExist path
+  pure $ responseLBS status500 [jsonHeader] $ A.encode $ object
+    [ "error" .= ("vault not configured \x2014 run /vault setup" :: Text)
+    , "code" .= ErrVaultNotOpen
+    , "state" .= (if exists then "locked" else "missing" :: Text)
+    ]
 
 -- | Handle PUT /api/providers/:name — update a provider's config. If
 -- @api_key@ is present and non-empty, rotates the vault key. If

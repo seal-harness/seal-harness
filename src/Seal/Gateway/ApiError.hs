@@ -50,6 +50,8 @@ data ApiErrorCode
     -- ^ Vault setup: the vault file can't be opened with the key.
   | ErrConfigWriteFailed
     -- ^ Vault setup: the key could not be recorded in the settings.
+  | ErrVaultNotOpen
+    -- ^ A key could not be saved because no vault is open.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -73,6 +75,7 @@ apiErrorCodeText = \case
   ErrSetupInProgress -> "setup_in_progress"
   ErrVaultUnreadable -> "vault_unreadable"
   ErrConfigWriteFailed -> "config_write_failed"
+  ErrVaultNotOpen -> "vault_not_open"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]
