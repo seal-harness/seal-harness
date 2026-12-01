@@ -214,6 +214,7 @@ knowledge of `Value` or `OpResult`.
 module Seal.Session.Search
   ( SearchQuery (..)
   , AuthorFilter (..)
+  , Author (..)
   , Hit (..)
   , SessionHits (..)
   , defaultSearchQuery
@@ -236,6 +237,8 @@ data Hit = Hit
   , hitAuthor  :: Author
   , hitSnippet :: Text      -- ^ redacted, width-bounded, single line
   } deriving stock (Eq, Show)
+
+-- | 'Author' is defined in §3.1 and re-exported here; 'Hit' carries it.
 
 data SessionHits = SessionHits
   { shHits  :: [Hit]        -- ^ at most sqMaxSnippets, in transcript order
