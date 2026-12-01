@@ -164,7 +164,7 @@ for (const size of SIZES) {
       expect(made.ok()).toBe(true)
       await page.goto('/automation/schedules?ui=new')
       const main = page.getByRole('main', { name: 'Automation' })
-      await expect(main.getByLabel('Automation area')).toHaveValue('schedules')
+      await expect(main.getByLabel('Settings area')).toHaveValue('schedules')
       const list = main.getByRole('region', { name: 'Schedules' })
       await list.getByRole('button', { name: new RegExp(`e2e-narrow-${size.tag}`) }).click()
       await expect(list).toBeHidden()
@@ -204,6 +204,14 @@ test('in a wide window the session list stands beside the page and there is no l
   await expect(root(page)).not.toHaveClass(/is-narrow/)
   await expect(page.getByRole('navigation', { name: 'Sessions' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
+})
+
+test('the Files link in the top bar opens the files page', async ({ page }) => {
+  await page.goto('/?ui=new')
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Files' }).click()
+  await expect(page).toHaveURL(/\/files/)
+  await expect(page.getByRole('main', { name: 'Files' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main' }).locator('[aria-current=page]')).toHaveText('Files')
 })
 
 /**

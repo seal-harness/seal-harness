@@ -1,28 +1,44 @@
 import { useId, type MouseEvent } from 'react'
-import { format, type Route, type SettingsSection } from '../../core/routes'
+import { format, type AutomationSection, type Route, type SettingsSection } from '../../core/routes'
+import { useLayout } from '../shell/layout'
 import { navigate } from '../shell/router'
 
-/** The settings sections this app has pages for, in menu order, with their group heading. */
-export const SECTIONS: { section: SettingsSection; label: string; group?: string }[] = [
-  { section: 'agents', label: 'Agents' },
-  { section: 'skills', label: 'Skills' },
-  { section: 'providers', label: 'Providers', group: 'Connections' },
-  { section: 'repositories', label: 'Repositories' },
-  { section: 'secrets', label: 'Secrets', group: 'Security' },
-  { section: 'access', label: 'Access' },
-  { section: 'attachments', label: 'Attachments', group: 'Sessions' },
-  { section: 'appearance', label: 'Appearance', group: 'This browser' },
+export type MenuKey = SettingsSection | AutomationSection
+
+type Entry = { key: MenuKey; label: string; route: Route; group?: string }
+
+const settings = (section: SettingsSection, label: string, group?: string): Entry =>
+  ({ key: section, label, group, route: { page: 'settings', section } })
+const automation = (section: AutomationSection, label: string, group?: string): Entry =>
+  ({ key: section, label, group, route: { page: 'automation', section } })
+
+/** The settings menu in order, with its group headings: settings sections and the automation pages. */
+export const MENU: Entry[] = [
+  settings('agents', 'Agents'),
+  settings('skills', 'Skills'),
+  settings('providers', 'Providers', 'Connections'),
+  settings('repositories', 'Repositories'),
+  automation('schedules', 'Schedules', 'Automation'),
+  automation('channels', 'Channels'),
+  settings('secrets', 'Secrets', 'Security'),
+  settings('access', 'Access'),
+  settings('attachments', 'Attachments', 'Sessions'),
+  settings('appearance', 'Appearance', 'This browser'),
 ]
 
-export function SubNav({ active }: { active: SettingsSection }) {
+/** The label of a menu entry. */
+export function menuLabel(key: MenuKey): string | undefined {
+  return MENU.find((m) => m.key === key)?.label
+}
+
+export function SubNav({ active }: { active: MenuKey }) {
   return (
     <nav className="subnav" aria-label="Settings">
-      {SECTIONS.map(({ section, label, group }) => {
-        const route: Route = { page: 'settings', section }
-        const on = section === active
+      {MENU.map(({ key, label, group, route }) => {
+        const on = key === active
         const open = (e: MouseEvent) => { e.preventDefault(); navigate(route) }
         return (
-          <span key={section} style={{ display: 'contents' }}>
+          <span key={key} style={{ display: 'contents' }}>
             {group ? <div className="subnav-group">{group}</div> : null}
             <a href={format(route)} className={on ? 'subnav-item is-active' : 'subnav-item'} aria-current={on ? 'page' : undefined} onClick={open}>
               {label}
@@ -34,8 +50,24 @@ export function SubNav({ active }: { active: SettingsSection }) {
   )
 }
 
-/** In a narrow window the menu becomes one select above the list, as "Settings area". */
-export function SubNavSelect<T extends string>({ label, options, active, onChoose }: {
+/** The settings menu: beside the page, or in a narrow window one select above the list, as "Settings area". */
+export function SettingsMenu({ active }: { active: MenuKey }) {
+  const { slim } = useLayout()
+  if (!slim) return <SubNav active={active} />
+  return (
+    <SubNavSelect
+      label="Settings area"
+      options={MENU.map((m) => ({ value: m.key, label: m.label }))}
+      active={active}
+      onChoose={(key) => {
+        const chosen = MENU.find((m) => m.key === key)
+        if (chosen) navigate(chosen.route)
+      }}
+    />
+  )
+}
+
+function SubNavSelect<T extends string>({ label, options, active, onChoose }: {
   label: string
   options: { value: T; label: string }[]
   active: T

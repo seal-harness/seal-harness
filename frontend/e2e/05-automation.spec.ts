@@ -3,13 +3,21 @@ import { test, expect } from './fixtures'
 
 const automation = (page: Page) => page.getByRole('main', { name: 'Automation' })
 
-test('the automation menu opens schedules and channels by their address', async ({ page }) => {
+test('schedules and channels sit in the settings menu and open by their address', async ({ page }) => {
   await page.goto('/automation?ui=new')
-  const menu = page.getByRole('navigation', { name: 'Automation' })
+  const main = page.getByRole('navigation', { name: 'Main' })
+  await expect(main.getByRole('link')).toHaveText(['Sessions', 'Files', 'Settings'])
+  await expect(main.locator('[aria-current=page]')).toHaveText('Settings')
+  const menu = page.getByRole('navigation', { name: 'Settings' })
   await expect(menu.locator('[aria-current=page]')).toHaveText('Schedules')
   await menu.getByRole('link', { name: 'Channels' }).click()
   await expect(page).toHaveURL(/\/automation\/channels/)
   await expect(menu.locator('[aria-current=page]')).toHaveText('Channels')
+  await menu.getByRole('link', { name: 'Agents' }).click()
+  await expect(page).toHaveURL(/\/settings\/agents/)
+  await menu.getByRole('link', { name: 'Schedules' }).click()
+  await expect(page).toHaveURL(/\/automation\/schedules/)
+  await expect(automation(page)).toBeVisible()
   await page.goto('/cron?ui=new')
   await expect(page).toHaveURL(/\/automation\/schedules/)
   await expect(automation(page)).toBeVisible()
