@@ -18,7 +18,6 @@ export type SessionSetup = {
 
 export type SetupApi = {
   setupRepo(sessionId: string, url: string, branch?: string): Promise<Result<{ message: string }>>
-  setAgent(sessionId: string, agent: string): Promise<Result<unknown>>
   setPrompt(sessionId: string, text: string, name: string): Promise<Result<unknown>>
   setFrontMatter(sessionId: string, enabled: boolean): Promise<Result<unknown>>
   /** Keep the address for next time's suggestions. */
@@ -34,10 +33,11 @@ export function needsSetup(s: SessionSetup): boolean {
 
 /**
  * Set up a created session, in order: clone the repository; then either use
- * the agent file, or put back the agent the person chose (a repository with
- * its own agents.md would otherwise replace it), or take away the agent Seal
- * bound when the person chose none; then leave out Seal's
- * guidance if asked. The first step that fails stops the rest and says why.
+ * the agent file, or take away the agent Seal (or the repository) bound when
+ * the person chose none; then leave out Seal's guidance if asked. An agent
+ * the person chose was named when the session was created, and Seal keeps
+ * it: a repository's own agents.md is used only when nothing was chosen.
+ * The first step that fails stops the rest and says why.
  */
 export async function prepareSession(api: SetupApi, sessionId: string, s: SessionSetup): Promise<Result<unknown>> {
   const fail = (r: Result<unknown>, what: string): Result<unknown> =>
@@ -54,9 +54,6 @@ export async function prepareSession(api: SetupApi, sessionId: string, s: Sessio
   if (s.agentFile) {
     const r = await api.setPrompt(sessionId, s.agentFile.content, s.agentFile.name)
     if (!r.ok) return fail(r, `use the agent file ${s.agentFile.name}`)
-  } else if (s.agent !== null && s.repo) {
-    const r = await api.setAgent(sessionId, s.agent)
-    if (!r.ok) return fail(r, `switch to the agent ${s.agent}`)
   } else if (s.noAgent) {
     const r = await api.clearAgent(sessionId)
     if (!r.ok) return fail(r, 'run the session without an agent')

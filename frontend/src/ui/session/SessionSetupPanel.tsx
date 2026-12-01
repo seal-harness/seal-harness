@@ -24,9 +24,9 @@ export function SessionSetupPanel({ sessionId, session }: { sessionId: string; s
     clearAgent: () => clearSessionAgent(ports, sessionId),
     setPrompt: (text, name) => setSessionPrompt(ports, sessionId, text, name),
     setFrontMatter: (on) => setSealFrontMatter(ports, sessionId, on),
-  }, { agent: session.agent, frontMatter: session.sealFrontMatter !== false }))
+  }, { agent: session.agent, agentFile: session.agentFile, frontMatter: session.sealFrontMatter !== false }))
   const s = useStore(setup)
-  useEffect(() => setup.seen({ agent: session.agent, frontMatter: session.sealFrontMatter !== false }), [setup, session.agent, session.sealFrontMatter])
+  useEffect(() => setup.seen({ agent: session.agent, agentFile: session.agentFile, frontMatter: session.sealFrontMatter !== false }), [setup, session.agent, session.agentFile, session.sealFrontMatter])
   const def = agents.find((a) => a.isDefault)?.id ?? null
   // A name the list doesn't have (e.g. an agent file's) is still shown as it is.
   const unknown = s.agent !== null && !agents.some((a) => a.id === s.agent) ? s.agent : null

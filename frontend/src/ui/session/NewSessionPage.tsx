@@ -4,7 +4,7 @@ import { listMachines } from '../../core/api/machines'
 import type { Result } from '../../core/api/client'
 import { listProviders } from '../../core/api/providers'
 import { listRepos } from '../../core/api/repos'
-import { addRepoHistory, addTypedModel, clearSessionAgent, getUiState, putLastOptions, setSealFrontMatter, setSessionAgent, setSessionPrompt, setupRepo } from '../../core/api/sessionSetup'
+import { addRepoHistory, addTypedModel, clearSessionAgent, getUiState, putLastOptions, setSealFrontMatter, setSessionPrompt, setupRepo } from '../../core/api/sessionSetup'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
 import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
@@ -104,7 +104,7 @@ export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: 
 }
 
 /** The one-off agent file: dropped here or chosen, its text is the session's whole agent prompt. */
-export function AgentFileDrop({ file, onFile, disabled }: { file: AgentFile | null; onFile: (f: AgentFile | null) => void; disabled: boolean }) {
+export function AgentFileDrop({ file, onFile, disabled }: { file: Pick<AgentFile, 'name'> | null; onFile: (f: AgentFile | null) => void; disabled: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   const read = async (f: File | undefined) => { if (f) onFile({ name: f.name, content: await f.text() }) }
@@ -205,7 +205,6 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const setupProblem = (hasRepo ? repoProblem(repo) : null) ?? (hasRepo ? branchProblem(branch) : null)
   const setupApi: SetupApi = {
     setupRepo: (id, url, b) => setupRepo(ports, id, url, b),
-    setAgent: (id, a) => setSessionAgent(ports, id, a),
     setPrompt: (id, text, name) => setSessionPrompt(ports, id, text, name),
     setFrontMatter: (id, on) => setSealFrontMatter(ports, id, on),
     remember: (url) => addRepoHistory(ports, url),
@@ -341,7 +340,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           </div>
         </div>
         <p className="hint">Agent and model come from setup unless you choose others here.</p>
-        {hasRepo && <p className="hint">Seal clones the repository first. One with .agents/agents.md brings its own agent, unless you choose one.</p>}
+        {hasRepo && <p className="hint">Seal clones the repository first. If you leave the agent on Default, a repository with .agents/agents.md brings its own agent; an agent, None or an agent file you choose here is kept.</p>}
         {setupProblem && <p className="field-error" role="status">{setupProblem}</p>}
         {noProvider && (
           <p className="t-meta warn" role="status">
