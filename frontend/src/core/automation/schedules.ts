@@ -1,8 +1,9 @@
 import { listAgents, type Agent } from '../api/agents'
-import type { Result } from '../api/client'
-import { createSchedule, deleteSchedule, listSchedules, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
+import { isStaleVersion, type Result } from '../api/client'
+import { createSchedule, deleteSchedule, listSchedules, schedule as scheduleDecoder, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
 import { bool, obj, str } from '../decode'
 import type { Ports } from '../ports'
+import { createStore } from '../store'
 import { createSettingsDrafts } from '../settings/drafts'
 import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
@@ -81,11 +82,26 @@ export function createSchedulesPage(ports: Ports) {
   const newDrafts = createSettingsDrafts(ports.tabStore, 'schedules-new', newScheduleFields)
   const newForm = () => newDrafts.get().items.form ?? EMPTY_NEW
   const find = (id: string) => (list.get().data ?? []).find((s) => s.id === id)
+  // Schedules whose last save Seal refused because they changed since the draft started.
+  const refused = createStore<Readonly<Record<string, true>>>({})
+  const settle = (id: string) => {
+    if (!refused.get()[id]) return
+    const { [id]: _, ...rest } = refused.get()
+    refused.set(rest)
+  }
   return {
     list,
     agents,
     selection,
     drafts,
+    refused,
+    /** Whether Seal refused the draft's save because the schedule changed since the draft started. */
+    conflicted: (id: string): boolean => drafts.get().items[id] !== undefined && refused.get()[id] === true,
+    /** Go on with the draft over the schedule as stored now; saving then replaces it. */
+    keepMine(s: Schedule) {
+      drafts.rebase(s.id, fieldsOf(s), s.version)
+      settle(s.id)
+    },
     newDrafts,
     newForm,
     /** Keep what is typed into the new-schedule form in this tab. */
@@ -133,24 +149,34 @@ export function createSchedulesPage(ports: Ports) {
     },
     /** Keep edited fields as a draft; edits that match the saved schedule are no draft. */
     edit(s: Schedule, f: ScheduleFields) {
-      drafts.set(s.id, same(f, fieldsOf(s)) ? null : f)
+      drafts.set(s.id, same(f, fieldsOf(s)) ? null : f, fieldsOf(s), s.version)
     },
-    revert: (id: string) => drafts.set(id, null),
+    /** Drop the draft: the schedule shows as stored. */
+    revert(id: string) {
+      drafts.set(id, null)
+      settle(id)
+    },
     /**
      * Switch the saved schedule on or off at once. Only that is sent;
      * unsaved edits in the form stay a draft.
      */
     async setEnabled(id: string, enabled: boolean): Promise<Result<Schedule>> {
+      const before = find(id)?.version
       const r = await updateSchedule(ports, id, { enabled })
-      if (r.ok) list.put(r.value)
-      else if (r.error.kind === 'unknown') void list.reload()
+      if (r.ok) {
+        list.put(r.value)
+        // This tab's own switch doesn't make its draft stale.
+        if (before && drafts.get().versions[id] === before) drafts.rebase(id, fieldsOf(r.value), r.value.version)
+      } else if (r.error.kind === 'unknown') void list.reload()
       return r
     },
     /**
      * Send what changed in the draft of one schedule. Nothing is sent while
      * a field has a problem. On success the list shows the schedule as the
      * gateway stored it, and the draft goes unless it changed while saving.
-     * Otherwise the draft stays; with no answer the list reloads.
+     * Otherwise the draft stays; with no answer the list reloads. The
+     * version the draft started from goes along; when Seal refuses it as
+     * stale, the list shows the schedule as stored and a choice is needed.
      */
     async save(id: string): Promise<Result<Schedule>> {
       const sent = drafts.get().items[id]
@@ -158,11 +184,16 @@ export function createSchedulesPage(ports: Ports) {
       if (!sent || !saved) return { ok: false, error: { kind: 'refused', message: 'There is nothing to save.' } }
       const problem = Object.values(fieldProblems(sent))[0]
       if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
-      const r = await updateSchedule(ports, id, changeFrom(fieldsOf(saved), sent))
+      if (refused.get()[id]) return { ok: false, error: { kind: 'refused', message: 'This schedule was changed elsewhere. Choose a version before saving.' } }
+      const r = await updateSchedule(ports, id, changeFrom(fieldsOf(saved), sent), drafts.get().versions[id])
       if (r.ok) {
         list.put(r.value)
         const now = drafts.get().items[id]
         if (now && same(now, sent)) drafts.set(id, null)
+        else if (now) drafts.rebase(id, fieldsOf(r.value), r.value.version)
+      } else if (isStaleVersion(r.error)) {
+        refused.set({ ...refused.get(), [id]: true })
+        try { list.put(scheduleDecoder(r.error.details)) } catch { void list.reload() }
       } else if (r.error.kind === 'unknown') {
         void list.reload()
       }

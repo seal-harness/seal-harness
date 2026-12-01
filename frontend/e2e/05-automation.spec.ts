@@ -76,7 +76,7 @@ test('an edit is kept after reloading, Save stores only what changed, and the ga
   await automation(page).getByRole('button', { name: 'Save changes' }).click()
   await expect(automation(page).getByRole('status')).toHaveText(/^Saved \d\d:\d\d$/)
   await expect(list.getByRole('button', { name: /e2e-edit/ })).toContainText('Every weekday at 08:30')
-  expect(bodies).toEqual(['{"schedule":"30 8 * * 1-5"}'])
+  expect(bodies.map((b) => JSON.parse(b))).toEqual([{ schedule: '30 8 * * 1-5', if_version: expect.any(String) }])
   const stored = await (await page.request.get(`/api/cron/${id}`)).json()
   expect(stored).toMatchObject({ schedule: '30 8 * * 1-5', timezone: 'Europe/Berlin', name: 'e2e-edit' })
 })
@@ -114,6 +114,29 @@ test('a save the gateway refuses shows its reason and keeps the edit', async ({ 
   await expect(card).toContainText('Your changes were not saved')
   await expect(card).toContainText('name must be 1-100 characters')
   await expect(page.getByLabel('Name')).toHaveValue('e2e-refused-renamed')
+})
+
+test('a schedule changed elsewhere since it was opened is refused by Seal, keeps the edit, and asks which version to go on with', async ({ page }) => {
+  const id = await schedule(page, 'e2e-stale')
+  await page.goto('/automation/schedules?ui=new')
+  await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-stale/ }).click()
+  await page.getByLabel('Message to the agent').fill('Mine')
+  expect((await page.request.put(`/api/cron/${id}`, { data: { prompt: 'Theirs' } })).ok()).toBe(true)
+
+  await automation(page).getByRole('button', { name: 'Save changes' }).click()
+  const notice = automation(page).getByRole('alert')
+  await expect(notice).toContainText('This schedule was changed elsewhere while you were editing')
+  await expect(page.getByLabel('Message to the agent')).toHaveValue('Mine')
+  await expect(automation(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  expect(await (await page.request.get(`/api/cron/${id}`)).json()).toMatchObject({ prompt: 'Theirs' })
+  await notice.getByRole('button', { name: 'Compare' }).click()
+  await expect(notice.getByRole('group', { name: 'Your edits and the saved version' })).toContainText('Theirs')
+
+  await notice.getByRole('button', { name: 'Keep mine' }).click()
+  await expect(notice).toHaveCount(0)
+  await automation(page).getByRole('button', { name: 'Save changes' }).click()
+  await expect(automation(page).getByRole('status')).toHaveText(/^Saved/)
+  expect(await (await page.request.get(`/api/cron/${id}`)).json()).toMatchObject({ prompt: 'Mine' })
 })
 
 test('Enabled switches the saved schedule at once and leaves unsaved edits alone', async ({ page }) => {

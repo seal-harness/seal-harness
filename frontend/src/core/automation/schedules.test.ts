@@ -155,3 +155,50 @@ it('delete removes only that schedule once Seal confirms; a failed delete keeps 
   expect(page.list.get().data!.map((s) => s.id)).toEqual(['b1'])
   expect(page.drafts.get().items).toEqual({})
 })
+
+it('a save names the version its draft started from; a refusal for a run since keeps the draft until a version is chosen', async () => {
+  let stored = { ...wire('n1'), version: 'v1' }
+  const g = gateway((req) => {
+    if (req.method === 'GET') return listOrAgents(req, [stored])
+    const sent = req.body as { name?: string; if_version?: string }
+    if (sent.if_version !== stored.version) return { status: 409, body: { error: 'changed', code: 'stale_version', details: stored } }
+    stored = { ...stored, ...(sent.name ? { name: sent.name } : {}), version: 'v3' }
+    return { status: 200, body: stored }
+  })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  const now = () => page.list.get().data![0]!
+  page.edit(now(), { ...fieldsOf(now()), name: 'mine' })
+  stored = { ...stored, run_count: 1, version: 'v2' }
+
+  expect(await page.save('n1')).toMatchObject({ ok: false, error: { code: 'stale_version' } })
+  expect(g.requests.find((r) => r.method === 'PUT')!.body).toEqual({ name: 'mine', if_version: 'v1' })
+  expect(page.conflicted('n1')).toBe(true)
+  expect(now()).toMatchObject({ runs: 1, version: 'v2' })
+  expect(page.drafts.get().items.n1).toMatchObject({ name: 'mine' })
+  expect(await page.save('n1')).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(g.requests.filter((r) => r.method === 'PUT')).toHaveLength(1)
+
+  page.keepMine(now())
+  expect(page.conflicted('n1')).toBe(false)
+  expect((await page.save('n1')).ok).toBe(true)
+  expect(g.requests.filter((r) => r.method === 'PUT')[1]!.body).toEqual({ name: 'mine', if_version: 'v2' })
+  expect(stored.name).toBe('mine')
+})
+
+it("switching on or off from this tab doesn't make its own draft stale", async () => {
+  let stored = { ...wire('n1', { enabled: false }), version: 'v1' }
+  const g = gateway((req) => {
+    if (req.method === 'GET') return listOrAgents(req, [stored])
+    const sent = req.body as { name?: string; enabled?: boolean; if_version?: string }
+    if (sent.if_version !== undefined && sent.if_version !== stored.version) return { status: 409, body: { error: 'changed', code: 'stale_version', details: stored } }
+    stored = { ...stored, ...(sent.name ? { name: sent.name } : {}), ...(sent.enabled !== undefined ? { enabled: sent.enabled } : {}), version: `${stored.version}+` }
+    return { status: 200, body: stored }
+  })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  page.edit(page.list.get().data![0]!, { ...fieldsOf(page.list.get().data![0]!), name: 'renamed' })
+  expect((await page.setEnabled('n1', true)).ok).toBe(true)
+  expect((await page.save('n1')).ok).toBe(true)
+  expect(stored).toMatchObject({ name: 'renamed', enabled: true })
+})

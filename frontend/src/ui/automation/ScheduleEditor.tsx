@@ -1,9 +1,12 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
+import { isStaleVersion } from '../../core/api/client'
 import type { Schedule } from '../../core/api/schedules'
 import { fieldProblems, fieldsOf, type SchedulesPage } from '../../core/automation/schedules'
 import { usePorts, useStore } from '../bind/core'
+import { ChooseVersion } from '../settings/ChangedElsewhere'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
+import { ConflictNotice } from '../settings/ConflictNotice'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
 import { ActionFailed } from './ActionFailed'
@@ -15,6 +18,8 @@ import { ScheduleStatePill } from './ScheduleStatePill'
 export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: SchedulesPage }) {
   const ports = usePorts()
   const drafts = useStore(page.drafts)
+  useStore(page.refused)
+  const conflicted = page.conflicted(schedule.id)
   const agents = useStore(page.agents).data ?? []
   const draft = drafts.items[schedule.id]
   const f = draft ?? fieldsOf(schedule)
@@ -72,18 +77,33 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
           <ScheduleFigures schedule={schedule} />
         </div>
       </div>
-      {draft ? <SaveFailed state={saving} at={at} /> : null}
+      {conflicted && draft ? (
+        <ConflictNotice
+          what="schedule"
+          rows={[
+            { label: 'Name', mine: draft.name, saved: schedule.name },
+            { label: 'Schedule', mine: draft.schedule, saved: schedule.schedule },
+            { label: 'Time zone', mine: draft.timezone || 'UTC', saved: schedule.timezone ?? 'UTC' },
+            { label: 'Agent', mine: draft.agentId || 'Default agent', saved: schedule.agentId ?? 'Default agent' },
+            { label: 'Message', mine: draft.message, saved: schedule.message },
+          ]}
+          onKeepMine={() => page.keepMine(schedule)}
+          onLoadSaved={() => page.revert(schedule.id)}
+        />
+      ) : null}
+      {draft && !(saving.phase === 'refused' && isStaleVersion(saving.error)) ? <SaveFailed state={saving} at={at} /> : null}
       <ActionFailed state={removing} at={at} title="The schedule was not deleted" />
       <ActionFailed state={toggling} at={at} title={schedule.enabled ? 'The schedule was not switched off' : 'The schedule was not switched on'} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {removing.phase === 'unknown' ? <span className="warn">No answer from Seal. The schedule is still listed, so it was probably not deleted.</span>
+            : conflicted ? <ChooseVersion />
             : !quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the schedule" />
             : draft && blocked ? <span className="unsaved" id="scSaveWhy">Not saved. Fix the {Object.keys(problems).length > 1 ? 'fields marked above' : problems.schedule ? 'schedule' : problems.name ? 'name' : 'message'} first.</span>
             : draft ? <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
             : null}
         </div>
-        <button type="button" className="btn btn-primary" disabled={!draft || blocked || saving.phase === 'pending'} aria-describedby={draft && blocked ? 'scSaveWhy' : undefined} onClick={() => void save.start(undefined)}>Save changes</button>
+        <button type="button" className="btn btn-primary" disabled={!draft || blocked || conflicted || saving.phase === 'pending'} aria-describedby={draft && blocked ? 'scSaveWhy' : undefined} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(schedule.id)}>Revert</button> : null}
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete schedule</button>
       </div>

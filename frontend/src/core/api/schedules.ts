@@ -5,7 +5,8 @@ import { request, type Result } from './client'
 /**
  * One schedule: a message sent to an agent whenever its five-part schedule
  * text matches. Times are the gateway's ISO strings. `nextRun` is only
- * known when the schedule was read on its own (`getSchedule`).
+ * known when the schedule was read on its own (`getSchedule`). `version`
+ * is Seal's version of it, when Seal sends one; a run changes it too.
  */
 export type Schedule = {
   id: string
@@ -21,6 +22,7 @@ export type Schedule = {
   runs: number
   failuresInARow: number
   nextRun?: string | null
+  version?: string
 }
 
 const raw = obj({
@@ -34,6 +36,7 @@ const raw = obj({
   last_fire: nullable(str),
   run_count: nullable(num),
   consecutive_failures: nullable(num),
+  version: nullable(str),
 })
 
 export const schedule: Decoder<Schedule> = (v, at) => {
@@ -49,6 +52,7 @@ export const schedule: Decoder<Schedule> = (v, at) => {
     lastRun: s.last_fire,
     runs: s.run_count ?? 0,
     failuresInARow: s.consecutive_failures ?? 0,
+    ...(s.version ? { version: s.version } : {}),
   }
   if (typeof v === 'object' && v !== null && 'next_fire' in v) out.nextRun = nullable(str)((v as { next_fire: unknown }).next_fire, 'next_fire')
   return out
@@ -77,9 +81,13 @@ function wireChange(c: ScheduleChange): Record<string, unknown> {
   return out
 }
 
-/** Change some parts of a schedule; answers with the schedule as stored, with its next run. */
-export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange): Promise<Result<Schedule>> =>
-  request(ports, { method: 'PUT', path: path(id), body: wireChange(change) }, schedule)
+/**
+ * Change some parts of a schedule; answers with the schedule as stored,
+ * with its next run. With `ifVersion`, Seal refuses the change when the
+ * schedule changed since that version was read, a run included.
+ */
+export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange, ifVersion?: string): Promise<Result<Schedule>> =>
+  request(ports, { method: 'PUT', path: path(id), body: { ...wireChange(change), ...(ifVersion ? { if_version: ifVersion } : {}) } }, schedule)
 
 /** A new schedule. An empty time zone or agent is left out: UTC and the default agent. */
 export type NewSchedule = { name: string; schedule: string; timezone: string; agentId: string; message: string; enabled: boolean }
