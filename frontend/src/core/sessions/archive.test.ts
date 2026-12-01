@@ -1,6 +1,7 @@
 import type { Result } from '../api/client'
 import type { HttpRequest, Ports } from '../ports'
-import { createArchive, putArchived } from './archive'
+import { setArchived } from '../api/sessions'
+import { createArchive } from './archive'
 
 function setup() {
   const calls: boolean[] = []
@@ -38,19 +39,17 @@ it('a refused or unanswered request leaves the listed state and says why', async
   expect(archive.shown(false)).toBe(false)
 })
 
-it("archiving also closes the session's own tab, found by its id; restoring touches no tab", async () => {
+it("archiving is one request: Seal closes the session's tab itself, and its answer is the outcome", async () => {
   const seen: string[] = []
   const ports = {
     clock: { now: () => 0, setTimer: () => () => {} },
     http: async (req: HttpRequest) => {
       seen.push(`${req.method} ${req.path}`)
-      if (req.path === '/api/tabs') return { status: 200, body: [{ index: 0, session_id: 'other' }, { index: 1, session_id: 's1' }] }
-      return { status: req.path.endsWith('/close') ? 204 : 200, body: req.path.endsWith('/close') ? null : { ok: true } }
+      return req.path === '/api/tabs' ? { status: 500, body: { error: 'tabs unavailable' } } : { status: 200, body: { ok: true } }
     },
   } as unknown as Ports
-  expect((await putArchived(ports, 's1', true)).ok).toBe(true)
-  expect(seen).toEqual(['PUT /api/sessions/s1/archived', 'GET /api/tabs', 'POST /api/tabs/1/close'])
-  seen.length = 0
-  await putArchived(ports, 's1', false)
+  const archive = createArchive((to) => setArchived(ports, 's1', to))
+  expect(await archive.set(true)).toEqual({ phase: 'done', to: true })
+  expect(archive.shown(false)).toBe(true)
   expect(seen).toEqual(['PUT /api/sessions/s1/archived'])
 })

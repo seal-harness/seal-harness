@@ -670,7 +670,11 @@ test('Archive makes the session read-only and moves it to Archived; Restore brin
   const id = await sessionWithTurn(page, title)
   await replied(page, id)
   const puts: string[] = []
-  page.on('request', (r) => { if (r.method() === 'PUT' && r.url().endsWith(`/api/sessions/${id}/archived`)) puts.push(r.postData() ?? '') })
+  const tabs: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().endsWith(`/api/sessions/${id}/archived`)) puts.push(r.postData() ?? '')
+    if (new URL(r.url()).pathname.startsWith('/api/tabs')) tabs.push(`${r.method()} ${new URL(r.url()).pathname}`)
+  })
   await page.goto(`/sessions/${id}?ui=new`)
   const head = page.locator('.page-head')
   const rail = page.getByRole('navigation', { name: 'Sessions' })
@@ -682,6 +686,9 @@ test('Archive makes the session read-only and moves it to Archived; Restore brin
   await expect(page.getByRole('textbox', { name: /Message to/ })).toBeDisabled()
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
   await expect(rail.getByRole('link', { name: new RegExp(title) })).toHaveCount(0)
+  // Seal closed the session's tab itself; the page touched no tab.
+  expect(tabs).toEqual([])
+  expect((await (await page.request.get('/api/tabs')).json() as { session_id: string | null }[]).some((t) => t.session_id === id)).toBe(false)
   await rail.getByRole('button', { name: /Archived \(\d+\)/ }).click()
   await expect(rail.getByRole('link', { name: new RegExp(title) })).toBeVisible()
   await page.getByRole('button', { name: 'Restore session' }).click()

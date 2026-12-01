@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { setArchived } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
-import { createArchive, putArchived } from '../../core/sessions/archive'
+import { createArchive } from '../../core/sessions/archive'
 import { agentName, providerName } from '../../core/sessions/agentName'
 import { openAsks } from '../../core/sessions/asks'
 import { isArchived, markFailed } from '../../core/sessions/list'
@@ -45,7 +46,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
   const filesButton = useRef<HTMLButtonElement>(null)
-  const [archive] = useState(() => createArchive((to) => putArchived(ports, id, to)))
+  const [archive] = useState(() => createArchive((to) => setArchived(ports, id, to)))
   const archiveState = useStore(archive)
   const listedArchived = lists ? isArchived(lists, id) : false
   useEffect(() => archive.listed(listedArchived), [archive, listedArchived])
