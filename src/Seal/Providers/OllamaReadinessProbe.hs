@@ -118,7 +118,9 @@ defaultTtlMicro = 30_000_000
 data OllamaProbes = OllamaProbes
   { oprReadiness :: IO OllamaReadiness
     -- ^ Returns the cached value /immediately/, kicking an async refresh when
-    --   the entry is older than the TTL. Never blocks on the network.
+    --   the entry is older than the TTL. Blocks on the network only for the
+    --   first read after the configured address changed (one probe, bounded
+    --   by its timeout), so an answer about the old address is never given.
   , oprRefresh   :: IO ()
     -- ^ Forks a probe and returns immediately. The startup warm only.
   , oprTotalRam  :: IO (Maybe Word64)
@@ -132,6 +134,7 @@ data CacheState = CacheState
   { csReadiness :: !OllamaReadiness
   , csFetchedAt :: !(Maybe UTCTime)
   , csInFlight  :: !(Maybe Text)  -- ^ the single-flight key currently probing
+  , csProbedKey :: !(Maybe Text)  -- ^ the single-flight key the stored answer is for
   }
 
 -- | Build the seam. The returned actions close over one cache, so two sessions
@@ -140,7 +143,7 @@ data CacheState = CacheState
 mkOllamaProbes :: ProbesConfig -> IO OllamaProbes
 mkOllamaProbes cfg = do
   cache    <- newIORef CacheState
-    { csReadiness = RdPending, csFetchedAt = Nothing, csInFlight = Nothing }
+    { csReadiness = RdPending, csFetchedAt = Nothing, csInFlight = Nothing, csProbedKey = Nothing }
   ramCache <- newIORef Nothing
   pure OllamaProbes
     { oprReadiness = readWithRefresh cfg cache
@@ -149,10 +152,25 @@ mkOllamaProbes cfg = do
     }
 
 -- | Read the cache; kick a refresh when stale or never probed. The value
--- returned is whatever the cache holds /now/, so the caller never waits.
+-- returned is whatever the cache holds /now/, so the caller never waits —
+-- except right after the configured address changed: the stored answer is
+-- about the old address, so the new one is probed before the read replies
+-- (once, bounded by the probe timeout). Otherwise a saved dead address would
+-- still read as running until the TTL ran out and a second read came.
 readWithRefresh :: ProbesConfig -> IORef CacheState -> IO OllamaReadiness
 readWithRefresh cfg cache = do
-  st  <- readIORef cache
+  st0 <- readIORef cache
+  runtimeCfg <- pcReadConfig cfg
+  let key = singleFlightKey (configuredBaseUrl runtimeCfg)
+  case csProbedKey st0 of
+    Just probed | probed /= key -> do
+      refresh cfg cache
+      st <- readIORef cache
+      pure (if csProbedKey st == Just key then csReadiness st else RdPending)
+    _ -> readCached cfg cache st0
+
+readCached :: ProbesConfig -> IORef CacheState -> CacheState -> IO OllamaReadiness
+readCached cfg cache st = do
   now <- pcNow cfg
   let ageMicro = fmap (micros . diffUTCTime now) (csFetchedAt st)
       stale = case ageMicro of
@@ -175,7 +193,7 @@ micros d = round (d * 1_000_000)
 refresh :: ProbesConfig -> IORef CacheState -> IO ()
 refresh cfg cache = do
   runtimeCfg <- pcReadConfig cfg
-  let baseUrl = fromMaybe defaultOllamaBaseUrl (providerBaseUrl runtimeCfg "ollama")
+  let baseUrl = configuredBaseUrl runtimeCfg
       key     = singleFlightKey baseUrl
   claimed <- claimSlot cache key
   when claimed $ do
@@ -185,7 +203,12 @@ refresh cfg cache = do
       { csReadiness = fromRight RdUnknown result
       , csFetchedAt = Just now
       , csInFlight  = Nothing
+      , csProbedKey = Just key
       }, () )
+
+-- | The Ollama address the config names, or the default one.
+configuredBaseUrl :: RuntimeConfig -> Text
+configuredBaseUrl runtimeCfg = fromMaybe defaultOllamaBaseUrl (providerBaseUrl runtimeCfg "ollama")
 
 -- | Atomically take the single-flight slot, but only when nothing else holds
 -- it. A global cap of one (D2.6) means a second URL waits rather than running

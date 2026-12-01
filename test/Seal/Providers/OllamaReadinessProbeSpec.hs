@@ -216,6 +216,20 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         nA <- length <$> readIORef seenA
         nA `shouldBe` 1
 
+    it "after a base_url edit a read answers for the new address, never the old one" $
+      withTwoListeners okTags serverError $ \portA portB seenA seenB -> do
+        urls <- newIORef [urlFor portA]
+        probes <- probesReadingFrom urls 2_000_000 30_000_000
+        _ <- oprRefresh probes
+        waitForCount seenA 1
+        waitForReadiness probes (RdReady 1)
+        -- Within the TTL, the address changes: the old answer is no answer,
+        -- so the read asks the new address before it replies.
+        writeIORef urls [urlFor portB]
+        oprReadiness probes `shouldReturn` RdUnknown
+        nB <- length <$> readIORef seenB
+        nB `shouldBe` 1
+
   describe "the seam record (14: no test touches the real PATH or the network)" $ do
 
     it "consults only the injected executable lookup" $ do
@@ -401,6 +415,15 @@ runtimeFor url = defaultRuntimeConfig
       , pcModels       = Nothing
       }
   }
+
+-- | Poll the cache until it reads the given state (bounded, ~3 s).
+waitForReadiness :: OllamaProbes -> OllamaReadiness -> IO ()
+waitForReadiness probes want = go (300 :: Int)
+  where
+    go 0 = oprReadiness probes `shouldReturn` want
+    go k = do
+      r <- oprReadiness probes
+      if r == want then pure () else threadDelay 10_000 >> go (k - 1)
 
 -- | Poll until the listener has seen @n@ requests (bounded).
 waitForCount :: IORef [a] -> Int -> IO ()
