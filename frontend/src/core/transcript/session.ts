@@ -95,7 +95,7 @@ export function openTranscript(
     streamListeners.forEach((fn) => fn())
   }
   const loaded = createResource(async () => {
-    const r = await getTranscript(ports, sessionId)
+    const r = await getTranscript(ports, sessionId, live.previews())
     if (r.ok) {
       live.addEntries(sessionId, r.value)
       newestLoaded = r.value[r.value.length - 1]?.id
@@ -112,7 +112,7 @@ export function openTranscript(
     const first = stream?.get().entries[0]
     if ((was.state !== 'more' && was.state !== 'failed') || first === undefined) return
     older.set({ ...was, state: 'loading' })
-    const r = await getWholeTranscript(ports, sessionId)
+    const r = await getWholeTranscript(ports, sessionId, live.previews())
     if (!r.ok) {
       older.set({ ...was, state: 'failed' })
       return

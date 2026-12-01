@@ -9,6 +9,7 @@
  *   live.reloadSession(id)          load missed updates again after that failed
  *   live.onCatchUp(fn)              told when a session's missed updates start loading
  *   live.onFrame(fn)                every usable frame (lists, activity, changes...) for other parts
+ *   live.previews()                 whether to ask for shortened tool results
  *   live.reconnectNow(); live.close()
  *
  * Only one session streams at a time: `openSession` moves the focus. On each
@@ -35,13 +36,20 @@
  *
  * Session stores publish at most once per drawn frame, however many frames
  * arrive.
+ *
+ * Long tool results are asked for shortened (`previewBytes` on the focus,
+ * and on transcript loads) once a server has said it offers that
+ * (`previews` in its hello). What the last hello said is kept in this
+ * browser, so a page opened later asks from its first load on. When a hello
+ * offers previews after the focus went without them, the focus is sent again
+ * with them alone: no replay, no position.
  */
 
 import type { Ports } from '../ports'
 import { createFrameStore, createStore, type Store, type WritableStore } from '../store'
 import { createStreamSocket, type ConnState, type SocketOptions } from '../connection/socket'
 import { getTurnRunning } from '../api/sessions'
-import { FIRST_LOAD, getTranscript, getWholeTranscript } from '../transcript/load'
+import { FIRST_LOAD, PREVIEW_BYTES, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
 import type { WireEntry } from '../wire/entry'
 import { addEntries, emptySession, lastEntryId, reduce, type GapState, type SessionStream } from './reduce'
@@ -60,6 +68,8 @@ export interface LiveConnection {
   /** Called with a session's id each time its missed updates start loading. */
   onCatchUp(fn: (sessionId: string) => void): () => void
   onFrame(fn: (f: Frame) => void): () => void
+  /** Whether the server offers shortened tool results, as it last said. */
+  previews(): boolean
   reconnectNow(): void
   close(): void
 }
@@ -94,6 +104,9 @@ export function createLiveConnection(
   let focused: Focus | null = null
   let bootId: string | null = null
   let opens = 0
+  let previews = rememberedPreviews(ports)
+  // The focus sent on this connection asked for shortened results.
+  let focusPreviewed = false
 
   const storeFor = (id: string) => {
     let s = sessions.get(id)
@@ -116,11 +129,11 @@ export function createLiveConnection(
 
   /** The entries after `from`: the newest page when it reaches back that far, else the whole transcript. */
   const loadAfter = async (id: string, from: string | undefined) => {
-    const tail = await getTranscript(ports, id)
+    const tail = await getTranscript(ports, id, previews)
     if (!tail.ok || from === undefined || tail.value.length < FIRST_LOAD || tail.value.some((e) => e.id === from)) {
       return tail
     }
-    const whole = await getWholeTranscript(ports, id)
+    const whole = await getWholeTranscript(ports, id, previews)
     if (!whole.ok) return whole
     const at = whole.value.findIndex((e) => e.id === from)
     return { ok: true as const, value: at >= 0 ? whole.value.slice(at + 1) : whole.value }
@@ -178,7 +191,8 @@ export function createLiveConnection(
     const position = focused.seq !== null && bootId !== null ? { bootId, afterSeq: focused.seq }
       : since === undefined ? { bootId, afterSeq: 0 }
       : undefined
-    if (!socket.send(focusMessage(focused.id, since, position))) return
+    if (!socket.send(focusMessage(focused.id, since, position, previews ? PREVIEW_BYTES : undefined))) return
+    focusPreviewed = previews
     focused.anchor = since
     focused.caughtUp = false
     focused.settling = position ? 'sync' : since !== undefined ? 'replay' : 'none'
@@ -215,11 +229,20 @@ export function createLiveConnection(
 
   socket.onOpen(() => {
     opens++
+    focusPreviewed = false
     sendFocus(opens > 1)
   })
   socket.onFrame((f) => {
     if (f.type === 'hello') {
       features.set(f.features ?? [])
+      const offered = f.features?.includes('previews') ?? false
+      if (offered !== previews) {
+        previews = offered
+        rememberPreviews(ports, offered)
+      }
+      if (offered && focused && !focusPreviewed && socket.send(focusMessage(focused.id, undefined, undefined, PREVIEW_BYTES))) {
+        focusPreviewed = true
+      }
       const restarted = bootId !== null && f.bootId !== null && f.bootId !== bootId
       if (f.bootId !== null) bootId = f.bootId
       if (restarted && focused) {
@@ -261,7 +284,18 @@ export function createLiveConnection(
       return () => void catchUpFns.delete(fn)
     },
     onFrame: socket.onFrame,
+    previews: () => previews,
     reconnectNow: socket.reconnectNow,
     close: socket.close,
   }
+}
+
+const PREVIEWS_KEY = 'seal.stream.previews'
+
+function rememberedPreviews(ports: Ports): boolean {
+  try { return ports.sharedStore.get(PREVIEWS_KEY) === '1' } catch { return false }
+}
+
+function rememberPreviews(ports: Ports, offered: boolean) {
+  try { ports.sharedStore.set(PREVIEWS_KEY, offered ? '1' : '0') } catch { /* not kept; the next page asks after its hello */ }
 }

@@ -12,14 +12,20 @@ function entryList(v: unknown): WireEntry[] {
   return decodeEntryList(v).entries
 }
 
+/** How many bytes of a long tool-result part a page asks for at first. */
+export const PREVIEW_BYTES = 16_384
+
+/** Asks for long tool results shortened; only for a server that offers it. */
+const PREVIEW_QUERY = `preview_bytes=${PREVIEW_BYTES}`
+
 /** The session's newest entries, oldest first. */
-export const getTranscript = (ports: Ports, sessionId: string): Promise<Result<WireEntry[]>> =>
-  request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${FIRST_LOAD}` }, entryList)
+export const getTranscript = (ports: Ports, sessionId: string, previews = false): Promise<Result<WireEntry[]>> =>
+  request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${FIRST_LOAD}${previews ? `&${PREVIEW_QUERY}` : ''}` }, entryList)
 
 /**
  * Every entry of the session, oldest first. The transcript route can only
  * give the newest entries or all of them, so earlier messages come from
  * this one load and the page shows them in parts.
  */
-export const getWholeTranscript = (ports: Ports, sessionId: string): Promise<Result<WireEntry[]>> =>
-  request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript` }, entryList)
+export const getWholeTranscript = (ports: Ports, sessionId: string, previews = false): Promise<Result<WireEntry[]>> =>
+  request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript${previews ? `?${PREVIEW_QUERY}` : ''}` }, entryList)

@@ -271,3 +271,34 @@ it('keeps what the server says it can do, from its latest hello', () => {
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
   expect(t.live.features.get()).toEqual([])
 })
+
+it('asks for shortened tool results once the server offers them, and remembers that for the next page', () => {
+  const t = setup()
+  t.live.openSession('s1', '4')
+  t.lastSocket().open()
+  expect(sent(t)).toEqual([{ op: 'focus', sessionId: 's1', since: '4' }])
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq', 'previews'] })
+  // Asked again with the size alone: nothing is replayed twice.
+  expect(sent(t)[1]).toEqual({ op: 'focus', sessionId: 's1', previewBytes: 16384 })
+  expect(t.live.previews()).toBe(true)
+
+  t.lastSocket().drop()
+  t.advance(250)
+  t.lastSocket().open()
+  expect(sent(t)[0]).toMatchObject({ op: 'focus', sessionId: 's1', previewBytes: 16384 })
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq', 'previews'] })
+  expect(sent(t)).toHaveLength(1)
+
+  const next = createLiveConnection(t.ports, 'ws://gw/stream')
+  expect(next.previews()).toBe(true)
+})
+
+it('a server that does not offer them gets no size, and whole results', async () => {
+  const t = setup()
+  t.answerHttp(() => ({ status: 200, body: [] }))
+  t.live.openSession('s1')
+  t.lastSocket().open()
+  t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq'] })
+  expect(sent(t).every((m) => !('previewBytes' in m))).toBe(true)
+  expect(t.live.previews()).toBe(false)
+})

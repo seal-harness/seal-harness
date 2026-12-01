@@ -89,18 +89,22 @@ export type Frame =
  * The focus message: stream this session's entries, replaying after `since`.
  * With `position` (the server's restart id and the last event number this
  * client applied for the session), the server answers with `sync`. Without a
- * restart id the server always says to resync.
+ * restart id the server always says to resync. With `previewBytes`, the
+ * server shortens long tool results it sends on this connection to that many
+ * bytes; a focus without it gets them whole.
  */
 export function focusMessage(
   sessionId: string,
   since?: string,
   position?: { bootId: string | null; afterSeq: number },
+  previewBytes?: number,
 ): string {
   return JSON.stringify({
     op: 'focus',
     sessionId,
     ...(since === undefined ? {} : { since }),
     ...(position === undefined ? {} : { ...(position.bootId === null ? {} : { bootId: position.bootId }), afterSeq: position.afterSeq }),
+    ...(previewBytes === undefined ? {} : { previewBytes }),
   })
 }
 
