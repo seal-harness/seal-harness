@@ -65,7 +65,7 @@ test('idle with a finished reply: the same live, after a reload and in a second 
       expect(authors(f)[2]).toBe('You')
       expect(f.transcript.rows[3]!.text).toMatch(/^Received: (\[web\] )?Summarise the build log/)
       nothingWritten(f)
-      expect(f.headButtons).toEqual(['Files', 'Archive'])
+      expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
       expect(f.box.enabled).toBe(true)
       expect(f.box.note).toBe('Ctrl Enter sends')
     },
@@ -83,11 +83,11 @@ test('working: the same live, after a reload and in a second tab', async ({ page
       expected: (f) => {
         expect(f.pill).toBe('Working')
         expect(f.list).toEqual({ group: 'Working', icon: 'Working' })
-        expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Archive'])
+        expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Copy ID', 'Archive'])
         expect(f.statusBar).toMatch(/Working since \d\d:\d\d/)
         expect(f.workingLine).toMatch(/is working\. You can stop this turn at any time\./)
         expect(f.transcript.rows.at(-1)?.writing, 'the reply is shown while it is written').toBe(true)
-        expect(f.box.note).toBe('A turn is running. Wait for it to end, or stop it.')
+        expect(f.box.note).toBe('Ctrl Enter sends')
       },
     })
   } finally {
@@ -172,7 +172,7 @@ test('stopped: the same live, after a reload and in a second tab', async ({ page
     expected: (f) => {
       expect(f.pill).toBeNull()
       expect(f.list).toEqual({ group: 'Idle', icon: 'Idle' })
-      expect(f.headButtons).toEqual(['Files', 'Archive'])
+      expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
       expect(f.statusBar ?? '').not.toContain('Working since')
       expect(f.workingLine).toBeNull()
       nothingWritten(f)
@@ -219,7 +219,7 @@ test('archived: the same live, after a reload and in a second tab', async ({ pag
       // Archived sessions are not in the open groups; the Archived group is folded away.
       expect(f.list).toEqual({ group: null, icon: null })
       expect(f.notices).toContain('This session is archived.')
-      expect(f.headButtons).toEqual(['Files'])
+      expect(f.headButtons).toEqual(['Files', 'Copy ID'])
       expect(f.transcript.rows).toHaveLength(2)
       expect(f.box.enabled).toBe(false)
       expect(f.box.note).toBe('Archived sessions are read-only. Restore it to send.')

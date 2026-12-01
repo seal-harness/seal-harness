@@ -67,7 +67,8 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const main = document.querySelector('main[aria-label="Session"]')
     const head = main?.querySelector('.page-head')
     const pill = head?.querySelector('.pill')
-    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).map((b) => {
+    // The title's own button is the title, read below.
+    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1')).map((b) => {
       // The Files button carries "open" while the panel is open: that is this tab's own layout.
       const name = fold(b.childNodes.length ? Array.from(b.childNodes).filter((n) => !(n instanceof Element && n.classList.contains('t-meta'))).map((n) => n.textContent).join('') : b.textContent)
       return b.disabled ? `${name} (off)` : name
@@ -123,7 +124,8 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
         head: fold(c.textContent).slice(0, 200),
         buttons: Array.from(c.querySelectorAll('button')).map((b) => fold(b.textContent)),
       })),
-      statusBar: statusBar ? fold(statusBar.textContent) : null,
+      // A running clock ([data-clock]) differs from moment to moment; it is left out.
+      statusBar: statusBar ? fold(Array.from(statusBar.children).filter((c) => !c.hasAttribute('data-clock')).map((c) => c.textContent).join(' ')) : null,
       box: {
         enabled: textarea ? !textarea.disabled : false,
         placeholder: textarea?.getAttribute('placeholder') ?? '',
