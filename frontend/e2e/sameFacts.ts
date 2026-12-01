@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 /**
  * "Same facts in every view": what a person sees about one session, read
@@ -181,6 +181,34 @@ export async function settled(page: Page): Promise<void> {
   await expect(page.locator('.topbar .health')).not.toHaveText(/^(Connecting|Reconnecting)/)
 }
 
+/** The session-list group that goes with the page head's pill (null: not in an open group). */
+export function groupForPill(pill: string | null): string | null {
+  if (pill === null) return 'Idle'
+  if (pill.startsWith('Archived')) return null
+  if (pill.startsWith('Waiting for you')) return 'Needs you'
+  if (pill.startsWith('Working') || pill.startsWith('Stopping')) return 'Working'
+  if (pill.startsWith('Failed')) return 'Failed'
+  return `<a group for "${pill}">`
+}
+
+/**
+ * Waits until the session list puts the session in the group that goes with
+ * what the page head shows, and fails when that takes longer than `timeout`
+ * (the head and the list follow the same frames, so they should agree at
+ * once). Returns how long it took, in milliseconds.
+ */
+export async function expectListFollowsHead(page: Page, id: string, timeout = 1_000): Promise<number> {
+  const start = Date.now()
+  await expect.poll(async () => {
+    const f = await readFacts(page, id)
+    const wanted = groupForPill(f.pill)
+    return f.list.group === wanted ? 'agree' : `head ${JSON.stringify(f.pill)} wants ${JSON.stringify(wanted)}, list shows ${JSON.stringify(f.list.group)}`
+  }, { message: 'the session list shows the state the page head shows', timeout, intervals: [25] }).toBe('agree')
+  const took = Date.now() - start
+  test.info().annotations.push({ type: 'list lag', description: `${took} ms` })
+  return took
+}
+
 /** Opens the session in a page (the new app). */
 export async function openSession(page: Page, id: string): Promise<void> {
   await page.goto(`/sessions/${id}?ui=new`)
@@ -224,6 +252,7 @@ export async function expectSameFacts(live: Page, id: string, opts: {
   const allow = opts.allow ?? ['draft']
   const timeout = opts.timeout ?? 15_000
   await settled(live)
+  await expectListFollowsHead(live, id)
   let before = await readFacts(live, id)
   if (opts.expected) {
     const check = opts.expected

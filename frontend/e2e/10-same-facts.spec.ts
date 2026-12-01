@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
 import { FAKE_MODEL } from './fake-ollama'
-import { expectAgree, expectSameFacts, openSession, type SessionFacts } from './sameFacts'
+import { expectAgree, expectListFollowsHead, expectSameFacts, openSession, type SessionFacts } from './sameFacts'
 
 /**
  * The same session looks the same live, after a reload and in a second tab.
@@ -53,6 +53,8 @@ test('idle with a finished reply: the same live, after a reload and in a second 
   await send(page, 'Summarise the build log')
   await expect(page.locator('section.transcript article')).toHaveCount(4)
   await expect(page.locator('section.transcript [aria-busy="true"]')).toHaveCount(0)
+  await expect(page.locator('.page-head .pill')).toHaveCount(0)
+  await expectListFollowsHead(page, id)
   await turnEnded(page, id)
   await expectSameFacts(page, id, {
     expected: (f) => {
@@ -74,6 +76,7 @@ test('working: the same live, after a reload and in a second tab', async ({ page
   const id = await openedSession(page, `Same facts working ${stamp()}`)
   await send(page, 'slow: write a long report')
   await expect(page.locator('.page-head .pill')).toHaveText('Working')
+  await expectListFollowsHead(page, id)
   await expect(page.locator('section.transcript [aria-busy="true"]')).toHaveCount(1)
   try {
     await expectSameFacts(page, id, {
@@ -97,6 +100,8 @@ test('waiting for an answer: the same live, after a reload and in a second tab',
   const id = await openedSession(page, `Same facts waiting ${stamp()}`)
   await send(page, 'ask: Deploy to staging now? | Yes | Not yet')
   await expect(page.getByRole('region', { name: 'Question' })).toContainText('Deploy to staging now?')
+  await expect(page.locator('.page-head .pill')).toHaveText('Waiting for you')
+  await expectListFollowsHead(page, id)
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBe('Waiting for you')
@@ -137,6 +142,7 @@ test('stopping: a second tab shows Stopping while the live page does, and both e
   const second = await page.context().newPage()
   try {
     await openSession(second, id)
+    await expectListFollowsHead(page, id)
     await expectAgree(page, second, id, { label: 'A second tab' })
     const livePills = await recordPill(page)
     const secondPills = await recordPill(second)
@@ -160,6 +166,7 @@ test('stopped: the same live, after a reload and in a second tab', async ({ page
   await expect(page.locator('section.transcript [aria-busy="true"]')).toHaveCount(1)
   await head.getByRole('button', { name: 'Stop this turn' }).click()
   await expect(head.locator('.pill')).toHaveCount(0, { timeout: 15_000 })
+  await expectListFollowsHead(page, id)
   await turnEnded(page, id)
   await expectSameFacts(page, id, {
     expected: (f) => {
@@ -183,6 +190,7 @@ test('failed: the same live, after a reload and in a second tab', async ({ page 
   const id = await openedSession(page, `Same facts failed ${stamp()}`)
   await send(page, 'fail: tidy the changelog')
   await expect(page.locator('.page-head .pill')).toHaveText('Failed', { timeout: 30_000 })
+  await expectListFollowsHead(page, id)
   await turnEnded(page, id)
   await expectSameFacts(page, id, {
     expected: (f) => {
@@ -203,6 +211,7 @@ test('archived: the same live, after a reload and in a second tab', async ({ pag
   const id = await openedSession(page, `Same facts archived ${stamp()}`)
   await page.locator('.page-head').getByRole('button', { name: 'Archive' }).click()
   await expect(page.locator('.page-head .pill')).toHaveText('Archived')
+  await expectListFollowsHead(page, id)
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBe('Archived')
@@ -225,6 +234,9 @@ test('a reply a second tab asked for: the same in the first tab, after a reload 
     await send(other, 'List the open pull requests')
     await expect(other.locator('section.transcript article')).toHaveCount(4)
     await expect(other.locator('section.transcript [aria-busy="true"]')).toHaveCount(0)
+    await expect(page.locator('.page-head .pill')).toHaveCount(0)
+    await expectListFollowsHead(page, id)
+    await expectListFollowsHead(other, id)
     await turnEnded(page, id)
     // The first tab followed what the second one did.
     await expectAgree(other, page, id, { label: 'The first tab' })
@@ -252,6 +264,8 @@ async function answered(page: Page): Promise<string> {
   await card.getByRole('button', { name: 'Yes' }).click()
   await expect(card).toHaveCount(0)
   await expect(page.locator('section.transcript article').last()).toContainText('Answer received:')
+  await expect(page.locator('.page-head .pill')).toHaveCount(0)
+  await expectListFollowsHead(page, id)
   await turnEnded(page, id)
   return id
 }
