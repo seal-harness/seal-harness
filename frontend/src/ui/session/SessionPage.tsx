@@ -71,9 +71,11 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   })
   const canFork = useFeature('fork')
   const [fork] = useState(() => (at: number) => navigate({ page: 'fork', id, at }))
-  // A session with no messages can still be set up, until a turn starts.
+  // A session with no messages can still be set up, until a turn starts. The list says when it has some,
+  // so a transcript that is still loading never shows the setup for a moment.
   const idle = state.state.s !== 'working' && state.state.s !== 'stopping'
-  const setup = !archived && session && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
+  const noMessages = session !== undefined && !session.firstMessageSnippet && !session.lastEntryId
+  const setup = !archived && session && noMessages && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
   return (
     <main className="main" aria-label="Session">
       <PageHead

@@ -104,6 +104,8 @@ export const cacheSession: { api: Api; stream: Stream } = {
     // the question holds the turn open: Seal reports the turn as running
     'GET /api/sessions/s-cache/state': { turn: { turnId: 't-1', state: 'running' }, questions: [CACHE_ASK] },
     'GET /api/sessions/s-cache/questions': [CACHE_ASK],
+    // The list here says nothing of its messages, so the setup of an empty session looks up its agents until they load.
+    'GET /api/sessions/s-cache/agents': [],
   },
   stream: {
     open: [HELLO],
@@ -136,6 +138,7 @@ export const failedSession: { api: Api; stream: Stream } = {
     ...appApi(),
     'GET /api/sessions/s-nightly/transcript?limit=50': [NIGHTLY_REQUEST, NIGHTLY_REPLY, NIGHTLY_FAILURE],
     'GET /api/sessions/s-nightly/state': { turn: null, questions: [] },
+    'GET /api/sessions/s-nightly/agents': [],
     'GET /api/sessions/s-nightly/questions': [],
   },
   stream: {
