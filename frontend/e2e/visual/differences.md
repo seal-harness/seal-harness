@@ -14,9 +14,9 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 
 | Scene | Differing pixels | Share | Gate | Screenshot SHA-256 |
 |---|---:|---:|---|---|
-| AutoScheduleHelper.light | 196,567 of 1,296,000 | 15.2% | reported: not approved yet | `07ff4b4eb9e6` |
-| AutoSchedules.dark | 95,248 of 1,296,000 | 7.3% | reported: dark scene, not approved yet | `6d5efddc50c5` |
-| AutoSchedules.light | 94,883 of 1,296,000 | 7.3% | reported: not approved yet | `ff45d0ad0981` |
+| AutoScheduleHelper.light | 601,324 of 1,296,000 | 46.4% | reported: not approved yet | `a808ca7310a9` |
+| AutoSchedules.dark | 680,819 of 1,296,000 | 52.5% | reported: dark scene, not approved yet | `f4c3c2b10d54` |
+| AutoSchedules.light | 679,726 of 1,296,000 | 52.4% | reported: not approved yet | `f7ba44ccbc70` |
 | Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
 | Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
 | Onb2VaultYubiKey.light | 253,361 of 912,000 | 27.8% | reported: not approved yet | `d36df56c7d04` |
@@ -29,21 +29,21 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | OnbDoneCheckFailed.light | 74,682 of 912,000 | 8.2% | reported: not approved yet | `b6fe7d7e6616` |
 | OnbSignIn.dark | 34,001 of 912,000 | 3.7% | reported: dark scene, not approved yet | `98867842506d` |
 | OnbSignIn.light | 33,975 of 912,000 | 3.7% | reported: not approved yet | `6ceec505e24c` |
-| SetNarrowEditor.dark | 283,027 of 540,000 | 52.4% | reported: dark scene, not approved yet | `3402fd445809` |
-| SetNarrowEditor.light | 282,743 of 540,000 | 52.4% | reported: not approved yet | `67f4d866d6e2` |
-| SetNarrowList.dark | 211,272 of 540,000 | 39.1% | reported: dark scene, not approved yet | `7988073c9bbb` |
-| SetNarrowList.light | 211,242 of 540,000 | 39.1% | reported: not approved yet | `a5f22700443e` |
-| SetSkills.dark | 72,281 of 1,296,000 | 5.6% | reported: dark scene, not approved yet | `c190d3aebc2d` |
-| SetSkills.light | 71,883 of 1,296,000 | 5.5% | reported: not approved yet | `a15a46001b64` |
-| WorkFirstSession.dark | 20,860 of 1,296,000 | 1.6% | reported: dark scene, not approved yet | `c05624bf01dc` |
-| WorkFirstSession.light | 20,645 of 1,296,000 | 1.6% | reported: not approved yet | `dd339b9c895b` |
-| WorkFork.light | 98,912 of 1,296,000 | 7.6% | reported: not approved yet | `9df13f46c044` |
-| WorkNarrow.dark | 226,437 of 720,000 | 31.4% | reported: dark scene, not approved yet | `123e6a87dffd` |
-| WorkNarrow.light | 225,111 of 720,000 | 31.3% | reported: not approved yet | `764b1f91d543` |
+| SetNarrowEditor.dark | 289,788 of 540,000 | 53.7% | reported: dark scene, not approved yet | `a5ec36cd74ee` |
+| SetNarrowEditor.light | 289,443 of 540,000 | 53.6% | reported: not approved yet | `df72ee8d733d` |
+| SetNarrowList.dark | 218,033 of 540,000 | 40.4% | reported: dark scene, not approved yet | `bae22364b33f` |
+| SetNarrowList.light | 217,942 of 540,000 | 40.4% | reported: not approved yet | `80125159d97a` |
+| SetSkills.dark | 655,461 of 1,296,000 | 50.6% | reported: dark scene, not approved yet | `86dcc111d09b` |
+| SetSkills.light | 654,048 of 1,296,000 | 50.5% | reported: not approved yet | `95fc5d06f219` |
+| WorkFirstSession.dark | 114,558 of 1,296,000 | 8.8% | reported: dark scene, not approved yet | `c49ce42c931e` |
+| WorkFirstSession.light | 114,361 of 1,296,000 | 8.8% | reported: not approved yet | `8c6fc6fb0341` |
+| WorkFork.light | 96,190 of 1,296,000 | 7.4% | reported: not approved yet | `2be31c7feb1c` |
+| WorkNarrow.dark | 227,682 of 720,000 | 31.6% | reported: dark scene, not approved yet | `ed7bc8d5c7dc` |
+| WorkNarrow.light | 226,351 of 720,000 | 31.4% | reported: not approved yet | `95b2e8b1ccc1` |
 | WorkNarrowList.light | 181,558 of 720,000 | 25.2% | reported: not approved yet | `ae30fba57335` |
-| WorkSession.dark | 248,114 of 1,296,000 | 19.1% | reported: dark scene, not approved yet | `46c4453ca398` |
-| WorkSession.light | 232,015 of 1,296,000 | 17.9% | reported: not approved yet | `dc2ad2a8fec4` |
-| WorkSessionFailed.light | 314,714 of 1,296,000 | 24.3% | reported: not approved yet | `66aaa1183313` |
+| WorkSession.dark | 249,242 of 1,296,000 | 19.2% | reported: dark scene, not approved yet | `14947919318a` |
+| WorkSession.light | 233,140 of 1,296,000 | 18.0% | reported: not approved yet | `0181c60455dd` |
+| WorkSessionFailed.light | 315,839 of 1,296,000 | 24.4% | reported: not approved yet | `32d1d0a48bbf` |
 
 ## How to approve a scene
 
@@ -64,76 +64,85 @@ Scenes: WorkSession.light, WorkSession.dark, WorkFirstSession.light, WorkFirstSe
 
 1. **Top bar: "Problems" and its count left out.** This app has no Problems page.
 2. **Top bar: "Report a problem" button left out.** Postponed by the owner.
+3. **Top bar menu: "Sessions, Files, Settings", not "Sessions, Automation, Settings".** Files has its own page; Schedules and Channels moved into the Settings menu.
+
+## Settings and automation screens
+
+Scenes: SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, AutoScheduleHelper.light.
+
+4. **No session list beside the page, and no "Session list" button in a narrow window.** The list is shown only beside the start, session and fork pages, so the settings list and editor start at the left edge.
+5. **The Settings menu has an "Automation" group with Schedules and Channels; on the schedule screens it replaces the design's own Automation menu, and "Settings" is the active top bar item.**
 
 ## The session list
 
 Where the list is drawn: the wide screens, and the narrow list opened from the top bar.
 
-Scenes: WorkSession.light, WorkSession.dark, SetSkills.light, SetSkills.dark, AutoSchedules.light, AutoSchedules.dark, WorkNarrowList.light, WorkSessionFailed.light, WorkFork.light, AutoScheduleHelper.light.
+Scenes: WorkSession.light, WorkSession.dark, WorkNarrowList.light, WorkSessionFailed.light, WorkFork.light.
 
-3. **Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design's fixed height, so a blank line remains.
-4. **The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.
-5. **The failed nightly check says "Web app", not "Schedule: nightly".** The example session has no channel, and Seal doesn't mark sessions a schedule started.
-6. **No unread dot on "Telegram pairing flow".** The app has unread dots, but the example data has no newest-entry time to compare with, so every row reads as seen.
+6. **Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design's fixed height, so a blank line remains.
+7. **The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.
+8. **The failed nightly check says "Web app", not "Schedule: nightly".** The example session has no channel, and Seal doesn't mark sessions a schedule started.
+9. **No unread dot on "Telegram pairing flow".** The app has unread dots, but the example data has no newest-entry time to compare with, so every row reads as seen.
 
 ## WorkSession (a session waiting for an answer)
 
 Scenes: WorkSession.light, WorkSession.dark.
 
-7. **The steps summary ("23 steps, 1 failed, 6 min 12 s") left out.** The page shows messages only; tool steps aren't drawn yet. Everything below it moves up.
-8. **Page head: "Started in the web app", not "Started by you".** Same reason as the session list's sub-line.
-9. **Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork is offered at each reply that ends a turn, and only when the server lists it; the example data doesn't.
-10. **Question card: no "asked 2 min ago", and "Yes, update it" isn't drawn as the main button.** The app shows every choice alike.
-11. **"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.
-12. **Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren't built; a message sent while a turn runs is refused.
-13. **Status bar (context use, last turn length, "Waiting for you since 14:15") left out.** Seal doesn't send context use or turn timing to the page yet. The message box moves down.
+10. **The steps summary ("23 steps, 1 failed, 6 min 12 s") left out.** The page shows messages only; tool steps aren't drawn yet. Everything below it moves up.
+11. **Page head: "Started in the web app", not "Started by you".** Same reason as the session list's sub-line.
+12. **Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork is offered at each reply that ends a turn, and only when the server lists it; the example data doesn't.
+13. **Question card: no "asked 2 min ago", and "Yes, update it" isn't drawn as the main button.** The app shows every choice alike.
+14. **"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.
+15. **Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren't built; a message sent while a turn runs is refused.
+16. **Status bar (context use, last turn length, "Waiting for you since 14:15") left out.** Seal doesn't send context use or turn timing to the page yet. The message box moves down.
 
 ## WorkSessionFailed (the last turn failed)
 
 Scenes: WorkSessionFailed.light.
 
-14. **The failure card says "Turn failed — the provider refused the request: too many requests", with one sentence under it.** Seal sends a fixed headline for each cause, not the provider's own words; "What to try" and "Technical details" aren't built, so the card is shorter.
-15. **"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. This app has no report for a failed turn.
-16. **The person's message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps, and this app has no Problems page.
+17. **The failure card says "Turn failed — the provider refused the request: too many requests", with one sentence under it.** Seal sends a fixed headline for each cause, not the provider's own words; "What to try" and "Technical details" aren't built, so the card is shorter.
+18. **"Send again" instead of "Put message back in the box", and no "Copy report".** Send again only fills the box; it asks before replacing a draft rather than keeping it untouched. This app has no report for a failed turn.
+19. **The person's message says "You 03:00", not "Schedule: nightly 03:00 sent automatically"; no steps row; no "Also listed under Problems" line.** The example data has no schedule channel or tool steps, and this app has no Problems page.
 
 ## WorkFork (a fork not started yet)
 
 Scenes: WorkFork.light.
 
-17. **Page head: the "Draft, not started" pill has no icon, and the agent is shown without the repository ("seal-coder", not "seal-coder · seal-harness").**
-18. **The copied messages have no "copied, read-only" mark; the reply shows its token count, and the steps row ("23 steps") is left out.** Message rows are drawn as on the session page, and the example data has no tool steps; the whole reply is shown, so the divider sits lower.
-19. **Message box: no agent and model pickers.** A fork keeps the original session's agent and model.
-20. **Status bar: no copied context size.** Seal doesn't send context use to the page yet; only the number of copied messages is shown.
+20. **Page head: the "Draft, not started" pill has no icon, and the agent is shown without the repository ("seal-coder", not "seal-coder · seal-harness").**
+21. **The copied messages have no "copied, read-only" mark; the reply shows its token count, and the steps row ("23 steps") is left out.** Message rows are drawn as on the session page, and the example data has no tool steps; the whole reply is shown, so the divider sits lower.
+22. **Message box: no agent and model pickers.** A fork keeps the original session's agent and model.
+23. **Status bar: no copied context size.** Seal doesn't send context use to the page yet; only the number of copied messages is shown.
 
 ## WorkFirstSession (no sessions yet)
 
 Scenes: WorkFirstSession.light, WorkFirstSession.dark.
 
-21. **Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server's defaults, and the app says so instead of naming them.
-22. **No "Repository" picker; "Attach files" added.** Choosing a repository to clone at start isn't built.
-23. **The hints say "Agent and model come from setup unless you choose others here." and "Ctrl Enter also starts it." only.** No choice is remembered for the next session, and nothing is cloned.
-24. **"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.
+24. **Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server's defaults, and the app says so instead of naming them.
+25. **Repository is a text box ("No repository"), not a menu; "Attach files" added, so the bar wraps.** Any git address can be typed; the repositories from Settings and the ones used before are offered as suggestions.
+26. **"Add Seal Harness front matter" and "Use a one-off agent file" added under the message box.** The old app offered both when a session was set up.
+27. **The first hint says "Agent and model come from setup unless you choose others here."** No choice is remembered for the next session.
+28. **"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.
 
 ## SetSkills
 
 Scenes: SetSkills.light, SetSkills.dark.
 
-25. **Settings menu: "Standing approvals" and the "System / Setup check" group left out.** Those pages aren't built.
-26. **Skills without a group have no "General" heading, and the other group is shown as "release".** Seal stores groups as lowercase names and has no name for "no group".
-27. **Group is a read-only field showing "No group", not a menu; no group pill in the editor head.** The gateway can't change a skill's group, and this skill has none.
-28. **"Saved 13:40" left out and "Save changes" is disabled until something changes.** The page doesn't show when a skill was last saved in an earlier visit.
-29. **The hint says the name and group can't be changed here, instead of "Loaded in 3 sessions this week".** Seal doesn't count skill loads.
+29. **Settings menu: "Standing approvals" and the "System / Setup check" group left out.** Those pages aren't built.
+30. **Skills without a group have no "General" heading, and the other group is shown as "release".** Seal stores groups as lowercase names and has no name for "no group".
+31. **Group is a read-only field showing "No group", not a menu; no group pill in the editor head.** The gateway can't change a skill's group, and this skill has none.
+32. **"Saved 13:40" left out and "Save changes" is disabled until something changes.** The page doesn't show when a skill was last saved in an earlier visit.
+33. **The hint says the name and group can't be changed here, instead of "Loaded in 3 sessions this week".** Seal doesn't count skill loads.
 
 ## AutoSchedules
 
 Scenes: AutoSchedules.light, AutoSchedules.dark.
 
-30. **Times are in the browser's time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser's time zone."
-31. **Two hints added: "Up to 4,000 characters. It can't start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.
-32. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
-33. **"Save changes" is disabled until something changes.** As on SetSkills.
-34. **"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren't built.
-35. **The schedule hint doesn't end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.
+34. **Times are in the browser's time zone.** The scenes run in UTC, as the references do, so "Last run" and "Next run" read 02:00 where the design (in Berlin time) reads 03:00; the figures box says "Times are in this browser's time zone."
+35. **Two hints added: "Up to 4,000 characters. It can't start with /." and "Switches the schedule on or off at once."** They move the rest of the form down, so the figures box is cut off at the bottom of the scrolling form.
+36. **"Last run" doesn't say "failed".** The failures count is shown beside it instead.
+37. **"Save changes" is disabled until something changes.** As on SetSkills.
+38. **"See all runs" and "Run now" left out.** Run history and running a schedule on demand aren't built.
+39. **The schedule hint doesn't end with "Next run: tomorrow 03:00".** The next run is shown in the figures box only.
 
 ## AutoScheduleHelper
 
@@ -141,15 +150,15 @@ The schedule helper opened on nightly. Behind the dialog the page is AutoSchedul
 
 Scenes: AutoScheduleHelper.light.
 
-36. **No "Next three runs".** The next run is shown in the figures box only.
-37. **The time zone reads "Europe/Berlin", not "Europe/Berlin (this server)".** The page doesn't know the server's own time zone.
+40. **No "Next three runs".** The next run is shown in the figures box only.
+41. **The time zone reads "Europe/Berlin", not "Europe/Berlin (this server)".** The page doesn't know the server's own time zone.
 
 ## OnbSignIn
 
 Scenes: OnbSignIn.light, OnbSignIn.dark.
 
-38. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
-39. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
+42. **"Technical details" disclosure added below the passkey address.** It explains how sign-in works.
+43. **Help links ("How passkey access works", "Troubleshooting") left out of the side column.** There are no help pages to link to yet.
 
 ## Setup
 
@@ -157,24 +166,24 @@ Each failure scene is caused by the gateway's answer to the person's own click, 
 
 Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
 
-40. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
-41. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
-42. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
-43. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
-44. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
-45. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
-46. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
-47. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
-48. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
+44. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
+45. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
+46. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
+47. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
+48. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
+49. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
+50. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
+51. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
+52. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
 
 ## Narrow windows
 
 Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
-49. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
-50. **The top bar's second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
-51. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
-52. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+53. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+54. **The top bar's second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+55. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+56. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 

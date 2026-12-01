@@ -17,7 +17,8 @@ export type NoteSection = {
 const both = (...names: string[]) => names.flatMap((n) => [`${n}.light`, `${n}.dark`])
 const WIDE = [...both('WorkSession', 'WorkFirstSession', 'SetSkills', 'AutoSchedules'), 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleHelper.light']
 const NARROW = [...both('WorkNarrow', 'SetNarrowList', 'SetNarrowEditor'), 'WorkNarrowList.light']
-const WITH_LIST = [...both('WorkSession', 'SetSkills', 'AutoSchedules'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light', 'AutoScheduleHelper.light']
+const WITH_LIST = [...both('WorkSession'), 'WorkNarrowList.light', 'WorkSessionFailed.light', 'WorkFork.light']
+const SETTINGS = [...both('SetSkills', 'AutoSchedules', 'SetNarrowList', 'SetNarrowEditor'), 'AutoScheduleHelper.light']
 
 export const NOTES: NoteSection[] = [
   {
@@ -26,6 +27,15 @@ export const NOTES: NoteSection[] = [
     items: [
       '**Top bar: "Problems" and its count left out.** This app has no Problems page.',
       '**Top bar: "Report a problem" button left out.** Postponed by the owner.',
+      '**Top bar menu: "Sessions, Files, Settings", not "Sessions, Automation, Settings".** Files has its own page; Schedules and Channels moved into the Settings menu.',
+    ],
+  },
+  {
+    title: 'Settings and automation screens',
+    scenes: SETTINGS,
+    items: [
+      '**No session list beside the page, and no "Session list" button in a narrow window.** The list is shown only beside the start, session and fork pages, so the settings list and editor start at the left edge.',
+      '**The Settings menu has an "Automation" group with Schedules and Channels; on the schedule screens it replaces the design\'s own Automation menu, and "Settings" is the active top bar item.**',
     ],
   },
   {
