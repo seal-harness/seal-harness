@@ -30,7 +30,8 @@ export function withNotices(rows: readonly TranscriptRow[], entries: readonly Wi
     // The person's message that started a turn is stored only when the turn
     // asks the model, so a notice from early in that turn goes after it.
     const started = row.kind === 'message' && row.from === 'you'
-    if (!started) while (next < sorted.length && at !== undefined && placeOf(sorted[next]!) < at) out.push(noticeRow(sorted[next++]!))
+    // What the model was sent first comes with that message, so it goes before the notice too.
+    if (!started && row.kind !== 'preamble') while (next < sorted.length && at !== undefined && placeOf(sorted[next]!) < at) out.push(noticeRow(sorted[next++]!))
     out.push(row)
     if (started) while (next < sorted.length && at !== undefined && placeOf(sorted[next]!) < at) out.push(noticeRow(sorted[next++]!))
   }
