@@ -10,6 +10,7 @@ import { useConnection } from '../shell/Connection'
 import { navigate } from '../shell/router'
 import { badgeCount } from './context'
 import { Cross } from './icons'
+import { MarkResolved } from './MarkResolved'
 import { ProblemCard } from './ProblemCard'
 import { problemReport } from '../../core/problems/report'
 import { ReportDialog } from './ReportDialog'
@@ -145,11 +146,16 @@ export function ProblemsPage({ lists }: { lists?: Lists }) {
               item={item}
               now={ports.clock.now()}
               sessionTitle={titleOf(lists, item)}
-              actions={<button type="button" className="btn btn-sm" onClick={() => setReporting(item)}>Copy report</button>}
+              actions={
+                <>
+                  <button type="button" className="btn btn-sm" onClick={() => setReporting(item)}>Copy report</button>
+                  {item.resolved === null && <MarkResolved problemId={item.id} onDone={page.reload} onCheck={page.reload} />}
+                </>
+              }
             />
           ))}
           {v.phase === 'ready' && <ShowMore v={v} onMore={page.showMore} />}
-          {v.phase === 'ready' && <span className="muted">Problems can't be marked resolved yet. The count goes down only when a problem is marked resolved.</span>}
+          {v.phase === 'ready' && <span className="t-meta">The count changes only when Seal confirms a result. If Seal refuses a change, its reason appears beside the button and the problem stays here.</span>}
         </div>
       </div>
       {reporting && <ReportDialog make={(build) => problemReport(reporting, build)} onClose={() => setReporting(null)} />}

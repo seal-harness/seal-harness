@@ -16,6 +16,8 @@ const item = (over: Partial<ProblemItem> = {}): ProblemItem => ({
   ref: 'r1',
   providerType: 'ollama',
   detail: null,
+  resolved: null,
+  reopenedAfter: null,
   ...over,
 })
 
@@ -72,4 +74,24 @@ it('shows the detail as plain text, with the reference, only once Details is ope
 
   fireEvent.click(toggle)
   expect(document.body).not.toHaveTextContent('stream_options')
+})
+
+it('says a resolved problem was marked resolved, or worked again, with the time and no other claim', () => {
+  const at = '2026-11-30T11:05:00Z'
+  const clock = new Date(Date.parse(at)).toTimeString().slice(0, 5)
+  const { unmount } = render(<ProblemCard item={item({ resolved: { at, how: 'marked' } })} now={now} />)
+  expect(screen.getByRole('img', { name: 'Resolved' })).toBeInTheDocument()
+  expect(document.body).toHaveTextContent(`Marked resolved at ${clock}`)
+  expect(document.body).not.toHaveTextContent(/you|by retry/i)
+  unmount()
+  render(<ProblemCard item={item({ resolved: { at, how: 'worked-again' } })} now={now} />)
+  expect(document.body).toHaveTextContent(`Resolved: worked again at ${clock}`)
+})
+
+it('notes a problem that happened again after an earlier one was resolved', () => {
+  const at = '2026-11-30T11:05:00Z'
+  const clock = new Date(Date.parse(at)).toTimeString().slice(0, 5)
+  render(<ProblemCard item={item({ reopenedAfter: at })} now={now} />)
+  expect(screen.getByRole('img', { name: 'Unresolved' })).toBeInTheDocument()
+  expect(document.body).toHaveTextContent(`Happened again after being resolved at ${clock}`)
 })

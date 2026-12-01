@@ -17,6 +17,8 @@ const marked: ProblemItem = {
   ref: 'ab12cd34',
   providerType: `${MARK}-provider`,
   detail: `the provider returned HTTP 400: ${MARK}`,
+  resolved: null,
+  reopenedAfter: null,
 }
 
 it('holds only approved fields, and the preview rows are exactly the copied text', () => {

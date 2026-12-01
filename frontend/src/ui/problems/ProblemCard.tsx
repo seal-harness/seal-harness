@@ -5,8 +5,8 @@ import { causeSentence, sourceText, startedByText, timesText } from '../../core/
 import { ChevronDown, ChevronRight, IdleDot } from '../kit/icons'
 import { copyText } from '../platform/clipboard'
 import { navigate } from '../shell/router'
-import { Cross } from './icons'
-import { whenText } from './time'
+import { Check, Cross } from './icons'
+import { atText, whenText } from './time'
 
 /**
  * Where "Open session" leads. A session problem whose session is gone says
@@ -52,17 +52,29 @@ function Details({ detail, refText }: { detail: string; refText: string | null }
   )
 }
 
-/** One unresolved problem: its fixed sentence, what failed and when, and how it started. */
+/** How a resolved problem was resolved, saying only what Seal recorded. */
+function resolvedText(item: ProblemItem, now: number): string | null {
+  const r = item.resolved
+  if (r === null) return null
+  return r.how === 'worked-again' ? `Resolved: worked again ${atText(r.at, now)}` : `Marked resolved ${atText(r.at, now)}`
+}
+
+/** One problem: its fixed sentence, what failed and when, how it started, and whether and how it was resolved. */
 export function ProblemCard({ item, now, sessionTitle, actions }: { item: ProblemItem; now: number; sessionTitle?: string; actions?: ReactNode }) {
   const started = startedByText(item.startedBy)
   const line = [sourceText(item, sessionTitle), whenText(item.lastAt, now), timesText(item.count)].filter(Boolean).join(' · ')
+  const resolved = resolvedText(item, now)
   return (
     <article className="card card-pad" aria-label={causeSentence(item.cause.code)}>
       <div className="row-12" style={{ alignItems: 'flex-start' }}>
-        <span className="mark mark-bad" role="img" aria-label="Unresolved"><Cross /></span>
+        {resolved === null
+          ? <span className="mark mark-bad" role="img" aria-label="Unresolved"><Cross /></span>
+          : <span className="mark mark-ok" role="img" aria-label="Resolved"><Check /></span>}
         <div className="col grow">
           <h2 className="t-head wrap">{causeSentence(item.cause.code)}</h2>
           <span className="muted wrap">{line}</span>
+          {resolved !== null && <span className="t-meta">{resolved}</span>}
+          {item.reopenedAfter !== null && <div><span className="pill pill-warn">Happened again after being resolved {atText(item.reopenedAfter, now)}</span></div>}
           {started && <div><span className="pill"><IdleDot />{started}</span></div>}
           <div className="row" style={{ marginTop: 4, flexWrap: 'wrap' }}>
             <OpenSession item={item} />

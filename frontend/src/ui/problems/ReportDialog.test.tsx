@@ -18,6 +18,8 @@ const item: ProblemItem = {
   ref: 'ab12',
   providerType: 'ollama',
   detail: null,
+  resolved: null,
+  reopenedAfter: null,
 }
 
 function show(writeText: (t: string) => Promise<void>) {

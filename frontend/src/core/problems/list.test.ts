@@ -117,3 +117,24 @@ it('a burst of problems frames causes one reload; an old version none', async ()
   await tick()
   expect(loads - before).toBe(2)
 })
+
+it('reload reads the list again with the rows kept on screen; a resolved one is gone', async () => {
+  let resolved = false
+  const t = setup(() => reply(resolved ? [] : [item('a', '2026-11-30T10:00:00Z')]))
+  await tick()
+  expect(t.page.get().items.map((i) => i.id)).toEqual(['a'])
+  resolved = true
+  t.page.reload()
+  expect(t.page.get().phase).toBe('ready')
+  await tick()
+  expect(t.page.get().items).toEqual([])
+})
+
+it('reads how a problem was resolved, and when an earlier one was, from the list', async () => {
+  const t = setup((q) => reply(q.get('state') === 'resolved'
+    ? [{ ...item('a', '2026-11-30T10:00:00Z'), state: 'resolved', resolved: { at: '2026-11-30T11:00:00Z', how: 'worked-again' }, reopenedAfter: '2026-11-29T08:00:00Z' }]
+    : []))
+  t.page.choose('resolved')
+  await tick()
+  expect(t.page.get().items[0]).toMatchObject({ resolved: { at: '2026-11-30T11:00:00Z', how: 'worked-again' }, reopenedAfter: '2026-11-29T08:00:00Z' })
+})

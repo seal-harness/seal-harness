@@ -38,6 +38,8 @@ export function createProblemsPage(ports: Ports, live: LiveConnection, visible: 
   choose(f: Filter): void
   showMore(): void
   retry(): void
+  /** Read the list again, keeping the rows on screen; after a change made here. */
+  reload(): void
   follow(): () => void
 } {
   const store = createStore<ProblemsView>({
@@ -152,6 +154,7 @@ export function createProblemsPage(ports: Ports, live: LiveConnection, visible: 
       again = false
       load()
     },
+    reload: reloadSoon,
     follow() {
       const offFrames = live.onFrame((f) => {
         if (f.type === 'problems' && f.version > version) reloadSoon()
