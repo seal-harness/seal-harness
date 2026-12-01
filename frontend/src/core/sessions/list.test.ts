@@ -29,6 +29,8 @@ it('a session with an unresolved problem stays in Failed until it works or waits
 it('names where a session came from', () => {
   expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git' }))).toBe('Web app · seal-harness')
   expect(sessionOrigin(s('a', '', { channel: 'telegram', channelUserId: '42' }))).toBe('Telegram: 42')
+  expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git', machine: 'builder' }))).toBe('Web app · seal-harness · on builder')
+  expect(sessionOrigin(s('a', '', { machine: 'local' }))).toBe('Web app')
 })
 
 it('gives an age in the four forms', () => {

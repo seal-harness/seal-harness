@@ -1,6 +1,6 @@
 import { useRef, useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
-import { sessionOrigin } from '../../core/sessions/list'
+import { originParts } from '../../core/sessions/list'
 import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { clockTime } from '../../core/transcript/messages'
@@ -16,9 +16,9 @@ const Cross = () => (
 )
 
 function startedBy(s: SessionInfo): string {
-  const origin = sessionOrigin(s).split(' · ')
-  const from = origin[0] === 'Web app' ? 'Started in the web app' : 'Started from a chat channel'
-  return [from, s.agent, ...origin.slice(1)].filter(Boolean).join(' · ')
+  const o = originParts(s)
+  const from = o.from === 'Web app' ? 'Started in the web app' : 'Started from a chat channel'
+  return [from, s.agent, o.repo, o.machine ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
 }
 
 export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLButtonElement>; toggle(): void }
