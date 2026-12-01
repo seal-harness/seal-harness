@@ -4,6 +4,7 @@ import type { AuthStatus } from '../../core/api/auth'
 import { addedViaText, isLastUsable, labelProblem, type AccessPage } from '../../core/settings/access'
 import { usePorts, useStore } from '../bind/core'
 import { CopyCommand } from '../setup/parts'
+import { useAccess } from '../shell/access'
 import { ActionFailed } from '../automation/ActionFailed'
 import { ConfirmDialog } from './ConfirmDialog'
 import { clockTime, SaveFailed, SaveStatus } from './results'
@@ -43,7 +44,7 @@ export function SwitchOffHelp({ status }: { status: AuthStatus | null }) {
   )
 }
 
-/** One passkey: its name can change, it can be removed; signing out ends this browser's sign-in. */
+/** One passkey: its name can change, it can be removed; signing out (when signed in with a passkey) ends this browser's sign-in. */
 export function PasskeyEditor({ passkey: p, all, page, onTyped }: { passkey: Passkey; all: readonly Passkey[]; page: AccessPage; onTyped: (typed: boolean) => void }) {
   const ports = usePorts()
   const status = useStore(page.status)
@@ -52,6 +53,8 @@ export function PasskeyEditor({ passkey: p, all, page, onTyped }: { passkey: Pas
   const renaming = useStore(page.rename)
   const leaving = useStore(page.signOut)
   const removing = useStore(page.remove)
+  // Only a browser signed in with a passkey has a sign-in to end.
+  const signedIn = useAccess().signOut !== null
   const [asking, setAsking] = useState(false)
   const last = isLastUsable(all, p)
   useEffect(() => { page.rename.reset(); page.remove.reset() }, [page])
@@ -97,7 +100,7 @@ export function PasskeyEditor({ passkey: p, all, page, onTyped }: { passkey: Pas
             <span>Sign-ins</span><span>{p.signCount}</span>
           </div>
         </div>
-        <div className="card" style={NARROW}>
+        {signedIn ? <div className="card" style={NARROW}>
           <div className="card-row">
             <div className="col-4 grow">
               <span className="t-label">Sign out of this browser</span>
@@ -107,7 +110,7 @@ export function PasskeyEditor({ passkey: p, all, page, onTyped }: { passkey: Pas
             </div>
             <button type="button" className="btn btn-sm" disabled={leaving.phase === 'pending'} onClick={() => void out()}>Sign out</button>
           </div>
-        </div>
+        </div> : null}
         <p className="t-meta" style={NARROW}>Lost every passkey? Access can be recovered from a terminal on the machine that runs Seal Harness: <span className="mono">seal access-control enroll</span> prints a one-time link for adding a new passkey. Nobody can do this from the web page.</p>
         <SwitchOffHelp status={status} />
       </div>

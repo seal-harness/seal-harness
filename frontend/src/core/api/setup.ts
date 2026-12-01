@@ -20,6 +20,10 @@ export type ProviderCard = {
   requires_name: boolean
   readiness: Readiness | null
   readiness_models: number | null
+  /** The model a new session would use with it (its default model, else the built-in one); absent from older servers. */
+  model?: string | null
+  /** The address configured for it, when one is. */
+  base_url?: string | null
 }
 
 export type SetupState = { required_complete: boolean; steps: SetupStep[]; providers: ProviderCard[] }
@@ -45,6 +49,7 @@ const setupState: Decoder<SetupState> = obj({
   providers: arr(obj({
     id: str, label: str, configured: bool, isDefault: bool, default_model: nullable(str),
     requires_base_url: flag, requires_name: flag, readiness, readiness_models: nullable(num),
+    model: nullable(str), base_url: nullable(str),
   })),
 })
 

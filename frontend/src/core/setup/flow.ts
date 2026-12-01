@@ -48,6 +48,8 @@ export type SetupFlowState = {
   vaultFailure: VaultFailure | null
   provider: string | null
   connect: ConnectState
+  /** Why going on without a working provider did not work: the chosen one could not be made the default. */
+  skipFailure: ApiError | null
 }
 
 export const REOPEN_REQUEST = 'POST /api/setup/vault/reopen'
@@ -130,6 +132,11 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** The last page's Check again: read setup and test the provider again. */
   recheck(): Promise<void>
   enter(): void
+  /**
+   * Go on without a working provider: the chosen one becomes the default, so
+   * the server counts setup as done and a reload goes straight in.
+   */
+  skip(): Promise<void>
 }
 
 function firstPage(data: SetupState): SetupPage {
@@ -144,7 +151,7 @@ function preselect(data: SetupState): string | null {
 export function createSetupFlow(ports: Ports): SetupFlow {
   const store = createStore<SetupFlowState>({
     load: 'loading', data: null, error: null, page: null, open: false,
-    vaultBusy: false, vaultFailure: null, provider: null, connect: { phase: 'idle' },
+    vaultBusy: false, vaultFailure: null, provider: null, connect: { phase: 'idle' }, skipFailure: null,
   })
   const patch = (p: Partial<SetupFlowState>) => store.update((s) => ({ ...s, ...p }))
   let latest = 0
@@ -206,7 +213,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     },
     toVault: () => patch({ page: 'vault', vaultFailure: null }),
     toKey: () => patch({ page: 'connect' }),
-    selectProvider: (id) => patch({ provider: id }),
+    selectProvider: (id) => patch({ provider: id, skipFailure: null }),
     toConnect(anyway = false) {
       if (!anyway && providerBlocked(card())) return
       savedName = null
@@ -259,5 +266,13 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       if (savedName ?? store.get().provider) await test()
     },
     enter: () => patch({ open: true }),
+    async skip() {
+      const name = store.get().provider
+      if (name) {
+        const d = await setDefaultProvider(ports, name)
+        if (!d.ok) { patch({ skipFailure: d.error }); return }
+      }
+      patch({ open: true, skipFailure: null })
+    },
   }
 }

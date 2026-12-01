@@ -65,7 +65,9 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
           <div className="row-16">
             <div className="field grow">
               <label htmlFor="chLabel">Label</label>
-              <input id="chLabel" className="input" type="text" autoComplete="off" value={f.label} onChange={(e) => edit({ label: e.target.value })} />
+              <input id="chLabel" className={problems.label ? 'input is-bad' : 'input'} type="text" autoComplete="off" value={f.label} onChange={(e) => edit({ label: e.target.value })}
+                aria-invalid={problems.label ? true : undefined} aria-describedby={problems.label ? 'labelError' : undefined} />
+              {problems.label ? <FieldError id="labelError" text={problems.label} /> : null}
             </div>
             <div className="field" style={{ width: 200 }}>
               <label htmlFor="chLimit">Message length limit</label>

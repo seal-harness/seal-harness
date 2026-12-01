@@ -55,7 +55,7 @@ const same = (a: ChannelFields, b: ChannelFields) =>
 export const anyoneAllowed = (saved: Channel | null): boolean => saved === null || saved.allowFrom === null
 
 /** What is wrong with each field, shown beside it. */
-export type ChannelProblems = Partial<Record<'limit' | 'who' | 'account', string>>
+export type ChannelProblems = Partial<Record<'label' | 'limit' | 'who' | 'account', string>>
 
 /** What is wrong with a typed message length limit, or null. Empty is checked by the caller. */
 function limitProblem(limit: string, kind: string): string | null {
@@ -68,6 +68,7 @@ function limitProblem(limit: string, kind: string): string | null {
 
 export function channelProblems(f: ChannelFields, saved: Channel | null, kind: string): ChannelProblems {
   const out: ChannelProblems = {}
+  if (f.label !== (saved?.label ?? '') && !f.label.trim()) out.label = 'Add a label.'
   if (f.limit.trim() === '') {
     if (saved?.textChunkLimit != null) out.limit = 'Add a limit. Seal can\'t go back to its default once a limit is set.'
   } else {

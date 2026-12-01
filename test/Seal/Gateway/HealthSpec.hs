@@ -3,6 +3,7 @@ module Seal.Gateway.HealthSpec (spec) where
 
 import Control.Exception (ErrorCall (..), throwIO)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (find)
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -58,6 +59,14 @@ spec = describe "Seal.Gateway.Health" $ do
       let checks = [ Check "c" s "code" Nothing [] | s <- ss ]
           applies = filter (/= CheckNotApplicable) ss
       in (fst (overallOf checks) == "ok") == all (== CheckOk) applies
+
+  it "counts access control being off as a setting, not as unknown health" $ do
+    open1 <- runHealthChecks sources { _healthSources_access = pure (Just (AccessOpen, 0)) }
+    open2 <- runHealthChecks sources { _healthSources_access = pure Nothing }
+    map (fmap _check_code . find ((== "access") . _check_id)) [open1, open2]
+      `shouldBe` [Just "access_open", Just "access_open"]
+    fst (overallOf open1) `shouldBe` "ok"
+    fst (overallOf open2) `shouldBe` "ok"
 
   it "shows a configured channel as not checked, never as ready" $ do
     checks <- runHealthChecks sources { _healthSources_channels = pure (Just 2) }

@@ -1,11 +1,12 @@
 import { useState } from 'react'
+import type { ApiError } from '../../core/api/client'
 import type { ProviderCard } from '../../core/api/setup'
 import { providerBlocked } from '../../core/setup/flow'
 import { CheckIcon, Frame, Heading, Notice, WarnIcon, type RailStep } from './parts'
 import { providerAbout, providerName, readinessPill } from './providers'
 import { progress } from './rail'
 
-function DownNotice({ card, onCheckAgain, onOtherAddress, onSkip }: { card: ProviderCard; onCheckAgain: () => void; onOtherAddress: () => void; onSkip: () => void }) {
+function DownNotice({ card, skipFailure, onCheckAgain, onOtherAddress, onSkip }: { card: ProviderCard; skipFailure: ApiError | null; onCheckAgain: () => void; onOtherAddress: () => void; onSkip: () => void }) {
   const [skipping, setSkipping] = useState(false)
   const text = card.readiness === 'not-installed'
     ? <>Ollama is not installed on this machine. Install it from ollama.com, start it with <span className="code">ollama serve</span>, then check again.</>
@@ -27,23 +28,26 @@ function DownNotice({ card, onCheckAgain, onOtherAddress, onSkip }: { card: Prov
             <button type="button" className="btn btn-sm" onClick={onSkip}>Open Seal</button>
             <button type="button" className="btn btn-sm btn-quiet" onClick={() => setSkipping(false)}>Go back</button>
           </div>
+          {skipFailure ? <span className="bad" role="alert">Seal could not make {providerName(card)} the default, so setup is not finished: {skipFailure.message}</span> : null}
         </div>
       ) : null}
     </Notice>
   )
 }
 
-export function ProviderStep({ rail, providers, selected, loading, onSelect, onContinue, onCheckAgain, onOtherAddress, onSkip }: {
+export function ProviderStep({ rail, providers, selected, loading, skipFailure, onSelect, onContinue, onCheckAgain, onOtherAddress, onSkip }: {
   rail: RailStep[]
   providers: ProviderCard[]
   selected: string | null
   loading: boolean
+  /** Why going on without a working provider failed, if it did. */
+  skipFailure: ApiError | null
   onSelect: (id: string) => void
   onContinue: () => void
   onCheckAgain: () => void
   /** Go on to connect anyway, to give the provider another address. */
   onOtherAddress: () => void
-  /** Finish setup without a working provider. */
+  /** Finish setup without a working provider; the chosen one becomes the default. */
   onSkip: () => void
 }) {
   const card = providers.find((c) => c.id === selected)
@@ -75,13 +79,14 @@ export function ProviderStep({ rail, providers, selected, loading, onSelect, onC
                 <input type="radio" name="provider" checked={on} onChange={() => onSelect(c.id)} />
                 <span className="t-label nowrap" style={{ width: 148, flexShrink: 0 }}>{providerName(c)}</span>
                 <span className="muted grow">{providerAbout(c)}</span>
+                {c.model && !c.requires_name ? <span className="code nowrap" title="Model for new sessions">{c.model}</span> : null}
                 {c.isDefault ? <span className="pill pill-acc">Current</span> : null}
                 {pill ? <span className={`pill pill-${pill.tone}`}>{pill.tone === 'ok' ? <CheckIcon /> : <WarnIcon />}{pill.text}</span> : null}
               </label>
             )
           })}
         </div>
-        {card && blocked ? <DownNotice key={card.id} card={card} onCheckAgain={onCheckAgain} onOtherAddress={onOtherAddress} onSkip={onSkip} /> : null}
+        {card && blocked ? <DownNotice key={card.id} card={card} skipFailure={skipFailure} onCheckAgain={onCheckAgain} onOtherAddress={onOtherAddress} onSkip={onSkip} /> : null}
         {loading ? <span className="hint" aria-live="polite">Checking…</span> : null}
       </div>
     </Frame>

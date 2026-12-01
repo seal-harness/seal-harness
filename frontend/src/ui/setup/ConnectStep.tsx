@@ -28,6 +28,8 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   const [address, setAddress] = useState('')
   const [sentAddress, setSentAddress] = useState('')
   const optionalAddress = card.requires_base_url ? undefined : OPTIONAL_ADDRESS[card.id]
+  /** The address Seal uses now when the field is left empty. */
+  const configuredAddress = card.base_url ?? null
   const label = providerName(card)
   // Read once: saving the key makes the provider configured, and the field must stay for a new key.
   const [keyed] = useState(() => needsKey(card))
@@ -96,10 +98,11 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
         ) : null}
         {optionalAddress !== undefined ? (
           <div className="field"><label htmlFor="connect-address">Address (optional)</label>
-            <input id="connect-address" className={`input mono${addressOk ? '' : ' is-bad'}`} value={address} disabled={working} placeholder={optionalAddress} spellCheck={false}
+            <input id="connect-address" className={`input mono${addressOk ? '' : ' is-bad'}`} value={address} disabled={working} placeholder={configuredAddress ?? optionalAddress} spellCheck={false}
               aria-invalid={addressOk ? undefined : true} onChange={(e) => setAddress(e.target.value)} aria-describedby="connect-address-hint" />
             <span className="hint" id="connect-address-hint">{addressOk
-              ? card.id === 'ollama' ? `Empty: Ollama on this machine (${optionalAddress}). Type an address to use Ollama running on another machine.` : `Empty: ${label}'s own address. Type one only to go through a proxy or gateway.`
+              ? configuredAddress !== null ? `Empty: keeps ${configuredAddress}. Type another address to use ${card.id === 'ollama' ? 'Ollama' : label} somewhere else.`
+              : card.id === 'ollama' ? `Empty: Ollama on this machine (${optionalAddress}). Type an address to use Ollama running on another machine.` : `Empty: ${label}'s own address. Type one only to go through a proxy or gateway.`
               : 'Start with http:// or https://.'}</span>
           </div>
         ) : null}
