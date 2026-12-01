@@ -78,7 +78,7 @@ spec = describe "Seal.Problems.Model" $ do
   it "records a run that could not start, or was cut off, but not one whose turn failed" $ do
     let job = nightly t0
         run sid err = CronRun { crJobId = cjId job, crSessionId = sid, crStartedAt = t0
-                              , crEndedAt = Just t0, crStatus = CrFailed, crError = Just err }
+                              , crEndedAt = Just t0, crStatus = CrFailed, crError = Just err, crChangeId = Nothing }
         code = fmap _occurrence_code
     code (runOccurrence "cut off" job (run "" "no deps")) `shouldBe` Just ScheduleStartFailed
     code (runOccurrence "cut off" job (run "s1" "cut off")) `shouldBe` Just ScheduleInterrupted

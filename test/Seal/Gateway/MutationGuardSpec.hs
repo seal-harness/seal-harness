@@ -260,6 +260,7 @@ mkApp canonicalOrigin = do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     }
 
 testAbortReg :: SessionAbortRegistry

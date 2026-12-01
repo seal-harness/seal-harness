@@ -22,7 +22,7 @@ import Data.Maybe (fromJust, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Time (UTCTime(..), fromGregorian)
+import Data.Time (UTCTime(..), fromGregorian, getCurrentTime)
 import Data.Vector qualified as V
 import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Network.HTTP.Types (Header, methodDelete, methodGet, methodPost, methodPut, statusCode)
@@ -71,6 +71,7 @@ import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Core.TurnEngine (buildSessionRegistry)
 import Seal.ISA.Registry (registryToolDefs)
+import Seal.Cron.Scheduler (CronScheduler (..), newRunNow)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
@@ -369,6 +370,7 @@ mkDepsFor paths = do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
     }
@@ -562,6 +564,7 @@ mkProviderTestDeps tmp cfgRoot vr = do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig   = defaultSecurityConfig
     , adMkSessionExec    = Nothing
     }
@@ -634,7 +637,11 @@ scheduleFeaturesSpec = describe "schedule features" $ do
         let paths = fakePaths { spState = tmp </> "state", spConfig = tmp </> "config" }
         base <- mkDepsFor paths
         store <- memoryCronStore
-        let app = apiApp base { adCronStore = store }
+        runNow <- newRunNow CronScheduler
+          { csStore = store, csFireDelegate = \_ -> pure (Right (mkSystemSessionId "run"))
+          , csClock = getCurrentTime, csTickInterval = 60, csStopSignal = error "unused"
+          , csMaxConcurrent = 5, csNotifyHuman = \_ -> pure () }
+        let app = apiApp base { adCronStore = store, adRunNow = Just runNow }
         create <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
         (_, body) <- runAppBody app create
         jid <- case A.decode body :: Maybe A.Value of
@@ -650,6 +657,10 @@ scheduleFeaturesSpec = describe "schedule features" $ do
     preview <- testPost ["api", "cron", "preview"] (A.encode (A.object [ "name" .= ("Other" :: T.Text), "schedule" .= ("0 3 * * *" :: T.Text), "prompt" .= ("x" :: T.Text) ]))
     runAppStatus app preview `shouldReturn` 200
     runAppBody app (testRequest methodGet ["api", "cron"]) `shouldReturn` (200, listed)
+  it "schedule-run: listed, and the run route answers" $ withScheduleApp $ \app jid -> do
+    gatewayFeatures `shouldContain` ["schedule-run"]
+    run <- testPost ["api", "cron", jid, "run"] (A.encode (A.object [ "changeId" .= ("c1" :: T.Text) ]))
+    runAppStatus app run `shouldReturn` 200
 
 changedSpec :: Spec
 changedSpec = describe "changed broadcasts" $ do
@@ -3177,6 +3188,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                  }
@@ -3266,6 +3278,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -3345,6 +3358,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -3425,6 +3439,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3530,6 +3545,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3633,6 +3649,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3702,6 +3719,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3752,6 +3770,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3854,6 +3873,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3922,6 +3942,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3989,6 +4010,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -4050,6 +4072,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -4120,6 +4143,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -4395,6 +4419,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
                 , adSecurityConfig   = defaultSecurityConfig
                 , adMkSessionExec    = Nothing
                 }
@@ -4596,6 +4621,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
                 , adSecurityConfig   = defaultSecurityConfig
                 , adMkSessionExec    = Nothing
                 }
@@ -4679,6 +4705,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -4737,6 +4764,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
             , adSecurityConfig   = defaultSecurityConfig
             , adMkSessionExec    = Nothing
             }
@@ -4933,6 +4961,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
             , adSecurityConfig   = defaultSecurityConfig
             , adMkSessionExec    = Nothing
             }
@@ -5342,6 +5371,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                 }
@@ -6981,6 +7011,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                 }
@@ -7129,6 +7160,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
             }
           app = apiApp deps
       (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sidTxt, "agents"])
@@ -7232,6 +7264,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7355,6 +7388,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7540,6 +7574,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
             , adSecurityConfig = defaultSecurityConfig
             , adMkSessionExec = Nothing
             , adAgentRegistry    = fakeAgentRegH
@@ -7681,6 +7716,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7824,6 +7860,7 @@ spec = describe "Seal.Gateway.API" $ do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }

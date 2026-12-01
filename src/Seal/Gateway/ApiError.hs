@@ -60,6 +60,8 @@ data ApiErrorCode
     -- ^ A schedule's text can't be read.
   | ErrUnknownTimeZone
     -- ^ A time zone Seal doesn't know.
+  | ErrRunInProgress
+    -- ^ A schedule can't be run now while another of its runs is open.
   deriving stock (Eq, Show, Enum, Bounded)
 
 -- | The code's wire word.
@@ -87,6 +89,7 @@ apiErrorCodeText = \case
   ErrStaleVersion -> "stale_version"
   ErrInvalidSchedule -> "invalid_schedule"
   ErrUnknownTimeZone -> "unknown_time_zone"
+  ErrRunInProgress -> "run_in_progress"
 
 -- | Every code, in declaration order.
 allApiErrorCodes :: [ApiErrorCode]

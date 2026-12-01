@@ -143,7 +143,7 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
-import Seal.Gateway.Schedules (ScheduleReply, schedulePreview, scheduleRuns)
+import Seal.Gateway.Schedules (RunNow, ScheduleReply, schedulePreview, scheduleRunNow, scheduleRuns)
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemsList)
 import Seal.Gateway.Health (healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
@@ -282,6 +282,9 @@ data ApiDeps = ApiDeps
   , adPartCache :: Maybe PartCache
     -- ^ The tool-result part last sliced, so a large result loaded in parts
     -- reads the transcript once. 'Nothing' reads it for every slice.
+  , adRunNow :: Maybe RunNow
+    -- ^ Starts a schedule's run at once ('Seal.Cron.Scheduler.newRunNow').
+    -- 'Nothing' in tests that don't use it: its route then answers 501.
   }
 
 -- | The REST API as a WAI Application.
@@ -1033,6 +1036,14 @@ dispatchApi deps req respond =
       respond =<< case A.decode body of
         Nothing -> pure (errJson status400 "invalid JSON body")
         Just v -> scheduleResponse <$> schedulePreview now v
+    -- POST /api/cron/:id/run -> start one run now, once per changeId.
+    (m', ["api", "cron", jid, "run"]) | m' == methodPost -> case adRunNow deps of
+      Nothing -> respond (errJson status501 "running a schedule now is not available")
+      Just runNow -> do
+        body <- collectBody req
+        respond =<< case A.decode body of
+          Nothing -> pure (errJson status400 "invalid JSON body")
+          Just v -> announceSaved deps ChangedSchedules . scheduleResponse =<< scheduleRunNow runNow (adCronStore deps) jid v
     -- GET /api/cron/:id/runs -> the schedule's runs ('Seal.Gateway.Schedules').
     (m', ["api", "cron", jid, "runs"]) | m' == methodGet ->
       respond . scheduleResponse =<< scheduleRuns (adCronStore deps) jid

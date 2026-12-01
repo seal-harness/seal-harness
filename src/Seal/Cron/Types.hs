@@ -282,6 +282,10 @@ data CronRun = CronRun
   , crEndedAt   :: !(Maybe UTCTime)
   , crStatus    :: !CronRunStatus
   , crError     :: !(Maybe Text)
+  , crChangeId  :: !(Maybe Text)
+    -- ^ The id a person's "run now" request carried; 'Nothing' for a
+    -- scheduled run. Kept on the row so a repeated request is recognised,
+    -- also after a restart.
   } deriving stock (Eq, Show, Generic)
 
 instance ToJSON CronRun where
@@ -292,6 +296,7 @@ instance ToJSON CronRun where
     , "ended_at" .= crEndedAt r
     , "status" .= crStatus r
     , "error" .= crError r
+    , "change_id" .= crChangeId r
     ]
 
 instance FromJSON CronRun where
@@ -303,6 +308,7 @@ instance FromJSON CronRun where
     mEnded <- o .:? "ended_at"
     status <- o .: "status"
     mErr <- o .:? "error"
+    mChange <- o .:? "change_id"
     pure CronRun
       { crJobId = jid
       , crSessionId = sid
@@ -310,6 +316,7 @@ instance FromJSON CronRun where
       , crEndedAt = mEnded
       , crStatus = status
       , crError = mErr
+      , crChangeId = mChange
       }
 
 -- ---------------------------------------------------------------------------

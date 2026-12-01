@@ -182,6 +182,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteCronDelete    :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
   RouteCronRuns      :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
   RouteCronPreview   :: SealRoute '[] '[] (Body Req) Resp
+  RouteCronRunNow    :: SealRoute '[CronJobIdOrErr] '[] (Body Req) Resp
   RouteProblemsList  :: SealRoute '[] '[] Bodyless Resp
   RouteVersion       :: SealRoute '[] '[] Bodyless Resp
   RouteHealthChecks  :: SealRoute '[] '[] Bodyless Resp
@@ -283,6 +284,7 @@ routeMeta = \case
   RouteCronDelete -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
   RouteCronRuns -> Meta (match "cron" ./ capture cronJobIdCapture ./ match "runs" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteCronPreview -> Meta (match "cron" ./ match "preview" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteCronRunNow -> Meta (match "cron" ./ capture cronJobIdCapture ./ match "run" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteProblemsList -> Meta (match "problems" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteVersion -> Meta (match "version" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteHealthChecks -> Meta (match "health" ./ match "checks" ./ end) qend bodyless (resp (one respCodec)) M.get
@@ -378,6 +380,7 @@ allRoutes =
   , Constructed RouteCronDelete
   , Constructed RouteCronRuns
   , Constructed RouteCronPreview
+  , Constructed RouteCronRunNow
   , Constructed RouteProblemsList
   , Constructed RouteVersion
   , Constructed RouteHealthChecks

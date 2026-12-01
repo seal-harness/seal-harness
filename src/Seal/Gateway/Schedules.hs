@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The schedule routes beyond create, read, update and delete:
--- @GET /api/cron/:id/runs@ and @POST /api/cron/preview@.
+-- @GET /api/cron/:id/runs@, @POST /api/cron/preview@ and
+-- @POST /api/cron/:id/run@.
 --
 -- A run row is shown with its times, status and session only. Its error
 -- text is never sent: it can hold whatever a provider answered.
@@ -10,16 +11,22 @@ module Seal.Gateway.Schedules
   , runsSinceCreated
   , runJson
   , schedulePreview
+  , RunNow
+  , scheduleRunNow
+  , isChangeId
   ) where
+
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
+import Data.Maybe (isJust)
 
 import Data.Aeson (Value, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (parseMaybe)
 import Data.Time (UTCTime)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Network.HTTP.Types (Status, status400, status404)
+import Network.HTTP.Types (Status, status400, status404, status409)
 
-import Seal.Cron.Scheduler (maxRetainedRuns)
+import Seal.Cron.Scheduler (RunNowOutcome (..), maxRetainedRuns)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Cron.Types
   ( CronJob (..), CronRun (..), cronJobIdText, mkCronExpr, mkCronJobId, mkCronTimeZone
@@ -55,6 +62,7 @@ runJson r = object
   , "endedAt" .= crEndedAt r
   , "status" .= crStatus r
   , "sessionId" .= (if T.null (crSessionId r) then Nothing else Just (crSessionId r))
+  , "manual" .= isJust (crChangeId r)
   ]
 
 -- | @POST /api/cron/preview@: whether a schedule and its time zone can be
@@ -84,3 +92,27 @@ schedulePreview now body = case parseMaybe parser body of
     unknownZone z = invalid ErrUnknownTimeZone "timezone" ("unknown time zone: " <> z)
     invalid code fieldName msg = object
       [ "valid" .= False, "code" .= apiErrorCodeText code, "field" .= (fieldName :: Text), "error" .= msg ]
+
+-- | Start a run of a schedule now, under a change id ('newRunNow').
+type RunNow = CronJob -> Text -> IO RunNowOutcome
+
+-- | A change id: 1 to 128 characters from @[A-Za-z0-9:._-]@, chosen by
+-- the client.
+isChangeId :: Text -> Bool
+isChangeId t = not (T.null t) && T.length t <= 128 && T.all ok t
+  where ok c = isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` (":._-" :: String)
+
+-- | @POST /api/cron/:id/run@ with @{changeId}@: one run per change id. A
+-- repeated id answers with its run and @duplicate: true@; a schedule with
+-- an open run is refused with @run_in_progress@.
+scheduleRunNow :: RunNow -> CronStore -> Text -> Value -> IO ScheduleReply
+scheduleRunNow runNow store raw body = case parseMaybe (withObject "run" (.: "changeId")) body of
+  Just changeId | isChangeId changeId -> withSchedule store raw $ \job ->
+    runNow job changeId >>= \case
+      RunNowStarted r -> pure (Right (answer changeId False r))
+      RunNowRepeated r -> pure (Right (answer changeId True r))
+      RunNowInProgress -> pure (Left (status409, ErrRunInProgress, "a run of this schedule is already in progress"))
+  _ -> pure (Left (status400, ErrBadRequest, "expected a changeId of 1 to 128 letters, digits or :._-"))
+  where
+    answer changeId duplicate r = object
+      [ "ok" .= True, "duplicate" .= (duplicate :: Bool), "changeId" .= changeId, "run" .= runJson r ]

@@ -48,7 +48,7 @@ sampleRun = CronRun
   , crStartedAt = sampleTime
   , crEndedAt = Nothing
   , crStatus = CrPending
-  , crError = Nothing
+  , crError = Nothing, crChangeId = Nothing
   }
 
 spec :: Spec

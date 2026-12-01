@@ -8,8 +8,12 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
+import Control.Concurrent.Async (concurrently)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Core.Types (OpName (..), mkSystemSessionId, sessionIdText)
 import Seal.Cron.Types
 import Seal.Cron.Store
@@ -53,11 +57,104 @@ sampleRun = CronRun
   , crStartedAt = sampleTime
   , crEndedAt = Nothing
   , crStatus = CrRunning
-  , crError = Nothing
+  , crError = Nothing, crChangeId = Nothing
   }
+
+-- | A scheduler over @store@ whose delegate counts its calls.
+countingScheduler :: CronStore -> IO (CronScheduler, IORef Int)
+countingScheduler store = do
+  calls <- newIORef 0
+  pure ( CronScheduler
+           { csStore = store
+           , csFireDelegate = \_ -> do
+               n <- atomicModifyIORef' calls (\c -> (c + 1, c + 1))
+               pure (Right (mkSystemSessionId ("manual-" <> T.pack (show n))))
+           , csClock = pure sampleTime
+           , csTickInterval = 60
+           , csStopSignal = error "unused"
+           , csMaxConcurrent = 5
+           , csNotifyHuman = \_ -> pure ()
+           }
+       , calls )
+
+runNowSpec :: Spec
+runNowSpec = describe "newRunNow" $ do
+  it "starts one run at once and saves the change id on its row" $ do
+    store <- memoryCronStore
+    csCreate store sampleJob { cjOneShot = True }
+    (scheduler, calls) <- countingScheduler store
+    runNow <- newRunNow scheduler
+    outcome <- runNow sampleJob { cjOneShot = True } "c1"
+    case outcome of
+      RunNowStarted r -> do
+        crChangeId r `shouldBe` Just "c1"
+        crStatus r `shouldBe` CrRunning
+        crSessionId r `shouldBe` sessionIdText (mkSystemSessionId "manual-1")
+      other -> expectationFailure ("not started: " <> show other)
+    readIORef calls `shouldReturn` 1
+    -- A run asked for by a person doesn't use up a one-shot schedule.
+    fmap (\j -> (cjRunCount j, cjEnabled j)) <$> csRead store sampleJobId `shouldReturn` Just (1, True)
+
+  it "starts nothing new for the same change id, and answers with the first run" $ do
+    store <- memoryCronStore
+    csCreate store sampleJob
+    (scheduler, calls) <- countingScheduler store
+    runNow <- newRunNow scheduler
+    first <- runNow sampleJob "c1"
+    csUpdateRun store sampleJobId (applyRunOutcome sampleTime (Right ()))
+    again <- runNow sampleJob "c1"
+    readIORef calls `shouldReturn` 1
+    case (first, again) of
+      (RunNowStarted a, RunNowRepeated b) -> crStartedAt b `shouldBe` crStartedAt a
+      other -> expectationFailure (show other)
+
+  it "starts one run when the same request arrives twice at once" $ do
+    store <- memoryCronStore
+    csCreate store sampleJob
+    (scheduler, calls) <- countingScheduler store
+    runNow <- newRunNow scheduler
+    _ <- concurrently (runNow sampleJob "c1") (runNow sampleJob "c1")
+    readIORef calls `shouldReturn` 1
+    length <$> csListRuns store sampleJobId 10 `shouldReturn` 1
+
+  it "refuses while another run of the schedule is open, and starts once it ended" $ do
+    store <- memoryCronStore
+    csCreate store sampleJob
+    (scheduler, calls) <- countingScheduler store
+    runNow <- newRunNow scheduler
+    _ <- runNow sampleJob "c1"
+    runNow sampleJob "c2" `shouldReturn` RunNowInProgress
+    readIORef calls `shouldReturn` 1
+    csUpdateRun store sampleJobId (applyRunOutcome sampleTime (Right ()))
+    third <- runNow sampleJob "c3"
+    case third of
+      RunNowStarted r -> crChangeId r `shouldBe` Just "c3"
+      other -> expectationFailure ("not started: " <> show other)
+    readIORef calls `shouldReturn` 2
+
+  it "recognises a change id after a restart" $
+    withSystemTempDirectory "seal-cron-run-now" $ \root -> do
+      let cfgRoot = root </> "config"
+      ensureConfigRepo cfgRoot
+      let open = fileCronStore (cfgRoot </> "cron") (openConfigRepo cfgRoot)
+      firstStore <- open
+      csCreate firstStore sampleJob
+      (scheduler, calls) <- countingScheduler firstStore
+      runNow <- newRunNow scheduler
+      _ <- runNow sampleJob "c1"
+      restarted <- open
+      _ <- reconcileStaleRuns restarted sampleTime
+      (scheduler', calls') <- countingScheduler restarted
+      runNow' <- newRunNow scheduler'
+      again <- runNow' sampleJob "c1"
+      case again of
+        RunNowRepeated r -> crChangeId r `shouldBe` Just "c1"
+        other -> expectationFailure ("not recognised: " <> show other)
+      (+) <$> readIORef calls <*> readIORef calls' `shouldReturn` 1
 
 spec :: Spec
 spec = do
+  runNowSpec
   describe "cronSpawnBlocklist" $ do
     it "contains CRON_MANAGE, SECRET_MANAGE, AGENT_MANAGE, AGENT_DEF_MANAGE" $ do
       Set.member (OpName "CRON_MANAGE") cronSpawnBlocklist `shouldBe` True
@@ -167,7 +264,7 @@ spec = do
             , crStartedAt = sampleTime
             , crEndedAt = Just sampleTime
             , crStatus = CrFailed
-            , crError = Just "error"
+            , crError = Just "error", crChangeId = Nothing
             }
       replicateM_ 4 (csRecordRun store sampleJobId failedRun)
       notified <- newIORef False
@@ -218,7 +315,7 @@ spec = do
             , crStartedAt = sampleTime
             , crEndedAt = Nothing
             , crStatus = CrRunning
-            , crError = Nothing
+            , crError = Nothing, crChangeId = Nothing
             }
       csRecordRun store sampleJobId runningRun
       fireCount <- newIORef (0 :: Int)
@@ -307,7 +404,7 @@ spec = do
       csCreate store sampleJob
       let wedged = [ CronRun { crJobId = sampleJobId, crSessionId = T.pack ("old-" <> show n)
                              , crStartedAt = createdTime, crEndedAt = Nothing
-                             , crStatus = CrRunning, crError = Nothing }
+                             , crStatus = CrRunning, crError = Nothing, crChangeId = Nothing }
                    | n <- [1 .. 5 :: Int] ]
       mapM_ (csRecordRun store sampleJobId) wedged
       fixed <- reconcileStaleRuns store sampleTime
@@ -340,7 +437,7 @@ spec = do
         csCreate store sampleJob { cjId = jid, cjName = "Done", cjEnabled = False }
         csRecordRun store jid CronRun
           { crJobId = jid, crSessionId = "s", crStartedAt = sampleTime
-          , crEndedAt = Just sampleTime, crStatus = CrCompleted, crError = Nothing })
+          , crEndedAt = Just sampleTime, crStatus = CrCompleted, crError = Nothing, crChangeId = Nothing })
         [1 .. 5 :: Int]
       csCreate store sampleJob
       fireCount <- newIORef (0 :: Int)
@@ -397,7 +494,7 @@ spec = do
   describe "applyRunOutcome / markRunning" $ do
     let pendingRun = CronRun
           { crJobId = sampleJobId, crSessionId = "", crStartedAt = sampleTime
-          , crEndedAt = Nothing, crStatus = CrPending, crError = Nothing }
+          , crEndedAt = Nothing, crStatus = CrPending, crError = Nothing, crChangeId = Nothing }
 
     it "marks success as Completed with an end time" $ do
       let r = applyRunOutcome sampleTime (Right ()) pendingRun
@@ -461,7 +558,7 @@ spec = do
       csSave store sampleJob { cjName = "Renamed" }
       let failed = CronRun
             { crJobId = sampleJobId, crSessionId = "s", crStartedAt = sampleTime
-            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e" }
+            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e", crChangeId = Nothing }
       mapM_ (const (csRecordRun store sampleJobId failed)) [1 .. 5 :: Int]
       checkAutoDisable store (\_ -> pure ()) sampleTime sampleJob
       mJob <- csRead store sampleJobId
@@ -473,7 +570,7 @@ spec = do
       csCreate store sampleJob
       let failed = CronRun
             { crJobId = sampleJobId, crSessionId = "s", crStartedAt = sampleTime
-            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e" }
+            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e", crChangeId = Nothing }
       mapM_ (const (csRecordRun store sampleJobId failed)) [1 .. 5 :: Int]
       noticed <- newIORef ([] :: [Text])
       checkAutoDisable store (\m -> modifyIORef' noticed (++ [m])) sampleTime sampleJob

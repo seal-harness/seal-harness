@@ -136,6 +136,7 @@ mkDeps = do
 , adIconCache = Nothing
 , adProblems = Nothing
 , adPartCache = Nothing
+        , adRunNow = Nothing
     })
 
 -- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.

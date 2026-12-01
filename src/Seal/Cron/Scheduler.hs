@@ -20,9 +20,13 @@ module Seal.Cron.Scheduler
   , reconcileMessage
   , maxRetainedRuns
   , checkAutoDisable
+  , RunNowOutcome (..)
+  , newRunNow
   ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (newMVar, withMVar)
+import Data.List (find)
 import Control.Concurrent.STM (TVar, readTVarIO)
 import Control.Monad (unless, void, when)
 import Data.Maybe (fromMaybe)
@@ -137,23 +141,32 @@ countActiveRuns scheduler now = do
 -- update the run status on completion.
 fireJob :: CronScheduler -> UTCTime -> CronJob -> IO ()
 fireJob scheduler now job = do
-  let jid = cjId job
-  -- Record a Pending run
-  let pendingRun = CronRun
-        { crJobId = jid
-        , crSessionId = ""  -- stamped once the delegate returns a session id
-        , crStartedAt = now
-        , crEndedAt = Nothing
-        , crStatus = CrPending
-        , crError = Nothing
-        }
   -- Persist the run BEFORE firing. The dispatcher's ACK-before-execute
   -- principle applies here for the same reason: a completion callback can
   -- arrive as soon as the turn starts, and it can only update a row that
   -- already exists. (The original code only wrote a row after the delegate
   -- returned, so a fast turn's completion matched nothing and the job wedged.)
-  csRecordRun (csStore scheduler) jid pendingRun
-  -- Fire the job
+  csRecordRun (csStore scheduler) (cjId job) (pendingRun (cjId job) now Nothing)
+  launchRun scheduler now job True
+
+-- | A run row before its session exists. The session id is stamped once
+-- the delegate returns one.
+pendingRun :: CronJobId -> UTCTime -> Maybe Text -> CronRun
+pendingRun jid now mChange = CronRun
+  { crJobId = jid
+  , crSessionId = ""
+  , crStartedAt = now
+  , crEndedAt = Nothing
+  , crStatus = CrPending
+  , crError = Nothing
+  , crChangeId = mChange
+  }
+
+-- | Start the run whose Pending row is already saved. @scheduled@ is
+-- 'False' for a run a person asked for: it doesn't use up a one-shot job.
+launchRun :: CronScheduler -> UTCTime -> CronJob -> Bool -> IO ()
+launchRun scheduler now job scheduled = do
+  let jid = cjId job
   eResult <- csFireDelegate scheduler job
   case eResult of
     Left err -> do
@@ -171,9 +184,51 @@ fireJob scheduler now job = do
       -- Update job's lastFire and runCount
       updateJobAfterFire scheduler now job
       -- One-shot auto-disable
-      when (cjOneShot job) $ do
+      when (scheduled && cjOneShot job) $ do
         now' <- csClock scheduler
         void $ csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
+
+-- | What a "run now" request did.
+data RunNowOutcome
+  = RunNowStarted !CronRun
+    -- ^ A new run started; its row as saved after the start.
+  | RunNowRepeated !CronRun
+    -- ^ A run with this change id exists already; nothing new was started.
+  | RunNowInProgress
+    -- ^ Another run of this schedule is still open; nothing was started.
+  deriving stock (Eq, Show)
+
+-- | The "run now" action: start one run of a job at once, through the same
+-- start as a scheduled run. The change id is saved on the run row and
+-- looked up first, so a request sent again (a retry, a second tab, after a
+-- restart) starts nothing new. A job with an open run starts nothing.
+--
+-- Requests are taken one at a time, so two at once can't both pass the
+-- checks. The scheduler's own tick is not part of that order: a tick in
+-- the same instant could still start its due run beside this one.
+newRunNow :: CronScheduler -> IO (CronJob -> Text -> IO RunNowOutcome)
+newRunNow scheduler = do
+  lock <- newMVar ()
+  pure $ \job changeId -> do
+    let store = csStore scheduler
+        jid = cjId job
+        withId = find ((== Just changeId) . crChangeId)
+    now <- csClock scheduler
+    decided <- withMVar lock $ \_ -> do
+      runs <- csListRuns store jid maxRetainedRuns
+      case withId runs of
+        Just r -> pure (Left (RunNowRepeated r))
+        Nothing
+          | any (isRunActive now) runs -> pure (Left RunNowInProgress)
+          | otherwise -> do
+              let row = pendingRun jid now (Just changeId)
+              csRecordRun store jid row
+              pure (Right row)
+    case decided of
+      Left outcome -> pure outcome
+      Right row -> do
+        launchRun scheduler now job False
+        RunNowStarted . fromMaybe row . withId <$> csListRuns store jid maxRetainedRuns
 
 -- | Is this run still occupying a concurrency slot at @now@?
 --

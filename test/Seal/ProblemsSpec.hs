@@ -132,7 +132,7 @@ spec = describe "Seal.Problems" $ do
       csCreate store everyMinute
       let run start status = CronRun { crJobId = cjId everyMinute, crSessionId = "s1"
                                      , crStartedAt = start, crEndedAt = Nothing
-                                     , crStatus = status, crError = Nothing }
+                                     , crStatus = status, crError = Nothing, crChangeId = Nothing }
       csRecordRun store (cjId everyMinute) ((run t0 CrFailed) { crSessionId = "" })
       csRecordRun store (cjId everyMinute) (run (addUTCTime 60 t0) CrRunning)
       h <- openProblems (dir </> "problems.jsonl") (\_ -> pure ())
@@ -151,7 +151,7 @@ spec = describe "Seal.Problems" $ do
       csCreate store everyMinute
       csRecordRun store (cjId everyMinute) CronRun
         { crJobId = cjId everyMinute, crSessionId = "", crStartedAt = addUTCTime (39 * 86400) t0
-        , crEndedAt = Nothing, crStatus = CrFailed, crError = Just "no deps" }
+        , crEndedAt = Nothing, crStatus = CrFailed, crError = Just "no deps", crChangeId = Nothing }
       told <- newIORef (0 :: Int)
       let path = problemsLogPath paths
       h <- openProblems path (\_ -> modifyIORef' told (+ 1))

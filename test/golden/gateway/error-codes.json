@@ -20,5 +20,6 @@
   "vault_not_open",
   "stale_version",
   "invalid_schedule",
-  "unknown_time_zone"
+  "unknown_time_zone",
+  "run_in_progress"
 ]
