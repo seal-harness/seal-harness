@@ -112,15 +112,15 @@ test('repositories: a bot account can be changed to another bot account', async 
   try {
     await page.goto('/settings/repositories?ui=new')
     await settings(page).getByRole('region', { name: 'Repositories' }).getByRole('button', { name: /e2e-bot/ }).click()
-    await expect(page.getByLabel('Bot account')).toHaveValue('old-bot')
+    await expect(page.getByLabel('Bot account', { exact: true })).toHaveValue('old-bot')
     await settings(page).getByRole('button', { name: 'Change sign-in…' }).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('radio', { name: /Bot account/ }).check()
-    await dialog.getByLabel('Bot account').fill('new-bot')
+    await dialog.getByLabel('Bot account', { exact: true }).fill('new-bot')
     await dialog.getByLabel('Access token for the new sign-in').fill('ghp_new-example')
     await dialog.getByRole('button', { name: 'Change sign-in' }).click()
     await expect(dialog).toHaveCount(0)
-    await expect(page.getByLabel('Bot account')).toHaveValue('new-bot')
+    await expect(page.getByLabel('Bot account', { exact: true })).toHaveValue('new-bot')
   } finally {
     await page.request.delete('/api/repos/e2e-bot')
   }
