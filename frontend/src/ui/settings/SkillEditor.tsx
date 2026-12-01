@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
+import { isStaleVersion } from '../../core/api/client'
 import type { Skill } from '../../core/api/skills'
 import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
 import { usePorts, useStore } from '../bind/core'
-import { ChangedElsewhere, ChooseVersion } from './ChangedElsewhere'
+import { ChooseVersion } from './ChangedElsewhere'
+import { ConflictNotice } from './ConflictNotice'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Warn } from './icons'
 import { SaveFailed, SaveStatus } from './results'
@@ -12,6 +14,7 @@ import { BackToList } from './steps'
 export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage }) {
   const ports = usePorts()
   const drafts = useStore(page.drafts)
+  useStore(page.refused)
   const draft = drafts.items[skill.id]
   const fields = draft ?? fieldsOf(skill)
   const [at, setAt] = useState(0)
@@ -56,8 +59,18 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
           <span className="t-meta">Loaded by an agent when it asks for it. The name and group can't be changed here.</span>
         </div>
       </div>
-      {drift === 'changed' ? <ChangedElsewhere what="skill" onKeepMine={() => page.keepMine(skill)} onTakeTheirs={() => page.revert(skill.id)} /> : null}
-      {draft ? <SaveFailed state={saving} at={at} /> : null}
+      {drift === 'changed' && draft ? (
+        <ConflictNotice
+          what="skill"
+          rows={[
+            { label: 'Description', mine: draft.description, saved: skill.description },
+            { label: 'Instructions', mine: draft.body, saved: skill.body },
+          ]}
+          onKeepMine={() => page.keepMine(skill)}
+          onLoadSaved={() => page.revert(skill.id)}
+        />
+      ) : null}
+      {draft && !(saving.phase === 'refused' && isStaleVersion(saving.error)) ? <SaveFailed state={saving} at={at} /> : null}
       <SaveFailed state={removing} at={at} title="The skill was not deleted" />
       <div className="editor-actions">
         <div className="editor-status" role="status">

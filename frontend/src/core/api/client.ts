@@ -21,6 +21,8 @@ export type ApiError = {
   reason?: string
   /** A fixed word for a state, on routes that send one (a key save with no vault open). */
   state?: string
+  /** More about the refusal, e.g. the item as it is stored now after a stale save. */
+  details?: unknown
 }
 
 /** The vault is locked, so a stored secret couldn't be read or written. */
@@ -29,12 +31,15 @@ export const isVaultLocked = (e: ApiError): boolean => e.code === 'vault_locked'
 /** Seal can't read its settings file, so nothing was shown or changed. */
 export const isSettingsUnreadable = (e: ApiError): boolean => e.code === 'settings_unreadable'
 
+/** The item was changed since it was read, so the save was refused; `details` holds it as stored now. */
+export const isStaleVersion = (e: ApiError): boolean => e.code === 'stale_version'
+
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 
 export const DEFAULT_DEADLINE_MS = 15_000
 
 function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback: string): ApiError {
-  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown; reason?: unknown; state?: unknown }
+  const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown; reason?: unknown; state?: unknown; details?: unknown }
   return {
     kind,
     status,
@@ -43,6 +48,7 @@ function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback
     ...(typeof b.hint === 'string' ? { hint: b.hint } : {}),
     ...(typeof b.reason === 'string' ? { reason: b.reason } : {}),
     ...(typeof b.state === 'string' ? { state: b.state } : {}),
+    ...(b.details !== undefined ? { details: b.details } : {}),
   }
 }
 

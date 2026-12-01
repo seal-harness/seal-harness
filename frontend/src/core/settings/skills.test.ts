@@ -183,3 +183,48 @@ it('an edit typed while its own save runs is not taken for a change elsewhere', 
   expect(page.drift(now())).toBe('none')
   expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'one two' })
 })
+
+it('a save names the version its draft started from; a refusal for a stale version keeps the draft and shows the saved skill', async () => {
+  let stored = { id: 'user/a', description: 'd', group: null, body: 'b', updated_at: null, version: 'v1' }
+  const g = gateway((req) => {
+    if (req.method === 'GET') return { status: 200, body: [stored] }
+    const sent = req.body as { body: string; if_version?: string }
+    if (sent.if_version !== stored.version) return { status: 409, body: { error: 'changed', code: 'stale_version', details: stored } }
+    stored = { ...stored, body: sent.body, version: `${stored.version}+` }
+    return { status: 200, body: stored }
+  })
+  const page = createSkillsPage(g.ports)
+  await tick()
+  const now = () => page.list.get().data![0]!
+  page.edit(now(), { description: 'd', body: 'mine' })
+  stored = { ...stored, body: 'theirs', version: 'v2' }
+
+  const refused = await page.save('user/a')
+  expect(refused).toMatchObject({ ok: false, error: { kind: 'refused', code: 'stale_version' } })
+  expect(g.requests[1]!.body).toMatchObject({ body: 'mine', if_version: 'v1' })
+  expect(page.drafts.get().items['user/a']).toEqual({ description: 'd', body: 'mine' })
+  expect(now()).toMatchObject({ body: 'theirs', version: 'v2' })
+  expect(page.drift(now())).toBe('changed')
+
+  page.keepMine(now())
+  expect(page.drift(now())).toBe('none')
+  expect((await page.save('user/a')).ok).toBe(true)
+  expect(g.requests[2]!.body).toMatchObject({ body: 'mine', if_version: 'v2' })
+  expect(stored.body).toBe('mine')
+  expect(page.drafts.get().items).toEqual({})
+})
+
+it('loading the saved skill after a refusal drops the draft and ends the choice', async () => {
+  const stored = { id: 'user/a', description: 'd', group: null, body: 'theirs', updated_at: null, version: 'v2' }
+  const g = gateway((req) => (req.method === 'GET'
+    ? { status: 200, body: [{ ...stored, body: 'b', version: 'v1' }] }
+    : { status: 409, body: { error: 'changed', code: 'stale_version', details: stored } }))
+  const page = createSkillsPage(g.ports)
+  await tick()
+  page.edit(page.list.get().data![0]!, { description: 'd', body: 'mine' })
+  await page.save('user/a')
+  page.revert('user/a')
+  expect(page.drafts.get().items).toEqual({})
+  expect(page.drift(page.list.get().data![0]!)).toBe('none')
+  expect(page.refused.get()).toEqual({})
+})

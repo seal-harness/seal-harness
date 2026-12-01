@@ -603,7 +603,7 @@ test('live: a skill changed elsewhere while edited keeps the draft and asks whic
   await expect(page.getByLabel('Instructions')).toHaveValue('Mine')
   await expect(settings(page).getByRole('button', { name: 'Save changes' })).toBeDisabled()
 
-  await notice.getByRole('button', { name: 'Keep my version' }).click()
+  await notice.getByRole('button', { name: 'Keep mine' }).click()
   await expect(notice).toHaveCount(0)
   await settings(page).getByRole('button', { name: 'Save changes' }).click()
   await expect(settings(page).getByRole('status')).toHaveText(/^Saved/)
@@ -611,8 +611,35 @@ test('live: a skill changed elsewhere while edited keeps the draft and asks whic
 
   await page.getByLabel('Instructions').fill('Mine again')
   await put('Theirs again')
-  await notice.getByRole('button', { name: 'Load the newer version' }).click()
+  await notice.getByRole('button', { name: 'Load the saved one' }).click()
+  await page.getByRole('dialog', { name: 'Load the saved skill?' }).getByRole('button', { name: 'Load the saved one' }).click()
   await expect(page.getByLabel('Instructions')).toHaveValue('Theirs again')
+  await expect(notice).toHaveCount(0)
+})
+
+test('a skill saved elsewhere unseen by this page is refused by Seal, keeps the typed text and offers the three choices', async ({ page }) => {
+  await skill(page, 'e2e-stale', null, 'Stale me', 'Original')
+  const path = '/api/skills/' + encodeURIComponent('user/e2e-stale')
+  await page.goto('/settings/skills?ui=new')
+  await settings(page).getByRole('button', { name: /e2e-stale/ }).click()
+  await page.getByLabel('Instructions').fill('Mine')
+  // This page keeps the old list, so only Seal can tell the skill changed.
+  const old = await (await page.request.get('/api/skills')).json()
+  await page.route('**/api/skills', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: old }) : route.fallback()))
+  await page.request.put(path, { data: { description: 'Stale me', body: 'Theirs' } })
+
+  await settings(page).getByRole('button', { name: 'Save changes' }).click()
+  const notice = settings(page).getByRole('alert')
+  await expect(notice).toContainText('This skill was changed elsewhere while you were editing')
+  await expect(page.getByLabel('Instructions')).toHaveValue('Mine')
+  expect(await (await page.request.get(path)).json()).toMatchObject({ body: 'Theirs' })
+  await expect(notice.getByRole('button', { name: 'Keep mine' })).toBeVisible()
+  await notice.getByRole('button', { name: 'Compare' }).click()
+  await expect(notice.getByRole('group', { name: 'Your edits and the saved version' })).toContainText('Theirs')
+
+  await notice.getByRole('button', { name: 'Load the saved one' }).click()
+  await page.getByRole('dialog', { name: 'Load the saved skill?' }).getByRole('button', { name: 'Load the saved one' }).click()
+  await expect(page.getByLabel('Instructions')).toHaveValue('Theirs')
   await expect(notice).toHaveCount(0)
 })
 

@@ -1,7 +1,8 @@
-import type { Result } from '../api/client'
-import { createSkill, deleteSkill, listSkills, updateSkill, type Skill } from '../api/skills'
+import { isStaleVersion, type Result } from '../api/client'
+import { createSkill, deleteSkill, listSkills, skill as skillDecoder, updateSkill, type Skill } from '../api/skills'
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
+import { createStore } from '../store'
 import { createSettingsDrafts, driftOf, type Drift } from './drafts'
 import { createItemList } from './list'
 import { createSelection } from './selection'
@@ -71,27 +72,48 @@ export function createSkillsPage(ports: Ports) {
   const drafts = createSettingsDrafts(ports.tabStore, 'skills', skillFields)
   const newDrafts = createSettingsDrafts(ports.tabStore, 'skills-new', newSkillFields)
   const newForm = () => newDrafts.get().items.form ?? EMPTY_NEW
+  // Skills whose last save Seal refused because they changed since the draft started.
+  const refused = createStore<Readonly<Record<string, true>>>({})
+  const settle = (id: string) => {
+    if (!refused.get()[id]) return
+    const { [id]: _, ...rest } = refused.get()
+    refused.set(rest)
+  }
   return {
     list,
     selection,
     drafts,
+    refused,
     /** Keep edited fields as a draft; edits that match the saved skill are no draft. */
     edit(skill: Skill, fields: SkillFields) {
-      drafts.set(skill.id, same(fields, fieldsOf(skill)) ? null : fields, fieldsOf(skill))
+      drafts.set(skill.id, same(fields, fieldsOf(skill)) ? null : fields, fieldsOf(skill), skill.version)
     },
-    revert: (id: string) => drafts.set(id, null),
-    /** Whether `skill`, as now stored, changed elsewhere since its draft started. */
+    /** Drop the draft: the skill shows as stored. */
+    revert(id: string) {
+      drafts.set(id, null)
+      settle(id)
+    },
+    /**
+     * Whether `skill`, as now stored, changed elsewhere since its draft
+     * started: seen in the list, or Seal refused the save for it.
+     */
     drift(skill: Skill): Drift {
       const { items, bases } = drafts.get()
+      if (items[skill.id] && refused.get()[skill.id]) return 'changed'
       return driftOf(items[skill.id], bases[skill.id], fieldsOf(skill), same)
     },
     /** Go on with the draft over the newer stored version; saving then replaces that version. */
-    keepMine: (skill: Skill) => drafts.rebase(skill.id, fieldsOf(skill)),
+    keepMine(skill: Skill) {
+      drafts.rebase(skill.id, fieldsOf(skill), skill.version)
+      settle(skill.id)
+    },
     /**
      * Send the draft of one skill. On success the list shows the skill as
      * the gateway read it back, and the draft goes unless it changed while
      * saving. Otherwise the draft stays; with no answer the list reloads.
      * A draft whose skill changed elsewhere is not sent until a version is chosen.
+     * The version the draft started from goes along, so Seal refuses the
+     * save if the skill changed since; the list then shows it as stored.
      */
     newDrafts,
     newForm,
@@ -145,13 +167,16 @@ export function createSkillsPage(ports: Ports) {
       if (stored && driftOf(sent, drafts.get().bases[id], fieldsOf(stored), same) === 'changed') {
         return { ok: false, error: { kind: 'refused', message: 'This skill was changed elsewhere. Choose a version before saving.' } }
       }
-      const r = await updateSkill(ports, id, sent)
+      const r = await updateSkill(ports, id, sent, drafts.get().versions[id])
       if (r.ok) {
         list.put(r.value)
         const now = drafts.get().items[id]
         if (now && same(now, sent)) drafts.set(id, null)
         // Typed on while saving: the draft now starts from what was saved.
-        else if (now) drafts.rebase(id, fieldsOf(r.value))
+        else if (now) drafts.rebase(id, fieldsOf(r.value), r.value.version)
+      } else if (isStaleVersion(r.error)) {
+        refused.set({ ...refused.get(), [id]: true })
+        try { list.put(skillDecoder(r.error.details)) } catch { void list.reload() }
       } else if (r.error.kind === 'unknown') {
         void list.reload()
       }
