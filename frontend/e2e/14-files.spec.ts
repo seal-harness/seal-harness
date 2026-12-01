@@ -63,15 +63,18 @@ test('text is shown as written, and the address names the file so a reload shows
   await expect(page.getByRole('region', { name: 'File notes.txt' }).getByLabel('Text of notes.txt')).toContainText('<b>not bold</b>')
 })
 
-test('Markdown is rendered, and Source shows it as written; JSON is laid out', async ({ page, gateway }) => {
+test('Markdown is shown as written, Rendered draws it with links as text; JSON is laid out', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
+  await writeFile(join(dir, 'README.md'), '# Project title\n\nSome *words* here, [a file](/api/x/../files/download?path=/etc/hosts).\n')
   const list = await openFolder(page, dir)
   await list.getByRole('button', { name: /README\.md/ }).click()
   const file = page.getByRole('region', { name: 'File README.md' })
-  await expect(file.getByRole('heading', { name: 'Project title' })).toBeVisible()
-  await file.getByRole('button', { name: 'Source' }).click()
   await expect(file.getByLabel('Text of README.md')).toContainText('# Project title')
   await expect(file.getByRole('heading', { name: 'Project title' })).toHaveCount(0)
+  await file.getByRole('button', { name: 'Rendered' }).click()
+  await expect(file.getByRole('heading', { name: 'Project title' })).toBeVisible()
+  await expect(file.getByRole('link')).toHaveCount(0)
+  await expect(file).toContainText('a file (/api/x/../files/download?path=/etc/hosts)')
 
   await list.getByRole('button', { name: /data\.json/ }).click()
   await expect(page.getByLabel('Text of data.json')).toHaveText('{\n  "name": "seal",\n  "list": [\n    1,\n    2\n  ]\n}')
