@@ -9,10 +9,12 @@ import { useLeaveGuard } from '../settings/useLeaveGuard'
 import { NewScheduleEditor } from './NewScheduleEditor'
 import { ScheduleEditor } from './ScheduleEditor'
 import { ScheduleStatePill } from './ScheduleStatePill'
+import { useFollowChanges } from '../settings/useFollowChanges'
 
 export function SchedulesPage() {
   const ports = usePorts()
   const [page] = useState(() => createSchedulesPage(ports))
+  useFollowChanges('schedules', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
   const drafts = useStore(page.drafts)
