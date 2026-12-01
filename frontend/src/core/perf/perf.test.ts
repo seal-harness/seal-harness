@@ -73,13 +73,18 @@ it('turning it off forgets the samples; get() is the same object until something
   expect(p.get().operations.size).toBe(0)
 })
 
-it('the setting is kept under the old name, so an earlier choice carries over', () => {
+it('the setting is kept under the old name, so an earlier choice carries over; samples use the finer clock', () => {
   const store = memoryStore()
   store.set(PERF_KEY, '1')
   expect(PERF_KEY).toBe('seal.perf')
   const p = createPerf({ now: () => 0 })
-  restorePerf(p, store)
+  let t = 100
+  restorePerf(p, { clock: { now: () => 0, precise: () => t, setTimer: () => () => {} }, sharedStore: { ...store, onChange: () => () => {} } })
   expect(p.enabled()).toBe(true)
+  const done = p.begin('a')
+  t = 107.5
+  done()
+  expect(p.get().operations.get('a')).toEqual([{ durMs: 7.5 }])
   togglePerf(p, store)
   expect(p.enabled()).toBe(false)
   expect(store.data.has(PERF_KEY)).toBe(false)

@@ -53,7 +53,8 @@ import { getTurnRunning } from '../api/sessions'
 import { FIRST_LOAD, PREVIEW_BYTES, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
 import type { WireEntry } from '../wire/entry'
-import { addEntries, emptySession, lastEntryId, reduce, type GapState, type SessionStream } from './reduce'
+import { perf } from '../perf/perf'
+import { addEntries as mergeEntries, emptySession, lastEntryId, reduce, type GapState, type SessionStream } from './reduce'
 
 export interface LiveConnection {
   state: Store<ConnState>
@@ -73,6 +74,14 @@ export interface LiveConnection {
   features: Store<readonly string[] | null>
   reconnectNow(): void
   close(): void
+}
+
+/** Merges entries loaded over HTTP, timed for the performance panel. */
+function addEntries(s: SessionStream, entries: readonly WireEntry[]): SessionStream {
+  const done = perf.begin('transcript.merge')
+  const next = mergeEntries(s, entries)
+  done(entries.length)
+  return next
 }
 
 type Focus = {

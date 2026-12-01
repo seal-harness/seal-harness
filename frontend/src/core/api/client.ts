@@ -1,6 +1,7 @@
 import { DecodeError, type Decoder } from '../decode'
 import { reportSignedOut } from '../auth/signedOut'
 import type { HttpRequest, Ports, UploadRequest } from '../ports'
+import { perf, routeName } from '../perf/perf'
 
 /**
  * Why a request didn't give a value:
@@ -88,8 +89,14 @@ export async function request<T>(
   decode: Decoder<T>,
   deadlineMs: number | null = DEFAULT_DEADLINE_MS,
 ): Promise<Result<T>> {
+  const route = perf.enabled() ? routeName(req.method, req.path) : null
+  const done = route === null ? null : perf.begin(`server.${route}`)
   return withDeadline(ports, deadlineMs, async (signal) => {
     const res = await ports.http({ ...req, signal })
+    if (done !== null && route !== null) {
+      done(Array.isArray(res.body) ? res.body.length : undefined, { status: res.status })
+      perf.recordServerTiming(res.timing, route)
+    }
     const failure = failureFor(res.status, res.body)
     return failure ? { ok: false, error: failure } : { ok: true, value: decode(res.body) }
   })

@@ -1,5 +1,6 @@
 import { obj, str } from '../decode'
 import type { Ports } from '../ports'
+import { perf } from '../perf/perf'
 import { isSettingsUnreadable, isVaultLocked, request, requestFile } from './client'
 
 function portsWith(http: Ports['http']) {
@@ -82,4 +83,19 @@ it("tells a locked vault apart from other failures by the gateway's code, not it
 it('tells an unreadable settings file by its code', () => {
   expect(isSettingsUnreadable({ kind: 'failed', status: 503, message: 'x', code: 'settings_unreadable' })).toBe(true)
   expect(isSettingsUnreadable({ kind: 'failed', status: 503, message: "Seal can't read its settings file" })).toBe(false)
+})
+
+it('while the performance panel is on, a request is timed under its route, with the server phases it sent', async () => {
+  const p = portsWith(async () => ({ status: 200, body: [{ name: 'a' }], timing: 'tt;dur=4;desc="total", n;desc="1"' }))
+  perf.setEnabled(true)
+  try {
+    await request(p.ports, { method: 'GET', path: '/api/sessions/s-1/transcript?limit=50' }, (v) => v)
+    const ops = perf.get().operations
+    expect(ops.get('server.GET /api/sessions/:id/transcript')?.[0]).toMatchObject({ count: 1, meta: { status: 200 } })
+    expect(ops.get('server.GET /api/sessions/:id/transcript.total')).toEqual([{ durMs: 4, count: 1 }])
+  } finally {
+    perf.setEnabled(false)
+  }
+  await request(p.ports, { method: 'GET', path: '/api/lists' }, (v) => v)
+  expect(perf.get().operations.size).toBe(0)
 })

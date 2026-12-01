@@ -25,7 +25,7 @@
  * earlier app used, so a choice made there carries over.
  */
 
-import type { KeyValuePort } from '../ports'
+import type { KeyValuePort, Ports } from '../ports'
 import type { Store } from '../store'
 
 export type PerfMeta = Readonly<Record<string, string | number>>
@@ -48,6 +48,10 @@ export type PerfDone = (count?: number, meta?: PerfMeta) => void
 
 export interface Perf extends Store<PerfSnapshot> {
   enabled(): boolean
+  /** The clock samples are timed by, in milliseconds. */
+  now(): number
+  /** Times samples by `now` from here on. */
+  useClock(now: () => number): void
   setEnabled(on: boolean): void
   /** Starts timing `name`; call the result when the work is done. */
   begin(name: string): PerfDone
@@ -66,7 +70,7 @@ type Ring = { samples: PerfSample[]; next: number }
 const round = (ms: number) => Math.round(ms * 100) / 100
 
 export function createPerf(options: { now: () => number; capacity?: number; maxOperations?: number }): Perf {
-  const { now } = options
+  let now = options.now
   const capacity = options.capacity ?? 32
   const maxOperations = options.maxOperations ?? 64
   let on = false
@@ -130,6 +134,10 @@ export function createPerf(options: { now: () => number; capacity?: number; maxO
       return () => { listeners.delete(fn) }
     },
     enabled: () => on,
+    now: () => now(),
+    useClock(next) {
+      now = next
+    },
     setEnabled(next) {
       if (next === on) return
       on = next
@@ -160,12 +168,13 @@ export function createPerf(options: { now: () => number; capacity?: number; maxO
   }
 }
 
-/** The app's one recorder; the measured paths all report here. */
-export const perf: Perf = createPerf({ now: () => performance.now() })
+/** The app's one recorder; the measured paths all report here. Its clock comes from `restorePerf`. */
+export const perf: Perf = createPerf({ now: () => 0 })
 
-/** Takes up the setting this browser keeps. */
-export function restorePerf(p: Perf, store: KeyValuePort): void {
-  p.setEnabled(store.get(PERF_KEY) === '1')
+/** Takes up the setting this browser keeps, and the clock to time by. */
+export function restorePerf(p: Perf, ports: Pick<Ports, 'clock' | 'sharedStore'>): void {
+  p.useClock(ports.clock.precise ?? ports.clock.now)
+  p.setEnabled(ports.sharedStore.get(PERF_KEY) === '1')
 }
 
 /** Turns it on or off and keeps the choice; when it can't be kept, it still changes for now. */
