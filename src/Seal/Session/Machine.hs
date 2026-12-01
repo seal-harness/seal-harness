@@ -2,7 +2,8 @@
 -- | The session-machine resolver and the operator-facing config-error renderer
 -- (design §5.1, §5.5 row 4).
 --
--- Two responsibilities, both pure:
+-- Two pure responsibilities, plus 'defaultMachineNow', which reads the
+-- configuration to name the machine a new session starts on:
 --
 -- * 'machineForSession' turns "what the session recorded, if anything" plus the
 --   resolved 'MachineRegistry' into the machine the session runs on, or the
@@ -20,6 +21,7 @@
 -- config depend on session state.
 module Seal.Session.Machine
   ( machineForSession
+  , defaultMachineNow
   , renderMachineConfigError
   ) where
 
@@ -28,7 +30,9 @@ import Data.Text (Text)
 
 import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget, MissingField (..)
-  , RejectReason (..), machineNameText )
+  , RejectReason (..), machineNameText, resolveRegistryForSecurity )
+import Seal.Config.Paths (SealPaths, securityFilePath)
+import Seal.Config.Security (loadSecurityConfig)
 import Seal.Session.Meta (SessionMeta, smMachine)
 import Seal.Tools.Exec.Machine
   ( MachineError (..), UnusableReason (..), resolveRegistryTarget )
@@ -61,6 +65,22 @@ import Seal.Tools.Exec.Machine
 -- so a session whose machine is gone still resumes and reads, and the error
 -- appears at its first untrusted call. Stated because the requirements do not
 -- pin the timing.
+-- | The machine a session started now would run on: the configured default,
+-- else @local@ when it is allowed. A new session records it, so it keeps
+-- running there when the default changes later. 'Nothing' when there is no
+-- such machine, or the configuration can't be read; the session then
+-- resolves at call time.
+defaultMachineNow :: SealPaths -> IO (Maybe MachineName)
+defaultMachineNow paths = do
+  eSec <- loadSecurityConfig (securityFilePath paths)
+  case eSec of
+    Left _ -> pure Nothing
+    Right sec -> do
+      eReg <- resolveRegistryForSecurity paths sec
+      pure $ case eReg of
+        Right reg | Right (name, _) <- resolveRegistryTarget reg Nothing -> Just name
+        _ -> Nothing
+
 machineForSession
   :: MachineRegistry
   -> SessionMeta

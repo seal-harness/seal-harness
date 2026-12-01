@@ -7,22 +7,36 @@ import Data.Text qualified as Text
 import Data.Time (UTCTime (..))
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock (secondsToDiffTime)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (forAll, elements)
 
 import Seal.Config.Machines
   ( MachineFileConfig (..), MachineName, MachineRegistry (..), MachinesConfig (..)
-  , MissingField (..), RejectReason (..), localMachineName, mkMachineName
+  , MissingField (..), RejectReason (..), localMachineName, machineNameText, mkMachineName
   , resolveMachines )
 import Seal.Config.Paths (SealPaths (..))
 import Seal.Core.Types (mkSystemSessionId)
-import Seal.Session.Machine (machineForSession, renderMachineConfigError)
+import Seal.Session.Machine (defaultMachineNow, machineForSession, renderMachineConfigError)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Tools.Exec.Machine (MachineError (..), UnusableReason (..))
 
 spec :: Spec
 spec = do
+  describe "defaultMachineNow" $ do
+    let pathsIn d = SealPaths { spHome = d, spState = d, spConfig = d, spKeys = d, spCache = d }
+    it "is local on an install with no machines configured" $
+      withSystemTempDirectory "seal-default-machine" $ \d ->
+        fmap machineNameText <$> defaultMachineNow (pathsIn d) `shouldReturn` Just "local"
+    it "is the configured default" $
+      withSystemTempDirectory "seal-default-machine" $ \d -> do
+        writeFile (d </> "machines.toml") $ unlines
+          [ "default = \"arrakis\"", "[machines]", "  [machines.arrakis]"
+          , "    host = \"10.0.0.1\"", "    user = \"zoe\"", "    workspace = \"/home/zoe\"" ]
+        fmap machineNameText <$> defaultMachineNow (pathsIn d) `shouldReturn` Just "arrakis"
+
   describe "machineForSession" $ do
     it "case 1: a recorded machine that is selectable resolves to its target" $ do
       let reg = registryWithLocalAnd "builder"
