@@ -26,6 +26,18 @@ it('a session with an unresolved problem stays in Failed until it works or waits
   expect(busy.archived.map((x) => x.id)).toEqual(['z'])
 })
 
+it('a session a harness works in is left out of the groups; the Harnesses group lists it', () => {
+  const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), c = s('c', '2026-01-01T09:00:00Z')
+  const tab = (index: number, kind: string, sessionId: string) =>
+    ({ index, kind, label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  const g = groupSessions({
+    tabSessions: [a], recentSessions: [b, c], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: ['b'],
+    tabs: [tab(0, 'harness', 'b'), tab(1, 'session:ai', 'a'), tab(2, 'harness', 'c')],
+  })
+  expect(g.needsYou).toEqual([])
+  expect(g.idle.map((x) => x.id)).toEqual(['a'])
+})
+
 it('names where a session came from', () => {
   expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git' }))).toBe('Web app · seal-harness')
   expect(sessionOrigin(s('a', '', { channel: 'telegram', channelUserId: '42' }))).toBe('Telegram: 42')

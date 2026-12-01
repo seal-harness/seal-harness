@@ -1,3 +1,4 @@
+import { harnessSessionIds } from '../harness/tabs'
 import type { Lists, SessionInfo } from '../wire/session'
 import type { SessionStatus } from './status'
 
@@ -8,20 +9,23 @@ const newestFirst = (a: SessionInfo, b: SessionInfo) => Date.parse(b.lastActive)
 /**
  * Sessions grouped by what they need, each group newest first; a session is
  * in one group. A session is in Failed while its most recent turn failed, as
- * the server says; waiting for a person or working comes first.
+ * the server says; waiting for a person or working comes first. A session a
+ * harness works in is listed once, under its harness in the Harnesses group.
  */
 export function groupSessions(l: Lists): SessionGroups {
   const seen = new Set<string>()
   const open = [...l.tabSessions, ...l.recentSessions].filter((s) => !seen.has(s.id) && seen.add(s.id))
+  const underHarness = harnessSessionIds(l)
+  const listed = open.filter((s) => !underHarness.has(s.id))
   const needsYou = new Set(l.needsYouSessionIds)
   const working = new Set(l.thinkingSessionIds)
   const failed = new Set(l.failedSessionIds ?? [])
   const busy = (s: SessionInfo) => needsYou.has(s.id) || working.has(s.id)
   return {
-    needsYou: open.filter((s) => needsYou.has(s.id)).sort(newestFirst),
-    working: open.filter((s) => !needsYou.has(s.id) && working.has(s.id)).sort(newestFirst),
-    failed: open.filter((s) => !busy(s) && failed.has(s.id)).sort(newestFirst),
-    idle: open.filter((s) => !busy(s) && !failed.has(s.id)).sort(newestFirst),
+    needsYou: listed.filter((s) => needsYou.has(s.id)).sort(newestFirst),
+    working: listed.filter((s) => !needsYou.has(s.id) && working.has(s.id)).sort(newestFirst),
+    failed: listed.filter((s) => !busy(s) && failed.has(s.id)).sort(newestFirst),
+    idle: listed.filter((s) => !busy(s) && !failed.has(s.id)).sort(newestFirst),
     archived: l.archivedSessions.filter((s) => !seen.has(s.id)).sort(newestFirst),
   }
 }
