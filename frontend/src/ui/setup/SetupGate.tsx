@@ -51,7 +51,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
     passkey,
     vault: { hint: vaultShut ? 'Created · locked right now' : 'Vault open', tone: vaultShut ? ('warn' as const) : undefined },
     provider: { hint: card ? providerName(card) : 'Chosen' },
-    connect: { hint: s.connect.phase === 'connected' ? 'Connected' : 'Saved, not tested', tone: s.connect.phase === 'connected' ? undefined : ('warn' as const) },
+    connect: connectedHint(s.connect),
   }
 
   switch (s.page) {
@@ -85,4 +85,11 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
 function connectRail(rail: RailStep[], state: ConnectState): RailStep[] {
   if (state.phase !== 'test-failed' || state.cause !== 'provider-rate-limited') return rail
   return rail.map((r, i) => (i === rail.length - 1 ? { ...r, hint: state.saved ? 'Key saved · not tested' : 'Not tested' } : r))
+}
+
+/** The rail's line for a finished connect step: "Connected" only when Seal really asked the provider. */
+function connectedHint(state: ConnectState): { hint: string; tone?: 'warn' } {
+  if (state.phase !== 'connected') return { hint: 'Saved, not tested', tone: 'warn' }
+  if (!state.verified) return { hint: 'Saved, not checked', tone: 'warn' }
+  return { hint: state.models !== null ? `Connected · ${state.models} ${state.models === 1 ? 'model' : 'models'}` : 'Connected' }
 }

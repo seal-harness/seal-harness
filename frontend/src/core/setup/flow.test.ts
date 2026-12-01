@@ -149,3 +149,19 @@ it('checking again on the last page tests the provider again', async () => {
   expect(t.flow.get()).toMatchObject({ page: 'done', connect: { phase: 'test-failed', cause: 'provider-unreachable' } })
   expect(t.seen.filter((s) => s.endsWith('/test'))).toHaveLength(2)
 })
+
+it('a passed test says whether the provider was really asked, with its time', async () => {
+  let answer: Record<string, unknown> = { ok: true, models: 38, verified: true, latencyMs: 212 }
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ configured: true, isDefault: true })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: answer }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({})
+  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212 })
+  answer = { ok: true, models: 1 }
+  await t.flow.test()
+  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 1, verified: false, latencyMs: null })
+})

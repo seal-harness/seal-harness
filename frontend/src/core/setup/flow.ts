@@ -26,7 +26,8 @@ export type ConnectState =
   | { phase: 'idle' }
   | { phase: 'saving' }
   | { phase: 'testing'; saved: boolean }
-  | { phase: 'connected'; saved: boolean; models: number | null }
+  /** The test passed; `verified` when Seal really asked the provider, which `latencyMs` then times. */
+  | { phase: 'connected'; saved: boolean; models: number | null; verified: boolean; latencyMs: number | null }
   /** The test ran and did not pass; `cause` is its code. */
   | { phase: 'test-failed'; saved: boolean; cause: string; at: number }
   /** A request failed; `stage` says which, so nothing is claimed beyond it. */
@@ -162,7 +163,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     const at = ports.clock.now()
     patch({
       connect: !r.ok ? { phase: 'failed', saved, stage: 'test', error: r.error, at }
-        : r.value.ok ? { phase: 'connected', saved, models: r.value.models }
+        : r.value.ok ? { phase: 'connected', saved, models: r.value.models, verified: r.value.verified, latencyMs: r.value.verified ? r.value.latencyMs : null }
         : { phase: 'test-failed', saved, cause: r.value.cause ?? 'unknown', at },
     })
     void reload()

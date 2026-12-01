@@ -14,7 +14,8 @@ function providerRow(card: ProviderCard, connect: ConnectState): Pick<Row, 'text
   const name = providerName(card)
   switch (connect.phase) {
     case 'connected':
-      return { state: 'ok', text: `${name} passed the test${connect.models !== null ? ` and listed ${connect.models} ${connect.models === 1 ? 'model' : 'models'}` : ''}` }
+      if (!connect.verified) return { state: 'warn', text: `${name} is saved, not checked` }
+      return { state: 'ok', text: `${name} answered${connect.latencyMs !== null ? ` in ${connect.latencyMs} ms` : ''}${connect.models !== null ? ` with ${connect.models} ${connect.models === 1 ? 'model' : 'models'}` : ''}` }
     case 'test-failed':
       switch (connect.cause) {
         case 'provider-key-rejected': return { state: 'bad', text: `${name} did not accept the key` }
@@ -26,7 +27,7 @@ function providerRow(card: ProviderCard, connect: ConnectState): Pick<Row, 'text
     case 'failed':
       return { state: 'bad', text: `${name} could not be set up: a request failed` }
     default:
-      return { state: 'warn', text: `${name} is saved, not tested` }
+      return { state: 'warn', text: `${name} is saved, not checked` }
   }
 }
 

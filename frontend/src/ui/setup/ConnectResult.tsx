@@ -1,7 +1,7 @@
 import type { ProviderCard } from '../../core/api/setup'
 import { vaultClosed, type ConnectState } from '../../core/setup/flow'
 import { testFailureSentence } from '../../core/settings/providers'
-import { CheckIcon, Details, FailCard, Notice, Tries } from './parts'
+import { CheckIcon, Details, FailCard, Notice, Tries, WarnIcon } from './parts'
 import { ReportButton } from './ReportButton'
 
 const STAGE = {
@@ -139,18 +139,34 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
         </div>
       )
     case 'connected':
+      if (!state.verified) {
+        return (
+          <div className="card" role="status" aria-live="polite">
+            <div className="card-row">
+              <span className="mark mark-warn"><WarnIcon /></span>
+              <span className="t-head">Saved, not checked</span>
+            </div>
+            <div className="card-row"><span className="muted">Seal sent no request to {label} for this check, so it can't tell whether the key works. The first session will show it.</span></div>
+            {card.default_model ? (
+              <div className="card-row"><span className="faint">Default model</span><span className="code">{card.default_model}</span><span className="muted">used for new sessions</span></div>
+            ) : null}
+          </div>
+        )
+      }
       return (
         <div className="okcard" role="status" aria-live="polite">
           <div className="okcard-head">
             <span className="mark mark-ok"><CheckIcon /></span>
             <span className="t-head">Connected to {label}</span>
-            <span className="muted push">{state.models !== null ? `${state.models} ${state.models === 1 ? 'model' : 'models'} listed · ` : ''}no tokens spent</span>
+            <span className="muted push">{state.models !== null ? `${state.models} ${state.models === 1 ? 'model' : 'models'} available · ` : ''}{state.latencyMs !== null ? `${state.latencyMs} ms · ` : ''}no tokens spent</span>
           </div>
           {card.default_model ? (
             <div className="card-row"><span className="faint">Default model</span><span className="code">{card.default_model}</span><span className="muted">used for new sessions</span></div>
           ) : null}
-          <Details inCard summary="The test read the model list with the saved settings." lines={[
-            `POST /api/providers/${card.id}/test → passed${state.models !== null ? `, ${state.models} models` : ''}`,
+          <Details inCard summary={`Seal asked ${label} for its model list with the saved key`} lines={[
+            ...(state.latencyMs !== null ? [`Response time: ${state.latencyMs} ms`] : []),
+            ...(state.models !== null ? [`Models listed: ${state.models}`] : []),
+            'Key checked: yes',
           ]} />
         </div>
       )

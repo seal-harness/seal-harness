@@ -27,9 +27,18 @@ export const setDefaultProvider = (ports: Ports, name: string): Promise<Result<u
  * A failure carries only the gateway's cause code; its own text is not kept,
  * so nothing the provider said can reach the page.
  */
-export type ProviderTest = { ok: boolean; cause: string | null; models: number | null }
+export type ProviderTest = {
+  ok: boolean
+  cause: string | null
+  models: number | null
+  /** The provider was really asked; without it a pass proves nothing about the key. Absent reads as not asked. */
+  verified: boolean
+  latencyMs: number | null
+}
 
-const providerTest: Decoder<ProviderTest> = obj({ ok: bool, cause: nullable(str), models: nullable(num) })
+const providerTest: Decoder<ProviderTest> = obj({
+  ok: bool, cause: nullable(str), models: nullable(num), verified: (v) => v === true, latencyMs: nullable(num),
+})
 
 const TEST_DEADLINE_MS = 30_000
 
