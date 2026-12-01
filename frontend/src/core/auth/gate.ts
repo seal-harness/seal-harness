@@ -3,6 +3,8 @@ import {
   getAuthStatus, loginOptions, loginVerify, registerOptions, registerVerify,
   stepUpOptions, stepUpVerify, waiveAccess, type AuthStatus, type RegisterTarget,
 } from '../api/auth'
+import { signOut } from '../api/access'
+import type { Result } from '../api/client'
 import { backoffDelay } from '../connection/backoff'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
@@ -79,6 +81,16 @@ export function needsLink(s: GateState): boolean {
   return s.token === null && s.status?.enrollment_via !== 'cli_window'
 }
 
+/** The address passkeys are checked at, when this page was opened at another one; null when they agree or none is set. */
+export function wrongAddress(status: AuthStatus, here: string): string | null {
+  return status.origin && status.origin !== here ? status.origin : null
+}
+
+/** The gateway has passkeys, but none can sign in here: they were registered for another address. */
+export function passkeysElsewhere(status: AuthStatus): boolean {
+  return status.state === 'passkey' && status.usable_credentials === 0 && status.rp_mismatch === true
+}
+
 const TOKEN_KEY = 'seal.enroll-token'
 const RETRY = { baseMs: 1000, capMs: 30_000 }
 
@@ -119,6 +131,8 @@ export type Gate = Store<GateState> & {
   signIn(): Promise<void>
   register(): Promise<void>
   waive(): Promise<void>
+  /** End this browser's sign-in; the status is read again afterwards. */
+  signOut(): Promise<Result<unknown>>
   /** Checks sign-in again once whenever a request or the stream hints at a lost sign-in. */
   follow(): () => void
   dispose(): void
@@ -217,6 +231,11 @@ export function createGate(ports: Ports, passkeys: PasskeyDevice): Gate {
       if (r.ok) forgetToken()
       return r
     }),
+    async signOut() {
+      const r = await signOut(ports)
+      if (r.ok) await refresh()
+      return r
+    },
     follow: () => onSignedOut(() => {
       const s = store.get()
       if (s.busy === null && !s.checking) void refresh()
