@@ -80,6 +80,17 @@ it('entries loaded later land in id order, not after what is shown', () => {
   expect(s.entries.map((e) => e.id)).toEqual(['2', '9', '10', '11', '12', '100'])
 })
 
+it("a loaded list puts a new entry before one it already has that comes after it, whatever their ids", () => {
+  // A failed turn's failure entry (a saved id, not a position) arrived live
+  // before the load holding the message it answers.
+  let s = run(emptySession('s1'), [done('h-7f', 'request', 'Turn failed')])
+  s = addEntries(s, [entry('0', 'request', 'Check the build'), entry('h-7f', 'request', 'Turn failed')])
+  expect(s.entries.map((e) => e.id)).toEqual(['0', 'h-7f'])
+  // And what comes after both in the list still lands after them.
+  s = addEntries(s, [entry('0', 'request', 'Check the build'), entry('h-7f', 'request', 'Turn failed'), entry('2', 'request', 'Again')])
+  expect(s.entries.map((e) => e.id)).toEqual(['0', 'h-7f', '2'])
+})
+
 it('merging older history keeps the live reply; a newer finished response ends it', () => {
   let s = run(emptySession('s1'), [done('20', 'request', 'go'), update('Writing')])
   const live = s.live

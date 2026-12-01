@@ -84,20 +84,38 @@ function insertInOrder(entries: WireEntry[], e: WireEntry): void {
 }
 
 /**
- * Adds entries not already present, in id order, keeping the existing
- * objects. A new response entry ends the live reply only when it is the
- * newest entry: older history merged in never clears it.
+ * Adds entries not already present, keeping the existing objects. `incoming`
+ * is in the transcript's order: a new entry goes just before the first entry
+ * after it in `incoming` that is already held, so an entry whose id is not a
+ * position (a turn's failure) that arrived first still ends up after the
+ * entries before it. Otherwise it goes in id order. A new response entry
+ * ends the live reply only when it is the newest entry: older history
+ * merged in never clears it.
  */
 export function addEntries(s: SessionStream, incoming: readonly WireEntry[]): SessionStream {
-  const known = new Set(s.entries.map((e) => e.id))
+  const held = new Set(s.entries.map((e) => e.id))
+  const known = new Set(held)
   const fresh = incoming.filter((e) => {
     if (known.has(e.id)) return false
     known.add(e.id)
     return true
   })
   if (fresh.length === 0) return s
+  // For each incoming entry, the first entry after it that is already held.
+  const before = new Map<WireEntry, string>()
+  let next: string | undefined
+  for (let i = incoming.length - 1; i >= 0; i--) {
+    const e = incoming[i]!
+    if (next !== undefined) before.set(e, next)
+    if (held.has(e.id)) next = e.id
+  }
   const entries = [...s.entries]
-  fresh.forEach((e) => insertInOrder(entries, e))
+  for (const e of fresh) {
+    const anchor = before.get(e)
+    const at = anchor === undefined ? -1 : entries.findIndex((h) => h.id === anchor)
+    if (at >= 0) entries.splice(at, 0, e)
+    else insertInOrder(entries, e)
+  }
   const newest = entries[entries.length - 1]!
   const finishesReply = s.live !== null && newest.direction === 'response' && fresh.includes(newest)
   return { ...s, entries, live: finishesReply ? null : s.live }
