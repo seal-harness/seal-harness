@@ -21,6 +21,7 @@ import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
 import type { Frame } from '../wire/stream'
 import { childPath, inside, normalise } from './paths'
+import { problemOf } from './problem'
 
 export type RootState = { phase: 'loading' } | { phase: 'failed'; message: string } | { phase: 'ready'; path: string }
 
@@ -45,7 +46,8 @@ export type FilesPanel = Store<PanelState> & {
   watch(live: { onFrame(fn: (f: Frame) => void): () => void }): () => void
 }
 
-const message = (e: ApiError) => e.message
+/** Worded as on the Files page; the gateway's own text can name hosts, keys and paths. */
+const message = (e: ApiError) => problemOf(e).text
 
 /** Folders first, then by name. Entries whose names would lead out of the folder are dropped. */
 function tidy(root: string, folder: string, entries: FileEntry[]): FileEntry[] {

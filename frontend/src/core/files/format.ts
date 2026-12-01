@@ -42,13 +42,6 @@ export function formatFileTime(iso: string | null): string {
   return Number.isNaN(ms) ? '' : new Date(ms).toLocaleString()
 }
 
-function binary(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
-  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`
-}
-
-/** The name the first part of a file is saved under: "data.bin.256.0 MiB-of-2.98 GiB.partial". */
+/** The name the first part of a file is saved under, in the Files page's units: "data.bin.256.0 MB-of-3.0 GB.partial". */
 export const partialName = (name: string, saved: number, total: number): string =>
-  `${name}.${binary(saved)}-of-${binary(total)}.partial`
+  `${name}.${formatFileSize(saved)}-of-${formatFileSize(total)}.partial`

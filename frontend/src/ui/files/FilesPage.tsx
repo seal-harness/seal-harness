@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { openFilesBrowser } from '../../core/files/browser'
 import { createChunkedDownload } from '../../core/files/chunked'
 import { openFolderTree } from '../../core/files/tree'
@@ -39,6 +39,13 @@ export function FilesPage({ path }: { path?: string }) {
   useEffect(() => tree.setShowHidden(state.showHidden), [tree, state.showHidden])
   const selected = path ?? (folder.phase === 'ready' ? folder.path : null)
   const refresh = () => { browser.refresh(); tree.refresh() }
+  // The button that started the download, taken before it is disabled for the
+  // lookup, so the size question can give the focus back to it.
+  const opener = useRef<HTMLElement | null>(null)
+  const startDownload = (p: string) => {
+    opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    void download.start(p)
+  }
   const step = slim && treeOpen ? 'tree' : file ? 'editor' : 'list'
   return (
     <main className="main files" aria-label="Files">
@@ -48,8 +55,8 @@ export function FilesPage({ path }: { path?: string }) {
             onOpen={(p) => { setTreeOpen(false); if (p !== path) navigate({ page: 'files', path: p }) }}
             onClose={slim ? () => setTreeOpen(false) : undefined} />
           <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined}
-            onDownload={(p) => void download.start(p)} downloading={d.phase === 'preparing' || d.phase === 'running'} />
-          {file ? <FileView key={file.path} file={file} download={download} />
+            onDownload={startDownload} downloading={d.phase === 'preparing' || d.phase === 'running'} />
+          {file ? <FileView key={file.path} file={file} download={download} onDownload={startDownload} />
             : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
             : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}
         </div>
@@ -57,7 +64,7 @@ export function FilesPage({ path }: { path?: string }) {
       {/* Here, not beside the file: a download goes on while the page shows another place. */}
       <DownloadBar download={download} />
       {d.phase === 'confirm' ? (
-        <DownloadConfirm name={d.name} size={d.size} limit={d.limit}
+        <DownloadConfirm name={d.name} size={d.size} limit={d.limit} returnTo={opener.current}
           onAll={() => void download.confirm('all')} onStart={() => void download.confirm('start')} onCancel={download.cancel} />
       ) : null}
     </main>

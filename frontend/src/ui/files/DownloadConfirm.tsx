@@ -6,12 +6,16 @@ const FIXED = { position: 'fixed', zIndex: 10 } as const
 /**
  * A file over the download limit: all of it, or only its start, or nothing.
  * Cancel has the focus, Tab stays inside, Escape cancels wherever the focus
- * is, and the focus goes back where it was when the question closes.
+ * is, and the focus goes back to `returnTo` (the button that started the
+ * download) when the question closes, or else to where it was when it opened.
  */
-export function DownloadConfirm({ name, size, limit, onAll, onStart, onCancel }: {
+export function DownloadConfirm({ name, size, limit, returnTo = null, onAll, onStart, onCancel }: {
   name: string
   size: number
+  /** Files over this many bytes ask first; it is also how much "only the first" saves. */
   limit: number
+  /** Taken when the download was started: that button is disabled while the file is looked up, so it no longer has the focus here. */
+  returnTo?: HTMLElement | null
   onAll: () => void
   onStart: () => void
   onCancel: () => void
@@ -21,7 +25,7 @@ export function DownloadConfirm({ name, size, limit, onAll, onStart, onCancel }:
   const cancelRef = useRef(onCancel)
   cancelRef.current = onCancel
   // Taken while rendering, before Cancel takes the focus.
-  const [before] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null))
+  const [before] = useState(() => returnTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null))
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); cancelRef.current() } }
     window.addEventListener('keydown', onKey)
@@ -44,8 +48,8 @@ export function DownloadConfirm({ name, size, limit, onAll, onStart, onCancel }:
       <div ref={box} className="dialog" role="dialog" aria-modal="true" aria-labelledby={id} onKeyDown={keepInside}>
         <div className="dialog-body">
           <h2 id={id} className="t-head">{name} is {formatFileSize(size)}. Download it all?</h2>
-          <p className="muted">It is fetched in checked parts while this page stays open, and kept in the browser's memory until it is saved.</p>
-          <p className="t-meta">Only the first {formatFileSize(limit)} is saved as {partialName(name, limit, size)}.</p>
+          <p className="muted">Files over {formatFileSize(limit)} ask first. It is fetched in checked parts while this page stays open, and kept in the browser's memory until it is saved.</p>
+          <p className="t-meta">Only the first {formatFileSize(limit)} is saved, as {partialName(name, limit, size)}. A partial file is unusable for archives, installers or media.</p>
         </div>
         <div className="dialog-actions">
           <button type="button" className="btn" autoFocus onClick={onCancel}>Cancel</button>

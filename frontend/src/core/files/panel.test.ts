@@ -97,3 +97,28 @@ it('a step run by the agent marks the listing as maybe out of date until it is l
   await t.answer(`/api/files?path=${ROOT}`, 200, listing(ROOT, [entry('x')]))
   expect(t.panel.get().stale).toBe(false)
 })
+
+it("never shows the gateway's own error text; failures are worded like the Files page", async () => {
+  const raw = 'exec error: Host key verification failed for /home/u/.ssh/known_hosts'
+  const t = setup()
+  const panel = openFilesPanel(t.ports, 's1')
+  await t.answer('/workdir', 500, { error: raw })
+  const root = panel.get().root
+  expect(root.phase === 'failed' && root.message).toBe("Seal couldn't read this (server error 500).")
+
+  const u = await opened()
+  await u.answer(`/api/files?path=${ROOT}`, 500, { error: raw })
+  const folder = u.panel.get().folder
+  expect(folder?.phase === 'failed' && folder.message).toBe("Seal couldn't read this (server error 500).")
+  u.panel.refresh()
+  await u.answer(`/api/files?path=${ROOT}`, 200, listing(ROOT, [entry('a.txt'), entry('.ssh', { isDir: true })]))
+  u.panel.openFile('a.txt')
+  await u.answer(`/api/files/content?path=${ROOT}/a.txt`, 500, { error: raw })
+  const file = u.panel.get().file
+  expect(file?.phase === 'failed' && file.message).toBe("Seal couldn't read this (server error 500).")
+  u.panel.openFolder(`${ROOT}/.ssh`)
+  await u.answer(`/api/files?path=${ROOT}/.ssh`, 403, { error: 'blocked_path' })
+  const blocked = u.panel.get().folder
+  expect(blocked?.phase === 'failed' && blocked.message).toBe("Seal doesn't show this location.")
+  expect(JSON.stringify(u.panel.get())).not.toContain('known_hosts')
+})

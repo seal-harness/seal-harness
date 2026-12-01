@@ -87,7 +87,8 @@ it('the size question offers all of it, only the start, or nothing', () => {
   render(<DownloadConfirm name="data.bin" size={3_200_000_000} limit={268_435_456}
     onAll={() => chose.push('all')} onStart={() => chose.push('start')} onCancel={() => chose.push('cancel')} />)
   expect(screen.getByRole('dialog', { name: 'data.bin is 3.0 GB. Download it all?' })).toBeInTheDocument()
-  expect(screen.getByText('Only the first 256.0 MB is saved as data.bin.256.0 MiB-of-2.98 GiB.partial.')).toBeInTheDocument()
+  expect(screen.getByText('Files over 256.0 MB ask first.', { exact: false })).toBeInTheDocument()
+  expect(screen.getByText('Only the first 256.0 MB is saved, as data.bin.256.0 MB-of-3.0 GB.partial. A partial file is unusable for archives, installers or media.')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
   fireEvent.click(screen.getByRole('button', { name: 'Only the first 256.0 MB' }))
   fireEvent.click(screen.getByRole('button', { name: 'Download all' }))
@@ -114,4 +115,17 @@ it('the size question keeps the focus inside, cancels on Escape from anywhere, a
   unmount()
   expect(before).toHaveFocus()
   before.remove()
+})
+
+it('the size question gives the focus back to the button that asked, even when that button lost it while the file was looked up', () => {
+  const opener = document.createElement('button')
+  document.body.appendChild(opener)
+  // The opener was disabled while the manifest loaded, so the focus fell to the page.
+  expect(document.activeElement).toBe(document.body)
+  const { unmount } = render(<DownloadConfirm name="data.bin" size={3_200_000_000} limit={268_435_456} returnTo={opener}
+    onAll={() => undefined} onStart={() => undefined} onCancel={() => undefined} />)
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  unmount()
+  expect(opener).toHaveFocus()
+  opener.remove()
 })

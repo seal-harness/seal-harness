@@ -177,7 +177,7 @@ test('a folder that is not there says so and offers the home folder', async ({ p
   await expect(list.getByRole('navigation', { name: 'Folder path' })).toBeVisible()
 })
 
-test('a folder like .ssh opens by address and again after a reload, with its warning on top; its path stays out of the request path', async ({ page, gateway }) => {
+test('a folder like .ssh is refused by address, worded, also after a reload; its path stays out of the request path', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
   const ssh = join(dir, '.ssh')
   await mkdir(ssh)
@@ -186,11 +186,10 @@ test('a folder like .ssh opens by address and again after a reload, with its war
   page.on('request', (r) => { if (r.isNavigationRequest()) paths.push(new URL(r.url()).pathname) })
   await page.goto(filesUrl(ssh))
   const list = page.getByRole('region', { name: 'Folder' })
-  await expect(list.getByRole('link', { name: /config/ })).toBeVisible({ timeout: 15_000 })
-  await expect(list.locator('.files-warning')).toHaveText('This directory contains sensitive files')
-  await expect(list.locator('.files-warning')).toBeInViewport()
+  await expect(list.getByRole('alert')).toContainText("Seal doesn't show this location.", { timeout: 15_000 })
+  await expect(list.getByRole('link', { name: /config/ })).toHaveCount(0)
   await page.reload()
-  await expect(list.getByRole('link', { name: /config/ })).toBeVisible({ timeout: 15_000 })
+  await expect(list.getByRole('alert')).toContainText("Seal doesn't show this location.", { timeout: 15_000 })
   await expect(page).toHaveURL(addressOf(ssh))
   expect(paths.length).toBeGreaterThan(1)
   for (const p of paths) expect(p).toBe('/files')

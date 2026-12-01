@@ -61,7 +61,12 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
 }
 
 /** The shown file: its name and facts, Download and Copy path, and the file itself in the way that suits it. How a download goes is the page's. */
-export function FileView({ file, download }: { file: File; download: ChunkedDownload }) {
+export function FileView({ file, download, onDownload = (p) => void download.start(p) }: {
+  file: File
+  download: ChunkedDownload
+  /** Starts a download of this file; the page passes its own to know which button asked. */
+  onDownload?: (path: string) => void
+}) {
   const { slim } = useLayout()
   const d = useStore(download)
   const [mode, setMode] = useState<'rendered' | 'source'>('source')
@@ -88,11 +93,11 @@ export function FileView({ file, download }: { file: File; download: ChunkedDown
               <button type="button" className={`chip${mode === 'source' ? ' is-active' : ''}`} aria-pressed={mode === 'source'} onClick={() => setMode('source')}>Source</button>
             </span>
           ) : null}
-          {file.phase === 'link' ? null : <button type="button" className="btn btn-sm" disabled={running} onClick={() => void download.start(file.path)}>Download</button>}
+          {file.phase === 'link' ? null : <button type="button" className="btn btn-sm" disabled={running} onClick={() => onDownload(file.path)}>Download</button>}
           <button type="button" className="btn btn-sm" onClick={() => void copy()}>Copy path</button>
         </span>
       </div>
-      <div className="editor-body" style={{ gap: 12 }}><Body file={file} mode={mode} onDownload={() => { if (!running) void download.start(file.path) }} /></div>
+      <div className="editor-body" style={{ gap: 12 }}><Body file={file} mode={mode} onDownload={() => { if (!running) onDownload(file.path) }} /></div>
       <div className="editor-actions" style={{ minHeight: 0, display: said ? undefined : 'none' }}>
         <span className="t-meta grow">{said}</span>
         <span className="files-live" role="status" aria-live="polite">{said}</span>

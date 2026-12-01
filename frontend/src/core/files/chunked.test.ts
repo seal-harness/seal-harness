@@ -173,7 +173,7 @@ it('says how a download is going in words', () => {
   expect(describeDownload({ ...base, phase: 'running', done: 0, total: 30_000_000, bytesPerSecond: null, secondsLeft: null })).toBe('Downloading data.bin: 0 % · 0 B of 28.6 MB')
   expect(describeDownload({ ...base, phase: 'running', done: 1, total: 2, bytesPerSecond: 1, secondsLeft: 150 })).toContain('3 min left')
   expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin', partial: false, total: 30 })).toBe('Downloaded data.bin.')
-  expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin.256.0 MiB-of-2.98 GiB.partial', partial: true, total: 268_435_456 })).toBe('Saved the first 256.0 MB as data.bin.256.0 MiB-of-2.98 GiB.partial.')
+  expect(describeDownload({ ...base, phase: 'done', savedAs: 'data.bin.256.0 MB-of-3.0 GB.partial', partial: true, total: 268_435_456 })).toBe('Saved the first 256.0 MB as data.bin.256.0 MB-of-3.0 GB.partial.')
   expect(describeDownload({ ...base, phase: 'failed', done: 4, total: 10, message: 'Couldn\'t reach Seal.', canResume: true })).toBe("Download of data.bin stopped at 40 %: Couldn't reach Seal.")
   expect(describeDownload({ ...base, phase: 'failed', done: 0, total: 0, message: 'No.', canResume: false })).toBe("Couldn't download data.bin: No.")
   expect(describeDownload({ ...base, phase: 'cancelled' })).toBe('Download of data.bin cancelled.')

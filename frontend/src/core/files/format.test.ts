@@ -30,7 +30,7 @@ it('on the Files page, sizes count in 1024s as KB, MB and GB, and times are the 
   expect(formatFileTime('not a time')).toBe('')
 })
 
-it('a partial download is named with how much of how much it holds', () => {
-  expect(partialName('data.bin', 268_435_456, 3_200_000_000)).toBe('data.bin.256.0 MiB-of-2.98 GiB.partial')
-  expect(partialName('a', 1536, 4096)).toBe('a.1.5 KiB-of-4.0 KiB.partial')
+it('a partial download is named with how much of how much it holds, in the units the Files page shows', () => {
+  expect(partialName('data.bin', 268_435_456, 3_200_000_000)).toBe('data.bin.256.0 MB-of-3.0 GB.partial')
+  expect(partialName('a', 1536, 4096)).toBe('a.1.5 KB-of-4.0 KB.partial')
 })
