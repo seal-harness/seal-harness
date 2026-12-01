@@ -6,7 +6,8 @@ import { request, type Result } from './client'
  * One schedule: a message sent to an agent whenever its five-part schedule
  * text matches. Times are the gateway's ISO strings. `nextRun` is only
  * known when the schedule was read on its own (`getSchedule`). `version`
- * is Seal's version of it, when Seal sends one; a run changes it too.
+ * is Seal's version of its edited parts and on/off state, when Seal sends
+ * one; a recorded run leaves it as it is.
  */
 export type Schedule = {
   id: string
@@ -84,7 +85,7 @@ function wireChange(c: ScheduleChange): Record<string, unknown> {
 /**
  * Change some parts of a schedule; answers with the schedule as stored,
  * with its next run. With `ifVersion`, Seal refuses the change when the
- * schedule changed since that version was read, a run included.
+ * schedule's edited parts or on/off state changed since that version was read.
  */
 export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange, ifVersion?: string): Promise<Result<Schedule>> =>
   request(ports, { method: 'PUT', path: path(id), body: { ...wireChange(change), ...(ifVersion ? { if_version: ifVersion } : {}) } }, schedule)

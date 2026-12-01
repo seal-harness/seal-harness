@@ -813,16 +813,24 @@ staleSaveSpec = describe "stale saves" $ do
         st `shouldBe` 200
         textAt "prompt" (replyObject b) `shouldBe` Just "mine"
 
-    it "a run recorded by the scheduler after the read makes the save stale" $
+    it "a run recorded by the scheduler after the read leaves the save current" $
       withSchedule $ \app store jid created -> do
         let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
             fired = UTCTime (fromGregorian 2026 7 1) 0
-        _ <- csModify store cid (\j -> j { cjLastFire = Just fired, cjRunCount = cjRunCount j + 1 })
+        _ <- csModify store cid (\j -> j { cjLastFire = Just fired, cjRunCount = cjRunCount j + 1, cjConsecutiveFailures = 1, cjUpdatedAt = fired })
+        (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
+        st `shouldBe` 200
+        textAt "prompt" (replyObject b) `shouldBe` Just "mine"
+        lookupK "run_count" (replyObject b) `shouldBe` Just (A.Number 1)
+
+    it "the scheduler switching the schedule off after the read makes the save stale" $
+      withSchedule $ \app store jid created -> do
+        let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
+        _ <- csModify store cid (\j -> j { cjEnabled = not (cjEnabled j) })
         (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
         st `shouldBe` 409
         bodyCode b `shouldBe` Just "stale_version"
         textAt "prompt" (detailsOf b) `shouldBe` Just "summarize"
-        lookupK "run_count" (detailsOf b) `shouldBe` Just (A.Number 1)
         fmap cjPrompt <$> csRead store cid `shouldReturn` Just "summarize"
 
     it "a schedule saved without a version is saved as before" $

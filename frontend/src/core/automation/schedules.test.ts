@@ -156,7 +156,7 @@ it('delete removes only that schedule once Seal confirms; a failed delete keeps 
   expect(page.drafts.get().items).toEqual({})
 })
 
-it('a save names the version its draft started from; a refusal for a run since keeps the draft until a version is chosen', async () => {
+it('a save names the version its draft started from; a refusal for a change since keeps the draft until a version is chosen', async () => {
   let stored = { ...wire('n1'), version: 'v1' }
   const g = gateway((req) => {
     if (req.method === 'GET') return listOrAgents(req, [stored])
@@ -169,12 +169,12 @@ it('a save names the version its draft started from; a refusal for a run since k
   await tick()
   const now = () => page.list.get().data![0]!
   page.edit(now(), { ...fieldsOf(now()), name: 'mine' })
-  stored = { ...stored, run_count: 1, version: 'v2' }
+  stored = { ...stored, enabled: false, version: 'v2' }
 
   expect(await page.save('n1')).toMatchObject({ ok: false, error: { code: 'stale_version' } })
   expect(g.requests.find((r) => r.method === 'PUT')!.body).toEqual({ name: 'mine', if_version: 'v1' })
   expect(page.conflicted('n1')).toBe(true)
-  expect(now()).toMatchObject({ runs: 1, version: 'v2' })
+  expect(now()).toMatchObject({ enabled: false, version: 'v2' })
   expect(page.drafts.get().items.n1).toMatchObject({ name: 'mine' })
   expect(await page.save('n1')).toMatchObject({ ok: false, error: { kind: 'refused' } })
   expect(g.requests.filter((r) => r.method === 'PUT')).toHaveLength(1)

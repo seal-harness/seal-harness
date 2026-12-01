@@ -1129,9 +1129,10 @@ handleCronUpdate deps jidText body =
       Just v -> case parseCronUpdateInput v of
         Left e -> pure (errJson status400 e)
         Right upd -> do
-          -- Made on the job as stored now, so a run recorded since the read
-          -- makes a save with that read's version stale.
-          eJob <- CronOps.updateJobWhen (adCronStore deps) jid (not . (`staleFor` v) . A.toJSON) upd
+          -- Made on the job as stored now, so a change Seal made since the
+          -- read to an edited part (e.g. switching it off) makes a save
+          -- with that read's version stale; a recorded run doesn't.
+          eJob <- CronOps.updateJobWhen (adCronStore deps) jid (not . (`staleFor` v) . cronEditableJson) upd
           now <- getCurrentTime
           case eJob of
             Left e -> pure (errJson status400 e)
@@ -1151,12 +1152,29 @@ handleCronDelete deps jidText =
       _ <- CronOps.deleteJob (adCronStore deps) jid
       pure noContent
 
+-- | The parts of a schedule a person edits, plus whether it is on: what its
+-- @version@ is computed from. Run bookkeeping (last run, run count,
+-- failures in a row, update time) is left out, so a run doesn't make an
+-- open edit stale; the scheduler switching it off does.
+cronEditableJson :: CronJob -> A.Value
+cronEditableJson j = A.object
+  [ "name" .= cjName j
+  , "schedule" .= cjSchedule j
+  , "timezone" .= cjTimezone j
+  , "prompt" .= cjPrompt j
+  , "agent_def_id" .= cjAgentDefId j
+  , "provider" .= cjProvider j
+  , "model" .= cjModel j
+  , "enabled" .= cjEnabled j
+  , "one_shot" .= cjOneShot j
+  ]
+
 -- | The list-summary JSON shape: omits @next_fire@, includes
 -- @consecutive_failures@.
 cronJobSummaryJson :: CronJob -> A.Value
 cronJobSummaryJson j = A.object
   [ "id" .= cjId j
-  , "version" .= itemVersion (A.toJSON j)
+  , "version" .= itemVersion (cronEditableJson j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
@@ -1177,7 +1195,7 @@ cronJobSummaryJson j = A.object
 cronJobDetailJson :: CronJob -> Maybe UTCTime -> A.Value
 cronJobDetailJson j mNextFire = A.object
   [ "id" .= cjId j
-  , "version" .= itemVersion (A.toJSON j)
+  , "version" .= itemVersion (cronEditableJson j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
@@ -4563,7 +4581,7 @@ withVersion v@(A.Object o) = A.Object (KeyMap.insert "version" (A.String (itemVe
 withVersion v = v
 
 -- | Whether a save body names an @if_version@ that the stored item (its JSON
--- without the version; for a schedule, the job as stored) no longer has. A
+-- without the version; for a schedule, its edited parts) no longer has. A
 -- body without one is never stale.
 staleFor :: Value -> Value -> Bool
 staleFor stored = \case
