@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Handles.AskReplySpec (spec) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Either (isLeft)
@@ -120,6 +120,40 @@ spec = describe "Seal.Handles.AskReply" $ do
       _ <- deliverAnswer store qid (AskReply ScopeOnce "here")
       result <- takeMVar done
       result `shouldBe` Right "here"
+
+  describe "stranded ask reaping" $ do
+    -- A blocking ASK_HUMAN parks its turn on the answer slot. If that turn's
+    -- thread dies for any reason OTHER than an orderly answer -- async
+    -- exception, turn abort, server shutdown racing the wait -- the entry
+    -- 'askHumanCore' inserted must not survive. Otherwise
+    -- GET /api/sessions/:id/questions keeps returning a question no turn is
+    -- waiting on, and the web UI re-renders an already-resolved question on
+    -- every visit to the session (session 20261201-130310-284).
+    it "removes the pending entry when the waiting thread is killed" $ do
+      store <- newAskReplyStore 0
+      started <- newEmptyMVar
+      tid <- forkIO $ do
+        -- Announce that the ask is registered, then block forever on it.
+        _ <- askHuman store sid "nobody will answer?" (\_qid -> putMVar started ())
+        pure ()
+      takeMVar started
+      ps <- pendingForSession store sid
+      length ps `shouldBe` 1
+      killThread tid
+      -- The waiter is gone; the ask must be too.
+      deadline <- newIORef (0 :: Int)
+      let settle = do
+            n <- readIORef deadline
+            ps' <- pendingForSession store sid
+            case ps' of
+              [] -> pure ()
+              _
+                | n >= 100 -> length ps' `shouldBe` 0
+                | otherwise -> do
+                    writeIORef deadline (n + 1)
+                    threadDelay 1000
+                    settle
+      settle
 
   describe "cancelAsk" $ do
     it "unblocks the waiting thread with Left AoCancelled" $ do

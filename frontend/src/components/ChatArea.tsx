@@ -2350,7 +2350,19 @@ export function synthesizePendingQuestions(messages: Message[]): PendingQuestion
       if (!block.toolCall || block.toolCall.name !== 'ASK_HUMAN') continue
       // Skip ASK_HUMAN calls that already have a result (answered).
       if (block.toolCall.result !== undefined) continue
-      // Found the last unanswered ASK_HUMAN — synthesize a pending question.
+      // A blocking ASK_HUMAN is the LAST thing the agent can have produced:
+      // the turn is parked on the answer slot and emits nothing while it
+      // waits. So an unanswered ask with any message after it was necessarily
+      // answered — its tool_result just didn't survive into the loaded
+      // window (a bounded seed, or an answer delivered as a plain composer
+      // message, which records no tool_result at all). Synthesizing here is
+      // what re-renders an already-answered question on every visit to the
+      // session.
+      //
+      // Only an ask at the very end of the transcript can still be pending:
+      // that is the server-restart recovery case this function exists for.
+      const isLastMessage = i === messages.length - 1
+      if (!isLastMessage) continue
       const input = block.toolCall.input as Record<string, unknown> | null
       const question = typeof input?.question === 'string' ? input.question : ''
       const rawOpts = Array.isArray(input?.options) ? input!.options as Array<Record<string, unknown>> : undefined
