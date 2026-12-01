@@ -83,9 +83,9 @@ export function ChannelEditor({ channel, page, onTyped, justMade }: { channel: C
           ) : (
             <div className="field">
               <label htmlFor="chAccount">Signal account</label>
-              <input id="chAccount" className={problems.account ? 'input mono is-bad' : 'input mono'} type="tel" autoComplete="off" value={f.account} onChange={(e) => edit({ account: e.target.value })}
+              <input id="chAccount" className={problems.account ? 'input mono is-bad' : 'input mono'} type="text" autoComplete="off" value={f.account} onChange={(e) => edit({ account: e.target.value })}
                 aria-invalid={problems.account ? true : undefined} aria-describedby={problems.account ? 'accountError' : 'chAccountHint'} />
-              {problems.account ? <FieldError id="accountError" text={problems.account} /> : <span className="hint" id="chAccountHint">The number Seal uses on Signal.</span>}
+              {problems.account ? <FieldError id="accountError" text={problems.account} /> : <span className="hint" id="chAccountHint">The number Seal uses on Signal, or its Signal UUID.</span>}
             </div>
           )}
           <WhoMayWrite f={f} anyone={anyoneAllowed(channel)} problem={problems.who} onChange={edit}

@@ -51,7 +51,7 @@ export function ChannelsPage() {
         ))}
       </ListColumn>
       {sel.kind === 'new' && state.data !== undefined ? <NewChannelEditor page={page} onTyped={setTyped} onCreated={setMade} />
-        : open && open.authStatus === 'vault-locked' ? <ChannelLocked key={open.id} channel={open} onRetry={() => void page.list.reload()} />
+        : open && open.authStatus === 'vault-locked' ? <ChannelLocked key={open.id} channel={open} page={page} onRetry={() => void page.list.reload()} />
         : open ? <ChannelEditor key={open.id} channel={open} page={page} onTyped={setTyped} justMade={made === open.id} />
         : state.data !== undefined ? <EditorEmpty text="Nothing to show yet. A new channel opens here." />
         : state.phase === 'failed' ? <EditorLoadFailed what="channels" error={state.error} onRetry={page.list.reload} />

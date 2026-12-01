@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { newChannelProblems, type ChannelsPage, type NewChannelFields } from '../../core/automation/channels'
-import { checkPhone } from '../../core/automation/people'
+import { checkSignalId } from '../../core/automation/people'
 import { usePorts, useStore } from '../bind/core'
 import { Plus } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
@@ -21,7 +21,7 @@ export function NewChannelEditor({ page, onTyped, onCreated }: { page: ChannelsP
   const edit = (patch: Partial<NewChannelFields>) => page.editNew({ ...f, ...patch })
   const telegram = f.kind === 'telegram'
   const problems = newChannelProblems(f, token)
-  const accountShown = !telegram && f.account.trim() !== '' && !checkPhone(f.account).ok ? problems.account : undefined
+  const accountShown = !telegram && f.account.trim() !== '' && !checkSignalId(f.account).ok ? problems.account : undefined
   const why = Object.keys(problems).length === 0 ? null
     : !f.label.trim() || (telegram ? !token.trim() : !f.account.trim()) ? `Add a label and ${telegram ? 'a bot token' : 'the Signal account number'}.`
     : 'Fix the field marked above first.'
@@ -57,6 +57,12 @@ export function NewChannelEditor({ page, onTyped, onCreated }: { page: ChannelsP
             <input id="nLabel" className="input" type="text" autoComplete="off" value={f.label} onChange={(e) => edit({ label: e.target.value })} aria-describedby="nLabelHint" />
             <span className="hint" id="nLabelHint">Only a label, so you can tell channels apart.</span>
           </div>
+          <div className="field">
+            <label htmlFor="nLimit">Message length limit</label>
+            <input id="nLimit" className={problems.limit ? 'input is-bad' : 'input'} type="text" inputMode="numeric" autoComplete="off" placeholder="Seal's default" value={f.limit} onChange={(e) => edit({ limit: e.target.value })}
+              aria-invalid={problems.limit ? true : undefined} aria-describedby={problems.limit ? 'nLimitError' : 'nLimitHint'} />
+            {problems.limit ? <FieldError id="nLimitError" text={problems.limit} /> : <span className="hint" id="nLimitHint">Longer replies are split into messages of at most this many characters. Optional.</span>}
+          </div>
           {telegram ? (
             <div className="field">
               <label htmlFor="nToken">Bot token</label>
@@ -66,9 +72,9 @@ export function NewChannelEditor({ page, onTyped, onCreated }: { page: ChannelsP
           ) : (
             <div className="field">
               <label htmlFor="nAccount">Signal account</label>
-              <input id="nAccount" className={accountShown ? 'input mono is-bad' : 'input mono'} type="tel" autoComplete="off" value={f.account} onChange={(e) => edit({ account: e.target.value })}
+              <input id="nAccount" className={accountShown ? 'input mono is-bad' : 'input mono'} type="text" autoComplete="off" value={f.account} onChange={(e) => edit({ account: e.target.value })}
                 aria-invalid={accountShown ? true : undefined} aria-describedby={accountShown ? 'nAccountError' : 'nAccountHint'} />
-              {accountShown ? <FieldError id="nAccountError" text={accountShown} /> : <span className="hint" id="nAccountHint">The number Seal uses on Signal, with the country code, such as +44 7700 900001.</span>}
+              {accountShown ? <FieldError id="nAccountError" text={accountShown} /> : <span className="hint" id="nAccountHint">The number Seal uses on Signal, with the country code, such as +44 7700 900001, or its Signal UUID.</span>}
             </div>
           )}
           <WhoMayWrite f={{ ...f, limit: '' }} anyone onChange={edit}
