@@ -772,6 +772,7 @@ export class TranscriptRenderer {
     // has not sent anything yet) gets its first LLM request later. So the
     // anchor is recomputed while there is none.
     const firstEntryId = entries[0]?.id
+    const hadPreamble = this.preambleId
     if (firstEntryId !== this.firstEntryId || this.preambleId === undefined) {
       this.firstEntryId = firstEntryId
       this.preambleId = findPreambleId(entries)
@@ -834,17 +835,13 @@ export class TranscriptRenderer {
 
     // The preamble anchor moved (older entries were prepended, or the view
     // was replaced): re-process the previous anchor so it stops rendering
-    // the preamble rows, and the new anchor so it renders them. The new
-    // anchor is re-processed unconditionally — cheap (one entry), and it
-    // guarantees the preamble rows survive a re-fetch that replaced the
-    // entry objects.
-    if (this.preambleId !== undefined && this.preambleId !== preambleId) {
-      changedIds.add(this.preambleId)
+    // the preamble rows, and the new anchor so it renders them. An anchor
+    // that stayed keeps its messages (a replaced entry object is already
+    // re-processed above), so its rows stay the same objects.
+    if (hadPreamble !== preambleId) {
+      if (hadPreamble !== undefined) changedIds.add(hadPreamble)
+      if (preambleId !== undefined) changedIds.add(preambleId)
     }
-    if (preambleId !== undefined) {
-      changedIds.add(preambleId)
-    }
-    this.preambleId = preambleId
 
     // Process all changed entries.
     for (const e of entries) {

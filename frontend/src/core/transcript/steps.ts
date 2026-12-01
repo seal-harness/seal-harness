@@ -5,7 +5,7 @@
  */
 
 import type { ResultPart } from './fullResult'
-import { HIDDEN, inputLine, resultLine, type Call, type Result } from './tools'
+import { HIDDEN, inputLine, inputText, resultLine, type Call, type Result } from './tools'
 
 /** One tool use and, once it is back, its result. */
 export type Step = {
@@ -13,6 +13,10 @@ export type Step = {
   name: string
   /** One short line of the input; empty when there is nothing safe to say. */
   input: string
+  /** The whole input as JSON; empty when there is nothing safe to show. */
+  full: string
+  /** The link fragment that leads to this step. */
+  anchor: string
   /** The first line of the result; null until the result is back or when it is not shown. */
   result: string | null
   /** The whole result as sent, to show when opened; null when there is none to show. */
@@ -58,6 +62,8 @@ export function stepOf(call: Call, result: Result | undefined): Step {
     key: `${call.entry}-${call.id}`,
     name: call.name,
     input: inputLine(call.name, call.input),
+    full: inputText(call.name, call.input),
+    anchor: `tc-${call.id}`,
     result: result ? resultLine(call.name, result.text) : null,
     parts: result && !HIDDEN.has(call.name) ? result.parts : null,
     done: result !== undefined,

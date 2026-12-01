@@ -218,7 +218,7 @@ it("shows Seal's notice where it came, between the messages, as Seal's", async (
   await settle()
   lastSocket().open()
   lastSocket().push({ type: 'entry', sessionId: 'a', entry: { id: 'adoption-builder', role: 'assistant', content: 'pinned host key for machine "builder".' } })
-  lastSocket().push({ type: 'entry', sessionId: 'a', entry: said('1', 'second') })
+  lastSocket().push({ type: 'entry', sessionId: 'a', entry: { ...said('1', ''), direction: 'response', payload: { content: [{ type: 'text', text: 'second' }] } } })
   await settle()
   expect(texts(t)).toEqual(['first', 'pinned host key for machine "builder".', 'second'])
   const v = t.get()

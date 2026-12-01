@@ -22,3 +22,10 @@ it('a notice whose entry is not held goes last; without notices the rows stay as
   expect(text(withNotices(rows, [entry('1')], [{ id: 'n', text: 'late', after: 'gone' }]))).toEqual(['a', 'late'])
   expect(withNotices(rows, [entry('1')], [])).toEqual(rows)
 })
+
+it('a notice that came while the turn a message started was running goes after that message', () => {
+  const you = (entry: string, text: string): MessageRow => ({ ...row(entry, text), from: 'you' })
+  const entries = [entry('1'), entry('2')]
+  const rows = [you('1', 'use the machine'), row('2', 'done')]
+  expect(text(withNotices(rows, entries, [{ id: 'n', text: 'pinned host key', after: null }]))).toEqual(['use the machine', 'pinned host key', 'done'])
+})

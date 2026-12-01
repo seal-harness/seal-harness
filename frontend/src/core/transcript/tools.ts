@@ -38,6 +38,13 @@ export function inputLine(name: string, input: unknown): string {
   return ''
 }
 
+/** A tool's whole input as indented JSON; empty for a tool whose input is never shown, or no input. */
+export function inputText(name: string, input: unknown): string {
+  if (HIDDEN.has(name) || input === undefined || input === null) return ''
+  if (typeof input === 'object' && Object.keys(input).length === 0) return ''
+  return JSON.stringify(input, null, 2) ?? ''
+}
+
 /** The first line of a result with text, marked when there is more. */
 export function resultLine(name: string, text: string): string | null {
   if (HIDDEN.has(name)) return null

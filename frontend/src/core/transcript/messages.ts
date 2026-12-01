@@ -11,7 +11,7 @@ import type { WireEntry } from '../wire/entry'
 import { answerRow, approvalOf, type DecisionRow } from './decisions'
 import { rendererFor, type Message } from './rows'
 import { stepOf, stepsRow, type Step, type StepsRow } from './steps'
-import { callsOf, resultsOf, type Call, type Result } from './tools'
+import { callsOf, oneLine, resultsOf, type Call, type Result } from './tools'
 
 export type { DecisionRow } from './decisions'
 export type { Step, StepsRow } from './steps'
@@ -45,6 +45,8 @@ export type MessageRow = {
   tokens: number | null
   /** Markdown. */
   text: string
+  /** What the model thought before it replied, one text per block; left out when there is none. */
+  thinking?: string[]
   /** Files the person attached; left out when there are none. */
   attachments?: RowAttachment[]
   /** The reply was stopped before it was finished; left out otherwise. */
@@ -60,15 +62,36 @@ export type MessageRow = {
   streaming: boolean
 }
 
+/**
+ * What the session's model was sent before the first message: the system
+ * prompt, or the tools it could use. Shown closed, with a one-line summary.
+ */
+export type PreambleRow = {
+  kind: 'preamble'
+  key: string
+  entry: string
+  at: string
+  streaming: false
+  /** "System prompt" or "Tools". */
+  title: string
+  /** One line: the prompt's first line, or "3 tools: a, b, c". */
+  summary: string
+  /** All of it: the prompt, or the tools as sent, as JSON. */
+  body: string
+  /** The body is code (JSON) rather than prose. */
+  mono: boolean
+}
+
 /** Any row of the transcript. */
-export type TranscriptRow = MessageRow | DecisionRow | StepsRow
+export type TranscriptRow = MessageRow | DecisionRow | StepsRow | PreambleRow
 
 /** What one entry adds, in order: rows, tool uses and tool results. */
-type Piece = { row: MessageRow | DecisionRow } | { call: Call } | { result: Result }
+type Piece = { row: MessageRow | DecisionRow | PreambleRow } | { call: Call } | { result: Result }
 
-// What an entry adds depends only on the entry, and entries never change
-// once stored, so it is kept per entry object.
-const piecesOf = new WeakMap<WireEntry, Piece[]>()
+// What an entry adds is kept per entry object, with the messages it was
+// made from: they change only when the entry or its place does (the first
+// request carries the system prompt and tools rows).
+const piecesOf = new WeakMap<WireEntry, { from: readonly Message[]; pieces: Piece[] }>()
 
 /** The failure's cause word, straight from the entry. */
 function failureCause(e: WireEntry): string | null {
@@ -108,7 +131,25 @@ function repoText(call: { input: unknown; result?: string }): string {
   return `${call.result || 'Repository set up'}${from}`
 }
 
-function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
+/** "1 tool: a", "3 tools: a, b, c". */
+function toolsSummary(names: readonly string[]): string {
+  return `${names.length} ${names.length === 1 ? 'tool' : 'tools'}: ${names.join(', ')}`
+}
+
+function preambleRow(m: Message, e: WireEntry): PreambleRow | null {
+  const base = { kind: 'preamble' as const, key: m.id, entry: e.id, at: e.timestamp, streaming: false as const }
+  for (const b of m.blocks) {
+    if (b.collapsedText !== undefined) {
+      const first = b.collapsedText.split('\n').find((l) => l.trim()) ?? ''
+      return { ...base, title: 'System prompt', summary: oneLine(first), body: b.collapsedText, mono: false }
+    }
+    if (b.toolDefs) return { ...base, title: 'Tools', summary: toolsSummary(b.toolDefs.names), body: b.toolDefs.json, mono: true }
+  }
+  return null
+}
+
+function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | PreambleRow | null {
+  if (m.id === `${e.id}-sys` || m.id === `${e.id}-tools`) return preambleRow(m, e)
   const text = textOf(m, e)
   const at = e.timestamp
   if (m.id === `${e.id}-user`) {
@@ -120,13 +161,14 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | null {
   // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
   const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
   if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false }
-  if (!text) return null
+  const thinking = m.blocks.flatMap((b) => (b.thinkingText ? [b.thinkingText] : []))
+  if (!text && thinking.length === 0) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {
     const stopped = e.direction === 'response' && e.outcome === 'stopped'
     const forkAt = e.direction === 'response' && e.convLen !== null && callsOf(e).length === 0 ? e.convLen : null
     return {
       kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: usageOf(e), text, streaming: false,
-      ...(stopped ? { stopped: true as const } : {}), ...(forkAt !== null ? { forkAt } : {}),
+      ...(thinking.length ? { thinking } : {}), ...(stopped ? { stopped: true as const } : {}), ...(forkAt !== null ? { forkAt } : {}),
     }
   }
   const failed = m.kind === 'turn-failure'
@@ -165,6 +207,19 @@ function cachedAnswer(call: Call | undefined, result: Result): DecisionRow {
 }
 
 const ASK = 'ASK_HUMAN'
+const SHOW = 'SHOW_HUMAN'
+const shownCache = new WeakMap<Call, MessageRow | null>()
+
+/** What the agent showed the person, as one of its messages; null when the call carries no message. */
+function shownRow(call: Call): MessageRow | null {
+  if (shownCache.has(call)) return shownCache.get(call) ?? null
+  const text = (call.input as { message?: unknown } | null)?.message
+  const row: MessageRow | null = typeof text === 'string' && text.trim()
+    ? { kind: 'message', key: `${call.entry}-show-${call.id}`, entry: call.entry, from: 'agent', sender: null, at: call.at, model: null, tokens: null, text, streaming: false }
+    : null
+  shownCache.set(call, row)
+  return row
+}
 
 /**
  * The rows for a session's entries, oldest first. `view` names the renderer
@@ -176,7 +231,8 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[], vi
     const renderer = rendererFor(view)
     renderer.update([...entries], sessionId)
     for (const e of entries) {
-      if (!piecesOf.has(e)) piecesOf.set(e, piecesFor(e, renderer.messagesFor(e.id), sessionId))
+      const from = renderer.messagesFor(e.id)
+      if (piecesOf.get(e)?.from !== from) piecesOf.set(e, { from, pieces: piecesFor(e, from, sessionId) })
     }
   }
   // Each result belongs to the newest tool use before it with its id (ids repeat across responses).
@@ -184,7 +240,7 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[], vi
   const resultOf = new Map<Call, Result>()
   const callOf = new Map<Result, Call>()
   for (const e of entries) {
-    for (const p of piecesOf.get(e) ?? []) {
+    for (const p of piecesOf.get(e)?.pieces ?? []) {
       if ('call' in p) latest.set(p.call.id, p.call)
       else if ('result' in p) {
         const call = latest.get(p.result.id)
@@ -212,12 +268,16 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[], vi
     group = []
   }
   for (const e of entries) {
-    for (const p of piecesOf.get(e) ?? []) {
+    for (const p of piecesOf.get(e)?.pieces ?? []) {
       if ('row' in p) {
         flush()
         rows.push(p.row)
       } else if ('call' in p) {
-        if (p.call.name !== ASK) group.push(p.call)
+        const shown = p.call.name === SHOW ? shownRow(p.call) : null
+        if (shown) {
+          flush()
+          rows.push(shown)
+        } else if (p.call.name !== ASK) group.push(p.call)
       } else {
         const call = callOf.get(p.result)
         if (call?.name === ASK) {

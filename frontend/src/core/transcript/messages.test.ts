@@ -25,21 +25,26 @@ const replied = (id: string, content: unknown[], usage?: unknown): WireEntry => 
 
 beforeEach(() => resetRenderersForTests())
 
-it('lists who wrote each message, when, and its text; setup rows are left out', () => {
+/** The rows after the system prompt and tools rows. */
+const talk = (rows: ReturnType<typeof messageRows>) => rows.filter((r) => r.kind !== 'preamble')
+
+it('lists who wrote each message, when, and its text, after the system prompt and the tools sent', () => {
   const rows = messageRows('s1', [
     asked('0', 'hello there'),
     replied('2', [{ type: 'text', text: '**Received:** hello' }], { input_tokens: 18000, output_tokens: 400 }),
   ])
   expect(rows).toEqual([
+    { kind: 'preamble', key: '0-sys', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'System prompt', summary: 'be brief', body: 'be brief', mono: false },
+    { kind: 'preamble', key: '0-tools', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'Tools', summary: '1 tool: SHOW_HUMAN', body: '[\n  {\n    "name": "SHOW_HUMAN"\n  }\n]', mono: true },
     { kind: 'message', key: '0-user', entry: '0', from: 'you', sender: 'You', at: '2026-11-30T14:02:00Z', model: null, tokens: null, text: 'hello there', streaming: false },
     { kind: 'message', key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, text: '**Received:** hello', streaming: false },
   ])
 })
 
 it('a reply that was stopped keeps its text and says so', () => {
-  const [, partial] = messageRows('s1', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Half a rep' }]), outcome: 'stopped' }])
+  const [, partial] = talk(messageRows('s1', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Half a rep' }]), outcome: 'stopped' }]))
   expect(partial).toMatchObject({ kind: 'message', from: 'agent', text: 'Half a rep', stopped: true })
-  const [, whole] = messageRows('s3', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Done' }]), outcome: 'completed' }])
+  const [, whole] = talk(messageRows('s3', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Done' }]), outcome: 'completed' }]))
   expect(whole && 'stopped' in whole).toBe(false)
 })
 
@@ -50,8 +55,8 @@ it('a reply without usage claims no token count', () => {
 
 it('rows of unchanged entries stay the same objects when an entry is added', () => {
   const first = [asked('0', 'hi'), replied('1', [{ type: 'text', text: 'ok' }])]
-  const before = messageRows('s1', first)
-  const after = messageRows('s1', [...first, asked('2', 'again')])
+  const before = talk(messageRows('s1', first))
+  const after = talk(messageRows('s1', [...first, asked('2', 'again')]))
   expect(after[0]).toBe(before[0])
   expect(after[1]).toBe(before[1])
   expect(after).toHaveLength(3)
@@ -103,10 +108,58 @@ it('a repository set up for the session is its own row, saying what was cloned a
     ...base, id, timestamp: '2026-11-30T14:01:00Z', direction: 'request',
     payload: { messages: [], op: { name: 'SETUP_REPO' }, input: { url: 'git://h/r', branch: 'dev' }, result: { status, target: 'r' } },
   })
-  const rows = messageRows('s1', [op('a', 'cloned'), op('b', 'failed'), asked('c', 'hello')])
+  const rows = talk(messageRows('s1', [op('a', 'cloned'), op('b', 'failed'), asked('c', 'hello')]))
   expect(rows.map((r) => (r.kind === 'message' ? [r.from, r.text] : r.kind))).toEqual([
     ['seal', 'Cloned into r (branch dev) from `git://h/r`'],
     ['seal', 'Clone failed from `git://h/r`'],
     ['you', 'hello'],
   ])
+})
+
+it('a message shown to the person is its own message row, in place among the steps', () => {
+  const rows = messageRows('s1', [
+    asked('0', 'go'),
+    replied('1', [
+      { type: 'text', text: 'Looking' },
+      { type: 'tool_use', id: 't1', name: 'READ_FILE', input: { path: 'a' } },
+      { type: 'tool_use', id: 't2', name: 'SHOW_HUMAN', input: { message: '**Look** at this' } },
+      { type: 'tool_use', id: 't3', name: 'READ_FILE', input: { path: 'b' } },
+    ]),
+  ])
+  const shown = rows.filter((r) => r.kind !== 'preamble').map((r) => (r.kind === 'message' ? `${r.from}:${r.text}` : r.kind === 'steps' ? r.steps.map((s) => s.name).join('+') : r.kind))
+  expect(shown).toEqual(['you:go', 'agent:Looking', 'READ_FILE', 'agent:**Look** at this', 'READ_FILE'])
+})
+
+it('thinking is kept with the reply, and a reply that only thought still has a row', () => {
+  const rows = messageRows('s1', [
+    replied('1', [{ type: 'thinking', thinking: 'Hmm.' }, { type: 'text', text: 'Yes' }]),
+    replied('2', [{ type: 'thinking', thinking: 'Only this.' }]),
+  ])
+  expect(rows.map((r) => r.kind === 'message' && [r.text, r.thinking])).toEqual([['Yes', ['Hmm.']], ['', ['Only this.']]])
+})
+
+it('an empty reply leaves a row saying so', () => {
+  const rows = messageRows('s1', [replied('1', []), { ...replied('2', []), payload: { content: [], stop: 'max_tokens' } }])
+  expect(rows.map((r) => r.kind === 'message' && r.text)).toEqual(['(empty response)', '(truncated — continuing…)'])
+})
+
+it('a step carries its whole input and the anchor a link to it uses; a secret tool shows none', () => {
+  const rows = messageRows('s1', [
+    replied('1', [
+      { type: 'tool_use', id: 't1', name: 'WRITE_FILE', input: { path: 'a.txt', content: 'line one\nline two' } },
+      { type: 'tool_use', id: 't2', name: 'SECRET_MANAGE', input: { action: 'get', name: 'k' } },
+    ]),
+  ])
+  const steps = rows.find((r) => r.kind === 'steps')
+  expect(steps?.kind === 'steps' && steps.steps.map((s) => [s.anchor, s.full])).toEqual([
+    ['tc-t1', '{\n  "path": "a.txt",\n  "content": "line one\\nline two"\n}'],
+    ['tc-t2', ''],
+  ])
+})
+
+it('the system prompt and tools rows move to the start when earlier messages load', () => {
+  const later = [asked('2', 'again'), replied('3', [{ type: 'text', text: 'ok' }])]
+  expect(messageRows('s1', later).map((r) => r.key)).toEqual(['2-sys', '2-tools', '2-user', '3'])
+  const whole = messageRows('s1', [asked('0', 'hi'), replied('1', [{ type: 'text', text: 'hello' }]), ...later])
+  expect(whole.map((r) => r.key)).toEqual(['0-sys', '0-tools', '0-user', '1', '2-user', '3'])
 })
