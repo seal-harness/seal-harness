@@ -1,20 +1,24 @@
 import type { SessionStatus } from '../../core/sessions/status'
-import { clockTime } from '../../core/transcript/messages'
+import { clockTime, tokensText } from '../../core/transcript/messages'
 
 /**
  * The line under the message box: only figures the gateway sent; nothing when it sent none.
- * The session's token figure is left out: the gateway sends the size of the last request, not a total.
+ * The token figure is the session's total (`tokensTotal`), never the size of the last request.
  */
-export function StatusBar({ status, offlineSince = null }: { status: SessionStatus; offlineSince?: string | null }) {
+export function StatusBar({ status, offlineSince = null, tokensTotal = null }: {
+  status: SessionStatus; offlineSince?: string | null; tokensTotal?: number | null
+}) {
+  const tokens = tokensTotal !== null && <span>{tokensText(tokensTotal)} used</span>
   if (offlineSince) {
-    return <div className="statusbar"><span className="push">Disconnected since <time dateTime={offlineSince}>{clockTime(offlineSince)}</time></span></div>
+    return <div className="statusbar">{tokens}<span className="push">Disconnected since <time dateTime={offlineSince}>{clockTime(offlineSince)}</time></span></div>
   }
   const running = status.state.s === 'working' || status.state.s === 'stopping'
   const since = running && status.since ? clockTime(status.since) : ''
-  if (!since) return null
+  if (!since && !tokens) return null
   return (
     <div className="statusbar">
-      <span className="push">Working since <time dateTime={status.since ?? undefined}>{since}</time></span>
+      {tokens}
+      {since && <span className="push">Working since <time dateTime={status.since ?? undefined}>{since}</time></span>}
     </div>
   )
 }

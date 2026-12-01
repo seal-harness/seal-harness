@@ -74,7 +74,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             </div>
           )}
           <Composer sessionId={id} drafts={drafts} label={agent} provider={providerName(session)} readOnly={archived} blocked={sendBlock(state, open.length, offlineSince === null)} />
-          <StatusBar status={state} offlineSince={offlineSince} />
+          <StatusBar status={state} offlineSince={offlineSince} tokensTotal={session?.tokensTotal ?? null} />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
       </div>

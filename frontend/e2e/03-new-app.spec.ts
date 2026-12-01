@@ -992,16 +992,20 @@ test('a turn that ends while no page of Seal is open still leaves an unread dot'
   await expect(rowA.locator('[aria-label="Idle"]')).toBeVisible()
 })
 
-test('the page shows no session token figure, live or after a reload', async ({ page }) => {
+test("the status bar says the session's token total, live and after a reload", async ({ page }) => {
   const id = await sessionWithTurn(page, `Token figure ${Date.now()}`)
   await replied(page, id)
-  expect((await (await page.request.get('/api/sessions')).json() as { id: string; tokensUsed: number | null }[]).find((s) => s.id === id)?.tokensUsed).toBeGreaterThan(0)
+  const listed = (await (await page.request.get('/api/sessions')).json() as { id: string; tokensUsed: number | null; tokensTotal: number | null }[]).find((s) => s.id === id)
+  expect(listed?.tokensTotal).toBeGreaterThan(0)
+  const total = listed!.tokensTotal!
+  const words = `${total < 1000 ? total : `${(Math.round(total / 100) / 10).toString()}k`} tokens used`
   await page.goto(`/sessions/${id}?ui=new`)
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
-  await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('tokens used')
+  const bar = page.locator('.statusbar')
+  await expect(bar).toHaveText(words)
   await page.reload()
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
-  await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('tokens used')
+  await expect(bar).toHaveText(words)
 })
 
 test('while live updates are lost, a working session says it was working when last seen, offers no Stop, and Send is off', async ({ page }) => {
