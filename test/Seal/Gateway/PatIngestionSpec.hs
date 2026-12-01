@@ -287,6 +287,7 @@ mkVaultDeps vr tmp = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adHealth = Nothing
 , adPartCache = Nothing
         , adRunNow = Nothing
         , adSecurityConfig   = defaultSecurityConfig

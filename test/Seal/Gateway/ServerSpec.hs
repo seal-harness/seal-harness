@@ -135,6 +135,7 @@ mkDeps = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adHealth = Nothing
 , adPartCache = Nothing
         , adRunNow = Nothing
     })

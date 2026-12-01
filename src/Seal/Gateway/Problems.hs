@@ -45,7 +45,6 @@ import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Gateway.AccessControl (RequestCaller, callerIsPerson)
 import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson)
 import Seal.Gateway.Broadcast (broadcastProblemsChanged)
-import Seal.Gateway.Health (HealthSources)
 import Seal.Gateway.StreamBroker (StreamBroker)
 import Seal.Problems (ProblemsHandle, ResolveOutcome (..), readProblemsState, resolveProblem)
 import Seal.Problems.Model
@@ -53,11 +52,6 @@ import Seal.Problems.Model
 -- | What the Problems routes need from the running gateway.
 data ProblemsDeps = ProblemsDeps
   { _problemsDeps_handle :: ProblemsHandle
-  , _problemsDeps_health :: HealthSources
-    -- ^ What the health checks read.
-  , _problemsDeps_healthChanged :: IO ()
-    -- ^ Call after something a health check reads changed; sends the
-    -- @health@ frame if the summary is different.
   , _problemsDeps_caller :: Request -> IO RequestCaller
     -- ^ How the gateway authenticated a request.
   }

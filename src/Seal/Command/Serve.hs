@@ -155,7 +155,7 @@ import Seal.Problems
 import Seal.Problems.Model (TurnFailureNotice (..), WorkedAgain (..), noticeOccurrence)
 import Seal.Gateway.Problems (ProblemsDeps (..), announceProblems)
 import Seal.Gateway.Health
-  ( HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
+  ( HealthDeps (..), HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
   , providerOutcomeOf, vaultHeld )
 import Seal.Transcript.TurnFailure (TurnFailure (..))
 import Seal.ISA.Ops.Cron (CronFireDelegate)
@@ -870,9 +870,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adRunNow = Just runScheduleNow
         , adProblems = Just ProblemsDeps
             { _problemsDeps_handle = problems
-            , _problemsDeps_health = healthSources
-            , _problemsDeps_healthChanged = healthChanged
             , _problemsDeps_caller = accessControlCaller (naHandle access)
+            }
+        , adHealth = Just HealthDeps
+            { _healthDeps_sources = healthSources
+            , _healthDeps_changed = healthChanged
             }
         , adPartCache = Just partCache
         , adOllamaReadiness = oprReadiness probes

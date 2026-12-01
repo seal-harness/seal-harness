@@ -595,6 +595,7 @@ buildTestEnv tmp mode mRepo opts = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adHealth = Nothing
 , adPartCache = Nothing
         , adRunNow = Nothing
         }

@@ -57,7 +57,7 @@ import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), RequestCaller (..), accessControlMiddleware, newAccessControlHandle )
 import Seal.Gateway.Setup (SetupDeps (..))
-import Seal.Gateway.Health (HealthSources (..))
+import Seal.Gateway.Health (HealthDeps (..), HealthSources (..))
 import Seal.Gateway.Problems (ProblemsDeps (..))
 import Seal.Problems (ProblemsHandle, openProblems, readProblemsState, recordOccurrence)
 import Seal.Problems.Model (Occurrence (..), StartedBy (..), providerKeyOf, turnOccurrence, unresolvedNewestFirst)
@@ -120,6 +120,14 @@ spec = describe "Seal.Gateway.Setup API" $ do
         -- Nothing ran: no vault file, no security.toml.
         doesFileExist (vaultFilePath (hPaths h)) `shouldReturn` False
         doesFileExist (securityFilePath (hPaths h)) `shouldReturn` False
+
+  describe "GET /api/health/checks" $
+    it "answers with the checks without the Problems list" $
+      withHarness defaultHarness { hcProblems = Nothing } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/health/checks" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasField "overall"
+        body `shouldSatisfy` contains "\"id\":\"vault\""
 
   describe "GET /api/setup" $ do
     it "returns the documented shape" $
@@ -630,17 +638,23 @@ harnessAppWith config paths ref calls = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = fmap problemsDepsFor (hcProblems config)
+, adHealth = Just stubHealthDeps
 , adPartCache = Nothing
         , adRunNow = Nothing
         }
   pure (apiApp deps)
 
--- | The Problems list's deps around @h@, with health sources that report
--- nothing and every caller counted as unknown.
+-- | The Problems list's deps around @h@, with every caller counted as unknown.
 problemsDepsFor :: ProblemsHandle -> ProblemsDeps
 problemsDepsFor h = ProblemsDeps
   { _problemsDeps_handle = h
-  , _problemsDeps_health = HealthSources
+  , _problemsDeps_caller = \_ -> pure CallerUnknown
+  }
+
+-- | Health checks over sources that report nothing.
+stubHealthDeps :: HealthDeps
+stubHealthDeps = HealthDeps
+  { _healthDeps_sources = HealthSources
       { _healthSources_now = pure (UTCTime (fromGregorian 2026 11 1) 0)
       , _healthSources_access = pure Nothing
       , _healthSources_vault = pure (False, False)
@@ -648,8 +662,7 @@ problemsDepsFor h = ProblemsDeps
       , _healthSources_scheduler = pure (Nothing, 60, 0, Nothing)
       , _healthSources_channels = pure Nothing
       }
-  , _problemsDeps_healthChanged = pure ()
-  , _problemsDeps_caller = \_ -> pure CallerUnknown
+  , _healthDeps_changed = pure ()
   }
 
 -- | The provisioning deps the handlers see. Keygen and encryptor are seams;

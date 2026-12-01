@@ -146,6 +146,7 @@ spec = describe "Seal.Phase7aSpec" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adHealth = Nothing
 , adPartCache = Nothing
         , adRunNow = Nothing
           }
@@ -234,6 +235,7 @@ spec = describe "Seal.Phase7aSpec" $ do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adProblems = Nothing
+, adHealth = Nothing
 , adPartCache = Nothing
         , adRunNow = Nothing
           }

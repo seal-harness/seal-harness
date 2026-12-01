@@ -148,7 +148,7 @@ import Seal.Gateway.Schedules (RunNow, ScheduleReply, schedulePreview, scheduleR
 import Seal.Gateway.Problems (ProblemsDeps (..), handleProblemResolve, handleProblemsList)
 import Seal.Problems (resolveWorkedAgain)
 import Seal.Problems.Model (WorkedAgain (..), providerKeyOf)
-import Seal.Gateway.Health (healthJson, runHealthChecks)
+import Seal.Gateway.Health (HealthDeps (..), healthJson, runHealthChecks)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
@@ -282,6 +282,9 @@ data ApiDeps = ApiDeps
   , adProblems :: Maybe ProblemsDeps
     -- ^ The Problems list. 'Nothing' in tests that don't use it: its
     -- routes then answer 503.
+  , adHealth :: Maybe HealthDeps
+    -- ^ The health checks. 'Nothing' in tests that don't use them: their
+    -- route then answers 503.
   , adPartCache :: Maybe PartCache
     -- ^ The tool-result part last sliced, so a large result loaded in parts
     -- reads the transcript once. 'Nothing' reads it for every slice.
@@ -351,11 +354,11 @@ dispatchApi deps req respond =
       respond =<< handleSetupState (setupEnv deps)
     (m', ["api", "setup", "vault"]) | m' == methodPost -> do
       r <- handleVaultCreate (setupEnv deps) req
-      for_ (adProblems deps) _problemsDeps_healthChanged
+      for_ (adHealth deps) _healthDeps_changed
       respond r
     (m', ["api", "setup", "vault", "reopen"]) | m' == methodPost -> do
       r <- handleVaultReopen (setupEnv deps)
-      for_ (adProblems deps) _problemsDeps_healthChanged
+      for_ (adHealth deps) _healthDeps_changed
       respond r
     -- A test that asked the provider and got an answer resolves the
     -- provider's failures on the Problems list.
@@ -408,9 +411,9 @@ dispatchApi deps req respond =
         respond (jsonLBS st (A.encode v))
     -- GET /api/health/checks -> the system health checks, read from what the
     -- gateway already knows; nothing is run ('Seal.Gateway.Health').
-    (m', ["api", "health", "checks"]) | m' == methodGet -> case adProblems deps of
+    (m', ["api", "health", "checks"]) | m' == methodGet -> case adHealth deps of
       Nothing -> respond (errJson status503 "health checks are not available")
-      Just pd -> respond . jsonOk . healthJson =<< runHealthChecks (_problemsDeps_health pd)
+      Just hd -> respond . jsonOk . healthJson =<< runHealthChecks (_healthDeps_sources hd)
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker

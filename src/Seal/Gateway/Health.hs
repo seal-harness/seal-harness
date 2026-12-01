@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | System health for the Problems page: @GET /api/health/checks@.
+-- | System health for the status page: @GET /api/health/checks@.
 --
 -- Every check reads what the gateway already knows. None of them runs
 -- anything, calls a provider or touches the network, and the vault check
@@ -11,6 +11,7 @@ module Seal.Gateway.Health
   , Check (..)
   , ProviderOutcome (..)
   , HealthSources (..)
+  , HealthDeps (..)
   , accessCheck
   , vaultCheck
   , providerCheck
@@ -40,10 +41,9 @@ import System.Directory (doesFileExist)
 
 import Seal.Gateway.StreamBroker (StreamBroker, broadcast)
 import Seal.Gateway.Types.Stream (BrokerEvent (..))
-import Seal.Problems.Model (problemCodeWire, turnFailureCode)
 import Seal.Security.Vault (VaultHandle)
 import Seal.Security.WebAuthn.Types (AccessMode (..), accessModeText)
-import Seal.Transcript.TurnFailure (FailureCause (..))
+import Seal.Transcript.TurnFailure (FailureCause (..), causeWire)
 
 -- | What a check found.
 data CheckStatus
@@ -96,6 +96,14 @@ data HealthSources = HealthSources
   , _healthSources_channels :: IO (Maybe Int)
     -- ^ How many channels are configured; 'Nothing' when the settings
     -- can't be read.
+  }
+
+-- | What the gateway's health route needs: the sources the checks read, and
+-- what to call after something they read changed.
+data HealthDeps = HealthDeps
+  { _healthDeps_sources :: HealthSources
+  , _healthDeps_changed :: IO ()
+    -- ^ Sends the @health@ frame if the summary is different.
   }
 
 accessCheck :: Maybe (AccessMode, Int) -> Check
@@ -196,7 +204,7 @@ catchAny = catch
 -- provider's last outcome; any other failure says nothing about it.
 providerOutcomeOf :: FailureCause -> UTCTime -> Maybe ProviderOutcome
 providerOutcomeOf cause at
-  | isProviderCause = Just (ProviderFailedWith (problemCodeWire (turnFailureCode cause)) at)
+  | isProviderCause = Just (ProviderFailedWith (causeWire cause) at)
   | otherwise = Nothing
   where
     isProviderCause = case cause of
