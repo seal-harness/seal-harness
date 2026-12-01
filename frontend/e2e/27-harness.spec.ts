@@ -9,7 +9,10 @@ const tabs = async (request: APIRequestContext): Promise<Tab[]> => (await (await
 async function newHarness(request: APIRequestContext, label: string): Promise<number> {
   const res = await request.post('/api/tabs/new', { data: { kind: 'harness', harness_id: label } })
   expect(res.ok()).toBe(true)
-  return ((await res.json()) as { tab_index: number }).tab_index
+  // The answer's tab_index is not the listed index once other tabs are open, so the list says where it is.
+  const t = (await tabs(request)).filter((x) => x.label === label).pop()
+  expect(t).toBeDefined()
+  return t!.index
 }
 
 /** Harness tabs stay in the worker's gateway, so each test closes the ones it made. */
