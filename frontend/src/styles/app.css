@@ -119,3 +119,8 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
    paint containment never clips it, and find and select still reach every line. */
 .seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* session head and composer */
+.seal .title-edit { all: unset; cursor: text; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; border-radius: 4px; }
+.seal .title-edit:hover { text-decoration: underline dotted; text-underline-offset: 4px; }
+.seal .title-edit:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

@@ -1,11 +1,14 @@
-import { useRef, useState, type Ref } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
+import { setDescription } from '../../core/api/sessions'
 import { originParts } from '../../core/sessions/list'
 import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
+import { titleChange } from '../../core/sessions/title'
 import { clockTime } from '../../core/transcript/messages'
 import { sessionTitle, type SessionInfo } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
+import { copyText } from '../platform/clipboard'
 import { archiveProblem } from './ArchivedNotice'
 import { ForkedFrom } from './ForkedFrom'
 import { StopArchiveDialog } from './StopArchiveDialog'
@@ -25,6 +28,80 @@ export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLB
 
 /** Whether the session is archived, and the way to archive it. */
 export type ArchiveControl = { archived: boolean; state: ArchiveState; archive(): void }
+
+/**
+ * The session's title. Clicking it edits the title the person gives it:
+ * Enter or leaving the field saves, Esc cancels, and an empty title clears
+ * it so Seal names the session again.
+ */
+function Title({ sessionId, session }: { sessionId: string; session: SessionInfo | undefined }) {
+  const ports = usePorts()
+  const [editing, setEditing] = useState(false)
+  const [typed, setTyped] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const [save] = useState(() => createAction((description: string | null) => setDescription(ports, sessionId, description)))
+  const saving = useStore(save)
+  useEffect(() => { if (editing) { input.current?.focus(); input.current?.select() } }, [editing])
+  if (!session) return <h1 className="t-head clip">{' '}</h1>
+  const current = session.description
+  const commit = () => {
+    if (!editing) return
+    setEditing(false)
+    const change = titleChange(typed, current)
+    if (change) void save.start(change.description)
+  }
+  const cancel = () => { setEditing(false); button.current?.focus() }
+  if (editing) {
+    return (
+      <input
+        ref={input}
+        className="input t-head"
+        style={{ minWidth: 0, flex: '1 1 240px', maxWidth: 480 }}
+        aria-label="Session title"
+        placeholder={sessionTitle({ ...session, description: null })}
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); commit(); button.current?.focus() }
+          else if (e.key === 'Escape') { e.preventDefault(); cancel() }
+        }}
+      />
+    )
+  }
+  return (
+    <>
+      <h1 className="t-head clip">
+        <button
+          ref={button}
+          type="button"
+          className="title-edit"
+          title="Rename this session"
+          onClick={() => { setTyped(current ?? ''); setEditing(true); save.reset() }}
+        >
+          {sessionTitle(session)}
+        </button>
+      </h1>
+      {saving.phase === 'pending' && <span className="spin" aria-label="Saving the title" style={{ width: 12, height: 12 }} />}
+      {(saving.phase === 'refused' || saving.phase === 'failed' || saving.phase === 'unknown') && (
+        <span className="t-meta bad" role="status">The title was not saved. {saving.error.message}</span>
+      )}
+    </>
+  )
+}
+
+/** Copies the session's id, and says so for a moment. */
+function CopyId({ sessionId }: { sessionId: string }) {
+  const ports = usePorts()
+  const [copied, setCopied] = useState<boolean | null>(null)
+  useEffect(() => (copied === null ? undefined : ports.clock.setTimer(2000, () => setCopied(null))), [copied, ports])
+  return (
+    <button type="button" className="btn btn-sm" title={sessionId} onClick={() => void copyText(sessionId).then(setCopied)}>
+      {copied === true ? 'Copied' : copied === false ? "Couldn't copy" : 'Copy ID'}
+    </button>
+  )
+}
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
@@ -67,7 +144,7 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
     : null
   return (
     <div className="page-head">
-      <h1 className="t-head clip">{session ? sessionTitle(session) : ' '}</h1>
+      <Title sessionId={sessionId} session={session} />
       {pill}
       {session && <span className="t-meta nowrap">{startedBy(session)}</span>}
       {session?.branchedFrom && <ForkedFrom id={session.branchedFrom} title={original ? sessionTitle(original) : null} />}
@@ -91,6 +168,7 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
       >
         Files{files.open ? <span className="t-meta" aria-hidden="true">open</span> : null}
       </button>
+      <CopyId sessionId={sessionId} />
       {!archive.archived && (
         <button ref={archiveButton} type="button" className="btn btn-sm" disabled={archiving} onClick={() => (state.s === 'working' ? setAsking(true) : archive.archive())}>
           {archiving && <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />}
