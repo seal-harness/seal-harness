@@ -97,7 +97,8 @@ export function format(route: Route): string {
     case 'health': return '/health'
     case 'files':
       if (route.path === undefined) return '/files'
-      return `/files/${route.path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`
+      // Always a closing slash: the gateway answers a last name like `logo.png` with a file of its own, not the app.
+      return `/files/${route.path.split('/').filter(Boolean).map((n) => `${encodeURIComponent(n)}/`).join('')}`
   }
 }
 

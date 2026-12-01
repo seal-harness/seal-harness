@@ -43,8 +43,10 @@ it("today's app opens a session at its own address, and the link switches to it"
 it('the files page holds an absolute path in its address, one segment at a time', () => {
   expect(format({ page: 'files' })).toBe('/files')
   expect(format({ page: 'files', path: '/' })).toBe('/files/')
-  expect(format({ page: 'files', path: '/home/rs/a b' })).toBe('/files/home/rs/a%20b')
+  expect(format({ page: 'files', path: '/home/rs/a b' })).toBe('/files/home/rs/a%20b/')
+  expect(format({ page: 'files', path: '/srv/logo.png' })).toBe('/files/srv/logo.png/')
   expect(parse('/files/home/rs/a%20b')).toEqual({ page: 'files', path: '/home/rs/a b' })
+  expect(parse('/files/home/rs/a%20b/')).toEqual({ page: 'files', path: '/home/rs/a b' })
   expect(parse('/files//home///rs/')).toEqual({ page: 'files', path: '/home/rs' })
 })
 
