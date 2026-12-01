@@ -270,6 +270,13 @@ line with `start + i` *before* the `mapMaybe` decode. The index path is the only
 path: `ensureIndex` is called first (`Search.hs:119` already does), so a large
 store is read in 500-line windows and never fully resident.
 
+Decode boundary: the `Value` is decoded once into `Message` at the engine
+boundary, not twice — `A.fromJSON` on the paired `Value`, keeping the integer
+index alongside the `Maybe Message` so an undecodable line yields *no* hit but
+does not shift its neighbours' indices. This is the same skip-malformed
+semantics as `readConvLines`, with the position preserved.
+
+
 Batching bound: `searchBatchSize = 500`, matching the existing convention
 (`Search.hs:128`).
 
