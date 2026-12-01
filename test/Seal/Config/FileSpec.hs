@@ -22,8 +22,10 @@ import Seal.Config.File
   , defaultAutoloadSkill, resolvedAutoloadSkill, resolvedAvailableSkills
   , resolvedParallelToolGuidance, resolvedToolUseEnforcement, resolvedTaskCompletionGuidance
   , resolvedCredentialToolGuidance
-  , maxTurnsConfig )
+  , maxTurnsConfig
+  , streamTimeoutConfig )
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Signal.Config (SignalConfig (..), defaultSignalConfig)
@@ -54,6 +56,7 @@ spec = describe "Seal.Config.File" $ do
         , rcAgent            = Nothing
         , rcMaxTurns         = Nothing
         , rcToolTimeout      = Nothing
+        , rcStreamTimeout    = Nothing
         , rcEmbedding        = Nothing
         , rcChannels         = Map.empty
         }
@@ -88,6 +91,37 @@ spec = describe "Seal.Config.File" $ do
           Left _  -> pure ()
           Right _ -> expectationFailure "expected Left for malformed TOML but got Right"
 
+  describe "streamTimeoutConfig" $ do
+    it "resolves the defaults when the section is absent" $
+      streamTimeoutConfig defaultRuntimeConfig `shouldBe` defaultStreamTimeoutConfig
+
+    it "parses and resolves the [stream_timeout] section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[stream_timeout]"
+          , "idle_seconds = 30"
+          , "total_seconds = 3600"
+          ]
+        result <- loadRuntimeConfig path
+        case result of
+          Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+          Right cfg -> streamTimeoutConfig cfg `shouldBe`
+            StreamTimeoutConfig { stcIdleSeconds = 30, stcTotalSeconds = 3600 }
+
+    it "fills absent fields with defaults and clamps non-positive values to 1" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[stream_timeout]"
+          , "idle_seconds = 0"
+          ]
+        result <- loadRuntimeConfig path
+        case result of
+          Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+          Right cfg -> streamTimeoutConfig cfg `shouldBe`
+            StreamTimeoutConfig { stcIdleSeconds = 1, stcTotalSeconds = 1800 }
+
   describe "saveRuntimeConfig / loadRuntimeConfig round-trip" $ do
     it "round-trips a fully-populated RuntimeConfig" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
@@ -112,6 +146,7 @@ spec = describe "Seal.Config.File" $ do
               , rcAgent           = Nothing
               , rcMaxTurns        = Nothing
               , rcToolTimeout     = Nothing
+              , rcStreamTimeout    = Nothing
              , rcEmbedding       = Nothing
               , rcChannels       = Map.fromList
                   [ (ChannelId "test-signal", ChannelConfig
