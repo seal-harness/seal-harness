@@ -2,7 +2,7 @@ import type { Provider } from '../api/providers'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  addModel, addressProblem, addressWarning, changeOf, changeProblem, formOf, hasAddress, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
+  addModel, typedModels, addressProblem, addressWarning, changeOf, changeProblem, formOf, hasAddress, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
   editorStatus, modelSuggestions, testStillHolds,
 } from './providers'
 
@@ -82,6 +82,13 @@ it('a save sends only what changed, and a key only when one was typed', () => {
     .toEqual({ api_key: 'sk-new', default_model: 'b', models: ['a', 'b'] })
   expect(addModel(['a'], ' a ')).toEqual(['a'])
   expect(addModel(['a'], 'b')).toEqual(['a', 'b'])
+})
+
+it('several model names typed at once are added each as its own model', () => {
+  expect(addModel(['a'], 'b, c\nd,, a ,\r\ne')).toEqual(['a', 'b', 'c', 'd', 'e'])
+  expect(addModel([], 'qwen3:8b llama3')).toEqual(['qwen3:8b', 'llama3'])
+  expect(addModel(['a'], ' , \n')).toEqual(['a'])
+  expect(typedModels('b, c\nb')).toEqual(['b', 'c'])
 })
 
 it('a new key is sent once, trimmed, and never written to the tab', async () => {

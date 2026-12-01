@@ -180,10 +180,21 @@ export function changeProblem(p: Provider, f: ProviderForm): string | null {
   return null
 }
 
-/** The list with one more model, unless it is empty or already there. */
-export function addModel(models: readonly string[], model: string): string[] {
-  const m = model.trim()
-  return !m || models.includes(m) ? [...models] : [...models, m]
+/**
+ * The model names in what was typed: several can be typed or pasted at once,
+ * split by commas, spaces or new lines (a model name never holds any of them).
+ */
+export function typedModels(typed: string): string[] {
+  const out: string[] = []
+  for (const m of typed.split(/[,\s]+/)) if (m && !out.includes(m)) out.push(m)
+  return out
+}
+
+/** The list with each typed model added once; empty names and ones already there are skipped. */
+export function addModel(models: readonly string[], typed: string): string[] {
+  const out = [...models]
+  for (const m of typedModels(typed)) if (!out.includes(m)) out.push(m)
+  return out
 }
 
 /** Names to suggest for a model: the ones used often first, then the ones the provider listed, once each. */

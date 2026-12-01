@@ -19,3 +19,14 @@ it('offers the listed models not yet added, and adds one picked from them', () =
   fireEvent.click(screen.getByRole('button', { name: 'Add model' }))
   expect(changes).toEqual([['a', 'c']])
 })
+
+it('several names typed or pasted at once are added each as its own model', () => {
+  const changes: string[][] = []
+  render(<ModelTags models={['a']} onChange={(m) => changes.push(m)} />)
+  const field = screen.getByRole('textbox', { name: 'Model to add' })
+  fireEvent.paste(field, { clipboardData: { getData: () => 'b\nc\r\nd' } })
+  expect(field).toHaveValue('b, c, d')
+  fireEvent.change(field, { target: { value: 'b, c, d, a' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(changes).toEqual([['a', 'b', 'c', 'd']])
+})
