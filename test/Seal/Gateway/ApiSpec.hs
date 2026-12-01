@@ -661,6 +661,25 @@ changedSpec = describe "changed broadcasts" $ do
     seen `shouldReturn` replicate 3 ChangedSecrets
     changedFrameType ChangedSecrets `shouldBe` "secrets-changed"
 
+  it "channels: a create, an update and a delete each announce channels; an update of an unknown channel does not" $
+    withSystemTempDirectory "seal-chan" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      (deps, seen) <- withChangeCapture =<< mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      refused <- testPut ["api", "channels", "nope"] (A.encode (A.object [ "label" .= ("x" :: T.Text) ]))
+      runAppStatus app refused `shouldReturn` 404
+      seen `shouldReturn` []
+      create <- testPost ["api", "channels"]
+        (A.encode (A.object [ "id" .= ("sig1" :: T.Text), "kind" .= ("signal" :: T.Text), "account" .= ("+15555550123" :: T.Text) ]))
+      runAppStatus app create `shouldReturn` 201
+      update <- testPut ["api", "channels", "sig1"] (A.encode (A.object [ "label" .= ("Sig One" :: T.Text) ]))
+      runAppStatus app update `shouldReturn` 200
+      runAppStatus app (testRequest methodDelete ["api", "channels", "sig1"]) `shouldReturn` 204
+      seen `shouldReturn` replicate 3 ChangedChannels
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
   changedSpec

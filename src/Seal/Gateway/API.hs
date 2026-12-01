@@ -890,19 +890,19 @@ dispatchApi deps req respond =
     -- Telegram tokens stored in vault. Returns 201 + detail.
     (m', ["api", "channels"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleChannelCreate deps body
+      respond =<< announceSaved deps ChangedChannels =<< handleChannelCreate deps body
     -- PUT /api/channels/:id -> update an existing channel's fields. Body
     -- (snake_case, all optional): {label?, account?, token?, text_chunk_limit?,
     -- allow_from?}. kind is immutable. 404 for unknown id. Rotates vault
     -- key if token present (Telegram). Returns 200 + detail.
     (m', ["api", "channels", cid]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleChannelUpdate deps cid body
+      respond =<< announceSaved deps ChangedChannels =<< handleChannelUpdate deps cid body
     -- DELETE /api/channels/:id -> remove a channel. Idempotent (204 for
     -- missing). Deletes the Telegram vault key. Nullifies the legacy
     -- [signal]/[telegram] field when the id is a legacy default.
     (m', ["api", "channels", cid]) | m' == methodDelete ->
-      respond =<< handleChannelDelete deps cid
+      respond =<< announceSaved deps ChangedChannels =<< handleChannelDelete deps cid
     -- GET /api/ui/state -> the persisted last-chosen "new tab" options and
     -- the custom-model id history. The frontend loads this on mount so the
     -- form opens with the last-used selection; the custom-model combobox
