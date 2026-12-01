@@ -38,3 +38,30 @@ it('a failed load keeps the items it had', async () => {
   await tick()
   expect(list.get()).toMatchObject({ phase: 'failed', data: [{ id: 'a', v: 1 }] })
 })
+
+it('a burst of refreshes loads once', async () => {
+  let loads = 0
+  const list = createItemList(async () => (loads++, { ok: true, value: [] as Item[] }), (i: Item) => i.id)
+  await tick()
+  list.refresh()
+  list.refresh()
+  list.refresh()
+  await tick()
+  expect(loads).toBe(2)
+})
+
+it('a refresh during a load is not lost: one more load follows it', async () => {
+  const replies: ReturnType<typeof deferred<Result<Item[]>>>[] = []
+  const list = createItemList(() => { const d = deferred<Result<Item[]>>(); replies.push(d); return d.promise }, (i: Item) => i.id)
+  list.refresh()
+  list.refresh()
+  await tick()
+  expect(replies).toHaveLength(1)
+  replies[0]!.resolve({ ok: true, value: [{ id: 'a', v: 1 }] })
+  await tick()
+  expect(replies).toHaveLength(2)
+  replies[1]!.resolve({ ok: true, value: [{ id: 'a', v: 2 }] })
+  await tick()
+  expect(replies).toHaveLength(2)
+  expect(list.get()).toEqual({ phase: 'ready', data: [{ id: 'a', v: 2 }] })
+})
