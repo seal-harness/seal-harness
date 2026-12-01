@@ -429,7 +429,7 @@ test('repositories: add one with an access token, which is sent once and never s
   await page.goto('/settings/repositories?ui=new')
   const list = settings(page).getByRole('region', { name: 'Repositories' })
   await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
-  const create = settings(page).getByRole('button', { name: 'Create repository' })
+  const create = settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true })
   await expect(create).toBeDisabled()
   // Pasting a full address fills in owner and name.
   await page.getByLabel('Owner').evaluate((el) => {

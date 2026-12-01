@@ -33,8 +33,8 @@ export function NewRepositoryEditor({ page, onTyped, onCancel }: { page: ReposPa
     <div className="editor">
       <div className="page-head">
         <BackToList />
-        <h2 className="t-head">New repository</h2>
-        <span className="t-meta">Nothing is created until you press Create repository</span>
+        <h2 className="t-head">Add a repository</h2>
+        <span className="t-meta">Nothing is added until you press Add repository</span>
       </div>
       <div className="editor-body">
         <div className="editor-form">
@@ -68,9 +68,9 @@ export function NewRepositoryEditor({ page, onTyped, onCancel }: { page: ReposPa
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {state.phase === 'pending' || state.phase === 'unknown' ? <SaveStatus state={state} at={at} what="the repository" />
-            : <span className="hint" id="nWhy">{problem ?? 'Nothing is stored until you press Create repository.'}</span>}
+            : <span className="hint" id="nWhy">{problem ?? 'Nothing is stored until you press Add repository.'}</span>}
         </div>
-        <button type="button" className="btn btn-primary" disabled={problem !== null || state.phase === 'pending'} aria-describedby="nWhy" onClick={() => void create.start(form)}>Create repository</button>
+        <button type="button" className="btn btn-primary" disabled={problem !== null || state.phase === 'pending'} aria-describedby="nWhy" onClick={() => void create.start(form)}>Add repository</button>
         <button type="button" className="btn" onClick={onCancel}>Cancel</button>
       </div>
     </div>

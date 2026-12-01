@@ -37,7 +37,7 @@ export function RepositoriesPage() {
   return (
     <>
       <ListColumn title="Repositories" noun="Repositories" state={{ phase: state.phase, hasData: state.data !== undefined }} count={repos.length} action={make}>
-        {sel.kind === 'new' ? <ItemRow title="New repository" meta="Fill in the form" active onOpen={startNew}><span className="unsaved push">Not created</span></ItemRow> : null}
+        {sel.kind === 'new' ? <ItemRow title="New repository" meta="Fill in the form" active onOpen={startNew}><span className="unsaved push">Not added</span></ItemRow> : null}
         {repos.length === 0 ? (
           <ListEmpty title="No repositories yet" text="A repository is a GitHub project that agents can clone and work in. Seal signs in to it with a key or token kept in the vault.">
             {sel.kind === 'new' ? null : <button type="button" className="btn btn-primary" onClick={startNew}><Plus />Add a repository</button>}
