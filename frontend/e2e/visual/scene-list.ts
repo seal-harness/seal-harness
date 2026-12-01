@@ -12,7 +12,7 @@ import {
 import type { Scene } from './scene.ts'
 
 const schedulesApi = {
-  ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS,
+  ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS, 'GET /api/providers/all': PROVIDERS,
 }
 
 const heading = (name: string) => async (page: import('@playwright/test').Page) =>
