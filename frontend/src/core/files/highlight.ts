@@ -19,7 +19,7 @@ const rule = (scope: string[], foreground?: string, fontStyle?: string) => ({ sc
 /** A TextMate theme whose colours are our variables. */
 export const HIGHLIGHT_THEME = {
   name: 'seal',
-  type: 'light',
+  type: 'light' as const,
   colors: { 'editor.foreground': DEFAULT_COLOR, 'editor.background': v('background') },
   tokenColors: [
     rule(['comment', 'punctuation.definition.comment', 'string.comment'], v('token-comment'), 'italic'),
@@ -59,7 +59,7 @@ export function toSpans(line: Token[]): Span[] {
     const checked = safeColor(token.color)
     const color = checked === DEFAULT_COLOR ? null : checked
     const className = styleClass(token.fontStyle)
-    const last = spans.at(-1)
+    const last = spans[spans.length - 1]
     if (last && last.color === color && last.className === className) last.text += token.content
     else spans.push({ text: token.content, color, className })
   }

@@ -12,7 +12,7 @@ export const LANGUAGES = [
 
 export type Language = (typeof LANGUAGES)[number]
 
-const NAMES: Record<string, Language> = {
+const NAMES = new Map<string, Language>(Object.entries({
   Makefile: 'make', makefile: 'make', GNUmakefile: 'make',
   Dockerfile: 'dockerfile', dockerfile: 'dockerfile', Containerfile: 'dockerfile',
   'CMakeLists.txt': 'cmake',
@@ -20,9 +20,9 @@ const NAMES: Record<string, Language> = {
   '.editorconfig': 'ini', '.gitconfig': 'ini', '.npmrc': 'ini',
   'tsconfig.json': 'jsonc', 'jsconfig.json': 'jsonc',
   'flake.lock': 'json',
-}
+} satisfies Record<string, Language>))
 
-const EXTENSIONS: Record<string, Language> = {
+const EXTENSIONS = new Map<string, Language>(Object.entries({
   ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx',
   js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'jsx',
   json: 'json', webmanifest: 'json', jsonc: 'jsonc',
@@ -33,12 +33,12 @@ const EXTENSIONS: Record<string, Language> = {
   mk: 'make', mak: 'make', cmake: 'cmake', diff: 'diff', patch: 'diff',
   xml: 'xml', xsd: 'xml', xsl: 'xml', xslt: 'xml', svg: 'xml', plist: 'xml',
   ini: 'ini', cfg: 'ini', lua: 'lua', kt: 'kotlin', kts: 'kotlin', swift: 'swift', cs: 'csharp',
-}
+} satisfies Record<string, Language>))
 
-const INTERPRETERS: Record<string, Language> = {
+const INTERPRETERS = new Map<string, Language>(Object.entries({
   sh: 'shellscript', bash: 'shellscript', zsh: 'shellscript', ksh: 'shellscript', dash: 'shellscript', ash: 'shellscript',
   python: 'python', node: 'javascript', runghc: 'haskell', runhaskell: 'haskell', lua: 'lua', make: 'make',
-}
+} satisfies Record<string, Language>))
 
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
@@ -55,11 +55,11 @@ function interpreter(text: string): string {
 export function detectLanguage(path: string, text: string): Language | null {
   if (text.includes('\u0000') || text.trimStart().startsWith('-----BEGIN')) return null
   const name = basename(path)
-  if (Object.hasOwn(NAMES, name)) return NAMES[name]!
+  const named = NAMES.get(name)
+  if (named) return named
   if (name.startsWith('Dockerfile.')) return 'dockerfile'
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
-  if (ext) return Object.hasOwn(EXTENSIONS, ext) ? EXTENSIONS[ext]! : null
-  const program = interpreter(text)
-  return Object.hasOwn(INTERPRETERS, program) ? INTERPRETERS[program]! : null
+  if (ext) return EXTENSIONS.get(ext) ?? null
+  return INTERPRETERS.get(interpreter(text)) ?? null
 }
