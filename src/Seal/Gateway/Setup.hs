@@ -194,6 +194,7 @@ setupStateJson state = object
       [ "id" .= stId step
       , "required" .= stRequired step
       , "status" .= statusText (stStatus step)
+      , "code" .= stCode step
       , "detail" .= stDetail step
       , "actions" .= stActions step
       ]

@@ -131,6 +131,23 @@ spec = describe "Seal.Setup.State" $ do
       map pcRequiresName (ssProviders state)
         `shouldBe` [False, False, False, False, False, True]
 
+    it "names each vault state by one code" $ do
+      working <- makeFakeVault []
+      locked <- makeLockedVault
+      let codeOf inputs = stCode . vaultStep <$> deriveSetupState inputs
+      codeOf (emptySetupInputs fakePaths) `shouldReturn` "no_vault"
+      codeOf (workingVault working) `shouldReturn` "vault_open"
+      codeOf (emptySetupInputs fakePaths) { siVaultFileExists = True }
+        `shouldReturn` "vault_file_without_key"
+      codeOf (workingVault working) { siIdentityReadable = Just False }
+        `shouldReturn` "key_file_unreadable"
+      codeOf (withUnlock "startup" (workingVault locked)) `shouldReturn` "vault_locked"
+      codeOf configuredOnDisk { siHandle = Nothing } `shouldReturn` "vault_not_open"
+      codeOf configuredOnDisk { siHandle = Nothing, siVaultFileExists = False }
+        `shouldReturn` "vault_unfinished"
+      codeOf (emptySetupInputs fakePaths) { siSecurityProblem = Just "line 3" }
+        `shouldReturn` "settings_unreadable"
+
   describe "provider step" $ do
 
     it "provider: default + credential is ready" $ do
@@ -195,6 +212,20 @@ spec = describe "Seal.Setup.State" $ do
       stStatus (providerStep state) `shouldBe` StepPending
       fromMaybe "" (stDetail (providerStep state))
         `shouldSatisfy` T.isInfixOf "anthropic"
+
+    it "names each provider state by one code" $ do
+      let codeOf inputs = stCode . providerStep <$> deriveSetupState inputs
+      codeOf (emptySetupInputs fakePaths) `shouldReturn` "no_provider"
+      codeOf (emptySetupInputs fakePaths) { siConfiguredProviders = pure [OpenRouterProvider] }
+        `shouldReturn` "provider_not_chosen"
+      codeOf (emptySetupInputs fakePaths)
+          { siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" }
+          , siConfiguredProviders = pure [] }
+        `shouldReturn` "provider_needs_key"
+      codeOf (emptySetupInputs fakePaths)
+          { siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" }
+          , siConfiguredProviders = pure [AnthropicProvider] }
+        `shouldReturn` "provider_ready"
 
     it "provider: a configured provider with no default is pending" $ do
       state <- deriveSetupState
