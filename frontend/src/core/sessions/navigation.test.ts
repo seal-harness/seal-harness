@@ -53,3 +53,10 @@ it('reads Alt with the arrow keys, and nothing with other modifiers', () => {
   expect(sessionKeyTarget(lists, 'n1', 'next-needs-you')).toBe('n2')
   expect(sessionKeyTarget(lists, 'w', 'previous')).toBe('n2')
 })
+
+it('next and previous go through the Failed group too, between Working and Idle', () => {
+  const withFailed: Lists = { ...lists, recentSessions: [...lists.recentSessions, s('f', 40)], failedSessionIds: ['f'] }
+  expect(stepSession(withFailed, 'w', 1)).toBe('f')
+  expect(stepSession(withFailed, 'f', 1)).toBe('i1')
+  expect(stepSession(withFailed, 'i1', -1)).toBe('f')
+})

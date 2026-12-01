@@ -1,6 +1,6 @@
 /**
  * Moving between sessions from the keyboard, in the order the session list
- * shows them: Needs you, then Working, then Idle (archived sessions are
+ * shows them: Needs you, Working, Failed, then Idle (archived sessions are
  * left out; they are hidden in the list until asked for).
  */
 
@@ -10,7 +10,7 @@ import { groupSessions } from './list'
 /** The sessions in list order, archived ones left out. */
 export function listOrder(lists: Lists): string[] {
   const g = groupSessions(lists)
-  return [...g.needsYou, ...g.working, ...g.idle].map((s) => s.id)
+  return [...g.needsYou, ...g.working, ...g.failed, ...g.idle].map((s) => s.id)
 }
 
 /**
