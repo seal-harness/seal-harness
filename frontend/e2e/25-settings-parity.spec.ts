@@ -28,21 +28,13 @@ test('providers: plain http to another machine is accepted, with a warning', asy
   await expect(settings(page)).not.toContainText('cross the network unencrypted')
 })
 
-test('providers: the default can be cleared again', async ({ page }) => {
-  const changes = sent(page, '/api/providers/default')
+test('providers: the default cannot be unticked, only moved to another provider', async ({ page }) => {
   await page.goto('/settings/providers?ui=new')
-  const ollama = providers(page).getByRole('button', { name: /Ollama \(local\)/ })
-  await ollama.click()
+  await providers(page).getByRole('button', { name: /Ollama \(local\)/ }).click()
   const useIt = page.getByLabel('Use this provider for new sessions')
   await expect(useIt).toBeChecked()
-  await useIt.click()
-  await expect(useIt).not.toBeChecked()
-  await expect(ollama).not.toContainText('Default')
-  await expect(settings(page)).toContainText('No provider is the default now.')
-  // Put it back for the tests after this one.
-  await useIt.click()
-  await expect(ollama).toContainText('Default')
-  expect(changes).toEqual(['PUT /api/providers/default {"provider":null}', 'PUT /api/providers/default {"provider":"ollama"}'])
+  await expect(useIt).toBeDisabled()
+  await expect(settings(page)).toContainText('tick this box on another provider')
 })
 
 test('providers: Ollama can be reset to its defaults', async ({ page }) => {

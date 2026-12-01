@@ -5,7 +5,7 @@ import { choiceLabel, enterChoice, modelRows, type ModelFacts, type ModelRow } f
 const BARE = { border: 0, background: 'transparent', color: 'inherit', font: 'inherit', padding: 0, outline: 'none' } as const
 
 type Pickable = Extract<ModelRow, { kind: 'default' | 'pick' | 'typed' }>
-const pickable = (r: ModelRow): r is Pickable => r.kind !== 'heading'
+const pickable = (r: ModelRow): r is Pickable => r.kind === 'default' || r.kind === 'pick' || r.kind === 'typed'
 const valueOf = (r: Pickable): ModelOption | null => (r.kind === 'default' ? null : r.choice)
 
 /**
@@ -110,6 +110,7 @@ export function ModelBox({ facts, value, onChange, disabled, label = 'Model' }: 
         <div id={listId} role="listbox" aria-label={`${label}s`} className="model-box-list" style={place}>
           {rows.map((r, i) => {
             if (r.kind === 'heading') return <div key={`h${i}`} role="presentation" className="model-box-heading">{r.text}</div>
+            if (r.kind === 'loading') return <div key={`l${i}`} role="option" aria-disabled="true" aria-selected={false} className="model-box-heading">{r.text}</div>
             const n = picks.indexOf(r)
             const chosen = r.kind === 'default' ? value === null : value !== null && choiceLabel(value) === r.text
             return (

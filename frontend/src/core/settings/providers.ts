@@ -42,6 +42,7 @@ export function providerPill(p: Provider): { text: string; tone: Tone } | null {
     case 'no-models': return { text: 'No models', tone: 'warn' }
     case 'no-fitting-model': return { text: 'No model fits', tone: 'warn' }
     case 'ready': return { text: 'Running', tone: 'ok' }
+    case 'unknown': return { text: 'Status unknown', tone: 'warn' }
     default: break
   }
   switch (p.auth) {
@@ -180,10 +181,21 @@ export function changeProblem(p: Provider, f: ProviderForm): string | null {
   return null
 }
 
-/** The list with one more model, unless it is empty or already there. */
-export function addModel(models: readonly string[], model: string): string[] {
-  const m = model.trim()
-  return !m || models.includes(m) ? [...models] : [...models, m]
+/**
+ * The model names in what was typed: several can be typed or pasted at once,
+ * split by commas, spaces or new lines (a model name never holds any of them).
+ */
+export function typedModels(typed: string): string[] {
+  const out: string[] = []
+  for (const m of typed.split(/[,\s]+/)) if (m && !out.includes(m)) out.push(m)
+  return out
+}
+
+/** The list with each typed model added once; empty names and ones already there are skipped. */
+export function addModel(models: readonly string[], typed: string): string[] {
+  const out = [...models]
+  for (const m of typedModels(typed)) if (!out.includes(m)) out.push(m)
+  return out
 }
 
 /** Names to suggest for a model: the ones used often first, then the ones the provider listed, once each. */
@@ -228,11 +240,6 @@ export function createProvidersPage(ports: Ports) {
     test: (name: string): Promise<Result<ProviderTest>> => testProvider(ports, name),
     async makeDefault(name: string): Promise<Result<unknown>> {
       const r = await setDefaultProvider(ports, name)
-      await reloadUnlessRefused(r)
-      return r
-    },
-    async clearDefault(): Promise<Result<unknown>> {
-      const r = await setDefaultProvider(ports, null)
       await reloadUnlessRefused(r)
       return r
     },

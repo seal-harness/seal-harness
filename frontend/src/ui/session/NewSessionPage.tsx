@@ -249,6 +249,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     providers: usable,
     options: models,
     typedBefore: remembered?.typedModels ?? [],
+    loading: providersNow.phase === 'loading' || modelsNow.phase === 'loading',
     defaultText: defaultModelText({
       agentChosen: chosenAgent !== null,
       agentModel: agentModelOf(agents, chosenAgent),

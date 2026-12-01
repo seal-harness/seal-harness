@@ -4,6 +4,7 @@ import { obj, str } from '../decode'
 import type { Ports } from '../ports'
 import { createStore } from '../store'
 import { createSettingsDrafts, driftOf, type Drift } from './drafts'
+import { groupProblem } from './groups'
 import { createItemList } from './list'
 import { createSelection } from './selection'
 
@@ -64,13 +65,25 @@ export function newSkillProblem(f: NewSkillFields, skills: readonly Skill[]): st
   const group = f.group.trim()
   if (!name || !f.description.trim() || !f.body.trim()) return 'Add a name, description and instructions.'
   if (!NAME.test(name)) return 'A name uses only letters, digits, dashes and underscores.'
-  if (group && !NAME.test(group)) return 'A group uses only letters, digits, dashes and underscores.'
+  const groupWrong = groupProblem(group)
+  if (groupWrong) return groupWrong
   if (skills.some((s) => s.id === (group ? `user/${group}/${name}` : `user/${name}`))) {
     return `Another skill ${group ? `in ${group} ` : ''}is already called ${name}. Pick a different name.`
   }
   return null
 }
 
+
+/**
+ * Why a stored skill can't be saved, or null: its group is from before
+ * groups had to be plain names, and Seal refuses to write it there. The
+ * group can't be changed here, so the way out is a new skill.
+ */
+export function skillGroupProblem(skill: Skill): string | null {
+  const g = skill.group?.trim() ?? ''
+  return groupProblem(g) === null ? null
+    : `The group "${g}" is from before groups had to be plain names, so Seal can't save changes to this skill. Create it again in a group of letters, digits, dashes and underscores, then delete this one.`
+}
 
 /** The Skills page: the list, the chosen skill and unsaved edits. Opening it only reads. */
 export function createSkillsPage(ports: Ports) {
@@ -172,6 +185,8 @@ export function createSkillsPage(ports: Ports) {
       const sent = drafts.get().items[id]
       if (!sent) return { ok: false, error: { kind: 'refused', message: 'There is nothing to save.' } }
       const stored = (list.get().data ?? []).find((s) => s.id === id)
+      const groupWrong = stored ? skillGroupProblem(stored) : null
+      if (groupWrong) return { ok: false, error: { kind: 'refused', message: groupWrong } }
       if (stored && driftOf(sent, drafts.get().bases[id], fieldsOf(stored), same) === 'changed') {
         return { ok: false, error: { kind: 'refused', message: 'This skill was changed elsewhere. Choose a version before saving.' } }
       }

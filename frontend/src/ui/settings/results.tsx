@@ -9,15 +9,28 @@ export function clockTime(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-const SAVE_STEP = {
-  'change': 'Change what the message above points at, then save again.',
-  'again': 'Save again. A short interruption on the server is the usual cause.',
-  'reopen-vault': 'Reopen the vault, then save again.',
-  'fix-settings-file': 'Fix the settings file on the machine Seal runs on, then save again.',
-} as const
+/** What to try next; `again` names the step that repeats it, e.g. "save again" or "press Add machine again". */
+const saveStep = (again: string) => ({
+  'change': `Change what the message above points at, then ${again}.`,
+  'again': `${again.charAt(0).toUpperCase()}${again.slice(1)}. A short interruption on the server is the usual cause.`,
+  'reopen-vault': `Reopen the vault, then ${again}.`,
+  'fix-settings-file': `Fix the settings file on the machine Seal runs on, then ${again}.`,
+}) as const
 
-/** The failure card between the form and the action bar when a save was refused or failed. `revert` false: the form has no Revert to point at. */
-export function SaveFailed({ state, at, title = 'Your changes were not saved', revert = true }: { state: ActionState; at: number; title?: string; revert?: boolean }) {
+/**
+ * The failure card between the form and the action bar when a save was
+ * refused or failed. `revert` false: the form has no Revert to point at.
+ * `edited` false: nothing was typed, so there are no edits to keep.
+ * `again` names the repeat when the button isn't a Save.
+ */
+export function SaveFailed({ state, at, title = 'Your changes were not saved', revert = true, edited = true, again = 'save again' }: {
+  state: ActionState
+  at: number
+  title?: string
+  revert?: boolean
+  edited?: boolean
+  again?: string
+}) {
   if (state.phase !== 'refused' && state.phase !== 'failed') return null
   return (
     <div className="editor-result" role="alert">
@@ -28,10 +41,10 @@ export function SaveFailed({ state, at, title = 'Your changes were not saved', r
           <span className="t-meta push">Tried at {clockTime(at)}</span>
         </div>
         <div className="fail-body">
-          <p>{state.error.message} Your edits are still in the form above.</p>
+          <p>{state.error.message}{edited ? ' Your edits are still in the form above.' : ''}</p>
           <p className="t-label">What to try</p>
           <ol>
-            <li>{SAVE_STEP[nextStep(state) ?? 'again']}</li>
+            <li>{saveStep(again)[nextStep(state) ?? 'again']}</li>
             {revert ? <li>Or press Revert to go back to the saved version.</li> : null}
           </ol>
         </div>

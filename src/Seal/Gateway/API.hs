@@ -3239,6 +3239,14 @@ handleRepoUpdate deps ridTxt body =
                       kindChanged = case mOld of
                         Just old -> srCredential repo' /= srCredential old
                         Nothing  -> False
+                      -- Whether the new credential reads a secret the old
+                      -- one didn't: another kind or another vault key. A
+                      -- bot account renamed under the same kind and key
+                      -- keeps the token already stored.
+                      needsNewSecret = case mOld of
+                        Just old -> repoCredentialKindText (srCredential repo') /= repoCredentialKindText (srCredential old)
+                                 || cVaultKey (srCredential repo') /= cVaultKey (srCredential old)
+                        Nothing  -> False
                       mOldVaultKey = case mOld of
                         Just old | kindChanged -> Just (cVaultKey (srCredential old))
                         _                       -> Nothing
@@ -3277,7 +3285,7 @@ handleRepoUpdate deps ridTxt body =
                                   broadcastReposChanged (adBroker deps)
                                   pure (jsonOk (repoInfoJson repo'))
                     Nothing
-                      | kindChanged, not (isDeployKeyCred (srCredential repo')) ->
+                      | needsNewSecret, not (isDeployKeyCred (srCredential repo')) ->
                         -- Kind changed to a token-bearing credential (PAT or
                         -- MachineUser) but no token was supplied: the new vault
                         -- key has no entry. Fail closed (400) — the operator

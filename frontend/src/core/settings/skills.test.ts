@@ -1,7 +1,7 @@
 import type { Skill } from '../api/skills'
 import { createFakePorts } from '../connection/fakePorts'
 import type { Ports } from '../ports'
-import { createSkillsPage, groupSkills, newSkillProblem, shortName } from './skills'
+import { createSkillsPage, groupSkills, newSkillProblem, shortName, skillGroupProblem } from './skills'
 
 const stored = (id: string, description = 'd', body = 'b'): Skill => ({ id, description, group: null, body, updatedAt: null })
 
@@ -100,7 +100,8 @@ it('a new skill that would replace an existing one is refused before anything is
   const both = page.list.get().data!
   expect(newSkillProblem({ name: 'notes', group: 'release', description: 'x', body: 'y' }, both)).toMatch(/in release is already called notes/)
   expect(newSkillProblem({ name: 'notes', group: 'docs', description: 'x', body: 'y' }, both)).toBeNull()
-  expect(newSkillProblem({ name: 'n', group: '../x', description: 'x', body: 'y' }, [])).toMatch(/A group uses only/)
+  expect(newSkillProblem({ name: 'n', group: '../x', description: 'x', body: 'y' }, [])).toMatch(/plain name/)
+  expect(newSkillProblem({ name: 'n', group: 'a.b', description: 'x', body: 'y' }, [])).toMatch(/plain name/)
 })
 
 it('create sends the group and opens the skill in it', async () => {
@@ -246,4 +247,17 @@ it('loading the saved skill after a refusal drops the draft and ends the choice'
   expect(page.drafts.get().items).toEqual({})
   expect(page.drift(page.list.get().data![0]!)).toBe('none')
   expect(page.refused.get()).toEqual({})
+})
+
+it('a skill kept in a group from before the plain-name rule asks for a new one instead of saving', async () => {
+  expect(skillGroupProblem(sk('user/a.b/notes', 'a.b'))).toMatch(/Create it again/)
+  expect(skillGroupProblem(sk('user/release/notes', 'release'))).toBeNull()
+  expect(skillGroupProblem(sk('user/notes', null))).toBeNull()
+  const g = gateway(() => ({ status: 200, body: [{ id: 'user/a.b/notes', description: 'd', group: 'a.b', body: 'b', updated_at: null }] }))
+  const page = createSkillsPage(g.ports)
+  await tick()
+  const skill = page.list.get().data![0]!
+  page.edit(skill, { description: 'new', body: 'b' })
+  expect(await page.save(skill.id)).toMatchObject({ ok: false, error: { kind: 'refused' } })
+  expect(g.requests.map((r) => r.method)).toEqual(['GET'])
 })

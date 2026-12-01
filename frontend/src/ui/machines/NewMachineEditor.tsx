@@ -39,7 +39,7 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
           <p className="t-meta">The first time a session uses the machine, Seal asks you to trust its host key.</p>
         </div>
       </div>
-      <SaveFailed state={adding} at={at} title="The machine was not added" revert={false} />
+      <SaveFailed state={adding} at={at} title="The machine was not added" revert={false} again="press Add machine again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {adding.phase === 'pending' || adding.phase === 'unknown' ? <SaveStatus state={adding} at={at} what="the machine" />

@@ -73,7 +73,7 @@ export function AgentEditor({ agent, page, facts }: { agent: Agent; page: Agents
         {draft ? <span className="unsaved">Unsaved</span> : null}
       </div>
       <div className="editor-body">
-        <AgentForm id="ag" f={fields} onChange={(f) => page.edit(agent, f)} facts={facts} renames />
+        <AgentForm id="ag" f={fields} onChange={(f) => page.edit(agent, f)} facts={facts} renames savedGroup={agent.group} />
         <div className="editor-form">
           <DefaultAgentToggle agent={agent} page={page} />
         </div>
@@ -95,7 +95,7 @@ export function AgentEditor({ agent, page, facts }: { agent: Agent; page: Agents
         />
       ) : null}
       {draft ? <SaveFailed state={saving} at={at} /> : null}
-      <SaveFailed state={removing} at={at} title="The agent was not deleted" />
+      <SaveFailed state={removing} at={at} title="The agent was not deleted" edited={draft !== undefined} revert={draft !== undefined} again="press Delete agent again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {drift === 'changed' ? <ChooseVersion />

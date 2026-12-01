@@ -34,3 +34,15 @@ it('a form without Revert does not point at one', () => {
   render(<SaveFailed state={{ phase: 'refused', error: { kind: 'refused', message: 'machine already exists' } }} at={at} revert={false} />)
   expect(screen.getByRole('alert')).not.toHaveTextContent('Revert')
 })
+
+it('a failure with nothing typed does not mention edits, and names the button to press again', () => {
+  render(<SaveFailed state={{ phase: 'failed', error: { kind: 'failed', status: 500, message: 'Boom.' } }} at={at} edited={false} revert={false} again="press Delete skill again" />)
+  const card = screen.getByRole('alert')
+  expect(card).not.toHaveTextContent('Your edits')
+  expect(card).toHaveTextContent('Press Delete skill again. A short interruption')
+})
+
+it('an Add form names its button instead of Save', () => {
+  render(<SaveFailed state={{ phase: 'refused', error: { kind: 'refused', message: 'host "localhost" is this machine', code: 'bad_request' } }} at={at} revert={false} again="press Add machine again" />)
+  expect(screen.getByRole('alert')).not.toHaveTextContent('save again')
+})

@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { isStaleVersion } from '../../core/api/client'
 import type { Skill } from '../../core/api/skills'
-import { fieldsOf, shortName, type SkillsPage } from '../../core/settings/skills'
+import { fieldsOf, shortName, skillGroupProblem, type SkillsPage } from '../../core/settings/skills'
+import { FieldError } from '../automation/FieldError'
 import { usePorts, useStore } from '../bind/core'
 import { ChooseVersion } from './ChangedElsewhere'
 import { ConflictNotice } from './ConflictNotice'
@@ -33,6 +34,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
   }))
   const removing = useStore(remove)
   const drift = page.drift(skill)
+  const groupWrong = skillGroupProblem(skill)
   const quiet = saving.phase === 'idle' || (saving.phase === 'done' && draft !== undefined)
   return (
     <div className="editor">
@@ -46,7 +48,12 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
         <div className="editor-form">
           <div className="row-16">
             <div className="field grow"><label htmlFor="skName">Name</label><input id="skName" className="input" type="text" value={shortName(skill)} readOnly /></div>
-            <div className="field grow"><label htmlFor="skGroup">Group</label><input id="skGroup" className="input" type="text" value={skill.group ?? 'No group'} readOnly /></div>
+            <div className="field grow">
+              <label htmlFor="skGroup">Group</label>
+              <input id="skGroup" className={groupWrong ? 'input is-bad' : 'input'} type="text" value={skill.group ?? 'No group'} readOnly
+                aria-invalid={groupWrong ? true : undefined} aria-describedby={groupWrong ? 'skGroupError' : undefined} />
+              {groupWrong ? <FieldError id="skGroupError" text={groupWrong} /> : null}
+            </div>
           </div>
           <div className="field">
             <label htmlFor="skDesc">Description</label>
@@ -71,7 +78,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
         />
       ) : null}
       {draft && !(saving.phase === 'refused' && isStaleVersion(saving.error)) ? <SaveFailed state={saving} at={at} /> : null}
-      <SaveFailed state={removing} at={at} title="The skill was not deleted" />
+      <SaveFailed state={removing} at={at} title="The skill was not deleted" edited={draft !== undefined} revert={draft !== undefined} again="press Delete skill again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {drift === 'changed' ? <ChooseVersion />
@@ -81,7 +88,7 @@ export function SkillEditor({ skill, page }: { skill: Skill; page: SkillsPage })
               <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
             ) : null}
         </div>
-        <button type="button" className="btn btn-primary" disabled={!draft || drift === 'changed' || saving.phase === 'pending'} onClick={() => void save.start(undefined)}>Save changes</button>
+        <button type="button" className="btn btn-primary" disabled={!draft || groupWrong !== null || drift === 'changed' || saving.phase === 'pending'} onClick={() => void save.start(undefined)}>Save changes</button>
         {draft ? <button type="button" className="btn" onClick={() => page.revert(skill.id)}>Revert</button> : null}
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Delete skill</button>
       </div>
