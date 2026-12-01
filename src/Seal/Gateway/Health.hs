@@ -205,6 +205,7 @@ providerOutcomeOf cause at
       CauseProviderKeyRejected -> True
       CauseProviderTimeout -> True
       CauseProviderUnreachable -> True
+      CauseReplyBrokeOff -> True
       CauseProviderError -> True
       CauseUnusableResponse -> True
       _ -> False

@@ -65,6 +65,7 @@ data FailureCause
   | CauseProviderKeyRejected -- ^ the provider refused the key
   | CauseProviderTimeout     -- ^ the provider did not answer in time
   | CauseProviderUnreachable -- ^ the provider could not be reached
+  | CauseReplyBrokeOff -- ^ the provider started answering, then the reply stopped midway
   | CauseProviderError       -- ^ any other provider error
   | CauseUnusableResponse    -- ^ no text or tool calls, after the retries
   | CauseImagesNotSupported  -- ^ the message has an image the model cannot take
@@ -101,6 +102,7 @@ classifyProviderError err
   | has "HTTP 429"                         = CauseProviderRateLimited
   | has "HTTP 401" || has "HTTP 403"       = CauseProviderKeyRejected
   | has "timed out" || has "HTTP 408" || has "HTTP 504" = CauseProviderTimeout
+  | has "broke off"                        = CauseReplyBrokeOff
   | has "could not reach" || has "connection or transport error" = CauseProviderUnreachable
   | otherwise                              = CauseProviderError
   where
@@ -171,6 +173,7 @@ headlineFor = \case
   CauseProviderKeyRejected -> "the provider refused the API key"
   CauseProviderTimeout    -> "the provider did not answer in time"
   CauseProviderUnreachable -> "the provider could not be reached"
+  CauseReplyBrokeOff -> "the reply broke off"
   CauseProviderError      -> "the provider returned an error"
   CauseUnusableResponse   -> "the model returned an unusable response"
   CauseImagesNotSupported -> "the model does not accept images"
@@ -190,6 +193,7 @@ renderCause = \case
   CauseProviderKeyRejected -> "provider key rejected"
   CauseProviderTimeout    -> "provider timeout"
   CauseProviderUnreachable -> "provider unreachable"
+  CauseReplyBrokeOff -> "reply broke off"
   CauseProviderError      -> "provider error"
   CauseUnusableResponse   -> "unusable model response"
   CauseImagesNotSupported -> "images not supported"
@@ -243,6 +247,7 @@ causeWire = \case
   CauseProviderKeyRejected -> "provider-key-rejected"
   CauseProviderTimeout    -> "provider-timeout"
   CauseProviderUnreachable -> "provider-unreachable"
+  CauseReplyBrokeOff -> "reply-broke-off"
   CauseProviderError      -> "provider-error"
   CauseUnusableResponse   -> "unusable-response"
   CauseImagesNotSupported -> "images-not-supported"
@@ -263,6 +268,7 @@ parseCause t = case t of
   "provider-key-rejected" -> CauseProviderKeyRejected
   "provider-timeout"    -> CauseProviderTimeout
   "provider-unreachable" -> CauseProviderUnreachable
+  "reply-broke-off" -> CauseReplyBrokeOff
   "provider-error"      -> CauseProviderError
   "unusable-response"   -> CauseUnusableResponse
   "images-not-supported" -> CauseImagesNotSupported

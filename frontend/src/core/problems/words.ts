@@ -15,6 +15,7 @@ const CAUSES: Record<string, string> = {
   'provider-key-rejected': 'The provider refused the API key',
   'provider-timeout': 'The provider did not answer in time',
   'provider-unreachable': 'The provider could not be reached',
+  'reply-broke-off': 'The reply broke off',
   'provider-error': 'The provider returned an error',
   'unusable-response': 'The model returned an unusable response',
   'interrupted': 'The turn was cut off when Seal stopped',

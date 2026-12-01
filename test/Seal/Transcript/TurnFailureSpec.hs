@@ -131,6 +131,13 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
       classifyProviderError "could not reach http://localhost:11434" `shouldBe` CauseProviderUnreachable
       classifyProviderError "HTTP 400: something odd" `shouldBe` CauseProviderError
 
+    it "tells a reply that broke off from a provider that could not be reached" $ do
+      classifyProviderError "the reply from http://127.0.0.1:9/v1 broke off before it finished"
+        `shouldBe` CauseReplyBrokeOff
+      headlineFor CauseReplyBrokeOff `shouldBe` "the reply broke off"
+      causeWire CauseReplyBrokeOff `shouldBe` "reply-broke-off"
+      parseCause "reply-broke-off" `shouldBe` CauseReplyBrokeOff
+
     it "carries none of the provider's text into the failure" $ do
       let f = classify Nothing (toException (ProviderFailed (classifyProviderError "HTTP 401: sk-SECRET"))) "r"
       tfCause f `shouldBe` CauseProviderKeyRejected

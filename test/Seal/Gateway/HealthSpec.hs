@@ -73,6 +73,7 @@ spec = describe "Seal.Gateway.Health" $ do
 
   it "takes the provider's state only from provider failures" $ do
     providerOutcomeOf CauseProviderTimeout t0 `shouldBe` Just (ProviderFailedWith "provider-timeout" t0)
+    providerOutcomeOf CauseReplyBrokeOff t0 `shouldBe` Just (ProviderFailedWith "reply-broke-off" t0)
     providerOutcomeOf CauseNoSpace t0 `shouldBe` Nothing
 
   it "sends the health frame only when the summary changes" $ do
