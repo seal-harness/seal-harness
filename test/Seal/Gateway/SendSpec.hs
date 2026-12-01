@@ -503,6 +503,38 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             Map.lookup "userId" m `shouldBe` Just (A.String "12345")
             Map.lookup "conversationId" m `shouldBe` Just (A.String "tg:12345")
 
+  describe "plainTurn session lists" $ do
+    -- The lists name a session by its first message. Pages reload the lists
+    -- when a turn starts running, which can be before that message is
+    -- recorded, so the gateway sends the lists once it is.
+    it "sends the lists with the first message as soon as it is recorded" $
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)
+          , CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        let sid = mkSid "20261108-120000-lists"
+            sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+            meta = SessionMeta sid "ollama" "llama3.2" "web"
+                     Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                     Nothing
+                     sampleTime sampleTime False
+        seedSession paths sid
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        plainTurn sendDeps meta Nothing "first words" `shouldReturn` Right ()
+        let snippets es = [ s | BeListsSnapshot v <- es, s <- snippetsOf v ]
+        (snippets <$> readIORef eventsRef) `shouldReturn` ["first words"]
+        -- A later message changes no title: no lists for it.
+        writeIORef eventsRef []
+        plainTurn sendDeps meta Nothing "second words" `shouldReturn` Right ()
+        (snippets <$> readIORef eventsRef) `shouldReturn` []
+
   describe "ensureTabForSession" $ do
     it "inserts a BoundSession tab when none exists" $ do
       h <- newTabsHandle
@@ -2971,6 +3003,13 @@ failedIdsOf :: A.Value -> Maybe A.Value
 failedIdsOf = \case
   A.Object o -> KeyMap.lookup (fromText "failedSessionIds") o
   _ -> Nothing
+
+-- | The first-message snippets of the recent sessions in a lists frame.
+snippetsOf :: A.Value -> [Text]
+snippetsOf = \case
+  A.Object o | Just (A.Array ss) <- KeyMap.lookup (fromText "recentSessions") o ->
+    [ t | A.Object s <- V.toList ss, Just (A.String t) <- [KeyMap.lookup (fromText "firstMessageSnippet") s] ]
+  _ -> []
 
 testTurnAdapter :: TurnDeps -> TurnAdapter
 testTurnAdapter td = TurnAdapter

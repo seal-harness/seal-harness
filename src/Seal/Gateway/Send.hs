@@ -59,7 +59,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -123,6 +123,7 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveReply (..), TurnEnd (..), TurnPhase (..), broadcast
   , clearLiveReply, setLiveReply )
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
+import Seal.Gateway.Transcript (firstUserMessageSnippetFast)
 import Seal.Config.Machines (machineNameText)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.SourceControl.Registry (RepoRegistryHandle)
@@ -980,9 +981,15 @@ plainTurnAccepted :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> M
 plainTurnAccepted deps tid meta mSrc mStops t attachments = do
   td <- mkWebTurnDepsFor deps (smId meta)
   caps <- webTurnCaps (sdBroker deps) (sdAskReply deps) (smId meta) (Just tid)
-  let adapter = (mkWebTurnAdapter deps td caps)
+  -- The lists name a session by its first message, and pages reload them
+  -- when the turn starts running, which can be before the message is
+  -- recorded: so the first message sends the lists once it is on disk.
+  untitled <- isNothing <$> firstUserMessageSnippetFast (sdPaths deps) (smId meta)
+  let base = mkWebTurnAdapter deps td caps
+      adapter = base
         { taAcceptedStops = mStops
         , taOnTurnStart = broadcastTurnPhase (sdBroker deps) (smId meta) tid TurnRunning
+        , taOnUserMessage = if untitled then const (Just (triggerBroadcast deps)) else taOnUserMessage base
         }
   outcome <- runSessionTurnWithAttachments td adapter meta mSrc t attachments
   pure (case toError outcome of
