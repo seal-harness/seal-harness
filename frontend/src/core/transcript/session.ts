@@ -39,6 +39,7 @@ import type { GapState, LiveReply, SessionStream } from '../stream/reduce'
 import { emptySession } from '../stream/reduce'
 import type { WireEntry } from '../wire/entry'
 import { createStore } from '../store'
+import { perf } from '../perf/perf'
 import { FIRST_LOAD, getTranscript, getWholeTranscript } from './load'
 import { messageRows, type MessageRow, type TranscriptRow } from './messages'
 import { withNotices } from './notices'
@@ -102,8 +103,10 @@ export function openTranscript(
     streamListeners.forEach((fn) => fn())
   }
   const loaded = createResource(async () => {
+    const done = perf.begin('transcript.load')
     const r = await getTranscript(ports, sessionId, live.previews())
     if (r.ok) {
+      done(r.value.length)
       live.addEntries(sessionId, r.value)
       newestLoaded = r.value[r.value.length - 1]?.id
       hasLoaded = true
@@ -119,11 +122,13 @@ export function openTranscript(
     const first = stream?.get().entries[0]
     if ((was.state !== 'more' && was.state !== 'failed') || first === undefined) return
     older.set({ ...was, state: 'loading' })
+    const done = perf.begin('transcript.loadOlder')
     const r = await getWholeTranscript(ports, sessionId, live.previews())
     if (!r.ok) {
       older.set({ ...was, state: 'failed' })
       return
     }
+    done(r.value.length)
     const at = r.value.findIndex((e) => e.id === first.id)
     older.set({ state: 'start', entries: at > 0 ? r.value.slice(0, at) : [] })
   }
@@ -136,7 +141,9 @@ export function openTranscript(
 
   const viewOf = (r: Resource<WireEntry[]>, s: SessionStream, o: Older): TranscriptView => {
     const entries = o.entries.length > 0 ? [...o.entries, ...s.entries] : s.entries
+    const built = perf.begin('transcript.rows')
     const rows = withNotices(messageRows(sessionId, entries), entries, s.notices)
+    built(entries.length)
     if (s.live !== null) {
       if (s.live !== liveSeen) {
         liveSeen = s.live

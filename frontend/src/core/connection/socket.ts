@@ -10,6 +10,7 @@ import { reportSignedOut } from '../auth/signedOut'
 import type { Ports, SocketPort } from '../ports'
 import { createStore, type Store } from '../store'
 import { decodeFrame, type Frame } from '../wire/stream'
+import { perf } from '../perf/perf'
 import { backoffDelay, defaultBackoff, type BackoffOptions } from './backoff'
 
 export type ConnState =
@@ -126,11 +127,15 @@ export function createStreamSocket(
     s.onMessage((text) => {
       if (sock !== s) return
       lastHeardAt = clock.now()
+      const decoded = perf.begin('stream.decode')
       const frame = decodeFrame(text)
+      decoded()
       if (frame === null) return
       // A good frame, not just an open socket, proves the server is healthy.
       failures = 0
+      const handled = perf.enabled() ? perf.begin(`stream.${frame.type}`) : null
       frameFns.forEach((fn) => fn(frame))
+      handled?.()
     })
     s.onClose(() => {
       if (sock !== s) return

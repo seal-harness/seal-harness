@@ -12,7 +12,8 @@ export type HttpRequest = {
   signal?: AbortSignal
 }
 
-export type HttpResponse = { status: number; body: unknown }
+/** `timing`: the answer's `Server-Timing` header, when it sent one. */
+export type HttpResponse = { status: number; body: unknown; timing?: string }
 
 /** An answer read as bytes; header names are lower case. */
 export type FileResponse = { status: number; headers: Record<string, string>; bytes: Blob }
@@ -51,6 +52,8 @@ export interface SharedKeyValuePort extends KeyValuePort {
 export interface Ports {
   clock: {
     now(): number
+    /** A finer clock for timings, in milliseconds from an arbitrary start. */
+    precise?(): number
     /** Calls `fn` once after `ms`; the returned function cancels it. */
     setTimer(ms: number, fn: () => void): () => void
   }

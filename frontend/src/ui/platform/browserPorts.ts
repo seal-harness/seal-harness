@@ -88,12 +88,14 @@ export function saveBytes(name: string, bytes: Blob): void {
 export const browserPorts: Ports = {
   clock: {
     now: () => Date.now(),
+    precise: () => performance.now(),
     setTimer: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t) },
   },
   frames: { request: (fn) => { const r = requestAnimationFrame(() => fn()); return () => cancelAnimationFrame(r) } },
   async http(req) {
     const res = await fetch(req.path, requestInit(req))
-    return { status: res.status, body: parsed(await res.text()) }
+    const timing = res.headers.get('server-timing')
+    return { status: res.status, body: parsed(await res.text()), ...(timing ? { timing } : {}) }
   },
   async httpFile(req) {
     const res = await fetch(req.path, requestInit(req))
