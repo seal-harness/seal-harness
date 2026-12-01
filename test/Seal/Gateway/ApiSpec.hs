@@ -5546,6 +5546,42 @@ spec = describe "Seal.Gateway.API" $ do
             _ -> expectationFailure "expected error string"
           _ -> expectationFailure "expected error JSON object"
 
+    it "PUT /api/repos/:id changing only the bot account keeps the stored token" $
+      withSystemTempDirectory "seal-pat" $ \tmp -> do
+        vr <- makeFakeVaultRuntime [("seal-machine_user-bot", "kept-token")]
+        deps <- mkVaultApp vr tmp
+        let app = apiApp deps
+            body user = A.encode (A.object
+              [ "url"      .= ("https://github.com/owner/bot.git" :: T.Text)
+              , "vcs_kind" .= ("git" :: T.Text)
+              , "credential" .= A.object
+                  [ "kind"      .= ("machine_user" :: T.Text)
+                  , "vault_key" .= ("seal-machine_user-bot" :: T.Text)
+                  , "username"  .= (user :: T.Text)
+                  ]
+              ])
+        createReq <- testPost ["api", "repos"] (A.encode (A.object
+          [ "id" .= ("bot" :: T.Text), "url" .= ("https://github.com/owner/bot.git" :: T.Text)
+          , "vcs_kind" .= ("git" :: T.Text)
+          , "credential" .= A.object
+              [ "kind" .= ("machine_user" :: T.Text), "vault_key" .= ("seal-machine_user-bot" :: T.Text)
+              , "username" .= ("old-bot" :: T.Text) ]
+          ]))
+        (createSt, _) <- runAppBody app createReq
+        createSt `shouldBe` 201
+        putReq <- testPut ["api", "repos", "bot"] (body "new-bot")
+        (status, putBody) <- runAppBody app putReq
+        status `shouldBe` 200
+        case A.decode putBody :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "credential" o of
+            Just (A.Object c) -> lookupK "username" c `shouldBe` Just (A.String "new-bot")
+            _ -> expectationFailure "expected a credential object"
+          _ -> expectationFailure "expected JSON object for PUT"
+        mh <- readIORef (vrHandleRef vr)
+        case mh of
+          Nothing -> expectationFailure "expected an open vault"
+          Just vh -> vhGet vh "seal-machine_user-bot" `shouldReturn` Right "kept-token"
+
     it "PUT /api/repos/:id response body never contains the token value" $
       withSystemTempDirectory "seal-pat" $ \tmp -> do
         vr <- makeFakeVaultRuntime [("seal-pat-resp", "xyz")]
