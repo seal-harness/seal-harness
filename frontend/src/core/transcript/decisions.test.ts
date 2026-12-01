@@ -46,6 +46,20 @@ it('a question that ended without an answer says so and shows no answer', () => 
   expect(rows[1]).toMatchObject({ kind: 'decision', outcome: 'Not answered', ok: false, question: 'Which colour?', answer: null })
 })
 
+it.each([
+  '(cancelled — no answer given)',
+  '(timed out — no answer given)',
+  '(no answer given)',
+])('a question closed with "%s" (Stop, timeout) is not answered', (text) => {
+  const rows = messageRows('s1', [...asking, results('3', '2026-12-01T07:00:00Z', [result('call_0', text)])])
+  expect(rows[1]).toMatchObject({ kind: 'decision', outcome: 'Not answered', ok: false, question: 'Which colour?', answer: null })
+})
+
+it('an answer that only mentions those words is still an answer', () => {
+  const rows = messageRows('s1', [...asking, results('3', '2026-12-01T07:00:00Z', [result('call_0', 'no answer given yet, ask later')])])
+  expect(rows[1]).toMatchObject({ outcome: 'Answered', answer: 'no answer given yet, ask later' })
+})
+
 it('a question is not a step', () => {
   expect(messageRows('s1', answered).some((r) => r.kind === 'steps')).toBe(false)
 })

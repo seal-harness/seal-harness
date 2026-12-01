@@ -52,14 +52,22 @@ export function approvalOf(e: WireEntry): DecisionRow | null {
   }
 }
 
+/**
+ * The results the gateway gives a question that closed without an answer
+ * (Stop, a timeout, a cancel). They are not errors to the model, so only
+ * their exact text tells them apart from an answer.
+ */
+const NO_ANSWER = new Set(['(cancelled — no answer given)', '(timed out — no answer given)', '(no answer given)'])
+
 /** An answered question: what was asked, and the answer, or that there was none. */
 export function answerRow(call: Call | undefined, result: Result, key: string): DecisionRow {
   const q = (call?.input as { question?: unknown } | undefined)?.question
+  const answered = !result.failed && !NO_ANSWER.has(result.text.trim())
   return {
     kind: 'decision', key, entry: result.entry, at: result.at, streaming: false,
-    outcome: result.failed ? 'Not answered' : 'Answered', ok: !result.failed,
+    outcome: answered ? 'Answered' : 'Not answered', ok: answered,
     question: typeof q === 'string' && q.trim() ? q : null,
-    answer: result.failed ? null : result.text,
+    answer: answered ? result.text : null,
     tool: null, input: '',
   }
 }
