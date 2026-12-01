@@ -9,14 +9,16 @@ export type Passkey = {
   createdAt: string | null
   signCount: number
   rpId: string
+  /** How it was added, as Seal records it (`cli_token`, `ui_token`, …), or null. */
+  addedVia: string | null
   current: boolean
 }
 
 const text: Decoder<string> = (v) => (typeof v === 'string' ? v : '')
 
 const passkey: Decoder<Passkey> = (v, at) => {
-  const w = obj({ id: str, label: text, created_at: nullable(str), sign_count: nullable(num), rp_id: text, current: bool })(v, at)
-  return { id: w.id, label: w.label, createdAt: w.created_at, signCount: w.sign_count ?? 0, rpId: w.rp_id, current: w.current }
+  const w = obj({ id: str, label: text, created_at: nullable(str), sign_count: nullable(num), rp_id: text, added_via: nullable(str), current: bool })(v, at)
+  return { id: w.id, label: w.label, createdAt: w.created_at, signCount: w.sign_count ?? 0, rpId: w.rp_id, addedVia: w.added_via, current: w.current }
 }
 
 export const listPasskeys = (ports: Ports): Promise<Result<Passkey[]>> =>
@@ -24,6 +26,10 @@ export const listPasskeys = (ports: Ports): Promise<Result<Passkey[]>> =>
 
 export const renamePasskey = (ports: Ports, id: string, label: string): Promise<Result<{ label: string }>> =>
   request(ports, { method: 'PUT', path: `/api/auth/credentials/${encodeURIComponent(id)}`, body: { label } }, obj({ label: str }))
+
+/** Remove one passkey. Seal refuses (`last_credential`) to remove the last one that signs in here. */
+export const removePasskey = (ports: Ports, id: string): Promise<Result<unknown>> =>
+  request(ports, { method: 'DELETE', path: `/api/auth/credentials/${encodeURIComponent(id)}` }, (v) => v)
 
 /** End this browser's sign-in. */
 export const signOut = (ports: Ports): Promise<Result<unknown>> =>

@@ -54,7 +54,7 @@ export const updateChannel = (ports: Ports, id: string, change: ChannelChange): 
   request(ports, { method: 'PUT', path: path(id), body: wireChange(change) }, channel)
 
 /** A new channel. The token (Telegram) is stored in the vault; `allowFrom` left out lets anyone write. */
-export type NewChannel = { id: string; kind: string; label: string; account?: string; token?: string; allowFrom?: string[] }
+export type NewChannel = { id: string; kind: string; label: string; account?: string; token?: string; textChunkLimit?: number; allowFrom?: string[] }
 
 export const createChannel = (ports: Ports, n: NewChannel): Promise<Result<Channel>> =>
   request(ports, {
@@ -66,6 +66,7 @@ export const createChannel = (ports: Ports, n: NewChannel): Promise<Result<Chann
       label: n.label,
       ...(n.account !== undefined ? { account: n.account } : {}),
       ...(n.token !== undefined ? { token: n.token } : {}),
+      ...(n.textChunkLimit !== undefined ? { text_chunk_limit: n.textChunkLimit } : {}),
       ...(n.allowFrom !== undefined ? { allow_from: n.allowFrom } : {}),
     },
   }, channel)

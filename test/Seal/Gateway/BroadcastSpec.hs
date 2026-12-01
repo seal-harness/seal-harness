@@ -28,7 +28,8 @@ import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Workdir (AgentDefBackend (..))
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
-import Seal.Cron.Types (mkCronJobId)
+import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Cron.Operations (createJob)
 import Seal.Gateway.StreamBroker
   (BrokerEvent (..), StreamBroker, newStreamBroker, subscribe, thinkingSessions)
 
@@ -159,6 +160,16 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       _ <- csList (announceCronWrites mBroker base) False
       seen `shouldReturn` []
       csDelete (announceCronWrites mBroker base) jid
+      seen `shouldReturn` [BeChanged ChangedSchedules]
+
+    it "a change Seal makes to a stored schedule after a run announces schedules; one to a missing schedule does not" $ do
+      (mBroker, seen) <- changes
+      base <- memoryCronStore
+      missing <- either (fail . T.unpack) pure (mkCronJobId "gone")
+      _ <- csModify (announceCronWrites mBroker base) missing id
+      seen `shouldReturn` []
+      job <- either (fail . T.unpack) pure =<< createJob base "Daily" "0 8 * * *" Nothing "hello" Nothing Nothing Nothing True False
+      _ <- csModify (announceCronWrites mBroker base) (cjId job) id
       seen `shouldReturn` [BeChanged ChangedSchedules]
 
   describe "broadcastToolCall" $ do

@@ -1,5 +1,5 @@
 import { createAction } from '../actions/runner'
-import { listPasskeys, makeEnrolLink, renamePasskey, signOut, type Passkey } from '../api/access'
+import { listPasskeys, makeEnrolLink, removePasskey, renamePasskey, signOut, type Passkey } from '../api/access'
 import { getAuthStatus, registerOptions, registerVerify, stepUpOptions, stepUpVerify, type AuthStatus } from '../api/auth'
 import type { ApiError, Result } from '../api/client'
 import type { PasskeyDevice } from '../auth/gate'
@@ -26,13 +26,48 @@ export function sortPasskeys(all: readonly Passkey[]): Passkey[] {
 }
 
 /**
+ * Whether removing this passkey would leave no passkey that signs in at
+ * this address. One registered for another address is always safe to remove.
+ */
+export function isLastUsable(all: readonly Passkey[], p: Passkey): boolean {
+  return p.current && all.filter((k) => k.current).length <= 1
+}
+
+const ADDED_VIA: Record<string, string> = {
+  cli_token: 'Added from the terminal',
+  cli_window: 'Added in an enrolment window',
+  assertion: 'Confirmed with an existing passkey',
+  ui_token: 'Added from another device',
+  legacy: 'Moved over from an older Seal',
+}
+
+/** How a passkey was added, in words. */
+export function addedViaText(via: string | null): string {
+  return via === null ? 'Not recorded' : ADDED_VIA[via] ?? 'Added'
+}
+
+/** The first eight characters of a passkey id, as `seal access-control status` prints them. */
+export const idPrefix = (id: string): string => id.slice(0, 8)
+
+/** Whether an address only reaches this computer (localhost, 127.0.0.1, ::1). */
+export function isLoopback(origin: string | null): boolean {
+  if (!origin) return false
+  try {
+    const host = new URL(origin).hostname
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1'
+  } catch {
+    return false
+  }
+}
+
+/**
  * The state of making a one-time link. The link is held in memory only:
  * it carries a secret, so it is never written to the tab, and a reload
  * forgets it rather than show a time that may have run out.
  */
 export type LinkState =
   | { phase: 'idle' | 'working' | 'cancelled' | 'waiting-elsewhere' }
-  | { phase: 'ready'; url: string | null; expiresAt: number | null }
+  | { phase: 'ready'; url: string | null; token: string; expiresAt: number | null }
   | { phase: 'failed' | 'unknown'; message: string }
 
 /** The state of adding a passkey in this browser. */
@@ -84,6 +119,24 @@ export function createAccessPage(ports: Ports, passkeys: PasskeyDevice) {
       else if (!r.ok && r.error.kind === 'unknown') await list.reload()
       return r
     }),
+    /**
+     * Remove one passkey. Seal refuses the last one that signs in here;
+     * that refusal says to add another first. On success the list and the
+     * selection drop it.
+     */
+    remove: createAction(async (id: string) => {
+      const r = await removePasskey(ports, id)
+      if (r.ok) {
+        list.remove(id)
+        selection.choose({ kind: 'none' })
+        return r
+      }
+      if (r.error.code === 'last_credential') {
+        return { ok: false, error: { ...r.error, message: 'This is the last passkey that signs in here. Add another passkey first.' } } as const
+      }
+      if (r.error.kind === 'unknown') await list.reload()
+      return r
+    }),
     signOut: createAction(() => signOut(ports)),
     /** Make a one-time link. `replace` is for when a link made earlier is still waiting. */
     async makeLink(replace = false): Promise<void> {
@@ -94,7 +147,7 @@ export function createAccessPage(ports: Ports, passkeys: PasskeyDevice) {
       const r = await makeEnrolLink(ports, proof.value, replace)
       if (r.ok) {
         const at = r.value.expiresAt === null ? NaN : Date.parse(r.value.expiresAt)
-        link.set({ phase: 'ready', url: r.value.url, expiresAt: Number.isFinite(at) ? at : null })
+        link.set({ phase: 'ready', url: r.value.url, token: r.value.token, expiresAt: Number.isFinite(at) ? at : null })
       } else if (r.error.code === 'grant_outstanding') link.set({ phase: 'waiting-elsewhere' })
       else link.set(failure({ cancelled: false, error: r.error }))
     },

@@ -1,7 +1,7 @@
 import type { ProviderCard, SetupState } from '../api/setup'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
-import { createSetupFlow } from './flow'
+import { createSetupFlow, unknownSteps, vaultFieldError } from './flow'
 
 const card = (p: Partial<ProviderCard>): ProviderCard => ({
   id: 'anthropic', label: 'anthropic', configured: false, isDefault: false, default_model: null,
@@ -185,4 +185,50 @@ it('a model the provider listed can be made the default, and the step then shows
   expect(r.ok).toBe(true)
   expect(chosen).toBe('b')
   expect(t.flow.get().data?.providers[0]?.default_model).toBe('b')
+})
+
+it('Ollama at another address: the connect step can be opened anyway, and a typed address is saved before the test', async () => {
+  const bodies: Array<{ path: string; body: unknown }> = []
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true, readiness: 'not-running' })]) }
+    bodies.push({ path: `${req.method} ${req.path}`, body: req.body })
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: true, models: 1 } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('ollama')
+  t.flow.toConnect(true)
+  expect(t.flow.get().page).toBe('connect')
+  await t.flow.connect({ baseUrl: ' http://gpu-box:11434 ' })
+  expect(bodies[0]).toEqual({ path: 'POST /api/providers', body: { name: 'ollama', base_url: 'http://gpu-box:11434' } })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
+})
+
+it('a configured provider with no new key or address is not saved again', async () => {
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: true, models: 1 } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({ baseUrl: '  ' })
+  expect(t.seen).not.toContain('POST /api/providers')
+})
+
+it('a required step this app has no page for is reported until the server says it is ready', () => {
+  const data = state('ready', 'ready')
+  expect(unknownSteps(data)).toEqual([])
+  const extra = { id: 'channels', required: true, status: 'pending' as const, code: 'x', detail: null, actions: [] }
+  expect(unknownSteps({ ...data, steps: [...data.steps, extra] }).map((s) => s.id)).toEqual(['channels'])
+  expect(unknownSteps({ ...data, steps: [...data.steps, { ...extra, status: 'ready' as const }] })).toEqual([])
+  expect(unknownSteps({ ...data, steps: [...data.steps, { ...extra, required: false }] })).toEqual([])
+})
+
+it('a refused own key names the field it belongs to', () => {
+  const f = (message: string) => ({ kind: 'other' as const, code: 'invalid_input', at: 0, message, request: 'POST /api/setup/vault' })
+  expect(vaultFieldError(f('recipient: must start with age1'))).toEqual({ field: 'recipient', message: 'must start with age1' })
+  expect(vaultFieldError(f('identity_path: must be absolute'))).toEqual({ field: 'identity_path', message: 'must be absolute' })
+  expect(vaultFieldError(f('another vault setup is already running'))).toBeNull()
+  expect(vaultFieldError(null)).toBeNull()
 })

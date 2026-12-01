@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { SetupStep, VaultSpec } from '../../core/api/setup'
-import type { VaultFailure } from '../../core/setup/flow'
+import { vaultFieldError, type VaultFailure } from '../../core/setup/flow'
 import { BusyLabel, CopyCommand, Details, FailCard, Frame, Heading, Notice, Tries, type RailStep } from './parts'
 import { progress } from './rail'
 import { ReportButton } from './ReportButton'
@@ -102,15 +102,19 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   const [choice, setChoice] = useState<Choice>('local')
   const [recipient, setRecipient] = useState('')
   const [identity, setIdentity] = useState('')
+  const [touch, setTouch] = useState(true)
+  const [pin, setPin] = useState(true)
   const [last, setLast] = useState<'create' | 'reopen' | null>(null)
   const actions = step?.actions ?? []
   const spec = (): VaultSpec => choice === 'local' ? { backend: 'local' }
-    : choice === 'yubikey' ? { backend: 'yubikey', touch: true, pin: true }
+    : choice === 'yubikey' ? { backend: 'yubikey', touch, pin }
     : { backend: 'user', recipient: recipient.trim(), identity_path: identity.trim() }
   const create = (s: VaultSpec) => { setLast('create'); onCreate(s) }
   const reopen = () => { setLast('reopen'); onReopen() }
   const checkAgain = () => (failure?.kind === 'unknown' || last === null ? onReload() : last === 'reopen' ? reopen() : create(spec()))
   const ownKeyMissing = choice === 'user' && (!recipient.trim() || !identity.trim())
+  // A refusal of one own-key field is shown next to that field instead of in the general card.
+  const fieldError = choice === 'user' && !busy ? vaultFieldError(failure) : null
   return (
     <Frame subtitle="First-run setup" steps={rail} foot={<span className="hint push">Nothing leaves this machine in this step.</span>}>
       <Heading eyebrow="Step 2 of 4" progress={progress(2, failure !== null)} title="Create your vault">
@@ -130,14 +134,29 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
                 </label>
               ))}
             </div>
+            {choice === 'yubikey' ? (
+              <div className="field" role="group" aria-label="What the YubiKey asks for">
+                <label className="check"><input type="checkbox" checked={touch} disabled={busy} onChange={(e) => setTouch(e.target.checked)} />Require a touch</label>
+                <label className="check"><input type="checkbox" checked={pin} disabled={busy} onChange={(e) => setPin(e.target.checked)} />Require the PIN</label>
+                <span className="hint">Asked each time Seal opens the vault. Without either, anyone with the YubiKey plugged in can open it.</span>
+              </div>
+            ) : null}
             {choice === 'user' ? (
               <>
+                <p className="muted measure">Use this only if you already have an <span className="code">age</span> key; otherwise choose Local key and Seal makes one for you.
+                  To make one in a terminal, run the command below. The recipient is the public <span className="code">age1…</span> key it prints; the identity file path is the full path of the file it wrote.</p>
+                <CopyCommand command="mkdir -p ~/.config/age && age-keygen -o ~/.config/age/keys.txt" />
                 <div className="field"><label htmlFor="vault-recipient">Recipient (public key)</label>
-                  <input id="vault-recipient" className="input" value={recipient} placeholder="age1…" onChange={(e) => setRecipient(e.target.value)} />
+                  <input id="vault-recipient" className={`input${fieldError?.field === 'recipient' ? ' is-bad' : ''}`} value={recipient} placeholder="age1…" onChange={(e) => setRecipient(e.target.value)}
+                    aria-invalid={fieldError?.field === 'recipient' ? true : undefined} aria-describedby={fieldError?.field === 'recipient' ? 'vault-recipient-error' : undefined} />
+                  {fieldError?.field === 'recipient' ? <span className="field-error" id="vault-recipient-error">Seal refused this recipient: {fieldError.message}</span> : null}
                 </div>
                 <div className="field"><label htmlFor="vault-identity">Identity file path</label>
-                  <input id="vault-identity" className="input" value={identity} placeholder="/home/you/.config/age/keys.txt" onChange={(e) => setIdentity(e.target.value)} />
-                  <span className="hint">The full path to the key file that belongs to that recipient.</span>
+                  <input id="vault-identity" className={`input${fieldError?.field === 'identity_path' ? ' is-bad' : ''}`} value={identity} placeholder="/home/you/.config/age/keys.txt" onChange={(e) => setIdentity(e.target.value)}
+                    aria-invalid={fieldError?.field === 'identity_path' ? true : undefined} aria-describedby={fieldError?.field === 'identity_path' ? 'vault-identity-error' : 'vault-identity-hint'} />
+                  {fieldError?.field === 'identity_path'
+                    ? <span className="field-error" id="vault-identity-error">Seal refused this path: {fieldError.message}</span>
+                    : <span className="hint" id="vault-identity-hint">The full path to the key file that belongs to that recipient.</span>}
                 </div>
               </>
             ) : null}
@@ -174,7 +193,7 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
             <div className="hint" style={{ marginLeft: 28 }}>{choice === 'yubikey' ? 'Touch your YubiKey if it blinks.' : 'Usually done in a second or two.'}</div>
           </div>
         ) : null}
-        {failure && !busy ? <Failure f={failure} onCheckAgain={checkAgain} /> : null}
+        {failure && !busy && !fieldError ? <Failure f={failure} onCheckAgain={checkAgain} /> : null}
         {failure ? null : <Details summary="Where the key and vault are stored, and the encryption tool" lines={WHERE} />}
       </div>
     </Frame>

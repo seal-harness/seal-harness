@@ -181,3 +181,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .model-box-option[aria-selected='true'] { font-weight: 600; }
 .seal .model-box-option.is-active { background: var(--raised); }
 .seal .empty-setup { width: 100%; max-width: 480px; margin: 0 auto; text-align: left; }
+
+/* Setup: a finished step in the rail opens that step again. */
+.seal .onb-step-link { display: block; padding: 0; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.seal .onb-step-link:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

@@ -7,6 +7,8 @@ import { progress } from './rail'
 import { ConnectResult, testOutcome } from './ConnectResult'
 
 const NAME_OK = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
+/** Providers whose address may be changed although they don't need one: a remote Ollama, an Anthropic proxy. */
+const OPTIONAL_ADDRESS: Record<string, string> = { ollama: 'http://localhost:11434', anthropic: 'https://api.anthropic.com' }
 const RESERVED = ['all', 'default', 'anthropic', 'ollama', 'ollama-cloud', 'openrouter', 'openai', 'openai-compatible']
 
 export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFinish, onReopen, onToVault, onChooseModel }: {
@@ -24,13 +26,15 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   const [apiKey, setApiKey] = useState('')
   const [name, setName] = useState('')
   const [address, setAddress] = useState('')
+  const [sentAddress, setSentAddress] = useState('')
+  const optionalAddress = card.requires_base_url ? undefined : OPTIONAL_ADDRESS[card.id]
   const label = providerName(card)
   // Read once: saving the key makes the provider configured, and the field must stay for a new key.
   const [keyed] = useState(() => needsKey(card))
   const working = state.phase === 'saving' || state.phase === 'testing'
   const saved = 'saved' in state && state.saved
   const nameOk = !card.requires_name || (NAME_OK.test(name.trim()) && !name.includes('--') && !RESERVED.includes(name.trim()))
-  const addressOk = !card.requires_base_url || /^https?:\/\/\S+$/.test(address.trim())
+  const addressOk = card.requires_base_url ? /^https?:\/\/\S+$/.test(address.trim()) : address.trim() === '' || /^https?:\/\/\S+$/.test(address.trim())
   const outcome = testOutcome(state)
   const closed = vaultClosed(state)
   const rejected = outcome === 'key-rejected'
@@ -40,6 +44,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
   const submit = () => {
     onConnect({ apiKey: apiKey.trim() || undefined, name, baseUrl: address })
     setApiKey('')
+    setSentAddress(address.trim())
   }
   const primary = state.phase === 'connected'
     ? <button type="button" className="btn btn-primary" onClick={onFinish}>Finish setup</button>
@@ -49,7 +54,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
       ? <button type="button" className="btn btn-primary" onClick={onReopen}>Reopen the vault</button>
     : closed === 'missing'
       ? <button type="button" className="btn btn-primary" onClick={onToVault}>Go back to step 2</button>
-    : failed && saved && apiKey.trim() === '' && !rejected
+    : failed && saved && apiKey.trim() === '' && !rejected && address.trim() === sentAddress
       ? <button type="button" className="btn btn-primary" onClick={onTest}>{outcome === 'unreachable' ? 'Try again' : 'Test again'}</button>
       : <button type="button" className="btn btn-primary" disabled={working || !ready} onClick={submit}>
           <BusyLabel busy={working} idle={failed ? 'Save and test again' : keyed ? 'Save and test' : `Use ${label} and test`} working="Testing…" />
@@ -89,6 +94,15 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
             <input id="connect-address" className="input" value={address} disabled={working || saved} placeholder="https://llm.example.dev/v1" onChange={(e) => setAddress(e.target.value)} />
           </div>
         ) : null}
+        {optionalAddress !== undefined ? (
+          <div className="field"><label htmlFor="connect-address">Address (optional)</label>
+            <input id="connect-address" className={`input mono${addressOk ? '' : ' is-bad'}`} value={address} disabled={working} placeholder={optionalAddress} spellCheck={false}
+              aria-invalid={addressOk ? undefined : true} onChange={(e) => setAddress(e.target.value)} aria-describedby="connect-address-hint" />
+            <span className="hint" id="connect-address-hint">{addressOk
+              ? card.id === 'ollama' ? `Empty: Ollama on this machine (${optionalAddress}). Type an address to use Ollama running on another machine.` : `Empty: ${label}'s own address. Type one only to go through a proxy or gateway.`
+              : 'Start with http:// or https://.'}</span>
+          </div>
+        ) : null}
         {keyed ? (
           <div className="field"><label htmlFor="connect-key">API key</label>
             <div className="row-12">
@@ -105,7 +119,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
         ) : null}
         <ConnectResult label={label} card={card} state={state} name={card.requires_name ? name.trim() : card.id} onToVault={onToVault} onTestAgain={onTest} onChooseModel={onChooseModel} />
         {state.phase === 'idle' ? <Details summary="What the test will send. Nothing is sent until you press the button." lines={[
-          ...(keyed || !card.configured ? ['POST /api/providers: save the provider (and key) to this server'] : []),
+          ...(keyed || !card.configured || address.trim() ? ['POST /api/providers: save the provider (and key or address) to this server'] : []),
           'PUT /api/providers/default: use it for new sessions',
           `POST /api/providers/${card.id}/test: ask ${label} for its model list; no tokens are spent`,
         ]} /> : null}

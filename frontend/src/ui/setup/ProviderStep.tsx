@@ -1,10 +1,12 @@
+import { useState } from 'react'
 import type { ProviderCard } from '../../core/api/setup'
 import { providerBlocked } from '../../core/setup/flow'
 import { CheckIcon, Frame, Heading, Notice, WarnIcon, type RailStep } from './parts'
 import { providerAbout, providerName, readinessPill } from './providers'
 import { progress } from './rail'
 
-function DownNotice({ card, onCheckAgain }: { card: ProviderCard; onCheckAgain: () => void }) {
+function DownNotice({ card, onCheckAgain, onOtherAddress, onSkip }: { card: ProviderCard; onCheckAgain: () => void; onOtherAddress: () => void; onSkip: () => void }) {
+  const [skipping, setSkipping] = useState(false)
   const text = card.readiness === 'not-installed'
     ? <>Ollama is not installed on this machine. Install it from ollama.com, start it with <span className="code">ollama serve</span>, then check again.</>
     : card.readiness === 'no-models'
@@ -13,12 +15,25 @@ function DownNotice({ card, onCheckAgain }: { card: ProviderCard; onCheckAgain: 
   return (
     <Notice title={card.readiness === 'no-models' ? 'Ollama has no models yet' : 'Seal cannot reach Ollama on this machine'} live>
       <div className="muted">{text}</div>
-      <div><button type="button" className="btn btn-sm" onClick={onCheckAgain}>Check again</button></div>
+      <div className="row-12">
+        <button type="button" className="btn btn-sm" onClick={onCheckAgain}>Check again</button>
+        {card.id === 'ollama' ? <button type="button" className="btn btn-sm" onClick={onOtherAddress}>Use Ollama on another machine</button> : null}
+        {skipping ? null : <button type="button" className="btn btn-sm btn-quiet" onClick={() => setSkipping(true)}>Continue without a working provider</button>}
+      </div>
+      {skipping ? (
+        <div className="col-4" role="group" aria-label="Continue without a working provider">
+          <span className="muted">Open Seal now? Messages fail until {providerName(card)} is available or another provider is set up in Settings › Providers.</span>
+          <div className="row-12">
+            <button type="button" className="btn btn-sm" onClick={onSkip}>Open Seal</button>
+            <button type="button" className="btn btn-sm btn-quiet" onClick={() => setSkipping(false)}>Go back</button>
+          </div>
+        </div>
+      ) : null}
     </Notice>
   )
 }
 
-export function ProviderStep({ rail, providers, selected, loading, onSelect, onContinue, onCheckAgain }: {
+export function ProviderStep({ rail, providers, selected, loading, onSelect, onContinue, onCheckAgain, onOtherAddress, onSkip }: {
   rail: RailStep[]
   providers: ProviderCard[]
   selected: string | null
@@ -26,6 +41,10 @@ export function ProviderStep({ rail, providers, selected, loading, onSelect, onC
   onSelect: (id: string) => void
   onContinue: () => void
   onCheckAgain: () => void
+  /** Go on to connect anyway, to give the provider another address. */
+  onOtherAddress: () => void
+  /** Finish setup without a working provider. */
+  onSkip: () => void
 }) {
   const card = providers.find((c) => c.id === selected)
   const blocked = providerBlocked(card)
@@ -38,7 +57,7 @@ export function ProviderStep({ rail, providers, selected, loading, onSelect, onC
           <button type="button" className="btn btn-primary" disabled={!card || blocked} onClick={onContinue}>
             {card ? `Continue with ${providerName(card)}` : 'Continue'}
           </button>
-          <span className="hint push">{blocked ? 'Start Ollama, or pick another provider.' : 'Nothing is sent yet.'}</span>
+          <span className="hint push">{blocked ? 'Start Ollama, use one on another machine, or pick another provider.' : 'Nothing is sent yet.'}</span>
         </>
       }
     >
@@ -62,7 +81,7 @@ export function ProviderStep({ rail, providers, selected, loading, onSelect, onC
             )
           })}
         </div>
-        {card && blocked ? <DownNotice card={card} onCheckAgain={onCheckAgain} /> : null}
+        {card && blocked ? <DownNotice key={card.id} card={card} onCheckAgain={onCheckAgain} onOtherAddress={onOtherAddress} onSkip={onSkip} /> : null}
         {loading ? <span className="hint" aria-live="polite">Checking…</span> : null}
       </div>
     </Frame>

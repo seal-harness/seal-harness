@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { createAccessPage, sortPasskeys } from '../../core/settings/access'
+import { createAccessPage, idPrefix, sortPasskeys } from '../../core/settings/access'
 import { shown, type Selection } from '../../core/settings/selection'
 import { usePorts, useStore } from '../bind/core'
 import { browserPasskeys } from '../platform/passkeyDevice'
@@ -39,13 +39,13 @@ export function AccessPage() {
         {keys.length === 0 ? (
           <ListEmpty title="No passkeys" text="A passkey lets you sign in to this page with your device's screen lock or a security key. Without one, anyone who can reach the address has full control." />
         ) : keys.map((k) => (
-          <ItemRow key={k.id} title={k.label} meta={`Registered for ${k.rpId} · added ${shortDate(k.createdAt)}`} active={k === open} onOpen={() => choose({ kind: 'item', id: k.id })}>
+          <ItemRow key={k.id} title={k.label} meta={`${idPrefix(k.id)} · registered for ${k.rpId} · added ${shortDate(k.createdAt)}`} active={k === open} onOpen={() => choose({ kind: 'item', id: k.id })}>
             {k.current ? <StatePill text="Works here" tone="ok" push /> : <StatePill text="Other address" tone="warn" push />}
           </ItemRow>
         ))}
       </ListColumn>
       {sel.kind === 'new' && state.data !== undefined ? <AddPasskey page={page} onDone={() => choose({ kind: 'none' })} />
-        : open ? <PasskeyEditor key={open.id} passkey={open} page={page} onTyped={setTyped} />
+        : open ? <PasskeyEditor key={open.id} passkey={open} all={keys} page={page} onTyped={setTyped} />
         : state.data !== undefined ? (
           <div className="editor">
             <div className="page-head"><BackToList /><h2 className="t-head">Access</h2><AccessPill status={status} /></div>

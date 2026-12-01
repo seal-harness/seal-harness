@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { AccessPage } from '../../core/settings/access'
+import { isLoopback, type AccessPage } from '../../core/settings/access'
 import { useStore } from '../bind/core'
 import { copyText } from '../platform/clipboard'
 import { Check, Warn } from './icons'
@@ -15,6 +15,8 @@ function Problem({ text }: { text: string }) {
 /** Make a one-time link for another device. The link is shown in its real form and kept only on this page. */
 function LinkPart({ page }: { page: AccessPage }) {
   const link = useStore(page.link)
+  const status = useStore(page.status)
+  const origin = status?.origin ?? null
   const [copied, setCopied] = useState<boolean | null>(null)
   const make = (replace: boolean) => { setCopied(null); void page.makeLink(replace) }
   return (
@@ -31,12 +33,24 @@ function LinkPart({ page }: { page: AccessPage }) {
               <input id="pkLink" className="input mono grow" type="text" value={link.url} readOnly />
               <button type="button" className="btn" onClick={() => void copyText(link.url ?? '').then(setCopied)}>Copy link</button>
             </div>
-          ) : <span className="warn">Seal has no address set, so it could not write the link out. Set its address with <span className="mono">seal access-control configure</span>, then make a new link.</span>}
+          ) : (
+            <>
+              <span className="warn">Seal has no address set, so it could not write the link out. Build it by hand: the address you open Seal at, then <span className="mono">/#enroll=</span> and this token. Or set the address with <span className="mono">seal access-control configure</span> and make a new link.</span>
+              <label htmlFor="pkToken">One-time token</label>
+              <div className="row-12">
+                <input id="pkToken" className="input mono grow" type="text" value={link.token} readOnly onFocus={(e) => e.currentTarget.select()} />
+                <button type="button" className="btn" onClick={() => void copyText(link.token).then(setCopied)}>Copy token</button>
+              </div>
+            </>
+          )}
           <div className="row-16" role="status">
             {copied === true ? <span className="result"><Check />Copied</span> : copied === false ? <span className="warn">The browser did not allow copying. Select the link and copy it by hand.</span> : null}
             <span className="strong">{link.expiresAt === null ? 'One use' : `Valid until ${clockTime(link.expiresAt)}, one use`}</span>
           </div>
           <span className="hint">Anyone who opens the link in time can add a passkey. Send it only to yourself. Leaving this page forgets the link here; it keeps working until it is used or runs out.</span>
+          <div><button type="button" className="btn btn-sm" onClick={() => make(true)}>Make a new link instead</button> <span className="hint">The link above then stops working.</span></div>
+          <span className="hint">Open the address exactly as written: another scheme, port or spelling of the host makes a passkey that can't sign in here. Clipboard managers and clipboard sync can read a copied link.</span>
+          {isLoopback(origin) ? <span className="warn" role="note">Seal is only reachable at <span className="mono">{origin}</span>, so this link only opens in a browser on this computer. To add a phone, put Seal behind an HTTPS address and make a new link.</span> : null}
         </div>
       ) : (
         <div className="row-12">

@@ -5,7 +5,7 @@ import type { Ports } from '../ports'
 import { createSettingsDrafts } from '../settings/drafts'
 import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
-import { checkPhone } from './people'
+import { checkSignalId } from './people'
 
 const KINDS: Record<string, string> = { telegram: 'Telegram', signal: 'Signal' }
 
@@ -57,16 +57,25 @@ export const anyoneAllowed = (saved: Channel | null): boolean => saved === null 
 /** What is wrong with each field, shown beside it. */
 export type ChannelProblems = Partial<Record<'limit' | 'who' | 'account', string>>
 
+/** What is wrong with a typed message length limit, or null. Empty is checked by the caller. */
+function limitProblem(limit: string, kind: string): string | null {
+  const max = kind === 'telegram' ? 4096 : null
+  if (!/^\d+$/.test(limit.trim()) || Number(limit) < 1 || (max !== null && Number(limit) > max)) {
+    return max === null ? 'Use a whole number of characters, 1 or more.' : `Use a whole number of characters from 1 to ${max}, Telegram's longest message.`
+  }
+  return null
+}
+
 export function channelProblems(f: ChannelFields, saved: Channel | null, kind: string): ChannelProblems {
   const out: ChannelProblems = {}
-  const max = kind === 'telegram' ? 4096 : null
   if (f.limit.trim() === '') {
     if (saved?.textChunkLimit != null) out.limit = 'Add a limit. Seal can\'t go back to its default once a limit is set.'
-  } else if (!/^\d+$/.test(f.limit.trim()) || Number(f.limit) < 1 || (max !== null && Number(f.limit) > max)) {
-    out.limit = max === null ? 'Use a whole number of characters, 1 or more.' : `Use a whole number of characters from 1 to ${max}, Telegram's longest message.`
+  } else {
+    const p = limitProblem(f.limit, kind)
+    if (p) out.limit = p
   }
   if (kind === 'signal' && f.account !== (saved?.account ?? '')) {
-    const n = checkPhone(f.account)
+    const n = checkSignalId(f.account)
     if (!n.ok) out.account = n.problem
   }
   if (f.who === 'anyone' && !anyoneAllowed(saved)) out.who = "Seal can't switch an existing list off. Remove people from the list instead."
@@ -74,7 +83,7 @@ export function channelProblems(f: ChannelFields, saved: Channel | null, kind: s
 }
 
 /** The form for a new channel. Never the token, which stays in the form until Create. */
-export type NewChannelFields = { kind: 'telegram' | 'signal'; label: string; account: string; who: 'only' | 'anyone'; people: string[] }
+export type NewChannelFields = { kind: 'telegram' | 'signal'; label: string; limit: string; account: string; who: 'only' | 'anyone'; people: string[] }
 
 const newChannelFields: Decoder<NewChannelFields> = (v, at) => {
   const kind = str((v as { kind?: unknown } | null)?.kind, 'kind')
@@ -82,7 +91,7 @@ const newChannelFields: Decoder<NewChannelFields> = (v, at) => {
   return { ...channelFields({ limit: '', ...(v as object) }, at), kind }
 }
 
-export const EMPTY_NEW_CHANNEL: NewChannelFields = { kind: 'telegram', label: '', account: '', who: 'only', people: [] }
+export const EMPTY_NEW_CHANNEL: NewChannelFields = { kind: 'telegram', label: '', limit: '', account: '', who: 'only', people: [] }
 
 /**
  * The id a new channel is stored under, made from its kind and label and
@@ -96,15 +105,19 @@ export function newChannelId(kind: string, label: string, taken: readonly string
   return id
 }
 
-export type NewChannelProblems = Partial<Record<'label' | 'token' | 'account', string>>
+export type NewChannelProblems = Partial<Record<'label' | 'token' | 'account' | 'limit', string>>
 
 /** What is missing or wrong in the new-channel form. */
 export function newChannelProblems(f: NewChannelFields, token: string): NewChannelProblems {
   const out: NewChannelProblems = {}
   if (!f.label.trim()) out.label = 'Add a label.'
   if (f.kind === 'telegram' && !token.trim()) out.token = 'Add the bot token.'
+  if (f.limit.trim() !== '') {
+    const p = limitProblem(f.limit, f.kind)
+    if (p) out.limit = p
+  }
   if (f.kind === 'signal') {
-    const n = checkPhone(f.account)
+    const n = checkSignalId(f.account)
     if (!n.ok) out.account = n.problem
   }
   return out
@@ -117,7 +130,7 @@ function changeFrom(saved: Channel, f: ChannelFields, token: string): ChannelCha
   if (f.label !== before.label) c.label = f.label.trim()
   if (f.limit.trim() !== before.limit && f.limit.trim() !== '') c.textChunkLimit = Number(f.limit.trim())
   if (saved.kind === 'signal' && f.account !== before.account) {
-    const n = checkPhone(f.account)
+    const n = checkSignalId(f.account)
     c.account = n.ok ? n.value : f.account.trim()
   }
   if (f.who === 'only' && (before.who === 'anyone' || !samePeople(f.people, before.people))) c.allowFrom = [...f.people]
@@ -141,7 +154,7 @@ export function createChannelsPage(ports: Ports) {
     newForm,
     /** Keep the new-channel form in this tab; the token is never part of it. */
     editNew(f: NewChannelFields) {
-      const typed = f.label || f.account || f.people.length > 0 || f.kind !== EMPTY_NEW_CHANNEL.kind || f.who !== EMPTY_NEW_CHANNEL.who
+      const typed = f.label || f.limit.trim() || f.account || f.people.length > 0 || f.kind !== EMPTY_NEW_CHANNEL.kind || f.who !== EMPTY_NEW_CHANNEL.who
       newDrafts.set('form', typed ? f : null)
     },
     cancelNew() {
@@ -158,13 +171,14 @@ export function createChannelsPage(ports: Ports) {
       const problem = Object.values(newChannelProblems(f, token))[0]
       if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
       const id = newChannelId(f.kind, f.label, (list.get().data ?? []).map((c) => c.id))
-      const phone = checkPhone(f.account)
+      const phone = checkSignalId(f.account)
       const r = await createChannel(ports, {
         id,
         kind: f.kind,
         label: f.label.trim(),
         ...(f.kind === 'signal' && phone.ok ? { account: phone.value } : {}),
         ...(f.kind === 'telegram' ? { token: token.trim() } : {}),
+        ...(f.limit.trim() !== '' ? { textChunkLimit: Number(f.limit.trim()) } : {}),
         ...(f.who === 'only' ? { allowFrom: [...f.people] } : {}),
       })
       let made: Channel | undefined = r.ok ? r.value : undefined

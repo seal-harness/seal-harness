@@ -20,7 +20,8 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
   const drafts = useStore(page.drafts)
   useStore(page.refused)
   const conflicted = page.conflicted(schedule.id)
-  const agents = useStore(page.agents).data ?? []
+  const agents = useStore(page.agents).data
+  const providers = useStore(page.providers).data
   const draft = drafts.items[schedule.id]
   const f = draft ?? fieldsOf(schedule)
   const problems = fieldProblems(f)
@@ -62,7 +63,8 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
           <ScheduleFormFields
             f={f}
             problems={problems}
-            agents={agents.map((a) => a.id)}
+            agents={agents}
+            providers={providers}
             canBeBlank={{ timezone: !schedule.timezone, agentId: !schedule.agentId }}
             onChange={edit}
           />
@@ -85,7 +87,10 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
             { label: 'Schedule', mine: draft.schedule, saved: schedule.schedule },
             { label: 'Time zone', mine: draft.timezone || 'UTC', saved: schedule.timezone ?? 'UTC' },
             { label: 'Agent', mine: draft.agentId || 'Default agent', saved: schedule.agentId ?? 'Default agent' },
+            { label: 'Provider', mine: draft.provider || 'Default', saved: schedule.provider ?? 'Default' },
+            { label: 'Model', mine: draft.model || 'Default', saved: schedule.model ?? 'Default' },
             { label: 'Message', mine: draft.message, saved: schedule.message },
+            { label: 'Run once', mine: draft.oneShot ? 'Yes' : 'No', saved: schedule.oneShot ? 'Yes' : 'No' },
           ]}
           onKeepMine={() => page.keepMine(schedule)}
           onLoadSaved={() => page.revert(schedule.id)}

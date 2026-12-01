@@ -29,3 +29,23 @@ export function checkPhone(text: string, listed: readonly string[] = []): Checke
   if (listed.includes(t)) return { ok: false, problem: 'This number is already on the list.' }
   return { ok: true, value: t }
 }
+
+const UUID = /^(uuid:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/**
+ * A Signal account or sender: a phone number in international form, or the
+ * person's Signal UUID (also written with `uuid:` in front), as Seal
+ * accepts both.
+ */
+export function checkSignalId(text: string, listed: readonly string[] = []): Checked {
+  const t = text.trim().toLowerCase()
+  const looksLikeUuid = t.startsWith('uuid:') || UUID.test(t) || (/^[0-9a-f-]{20,}$/.test(t) && /[a-f]/.test(t))
+  if (looksLikeUuid) {
+    if (!UUID.test(t)) return { ok: false, problem: 'A Signal UUID looks like 3f2504e0-4f89-41d3-9a0c-0305e82c3301.' }
+    if (listed.includes(t)) return { ok: false, problem: 'This person is already on the list.' }
+    return { ok: true, value: t }
+  }
+  const phone = checkPhone(text, listed)
+  if (!phone.ok && phone.problem.startsWith('Start with +')) return { ok: false, problem: 'Start with + and the country code, such as +44 7700 900188, or give their Signal UUID.' }
+  return phone
+}

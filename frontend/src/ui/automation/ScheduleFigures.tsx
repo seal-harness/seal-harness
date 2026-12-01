@@ -33,6 +33,7 @@ export function ScheduleFigures({ schedule }: { schedule: Schedule }) {
           <span>{!schedule.enabled ? 'None while off' : next ? runTime(next, now) : d.phase === 'loading' ? 'Loading…' : d.phase === 'failed' ? 'Not known' : 'None'}</span>
           <span>Runs</span><span>{schedule.runs}</span>
           <span>Failures in a row</span><span className={schedule.failuresInARow > 0 ? 'bad strong' : undefined}>{schedule.failuresInARow}</span>
+          <span>Id</span><span className="mono">{schedule.id}</span>
         </div>
       </div>
       <div className="card-row">

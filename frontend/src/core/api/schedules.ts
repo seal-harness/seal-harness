@@ -18,7 +18,13 @@ export type Schedule = {
   message: string
   /** Null: Seal's default agent. */
   agentId: string | null
+  /** Null: the agent's or Seal's default provider. */
+  provider: string | null
+  /** Null: the default model. */
+  model: string | null
   enabled: boolean
+  /** Switched off after its first run. */
+  oneShot: boolean
   lastRun: string | null
   runs: number
   failuresInARow: number
@@ -33,7 +39,10 @@ const raw = obj({
   timezone: nullable(str),
   prompt: str,
   agent_def_id: nullable(str),
+  provider: nullable(str),
+  model: nullable(str),
   enabled: bool,
+  one_shot: nullable(bool),
   last_fire: nullable(str),
   run_count: nullable(num),
   consecutive_failures: nullable(num),
@@ -49,7 +58,10 @@ export const schedule: Decoder<Schedule> = (v, at) => {
     timezone: s.timezone,
     message: s.prompt,
     agentId: s.agent_def_id,
+    provider: s.provider || null,
+    model: s.model || null,
     enabled: s.enabled,
+    oneShot: s.one_shot === true,
     lastRun: s.last_fire,
     runs: s.run_count ?? 0,
     failuresInARow: s.consecutive_failures ?? 0,
@@ -68,8 +80,11 @@ export const listSchedules = (ports: Ports): Promise<Result<Schedule[]>> =>
 export const getSchedule = (ports: Ports, id: string): Promise<Result<Schedule>> =>
   request(ports, { method: 'GET', path: path(id) }, schedule)
 
-/** The parts of a schedule that can be changed. A part left out stays as it is. */
-export type ScheduleChange = Partial<{ name: string; schedule: string; timezone: string; agentId: string; message: string; enabled: boolean }>
+/**
+ * The parts of a schedule that can be changed. A part left out stays as it
+ * is. An empty provider or model clears it: the default is used again.
+ */
+export type ScheduleChange = Partial<{ name: string; schedule: string; timezone: string; agentId: string; provider: string; model: string; message: string; enabled: boolean; oneShot: boolean }>
 
 function wireChange(c: ScheduleChange): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -77,8 +92,11 @@ function wireChange(c: ScheduleChange): Record<string, unknown> {
   if (c.schedule !== undefined) out.schedule = c.schedule
   if (c.timezone !== undefined) out.timezone = c.timezone
   if (c.agentId !== undefined) out.agent_def_id = c.agentId
+  if (c.provider !== undefined) out.provider = c.provider
+  if (c.model !== undefined) out.model = c.model
   if (c.message !== undefined) out.prompt = c.message
   if (c.enabled !== undefined) out.enabled = c.enabled
+  if (c.oneShot !== undefined) out.one_shot = c.oneShot
   return out
 }
 
@@ -90,8 +108,8 @@ function wireChange(c: ScheduleChange): Record<string, unknown> {
 export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange, ifVersion?: string): Promise<Result<Schedule>> =>
   request(ports, { method: 'PUT', path: path(id), body: { ...wireChange(change), ...(ifVersion ? { if_version: ifVersion } : {}) } }, schedule)
 
-/** A new schedule. An empty time zone or agent is left out: UTC and the default agent. */
-export type NewSchedule = { name: string; schedule: string; timezone: string; agentId: string; message: string; enabled: boolean }
+/** A new schedule. An empty time zone, agent, provider or model is left out: UTC and the defaults. */
+export type NewSchedule = { name: string; schedule: string; timezone: string; agentId: string; provider: string; model: string; message: string; enabled: boolean; oneShot: boolean }
 
 export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Schedule>> =>
   request(ports, {
@@ -102,6 +120,9 @@ export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Sch
       schedule: n.schedule,
       prompt: n.message,
       enabled: n.enabled,
+      ...(n.oneShot ? { one_shot: true } : {}),
+      ...(n.provider ? { provider: n.provider } : {}),
+      ...(n.model ? { model: n.model } : {}),
       ...(n.timezone ? { timezone: n.timezone } : {}),
       ...(n.agentId ? { agent_def_id: n.agentId } : {}),
     },

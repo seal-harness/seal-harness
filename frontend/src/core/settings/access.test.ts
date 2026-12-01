@@ -1,7 +1,7 @@
 import type { PasskeyDevice } from '../auth/gate'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
-import { createAccessPage, labelProblem } from './access'
+import { addedViaText, createAccessPage, isLastUsable, isLoopback, labelProblem } from './access'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -44,7 +44,7 @@ it('a link is made after the passkey prompt, shown with its end time, and never 
     ? { status: 200, body: { ok: true, grant_token: 'tok-secret', grant_expires_at: '2026-11-30T12:05:00Z', enroll_url: 'https://seal.example/#enroll=tok-secret' } }
     : undefined))
   await page.makeLink()
-  expect(page.link.get()).toEqual({ phase: 'ready', url: 'https://seal.example/#enroll=tok-secret', expiresAt: Date.parse('2026-11-30T12:05:00Z') })
+  expect(page.link.get()).toEqual({ phase: 'ready', url: 'https://seal.example/#enroll=tok-secret', token: 'tok-secret', expiresAt: Date.parse('2026-11-30T12:05:00Z') })
   expect(reqs.find((r) => r.path === '/api/auth/enroll/verify')?.body).toMatchObject({ grant: 'portable', force: false })
   expect(stored.join('\n')).not.toContain('tok-secret')
 })
@@ -68,7 +68,8 @@ it('a link that is already waiting is reported, and replacing it asks for a new 
   await page.makeLink()
   expect(page.link.get()).toEqual({ phase: 'waiting-elsewhere' })
   await page.makeLink(true)
-  expect(page.link.get()).toEqual({ phase: 'ready', url: null, expiresAt: null })
+  // With no address set, the token itself is kept so the link can be written out by hand.
+  expect(page.link.get()).toEqual({ phase: 'ready', url: null, token: 't', expiresAt: null })
   expect(reqs.filter((r) => r.path === '/api/auth/enroll/verify').map((r) => (r.body as { force: boolean }).force)).toEqual([false, true])
 })
 
@@ -92,4 +93,62 @@ it('adding a passkey in this browser confirms first, then registers with the gra
   expect(page.addHere.get()).toEqual({ phase: 'done' })
   const verify = reqs.find((r) => r.path === '/api/auth/credentials/verify')
   expect(verify?.headers).toEqual({ 'X-Seal-Enroll-Token': 'g1' })
+})
+
+it('removing a passkey deletes it and takes it off the list', async () => {
+  const { page, reqs } = setup((req) => (req.method === 'DELETE' ? { status: 200, body: { ok: true, removed: 'k1' } } : undefined))
+  await tick()
+  page.selection.choose({ kind: 'item', id: 'k1' })
+  expect((await page.remove.start('k1')).phase).toBe('done')
+  expect(reqs.find((r) => r.method === 'DELETE')?.path).toBe('/api/auth/credentials/k1')
+  expect(page.list.get().data).toEqual([])
+  expect(page.selection.get()).toEqual({ kind: 'none' })
+})
+
+it('Seal refusing to remove the last usable passkey says to add another first and keeps it listed', async () => {
+  const { page } = setup((req) => (req.method === 'DELETE'
+    ? { status: 409, body: { error: 'that is the last passkey that can sign in here; add or fix another before removing it', code: 'last_credential' } }
+    : undefined))
+  await tick()
+  const s = await page.remove.start('k1')
+  expect(s.phase).toBe('refused')
+  expect(s.phase === 'refused' ? s.error.message : '').toMatch(/Add another passkey first/)
+  expect(page.list.get().data?.[0]?.id).toBe('k1')
+})
+
+it('the last passkey that works here is the last usable one; one for another address never is', () => {
+  const k = (id: string, current: boolean) => ({ id, label: id, createdAt: null, signCount: 0, rpId: 'r', addedVia: null, current })
+  expect(isLastUsable([k('a', true)], k('a', true))).toBe(true)
+  expect(isLastUsable([k('a', true), k('b', true)], k('a', true))).toBe(false)
+  expect(isLastUsable([k('a', true), k('b', false)], k('b', false))).toBe(false)
+  expect(isLastUsable([k('a', true), k('b', false)], k('a', true))).toBe(true)
+})
+
+it('the way a passkey was added is said in words, and the list decodes it', async () => {
+  const { page } = setup(() => undefined)
+  await tick()
+  expect(page.list.get().data?.[0]).toMatchObject({ addedVia: 'cli_token', signCount: 3 })
+  expect(addedViaText('cli_token')).toBe('Added from the terminal')
+  expect(addedViaText('ui_token')).toBe('Added from another device')
+  expect(addedViaText(null)).toBe('Not recorded')
+})
+
+it('a loopback address is told apart from one other devices can reach', () => {
+  expect(isLoopback('http://localhost:8080')).toBe(true)
+  expect(isLoopback('http://127.0.0.1:8080')).toBe(true)
+  expect(isLoopback('http://[::1]:8080')).toBe(true)
+  expect(isLoopback('https://seal.example')).toBe(false)
+  expect(isLoopback(null)).toBe(false)
+  expect(isLoopback('not a url')).toBe(false)
+})
+
+it('a link that is showing can be replaced at once with a new one', async () => {
+  let n = 0
+  const { page, reqs } = setup((req) => (req.path === '/api/auth/enroll/verify'
+    ? { status: 200, body: { grant_token: `t${++n}`, grant_expires_at: null, enroll_url: `https://seal.example/#enroll=t${n}` } }
+    : undefined))
+  await page.makeLink()
+  await page.makeLink(true)
+  expect(page.link.get()).toMatchObject({ phase: 'ready', url: 'https://seal.example/#enroll=t2' })
+  expect(reqs.filter((r) => r.path === '/api/auth/enroll/verify').map((r) => (r.body as { force: boolean }).force)).toEqual([false, true])
 })

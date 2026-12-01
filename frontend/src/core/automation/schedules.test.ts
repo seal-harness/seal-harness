@@ -1,7 +1,7 @@
 import type { Schedule } from '../api/schedules'
 import { createFakePorts } from '../connection/fakePorts'
 import type { Ports } from '../ports'
-import { createSchedulesPage, fieldProblems, fieldsOf, scheduleState, scheduleWords } from './schedules'
+import { agentChoices, createSchedulesPage, fieldProblems, fieldsOf, modelChoices, providerChoices, scheduleState, scheduleWords } from './schedules'
 
 const tick = () => new Promise((done) => setTimeout(done))
 
@@ -11,7 +11,7 @@ const wire = (id: string, extra: Record<string, unknown> = {}) => ({
 })
 
 const sched = (over: Partial<Schedule>): Schedule => ({
-  id: 'a', name: 'a', schedule: '0 3 * * *', timezone: null, message: 'm', agentId: null, enabled: true, lastRun: null, runs: 0, failuresInARow: 0, ...over,
+  id: 'a', name: 'a', schedule: '0 3 * * *', timezone: null, message: 'm', agentId: null, provider: null, model: null, enabled: true, oneShot: false, lastRun: null, runs: 0, failuresInARow: 0, ...over,
 })
 
 it('opening the page reads the list once and writes nothing', async () => {
@@ -21,7 +21,7 @@ it('opening the page reads the list once and writes nothing', async () => {
   fake.ports.http = (req) => { fake.requests.push(req); return Promise.resolve({ status: 200, body: [wire('nightly', { timezone: 'Europe/Berlin', consecutive_failures: 2 })] }) }
   const page = createSchedulesPage(fake.ports)
   await tick()
-  expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/cron', 'GET /api/agents'])
+  expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /api/cron', 'GET /api/agents', 'GET /api/providers/all'])
   expect(page.list.get().data).toEqual([sched({ id: 'nightly', name: 'nightly', timezone: 'Europe/Berlin', message: 'Check things', failuresInARow: 2 })])
   expect(writes).toEqual([])
 })
@@ -46,7 +46,7 @@ function gateway(reply: (req: Parameters<Ports['http']>[0]) => { status: number;
 }
 
 const listOrAgents = (req: Parameters<Ports['http']>[0], schedules: unknown[]) =>
-  req.path === '/api/agents' ? { status: 200, body: [] } : { status: 200, body: schedules }
+  req.path === '/api/agents' || req.path === '/api/providers/all' ? { status: 200, body: [] } : { status: 200, body: schedules }
 
 it('save sends only what changed, then shows the schedule as stored and drops the draft', async () => {
   const g = gateway((req) => req.method === 'GET'
@@ -114,7 +114,7 @@ it('create sends the form, leaving out an empty time zone and agent, then opens 
   const page = createSchedulesPage(g.ports)
   await tick()
   page.selection.choose({ kind: 'new' })
-  page.editNew({ name: ' fresh ', schedule: '0 3 * * *', timezone: '', agentId: '', message: 'Check things', enabled: true })
+  page.editNew({ name: ' fresh ', schedule: '0 3 * * *', timezone: '', agentId: '', provider: '', model: '', message: 'Check things', enabled: true, oneShot: false })
   expect((await page.create()).ok).toBe(true)
   expect(g.requests.find((r) => r.method === 'POST')).toMatchObject({ path: '/api/cron', body: { name: 'fresh', schedule: '0 3 * * *', prompt: 'Check things', enabled: true } })
   expect(Object.keys(g.requests.find((r) => r.method === 'POST')!.body as object).sort()).toEqual(['enabled', 'name', 'prompt', 'schedule'])
@@ -127,7 +127,7 @@ it('a new schedule with a problem is not sent, and a create with no answer keeps
   const g = gateway((req) => req.method === 'GET' ? listOrAgents(req, []) : { status: 201, body: wire('x') })
   const page = createSchedulesPage(g.ports)
   await tick()
-  page.editNew({ name: 'n', schedule: '0 3 * * *', timezone: 'Europe/Berlin', agentId: '', message: '/compact', enabled: false })
+  page.editNew({ name: 'n', schedule: '0 3 * * *', timezone: 'Europe/Berlin', agentId: '', provider: '', model: '', message: '/compact', enabled: false, oneShot: false })
   expect(await page.create()).toMatchObject({ ok: false, error: { kind: 'refused' } })
   expect(g.requests.filter((r) => r.method === 'POST')).toHaveLength(0)
   page.editNew({ ...page.newForm(), message: 'fine' })
@@ -201,4 +201,53 @@ it("switching on or off from this tab doesn't make its own draft stale", async (
   expect((await page.setEnabled('n1', true)).ok).toBe(true)
   expect((await page.save('n1')).ok).toBe(true)
   expect(stored).toMatchObject({ name: 'renamed', enabled: true })
+})
+
+it('provider, model and run-once are read, sent only when changed, and an emptied provider or model is cleared', async () => {
+  const g = gateway((req) => req.method === 'GET'
+    ? listOrAgents(req, [wire('n1', { provider: 'ollama', model: 'llama3', one_shot: false })])
+    : { status: 200, body: wire('n1', { one_shot: true }) })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  const s = page.list.get().data![0]!
+  expect(s).toMatchObject({ provider: 'ollama', model: 'llama3', oneShot: false })
+  page.edit(s, { ...fieldsOf(s), provider: '', model: '', oneShot: true })
+  expect((await page.save('n1')).ok).toBe(true)
+  expect(g.requests.find((r) => r.method === 'PUT')?.body).toEqual({ provider: '', model: '', one_shot: true })
+})
+
+it('create sends provider, model and run-once when chosen', async () => {
+  const g = gateway((req) => req.method === 'GET' ? listOrAgents(req, []) : { status: 200, body: wire('n1') })
+  const page = createSchedulesPage(g.ports)
+  await tick()
+  page.editNew({ name: 'n1', schedule: '0 3 * * *', timezone: '', agentId: '', provider: 'openai', model: ' gpt-x ', message: 'hi', enabled: false, oneShot: true })
+  expect((await page.create()).ok).toBe(true)
+  expect(g.requests.find((r) => r.method === 'POST')?.body).toMatchObject({ provider: 'openai', model: 'gpt-x', one_shot: true })
+})
+
+const agent = (id: string, group: string | null, extra: Record<string, unknown> = {}) =>
+  ({ id, displayName: null, provider: null, model: null, instructions: null, tools: 'all' as const, group, isDefault: false, ...extra })
+
+it('agents are grouped, ungrouped first, and a stored agent that is gone is marked missing once loaded', () => {
+  const agents = [agent('b', 'work'), agent('a', null, { displayName: 'Helper', isDefault: true }), agent('c', 'home')]
+  expect(agentChoices(agents, '')).toEqual([
+    { label: null, choices: [{ value: 'a', text: 'Helper (default)' }] },
+    { label: 'home', choices: [{ value: 'c', text: 'c' }] },
+    { label: 'work', choices: [{ value: 'b', text: 'b' }] },
+  ])
+  expect(agentChoices(agents, 'old')[0]).toEqual({ label: null, choices: [{ value: 'old', text: 'old (missing)' }] })
+  expect(agentChoices(undefined, 'old')).toEqual([{ label: null, choices: [{ value: 'old', text: 'old' }] }])
+})
+
+const prov = (name: string, extra: Record<string, unknown> = {}) => ({
+  name, type: name, isDefault: false, defaultModel: null, models: [], baseUrl: null, auth: 'api-key' as const, requiresBaseUrl: false,
+  requiresName: false, readiness: null, readinessModels: null, listedModels: [], listedAt: null, ...extra,
+})
+
+it('only set-up providers are offered; a stored one that is not is kept and marked missing; models are suggested per provider', () => {
+  const all = [prov('anthropic', { auth: 'none' }), prov('openai', { defaultModel: 'm1', models: ['m2', 'm1'], listedModels: ['m3'] })]
+  expect(providerChoices(all, '').map((c) => c.value)).toEqual(['openai'])
+  expect(providerChoices(all, 'anthropic')[0]).toEqual({ value: 'anthropic', text: 'anthropic (missing)' })
+  expect(modelChoices(all, 'openai')).toEqual(['m1', 'm2', 'm3'])
+  expect(modelChoices(all, '')).toEqual([])
 })

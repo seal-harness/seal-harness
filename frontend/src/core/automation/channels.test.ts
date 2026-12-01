@@ -117,6 +117,18 @@ it('a new Telegram channel needs a label and a token; a Signal one a valid accou
   expect(newChannelProblems(EMPTY_NEW_CHANNEL, '')).toEqual({ label: 'Add a label.', token: 'Add the bot token.' })
   expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, label: 'x' }, '1:t')).toEqual({})
   expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, kind: 'signal', label: 'x', account: '0770' }, '').account).toMatch(/^Start with \+/)
+  expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, kind: 'signal', label: 'x', account: '3f2504e0-4f89-41d3-9a0c-0305e82c3301' }, '')).toEqual({})
+})
+
+it('a new channel may set its message length limit; an empty one is left to Seal', async () => {
+  expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, label: 'x', limit: '5000' }, '1:t').limit).toMatch(/4096/)
+  expect(newChannelProblems({ ...EMPTY_NEW_CHANNEL, label: 'x', limit: '2000' }, '1:t')).toEqual({})
+  const g = gateway((req) => req.method === 'GET' ? { status: 200, body: [] } : { status: 201, body: tg({ id: 'telegram-x' }) })
+  const page = createChannelsPage(g.ports)
+  await tick()
+  page.editNew({ ...EMPTY_NEW_CHANNEL, label: 'x', limit: ' 2000 ' })
+  expect((await page.create('1:t')).ok).toBe(true)
+  expect(g.requests.find((r) => r.method === 'POST')?.body).toMatchObject({ text_chunk_limit: 2000 })
 })
 
 it('create sends the token once, an explicit empty list for "only these people", and opens the channel', async () => {

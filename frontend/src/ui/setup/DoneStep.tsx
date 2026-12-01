@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
 import type { ConnectState } from '../../core/setup/flow'
-import { stepOf } from '../../core/setup/flow'
+import { stepOf, unknownSteps } from '../../core/setup/flow'
 import { BusyLabel, CheckIcon, CrossIcon, Frame, Heading, WarnIcon, type RailStep } from './parts'
 import { providerName } from './providers'
 
@@ -48,10 +48,16 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
     { name: 'Access', state: isProtected ? 'ok' : 'warn', text: isProtected ? 'Passkey registered for this address' : 'Not protected: anyone who can reach this address can use Seal' },
     { name: 'Vault', ...vault, ...(vault.state === 'bad' ? { fix: fix.vault } : {}) },
   ]
-  if (!card) return [...list, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }]
+  // Steps a newer Seal asks for that this page can't show: finished in the terminal.
+  const others: Row[] = unknownSteps(data).map((st) => ({
+    name: st.id, state: 'bad',
+    text: `${plain(st.detail) || 'Seal reports a setup step this page does not know.'} Finish it in a terminal with seal tui, then check again.`,
+  }))
+  if (!card) return [...list, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
   const p = providerRow(card, connect)
   return [
     ...list,
+    ...others,
     { name: 'Provider', ...p, ...(p.state === 'bad' ? { fix: fix.provider } : {}) },
     model
       ? { name: 'Model', state: 'ok', text: `${model} is used for new sessions` }
