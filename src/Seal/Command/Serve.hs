@@ -104,7 +104,7 @@ import Seal.Providers.OllamaReadinessProbe
   ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
-import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, restoreFailedLastTurns)
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceRunWrites, restoreFailedLastTurns)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
 import Seal.Audit.Log (AuditSink (..), fileAuditSinkWithGit, setAuditLogger)
@@ -393,7 +393,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- The scheduler's view of the schedule store, which also records the
   -- failures a run row shows by itself (could not start, cut off, switched
   -- off). The API and the agent's schedule operation use the plain store.
-  let schedulerStore = recordingCronStore problems (bCronStore backends0)
+  -- Every run row it writes tells open pages that the schedule's runs changed.
+  let schedulerStore = announceRunWrites (Just broker) (recordingCronStore problems (bCronStore backends0))
   -- The last real provider call's outcome, from finished turns, for the
   -- health check. Nothing calls a provider to fill it.
   providerOutcomeVar <- newTVarIO Nothing

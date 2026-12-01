@@ -20,15 +20,16 @@ import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types (mkSessionId, OpName (..), SessionId)
-import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
-import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceRunWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
+import Seal.Gateway.Types.Stream (ChangedArea (..), changedFrameType)
 import Seal.Skills.Backend qualified as Skill
 import Seal.Skills.Types (mkSkillId)
 import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Workdir (AgentDefBackend (..))
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
-import Seal.Cron.Types (mkCronJobId)
+import Seal.Cron.Types (CronRun (..), CronRunStatus (..), mkCronJobId)
+import Data.Time (UTCTime (..), fromGregorian)
 import Seal.Gateway.StreamBroker
   (BrokerEvent (..), StreamBroker, newStreamBroker, subscribe, thinkingSessions)
 
@@ -160,6 +161,22 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       seen `shouldReturn` []
       csDelete (announceCronWrites mBroker base) jid
       seen `shouldReturn` [BeChanged ChangedSchedules]
+
+    it "a run starting and ending each announce schedule runs; a schedule change does not" $ do
+      (mBroker, seen) <- changes
+      base <- memoryCronStore
+      jid <- either (fail . T.unpack) pure (mkCronJobId "daily")
+      let store = announceRunWrites mBroker base
+          t = UTCTime (fromGregorian 2026 11 1) 0
+          row = CronRun { crJobId = jid, crSessionId = "", crStartedAt = t, crEndedAt = Nothing
+                        , crStatus = CrPending, crError = Nothing, crChangeId = Nothing }
+      csDelete store jid
+      _ <- csListRuns store jid 10
+      seen `shouldReturn` []
+      csRecordRun store jid row
+      csUpdateRun store jid (\r -> r { crStatus = CrCompleted, crEndedAt = Just t })
+      seen `shouldReturn` replicate 2 (BeChanged ChangedScheduleRuns)
+      changedFrameType ChangedScheduleRuns `shouldBe` "schedule-runs-changed"
 
 
   describe "broadcastToolCall" $ do
