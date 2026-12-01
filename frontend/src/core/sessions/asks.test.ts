@@ -2,7 +2,7 @@ import { sendMessage } from '../api/sessions'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { createLiveConnection } from '../stream/live'
-import { approvalOf, openAsks, type OpenAsk } from './asks'
+import { approvalOf, CANCELLING, openAsks, type OpenAsk } from './asks'
 
 /** Ports whose HTTP replies the test releases, per method and path. */
 function setup() {
@@ -259,4 +259,27 @@ it('a question asked before the live focus reached the session is shown once the
   s.socket.push(needsYouFrame('a', 0))
   expect(s.sent.filter((r) => r.path.endsWith('/questions'))).toHaveLength(2)
   expect(ids(asks.get())).toEqual(['q1'])
+})
+
+it('Cancel closes the question on the server; the card goes once it is cancelled', async () => {
+  const s = await asking()
+  const done = s.asks.cancel('q1')
+  expect(s.asks.get()[0]!.state).toEqual({ phase: 'sending', answer: CANCELLING })
+  s.reply('POST /api/sessions/a/questions/q1/cancel', { ok: true, cancelled: true })
+  await done
+  expect(s.asks.get()).toEqual([])
+})
+
+it('Cancel on a question that was no longer open says so; a failed one keeps it open', async () => {
+  const s = await asking()
+  const done = s.asks.cancel('q1')
+  s.reply('POST /api/sessions/a/questions/q1/cancel', { ok: true, cancelled: false })
+  await done
+  expect(s.asks.get()[0]!.state).toEqual({ phase: 'closed' })
+
+  const t = await asking()
+  const failed = t.asks.cancel('q1')
+  t.reply('POST /api/sessions/a/questions/q1/cancel', { error: 'nope' }, 500)
+  await failed
+  expect(t.asks.get()[0]!.state.phase).toBe('failed')
 })

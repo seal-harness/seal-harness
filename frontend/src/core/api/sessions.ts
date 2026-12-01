@@ -1,5 +1,6 @@
 import type { Ports } from '../ports'
-import { arr, DecodeError, obj, str } from '../decode'
+import { arr, DecodeError, nullable, num, obj, str } from '../decode'
+import type { SendReply } from '../sessions/commands'
 import { lists, type Lists } from '../wire/session'
 import { request, type Result } from './client'
 
@@ -11,7 +12,7 @@ export const getLists = (ports: Ports): Promise<Result<Lists>> =>
  * the text only as a message: it never answers an open question.
  * `attachments` are ids of files already uploaded to this session.
  */
-export const sendMessage = (ports: Ports, sessionId: string, message: string, attachments: string[] = []): Promise<Result<{ kind: string }>> =>
+export const sendMessage = (ports: Ports, sessionId: string, message: string, attachments: string[] = []): Promise<Result<SendReply>> =>
   request(
     ports,
     {
@@ -19,7 +20,22 @@ export const sendMessage = (ports: Ports, sessionId: string, message: string, at
       path: `/api/sessions/${encodeURIComponent(sessionId)}/send`,
       body: attachments.length ? { message, mode: 'queue', attachments } : { message, mode: 'queue' },
     },
-    obj({ kind: str }),
+    (v, at) => {
+      const r = obj({ kind: str, response: nullable(str), session_id: nullable(str) })(v, at)
+      return { kind: r.kind, response: r.response, sessionId: r.session_id }
+    },
+  )
+
+/** Give the session a title, or clear it with null so Seal names it again. */
+export const setDescription = (ports: Ports, sessionId: string, description: string | null): Promise<Result<unknown>> =>
+  request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/description`, body: { description } }, (v) => v)
+
+/** How many tokens a model's context window holds. */
+export const getContextWindow = (ports: Ports, provider: string, model: string): Promise<Result<number>> =>
+  request(
+    ports,
+    { method: 'GET', path: `/api/providers/${encodeURIComponent(provider)}/models/${encodeURIComponent(model)}/context` },
+    (v, at) => obj({ contextWindow: num })(v, at).contextWindow,
   )
 
 /** Create an empty session. Fields left out use Seal's defaults. */
