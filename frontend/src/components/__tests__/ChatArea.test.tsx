@@ -2458,6 +2458,63 @@ describe('Synthesized pending ASK_HUMAN', () => {
     expect(screen.getByText('What is your name?')).toBeTruthy()
     expect(screen.getByPlaceholderText('Type your own answer…')).toBeTruthy()
   })
+
+  // Regression (session 20261201-130310-284): the operator answered an
+  // ASK_HUMAN by typing in the composer. The answer unblocked the turn, which
+  // then ran for another 25 messages — but no tool_result for the ask ever
+  // landed in the transcript. Synthesis read "no tool_result" as "still
+  // pending" and re-rendered the question form on EVERY visit to the session,
+  // long after it had been answered.
+  //
+  // A blocking ASK_HUMAN is by construction the last thing the agent
+  // produced: the loop is parked on the answer slot, so it emits nothing
+  // while waiting. Any message following the ask is therefore proof that the
+  // ask was resolved, whether or not its tool_result survived into the window.
+  it('does NOT synthesize when the unanswered ASK_HUMAN is mid-transcript', () => {
+    const askMsg = makeSynthAskMessage([{ label: 'Orchestrated', description: 'd' }])
+    const laterMsg: Message = {
+      id: 'm2',
+      entryId: 'e2',
+      agentName: 'Seal',
+      agentStatus: 'completed',
+      timestamp: '2024-06-01 12:01:00',
+      blocks: [{ id: 'b2', text: 'I will execute the 11 work units myself.' }],
+      rawJson: '{}',
+    }
+    render(
+      <ChatArea
+        selectedAgent={makeAgent()}
+        messages={[askMsg, laterMsg]}
+        onSend={() => {}}
+      />,
+    )
+    // The operator already answered this; the form must not reappear.
+    expect(screen.queryByTestId('ask-human-form')).toBeNull()
+  })
+
+  // The converse, pinned so the fix above cannot be satisfied by disabling
+  // synthesis outright: a genuine server-restart recovery has the ask as the
+  // final message, and must still render.
+  it('still synthesizes when the unanswered ASK_HUMAN is the LAST message', () => {
+    const earlier: Message = {
+      id: 'm0',
+      entryId: 'e0',
+      agentName: 'You',
+      agentStatus: 'completed',
+      timestamp: '2024-06-01 11:59:00',
+      blocks: [{ id: 'b0', text: 'start' }],
+      rawJson: '{}',
+    }
+    const askMsg = makeSynthAskMessage([{ label: 'main', description: 'd' }])
+    render(
+      <ChatArea
+        selectedAgent={makeAgent()}
+        messages={[earlier, askMsg]}
+        onSend={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('ask-human-form')).toBeTruthy()
+  })
 })
 
 // ── Scroll-to-bottom behavior ──────────────────────────────────────────────
