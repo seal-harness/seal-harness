@@ -8,8 +8,11 @@
 -- The record that says what happened is the source record: the session's
 -- @turn-failure@ entry, or the schedule's run row. An 'Occurrence' only
 -- points at it (session id, entry id, log reference) and carries a fixed
--- 'ProblemCode'. It never carries error text, so nothing a provider, a tool
--- or a platform returned can reach the Problems list.
+-- 'ProblemCode'. The code and its sentence never carry error text. The one
+-- exception is the occurrence's detail: the failure's own text (a provider's
+-- answer, an exception's message), kept so a person can find out what went
+-- wrong. It is a 'Scrubbed' value, so it was cleaned of secrets and capped
+-- before it got here, and it lives only in this list, never in a transcript.
 --
 -- == Grouping
 --
@@ -83,6 +86,7 @@ import Seal.Core.Types (sessionIdText)
 import Seal.Cron.Types (CronJob (..), CronRun (..), CronRunStatus (..), cronJobIdText)
 import Seal.Providers.Registry (knownProviders, providerLabel)
 import Seal.Security.Crypto (sha256Hash)
+import Seal.Security.Scrub (Scrubbed)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), causeWire, headlineFor, parseCause)
@@ -220,6 +224,9 @@ data Occurrence = Occurrence
   , _occurrence_providerType :: !(Maybe Text)
     -- ^ The session's provider as one of Seal's built-in types or
     -- @custom@ ('providerTypeOf'), never a name someone typed.
+  , _occurrence_detail :: !(Maybe Scrubbed)
+    -- ^ The failure's own text, cleaned of secrets. Only a failure reported
+    -- while Seal runs has one.
   }
   deriving stock (Eq, Show)
 
@@ -251,6 +258,7 @@ turnOccurrence mJob startedBy sid entryId at failure = Occurrence
   , _occurrence_ref = nonEmpty (tfRef failure)
   , _occurrence_imported = False
   , _occurrence_providerType = Nothing
+  , _occurrence_detail = Nothing
   }
   where
     sessionSource = ProblemSource
@@ -261,8 +269,8 @@ turnOccurrence mJob startedBy sid entryId at failure = Occurrence
       }
 
 -- | A failed turn, as the turn engine reports it to the Problems list
--- ('Seal.Core.TurnEngine.tdOnTurnFailure'). Carries the failure's
--- closed-vocabulary descriptor only, never exception text.
+-- ('Seal.Core.TurnEngine.tdOnTurnFailure'): the failure's closed-vocabulary
+-- descriptor, and its own text only as a cleaned 'Scrubbed' detail.
 data TurnFailureNotice = TurnFailureNotice
   { _turnFailureNotice_meta :: !SessionMeta
   , _turnFailureNotice_source :: !(Maybe MessageSource)
@@ -274,6 +282,8 @@ data TurnFailureNotice = TurnFailureNotice
   , _turnFailureNotice_saved :: !Bool
     -- ^ Whether the entry was written. When it wasn't, nothing has that id.
   , _turnFailureNotice_failure :: !TurnFailure
+  , _turnFailureNotice_detail :: !(Maybe Scrubbed)
+    -- ^ The failure's own text, already cleaned of secrets.
   }
 
 -- | The occurrence for a reported turn failure. @mJob@ is the schedule whose
@@ -286,7 +296,10 @@ noticeOccurrence mJob n =
         (msChannelKind <$> _turnFailureNotice_source n) (smChannel meta)
       o = turnOccurrence mJob startedBy (sessionIdText (smId meta))
             (_turnFailureNotice_entryId n) (_turnFailureNotice_at n) (_turnFailureNotice_failure n)
-      typed = o { _occurrence_providerType = Just (providerTypeOf (smProvider meta)) }
+      typed = o
+        { _occurrence_providerType = Just (providerTypeOf (smProvider meta))
+        , _occurrence_detail = _turnFailureNotice_detail n
+        }
   in if _turnFailureNotice_saved n then typed else typed { _occurrence_entryId = Nothing }
 
 -- | The occurrence a session's saved @turn-failure@ entry records, for the
@@ -331,6 +344,7 @@ runOccurrence interruptedText job run
       , _occurrence_ref = Nothing
       , _occurrence_imported = False
       , _occurrence_providerType = Nothing
+      , _occurrence_detail = Nothing
       }
 
 -- | The newest run, when a change from @before@ to @after@ is the schedule
@@ -361,6 +375,7 @@ switchOffOccurrence job run = Occurrence
   , _occurrence_ref = Nothing
   , _occurrence_imported = False
   , _occurrence_providerType = Nothing
+  , _occurrence_detail = Nothing
   }
 
 scheduleSource :: CronJob -> ProblemSource
@@ -375,7 +390,7 @@ nonEmpty :: Text -> Maybe Text
 nonEmpty t = if T.null t then Nothing else Just t
 
 instance ToJSON Occurrence where
-  toJSON o = object
+  toJSON o = object $
     [ "type" .= ("occurred" :: Text)
     , "record" .= _occurrence_record o
     , "at" .= _occurrence_at o
@@ -393,6 +408,8 @@ instance ToJSON Occurrence where
     , "imported" .= _occurrence_imported o
     , "providerType" .= _occurrence_providerType o
     ]
+    -- Left out when there is none, so older lines and newer ones look alike.
+    <> maybe [] (\d -> ["detail" .= d]) (_occurrence_detail o)
     where
       src = _occurrence_source o
 
@@ -418,6 +435,7 @@ instance FromJSON Occurrence where
           <*> o .:? "ref"
           <*> o .:? "imported" .!= False
           <*> (fmap providerTypeOf <$> o .:? "providerType")
+          <*> o .:? "detail"
 
 -- ---------------------------------------------------------------------------
 -- The list
@@ -439,6 +457,8 @@ data Problem = Problem
   , _problem_newestRecord :: !Text
     -- ^ The newest occurrence's source record.
   , _problem_providerType :: !(Maybe Text)
+  , _problem_detail :: !(Maybe Scrubbed)
+    -- ^ The newest occurrence's cleaned detail.
   }
   deriving stock (Eq, Show)
 
@@ -513,6 +533,7 @@ applyOccurrence o st
       , _problem_ref = _occurrence_ref o
       , _problem_newestRecord = _occurrence_record o
       , _problem_providerType = _occurrence_providerType o
+      , _problem_detail = _occurrence_detail o
       }
     merge p
       -- The newest occurrence decides the pointers; ties go to the larger

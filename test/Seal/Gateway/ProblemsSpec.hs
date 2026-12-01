@@ -27,6 +27,7 @@ import Seal.Cron.Store (memoryCronStore)
 import Seal.Gateway.Problems
 import Seal.Problems (ProblemsHandle, openProblems, problemsLogPath, recordOccurrence)
 import Seal.Problems.Model
+import Seal.Security.Scrub (scrubDetail)
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), classifyProviderError)
 
 t0 :: UTCTime
@@ -114,9 +115,19 @@ spec = describe "Seal.Gateway.Problems" $ do
                 _ -> []
           Set.fromList keys `shouldBe` Set.fromList
             [ "id", "state", "source", "cause", "startedBy", "firstAt", "lastAt", "count"
-            , "sessionId", "entryId", "ref", "providerType", "resolved" ]
+            , "sessionId", "entryId", "ref", "providerType", "detail", "resolved" ]
           field "providerType" x `shouldBe` Just (String "custom")
         other -> expectationFailure ("no items: " <> show other)
+
+  it "serves a problem's cleaned detail, and null when it has none" $
+    withProblems
+      [ (failureIn "s1" 0) { _occurrence_detail = Just (scrubDetail (Just ["TOPSECRET1"]) "HTTP 400: stream_options TOPSECRET1") }
+      , failureIn "s2" 1 ] $ \paths h -> do
+        v <- list paths h []
+        let details = case field "items" v of
+              Just (Array xs) -> [ field "detail" x | x <- foldr (:) [] xs ]
+              _ -> []
+        details `shouldBe` [Just Null, Just (String "HTTP 400: stream_options [redacted]")]
 
   it "refuses a query it can't read" $ do
     parseListQuery [("limit", Just "500")] `shouldSatisfy` either (const True) (const False)

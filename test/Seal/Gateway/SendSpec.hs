@@ -46,6 +46,8 @@ import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageS
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Problems.Model (TurnFailureNotice (..))
+import Seal.Security.Scrub (scrubbedText)
+import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
@@ -2728,6 +2730,48 @@ turnFailureSpec = describe "turn-failure visibility" $ do
         `shouldSatisfy` any (\m -> fmap (fmap tfCause . A.fromJSON) (Map.lookup "failure" m) == Just (A.Success CauseProviderKeyRejected))
       conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
       [ t | m <- conv, CbText t <- msgContent m ] `shouldSatisfy` not . any ("PROVIDER-TEXT" `T.isInfixOf`)
+
+  it "tells the failure listener the provider's text, cleaned of the vault's values, and keeps it out of the transcript" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-detail"
+          answer = "HTTP 400: unknown field stream_options (key VAULTSECRET99, Bearer abcdefgh1234)"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths
+        (\_ -> pure (Right (SomeProvider (FailingProvider answer), ModelId "llama3.2")))
+      vault <- makeFakeVault [("OPENAI_API_KEY", "VAULTSECRET99")]
+      writeIORef (vrHandleRef (sdVault baseDeps)) (Just vault)
+      tabsH <- newTabsHandle
+      notices <- newIORef []
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnTurnFailure = Just (\n -> modifyIORef' notices (n :)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      got <- readIORef notices
+      map (fmap scrubbedText . _turnFailureNotice_detail) got
+        `shouldBe` [Just "HTTP 400: unknown field stream_options (key [redacted], Bearer [redacted])"]
+      stored <- mapM (\f -> BS.readFile (sessionDir paths sid </> f)) ["conversation.jsonl", "entries.jsonl"]
+      mapM_ (\b -> b `shouldSatisfy` not . BS.isInfixOf "stream_options") stored
+
+  it "says so in the detail when the vault's values could not be read" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-detail-locked"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths
+        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 400: bad sk-abcdefgh12345678"), ModelId "llama3.2")))
+      tabsH <- newTabsHandle
+      notices <- newIORef []
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnTurnFailure = Just (\n -> modifyIORef' notices (n :)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      got <- readIORef notices
+      case map (fmap scrubbedText . _turnFailureNotice_detail) got of
+        [Just d] -> do
+          d `shouldSatisfy` T.isPrefixOf "HTTP 400: bad [redacted]"
+          d `shouldSatisfy` T.isInfixOf "could not read the vault"
+        other -> expectationFailure ("expected one detail, got " <> show other)
 
   it "reports the failure to the caller instead of swallowing it" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do

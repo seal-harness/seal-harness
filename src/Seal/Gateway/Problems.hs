@@ -1,9 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Problems routes: @GET /api/problems@.
 --
--- The reply carries only Seal's own values: ids, fixed codes and sentences,
--- counts and times. A failure's own text is never in the Problems list, so it
--- can't be here either.
+-- The reply carries Seal's own values: ids, fixed codes and sentences,
+-- counts and times. A failure's own text appears only as an item's
+-- @detail@, which was cleaned of secrets ('Seal.Security.Scrub') before it
+-- was saved. Like every route here it is behind the sign-in.
 module Seal.Gateway.Problems
   ( ProblemsDeps (..)
   , ListState (..)
@@ -180,6 +181,7 @@ itemJson p available = object
   , "entryId" .= _problem_entryId p
   , "ref" .= _problem_ref p
   , "providerType" .= _problem_providerType p
+  , "detail" .= _problem_detail p
   , "resolved" .= (Nothing :: Maybe Value)
   ]
   where

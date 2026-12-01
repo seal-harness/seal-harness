@@ -16,6 +16,7 @@ import Seal.Cron.Types qualified as Cron
 import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Problems.Model
+import Seal.Security.Scrub (scrubDetail, scrubbedText)
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..), classifyProviderError)
 
 t0 :: UTCTime
@@ -97,7 +98,8 @@ spec = describe "Seal.Problems.Model" $ do
         notice saved = TurnFailureNotice
           { _turnFailureNotice_meta = meta, _turnFailureNotice_source = Nothing
           , _turnFailureNotice_entryId = "e1", _turnFailureNotice_at = t0
-          , _turnFailureNotice_saved = saved, _turnFailureNotice_failure = failureOf CauseNoSpace }
+          , _turnFailureNotice_saved = saved, _turnFailureNotice_failure = failureOf CauseNoSpace
+          , _turnFailureNotice_detail = Nothing }
         o = noticeOccurrence (Just (nightly t0)) (notice True)
     _problemSource_kind (_occurrence_source o) `shouldBe` SourceSchedule
     _occurrence_startedBy o `shouldBe` StartedSchedule
@@ -105,6 +107,32 @@ spec = describe "Seal.Problems.Model" $ do
     _occurrence_providerType o `shouldBe` Just "ollama"
     _occurrence_entryId (noticeOccurrence Nothing (notice False)) `shouldBe` Nothing
     _problemSource_kind (_occurrence_source (noticeOccurrence Nothing (notice True))) `shouldBe` SourceSession
+
+  it "keeps a reported failure's cleaned detail on its occurrence and problem" $ do
+    let meta = SessionMeta (sidOf "s1") "openai" "m" "web" Nothing Nothing Nothing
+                 Nothing Nothing True Nothing Nothing t0 t0
+        detail = scrubDetail (Just ["KEY-123456"]) "HTTP 400: unknown field stream_options (KEY-123456)"
+        notice at d = TurnFailureNotice
+          { _turnFailureNotice_meta = meta, _turnFailureNotice_source = Nothing
+          , _turnFailureNotice_entryId = "e" <> T.pack (show at), _turnFailureNotice_at = addUTCTime at t0
+          , _turnFailureNotice_saved = True, _turnFailureNotice_failure = failureOf CauseProviderError
+          , _turnFailureNotice_detail = d }
+        o = noticeOccurrence Nothing (notice 0 (Just detail))
+    fmap scrubbedText (_occurrence_detail o)
+      `shouldBe` Just "HTTP 400: unknown field stream_options ([redacted])"
+    -- The newest occurrence's detail is the problem's.
+    let st = replayOccurrences [o, noticeOccurrence Nothing (notice 60 Nothing)]
+    map _problem_detail (problemsNewestFirst st) `shouldBe` [Nothing]
+    let st' = replayOccurrences [noticeOccurrence Nothing (notice (-60) Nothing), o]
+    map _problem_detail (problemsNewestFirst st') `shouldBe` [Just detail]
+
+  it "reads back a line with a detail, and an older line without one" $ do
+    let o = (sessionFailure "s1" "e1" 3 CauseProviderError)
+              { _occurrence_detail = Just (scrubDetail (Just []) "HTTP 400: Bearer abcdef123456 bad") }
+    A.decode (A.encode o) `shouldBe` Just o
+    let bare = sessionFailure "s1" "e1" 3 CauseProviderError
+    A.encode bare `shouldSatisfy` (not . T.isInfixOf "detail" . T.pack . show)
+    fmap _occurrence_detail (A.decode (A.encode bare) :: Maybe Occurrence) `shouldBe` Just Nothing
 
   it "names a built-in provider by its type and any other provider custom" $ do
     providerTypeOf "ollama-cloud" `shouldBe` "ollama-cloud"

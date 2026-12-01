@@ -42,6 +42,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
@@ -124,8 +125,8 @@ import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
 import qualified Seal.ISA.Registry as ISA
 import Seal.Logging.Exceptions (withExceptionLoggingRef)
 import Seal.Transcript.TurnFailure
-  ( FailureCause (..), TurnFailure (..), classify, renderForChat, renderForLog
-  , renderForUser )
+  ( FailureCause (..), TurnFailure (..), classify, failureDetail, renderForChat
+  , renderForLog, renderForUser )
 import Seal.Logging.Logger (SealLogger)
 import Seal.Providers.Class
   (ContentBlock (..), Message (..), Role (..), SomeProvider, ToolChoice (..))
@@ -174,7 +175,9 @@ import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (Env, mkEnv)
-import Seal.Vault.Commands (VaultRuntime)
+import Seal.Vault.Commands (VaultRuntime (..))
+import Seal.Security.Scrub (Scrubbed, scrubDetail)
+import Seal.Security.Vault (VaultHandle (..), VaultStatus (..))
 import Seal.Web.Fetch (webFetchOp, WebFetchConfig (..))
 import Seal.Web.Search (webSearchOp, WebSearchConfig (..), parseProvider)
 
@@ -597,7 +600,7 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
             CauseProviderUnresolved
             ""
       withSessionLock (tdLocks td) sid (withIndexedTranscript sessionDirPath (\tHandle ->
-         void (reportTurnFailure td tHandle meta mSrc paths failure)))
+         void (reportTurnFailure td tHandle meta mSrc paths failure (Just err))))
         `catch` \(_ :: SomeException) -> pure ()
       appendSessionLog (Just (sessionLogPath paths sid)) "ERROR" err
       pure (TurnOutcome (Just (renderForUser failure)))
@@ -697,7 +700,7 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      -- bracket cleanup and the caller still see it.
                      mInner <- itwLastFailure tHandle
                      void $ reportTurnFailure td tHandle meta mSrc paths
-                              (classify mInner e "")
+                              (classify mInner e "") (failureDetail mInner e)
                      throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
@@ -927,6 +930,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- cleanup, so a turn whose cleanup throws cannot double-report.
       mInner <- itwLastFailure tHandle
       report <- reportTurnFailure td tHandle meta mSrc paths (classify mInner e ref)
+                  (failureDetail mInner e)
       pure (Just (tfrUserText report))
     Right _     -> do
       -- [engine] Broadcast new transcript entries (one canonical post-turn
@@ -955,10 +959,14 @@ newtype TurnFailureReport = TurnFailureReport { tfrUserText :: Text }
 -- ('Seal.Transcript.Reconstruct'), and it must equal the number of conversation
 -- messages actually passed here -- exactly one, from 'renderForModel'. A
 -- mismatch silently corrupts every later entry's cursor.
+--
+-- @mRaw@ is the failure's own text ('failureDetail'). It goes to the Problems
+-- listener only, cleaned of secrets first ('captureDetail'); the transcript,
+-- the live signal and the chat channels get the fixed sentence alone.
 reportTurnFailure
   :: TurnDeps -> IndexedTranscriptHandle -> SessionMeta -> Maybe MessageSource -> SealPaths
-  -> TurnFailure -> IO TurnFailureReport
-reportTurnFailure td tHandle meta mSrc paths failure = do
+  -> TurnFailure -> Maybe Text -> IO TurnFailureReport
+reportTurnFailure td tHandle meta mSrc paths failure mRaw = do
   let sid = smId meta
       mLog = Just (sessionLogPath paths sid)
       runDuty :: Text -> IO a -> a -> IO a
@@ -981,17 +989,46 @@ reportTurnFailure td tHandle meta mSrc paths failure = do
     runDuty "failed-mark" (noteLastTurnOutcome (tdBroker td) sid (sessionDir paths sid)) ()
   runDuty "fanout"    (fanoutFailure (tdReplies td) sid (renderForChat failure)) ()
   -- After the entry, so the Problems list only points at what was written.
-  for_ (tdOnTurnFailure td) $ \onFailure ->
-    runDuty "problems" (onFailure TurnFailureNotice
+  for_ (tdOnTurnFailure td) $ \onFailure -> runDuty "problems" (do
+    detail <- captureDetail (tdVault td) mRaw
+    onFailure TurnFailureNotice
       { _turnFailureNotice_meta = meta
       , _turnFailureNotice_source = mSrc
       , _turnFailureNotice_entryId = entryId
       , _turnFailureNotice_at = now
       , _turnFailureNotice_saved = saved
       , _turnFailureNotice_failure = failure
+      , _turnFailureNotice_detail = detail
       }) ()
   appendSessionLog mLog "ERROR" (renderForLog failure)
   pure (TurnFailureReport (renderForUser failure))
+
+-- | Clean a failure's own text before it is kept: the vault's values (which
+-- hold the providers' API keys) are read through the vault's own accessors
+-- for this one call and not kept. When they can't be read (no vault open, a
+-- locked vault, or one that is decrypted on every access, which would ask
+-- for the key again here) only the patterns are removed, and the text says
+-- so ('scrubDetail').
+captureDetail :: VaultRuntime -> Maybe Text -> IO (Maybe Scrubbed)
+captureDetail _ Nothing = pure Nothing
+captureDetail rt (Just raw) = do
+  known <- vaultValues `catch` \(_ :: SomeException) -> pure Nothing
+  pure (Just (scrubDetail known raw))
+  where
+    vaultValues = readIORef (vrHandleRef rt) >>= \case
+      Nothing -> pure Nothing
+      Just h -> do
+        status <- vhStatus h
+        if vsLocked status
+          then pure Nothing
+          else vhList h >>= \case
+            Left _ -> pure Nothing
+            Right names -> do
+              values <- traverse (vhGet h) names
+              pure (concatMap asTexts <$> traverse (either (const Nothing) Just) values)
+    asTexts bytes =
+      let t = TE.decodeUtf8Lenient bytes
+      in if T.strip t == t then [t] else [t, T.strip t]
 
 -- | Write the durable failure entry ("the model sees its own prior failures",
 -- decision 1) and push it so the focused client sees it without a reload.
