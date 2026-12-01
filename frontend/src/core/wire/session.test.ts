@@ -15,3 +15,10 @@ it('a session with no entries yet has no newest entry and no total', () => {
   const s = sessionInfo({ ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }, 'session')
   expect(s).toMatchObject({ lastEntryId: null, lastEntryAt: null, tokensTotal: null })
 })
+
+it('a forked session names the session it was forked from; others, and older servers, name none', () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  expect(sessionInfo({ ...base, branchedFrom: 's0' }, 'session').branchedFrom).toBe('s0')
+  expect(sessionInfo({ ...base, branchedFrom: null }, 'session').branchedFrom).toBeNull()
+  expect(sessionInfo(base, 'session').branchedFrom).toBeNull()
+})

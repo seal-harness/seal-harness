@@ -22,6 +22,8 @@ export type SessionInfo = {
   /** The newest request, reply or turn failure (tool steps not counted); null when there is none. */
   lastEntryId: string | null
   lastEntryAt: string | null
+  /** The session this one was forked from; null when it wasn't. */
+  branchedFrom?: string | null
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -41,6 +43,7 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   tokensTotal: nullable(num),
   lastEntryId: nullable(str),
   lastEntryAt: nullable(str),
+  branchedFrom: nullable(str),
 })
 
 /** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */

@@ -7,6 +7,7 @@ import { clockTime } from '../../core/transcript/messages'
 import { sessionTitle, type SessionInfo } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { archiveProblem } from './ArchivedNotice'
+import { ForkedFrom } from './ForkedFrom'
 import { StopArchiveDialog } from './StopArchiveDialog'
 
 const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
@@ -27,9 +28,11 @@ export type ArchiveControl = { archived: boolean; state: ArchiveState; archive()
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
-export function PageHead({ sessionId, session, status, offlineSince = null, onStopped, files, archive }: {
+export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive }: {
   sessionId: string
   session: SessionInfo | undefined
+  /** The session this one was forked from, when the list has it. */
+  original?: SessionInfo
   status: SessionStatus
   /** Set while live updates are down: the state shown is the one last seen then, and Stop is not offered. */
   offlineSince?: string | null
@@ -67,6 +70,7 @@ export function PageHead({ sessionId, session, status, offlineSince = null, onSt
       <h1 className="t-head clip">{session ? sessionTitle(session) : ' '}</h1>
       {pill}
       {session && <span className="t-meta nowrap">{startedBy(session)}</span>}
+      {session?.branchedFrom && <ForkedFrom id={session.branchedFrom} title={original ? sessionTitle(original) : null} />}
       {state.s === 'working' && !offlineSince && (
         <button type="button" className="btn btn-sm btn-danger push" disabled={stopping.phase === 'pending'} onClick={() => void stop.start(undefined)}>
           Stop this turn

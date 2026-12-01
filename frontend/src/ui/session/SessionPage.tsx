@@ -72,6 +72,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       <PageHead
         sessionId={id}
         session={session}
+        original={lists && session?.branchedFrom ? findSession(lists, session.branchedFrom) : undefined}
         status={lists ? markFailed(state, lists, id) : state}
         offlineSince={offlineSince}
         onStopped={status.stopRequested}
