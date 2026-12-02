@@ -421,11 +421,12 @@ test('the session list follows the gateway: new sessions and questions appear wi
   await expect(rail).toContainText('Already here')
   const title = `Ship build ${Date.now()} now?`
   const other = await sessionWithTurn(page, `ask: ${title} | Yes | No`)
-  const needsYou = rail.locator('.rail-group', { hasText: 'Needs you' })
   const row = rail.getByRole('link', { name: new RegExp(title.replace(/[?]/g, '\\?')) })
   await expect(row).toBeVisible()
-  await expect(needsYou).toBeVisible()
   await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()
+  // What waits for you is on top of Active tabs, above the session open here.
+  await expect(rail.locator('.rail-group').first()).toContainText('Active tabs')
+  await expect(rail.locator('a.srow').first()).toContainText(title)
   void other
 })
 
@@ -975,12 +976,20 @@ test('Alt Down and Alt Up open the next and previous session in the list, never 
   const two = await sessionWithTurn(page, `Keys two ${stamp}`)
   const three = await sessionWithTurn(page, `Keys three ${stamp}`)
   for (const id of [one, two, three]) await replied(page, id)
+  // Each one seen, so no unread one is listed above the others.
+  for (const id of [one, two]) {
+    await page.goto(`/sessions/${id}?ui=new`)
+    await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
+  }
   await page.goto(`/sessions/${three}?ui=new`)
   const heading = page.getByRole('heading', { level: 1 })
   await expect(heading).toHaveText(`Keys three ${stamp}`)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
-  await expect(rail.getByRole('link', { name: new RegExp(`Keys one ${stamp}`) })).toBeVisible()
-  // The list is newest first: three, two, one. Arriving puts the cursor in the empty message box; the keys still work there.
+  // Once their turns have ended the three are idle tabs, listed newest first: three, two, one.
+  for (const n of ['one', 'two', 'three']) {
+    await expect(rail.getByRole('link', { name: new RegExp(`Keys ${n} ${stamp}`) }).locator('[aria-label="Idle"]')).toBeVisible()
+  }
+  // Arriving puts the cursor in the empty message box; the keys still work there.
   await expect(page.getByRole('textbox', { name: /Message to/ })).toBeFocused()
   await page.keyboard.press('Alt+ArrowDown')
   await expect(heading).toHaveText(`Keys two ${stamp}`)

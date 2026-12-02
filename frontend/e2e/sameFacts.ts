@@ -183,19 +183,19 @@ export async function settled(page: Page): Promise<void> {
   await expect(page.locator('.topbar .health')).not.toHaveText(/^(Connecting|Reconnecting)/)
 }
 
-/** The session-list group that goes with the page head's pill (null: not in an open group). */
-export function groupForPill(pill: string | null): string | null {
+/** The session-list row mark that goes with the page head's pill (null: not in an open group). */
+export function markForPill(pill: string | null): string | null {
   if (pill === null) return 'Idle'
   if (pill.startsWith('Archived')) return null
   if (pill.startsWith('Waiting for you')) return 'Needs you'
   if (pill.startsWith('Working') || pill.startsWith('Stopping')) return 'Working'
   if (pill.startsWith('Failed')) return 'Failed'
-  return `<a group for "${pill}">`
+  return `<a mark for "${pill}">`
 }
 
 /**
- * Waits until the session list puts the session in the group that goes with
- * what the page head shows, and fails when that takes longer than `timeout`
+ * Waits until the session list marks the session's row as the page head
+ * shows it, and fails when that takes longer than `timeout`
  * (the head and the list follow the same frames, so they should agree at
  * once). Returns how long it took, in milliseconds.
  */
@@ -203,8 +203,8 @@ export async function expectListFollowsHead(page: Page, id: string, timeout = 1_
   const start = Date.now()
   await expect.poll(async () => {
     const f = await readFacts(page, id)
-    const wanted = groupForPill(f.pill)
-    return f.list.group === wanted ? 'agree' : `head ${JSON.stringify(f.pill)} wants ${JSON.stringify(wanted)}, list shows ${JSON.stringify(f.list.group)}`
+    const wanted = markForPill(f.pill)
+    return f.list.icon === wanted ? 'agree' : `head ${JSON.stringify(f.pill)} wants ${JSON.stringify(wanted)}, list shows ${JSON.stringify(f.list.icon)}`
   }, { message: 'the session list shows the state the page head shows', timeout, intervals: [25] }).toBe('agree')
   const took = Date.now() - start
   test.info().annotations.push({ type: 'list lag', description: `${took} ms` })

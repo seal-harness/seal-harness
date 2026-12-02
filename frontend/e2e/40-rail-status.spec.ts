@@ -22,7 +22,7 @@ test('a turn that goes on after a question shows as Working in the session list,
   const head = page.locator('.page-head')
   await expect(head.locator('.pill')).toHaveText('Working')
   await expect(row.locator('[aria-label="Working"]')).toBeVisible()
-  await expect(rail.locator('.rail-group', { hasText: 'Working' })).toBeVisible()
+  await expect(rail.locator('.rail-group', { hasText: 'Active tabs' })).toBeVisible()
   // A reload while it runs lists it under Working too.
   await page.reload()
   await expect(head.locator('.pill')).toHaveText('Working')

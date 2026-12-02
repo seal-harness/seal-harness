@@ -60,7 +60,7 @@ test('idle with a finished reply: the same live, after a reload and in a second 
     expected: (f) => {
       expect(f.title).toBe(title)
       expect(f.pill).toBeNull()
-      expect(f.list).toEqual({ group: 'Idle', icon: 'Idle' })
+      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
       expect(f.transcript.rows).toHaveLength(4)
       expect(authors(f)[2]).toBe('You')
       expect(f.transcript.rows[3]!.text).toMatch(/^Received: (\[web\] )?Summarise the build log/)
@@ -82,7 +82,7 @@ test('working: the same live, after a reload and in a second tab', async ({ page
     await expectSameFacts(page, id, {
       expected: (f) => {
         expect(f.pill).toBe('Working')
-        expect(f.list).toEqual({ group: 'Working', icon: 'Working' })
+        expect(f.list).toEqual({ group: 'Active tabs', icon: 'Working' })
         expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Copy ID', 'Archive'])
         expect(f.statusBar).toMatch(/Working since \d\d:\d\d/)
         expect(f.workingLine).toMatch(/is working\. You can stop this turn at any time\./)
@@ -105,7 +105,7 @@ test('waiting for an answer: the same live, after a reload and in a second tab',
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBe('Waiting for you')
-      expect(f.list).toEqual({ group: 'Needs you', icon: 'Needs you' })
+      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Needs you' })
       expect(f.cards).toHaveLength(1)
       expect(f.cards[0]!.kind).toBe('Question')
       expect(f.cards[0]!.head).toContain('Deploy to staging now?')
@@ -171,7 +171,7 @@ test('stopped: the same live, after a reload and in a second tab', async ({ page
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBeNull()
-      expect(f.list).toEqual({ group: 'Idle', icon: 'Idle' })
+      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
       expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
       expect(f.statusBar ?? '').not.toContain('Working since')
       expect(f.workingLine).toBeNull()
@@ -196,7 +196,7 @@ test('failed: the same live, after a reload and in a second tab', async ({ page 
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBe('Failed')
-      expect(f.list).toEqual({ group: 'Failed', icon: 'Failed' })
+      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Failed' })
       expect(f.transcript.state).toBe('rows')
       const after = f.transcript.rows.slice(2)
       expect(after[0]?.text).toBe('fail: tidy the changelog')
@@ -244,7 +244,7 @@ test('a reply a second tab asked for: the same in the first tab, after a reload 
     await expectSameFacts(page, id, {
       expected: (f) => {
         expect(f.pill).toBeNull()
-        expect(f.list).toEqual({ group: 'Idle', icon: 'Idle' })
+        expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
         expect(f.transcript.rows).toHaveLength(4)
         expect(f.transcript.rows[2]).toMatchObject({ author: 'You', text: 'List the open pull requests' })
         expect(f.transcript.rows[3]!.text).toMatch(/^Received: (\[web\] )?List the open pull requests/)
@@ -276,7 +276,7 @@ test('after an answer: the same live, after a reload and in a second tab', async
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBeNull()
-      expect(f.list).toEqual({ group: 'Idle', icon: 'Idle' })
+      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
       expect(f.cards).toEqual([])
       expect(f.transcript.rows.at(-1)?.text).toMatch(/Answer received: .*Yes/)
       nothingWritten(f)

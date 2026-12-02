@@ -177,7 +177,7 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
     await expectSameFacts(page, id, {
       expected: (f) => {
         expect(f.pill).toBe('Failed')
-        expect(f.list).toEqual({ group: 'Failed', icon: 'Failed' })
+        expect(f.list).toEqual({ group: 'Active tabs', icon: 'Failed' })
         expect(f.transcript.rows.filter((r) => r.writing)).toEqual([])
         expect(f.transcript.rows[2]?.text).toBe('slow: write a long report')
       },
