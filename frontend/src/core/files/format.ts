@@ -42,6 +42,21 @@ export function formatFileTime(iso: string | null): string {
   return Number.isNaN(ms) ? '' : new Date(ms).toLocaleString()
 }
 
+/**
+ * When a file changed, short enough for a column of the file list: "09:05"
+ * today, "30 Nov" earlier this year, "2/1/25" before (or still to come), in
+ * local time and the browser's own order. Empty when unknown.
+ */
+export function formatFileDate(nowMs: number, iso: string | null): string {
+  const ms = iso ? Date.parse(iso) : NaN
+  if (Number.isNaN(ms)) return ''
+  const d = new Date(ms)
+  const now = new Date(nowMs)
+  if (ms <= nowMs && dayStart(ms) === dayStart(nowMs)) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (ms <= nowMs && d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'numeric', year: '2-digit' })
+}
+
 /** The name the first part of a file is saved under, in the Files page's units: "data.bin.256.0 MB-of-3.0 GB.partial". */
 export const partialName = (name: string, saved: number, total: number): string =>
   `${name}.${formatFileSize(saved)}-of-${formatFileSize(total)}.partial`

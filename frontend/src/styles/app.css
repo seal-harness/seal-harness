@@ -131,7 +131,12 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* Files: rows are links; a file row's own Download sits over its right end; the download line spans the page. */
 .seal a.files-tree-row, .seal .files a.lrow { text-decoration: none; }
 .seal .files-row { position: relative; }
-.seal .files-row-download { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; }
+/* The file list's columns: the name takes what is left; the size and the date are narrow, right-aligned columns. */
+.seal .files-size, .seal .files-date { flex-shrink: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.seal .files-size { width: 4.75em; }
+.seal .files-date { width: 4.75em; }
+.seal .files-row-end { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); display: flex; }
+.seal .files-row-download { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; }
 .seal .files-body { flex: 1; min-height: 0; display: flex; }
 .seal.is-slim .files-body { flex: none; flex-direction: column; }
 .seal .files-download { min-height: 0; padding: 8px 24px; }

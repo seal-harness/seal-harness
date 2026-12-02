@@ -1,6 +1,7 @@
+import type { PointerEvent } from 'react'
 import type { FileEntry } from '../../core/api/files'
 import { visibleEntries, type BrowserState, type FilesBrowser } from '../../core/files/browser'
-import { formatClock, formatFileSize, formatFileTime } from '../../core/files/format'
+import { formatClock, formatFileDate, formatFileSize, formatFileTime } from '../../core/files/format'
 import { collapseCrumbs, crumbs } from '../../core/files/paths'
 import type { Problem } from '../../core/files/problem'
 import { AppLink, appLink } from '../kit/AppLink'
@@ -9,23 +10,31 @@ import { CopyIcon, DownloadIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
 import { useCopy } from './useCopy'
 
 const PAD = { padding: '12px 16px', margin: 0 } as const
-const ROW = { flexDirection: 'row', alignItems: 'center', gap: 8, padding: '8px 16px', minHeight: 40 } as const
+// The right padding keeps one slot at the end of every row, for a file's Download or a folder's arrow, so the columns line up.
+const ROW = { flexDirection: 'row', alignItems: 'center', gap: 6, padding: '8px 44px 8px 16px', minHeight: 40 } as const
 const CRUMB = { display: 'inline-flex', alignItems: 'center', minHeight: 24, padding: 0, border: 'none', background: 'none', color: 'var(--acc)', textDecoration: 'underline' } as const
 
 const join = (folder: string, name: string) => (folder === '/' ? `/${name}` : `${folder}/${name}`)
 
-function EntryRow({ e, folder, shown, onDownload, downloading }: {
-  e: FileEntry; folder: string; shown: boolean; onDownload?: (path: string) => void; downloading: boolean
+/** The full name on hover, only when it is cut short. */
+const titleIfCut = (name: string) => (ev: PointerEvent<HTMLElement>) => {
+  const el = ev.currentTarget
+  if (el.scrollWidth > el.clientWidth) el.title = name
+  else el.removeAttribute('title')
+}
+
+function EntryRow({ e, folder, now, shown, onDownload, downloading }: {
+  e: FileEntry; folder: string; now: number; shown: boolean; onDownload?: (path: string) => void; downloading: boolean
 }) {
-  const meta = [e.isDir ? 'folder' : formatFileSize(e.size), formatFileTime(e.mtime)].filter(Boolean).join(' · ')
   const path = join(folder, e.name)
   const body = (
     <>
       <span className="faint" style={{ display: 'flex' }}>{e.isDir ? <FolderIcon /> : e.isSymlink ? <LinkIcon /> : <FileIcon />}</span>
-      <span className={`grow clip${shown ? ' strong' : ''}`} title={e.name}>{e.name}</span>
+      <span className={`files-name grow clip${shown ? ' strong' : ''}`} onPointerEnter={titleIfCut(e.name)}>{e.name}</span>
       {e.isSymlink ? <span className="pill">link, not followed</span> : null}
-      <span className="t-meta nowrap">{e.isSymlink ? '' : meta}</span>
-      {e.isDir ? <span className="faint" style={{ display: 'flex' }}><ChevronRight /></span> : null}
+      <span className="t-meta files-size">{e.isSymlink ? '' : e.isDir ? <span className="files-live">folder</span> : formatFileSize(e.size)}</span>
+      <span className="t-meta files-date" title={e.isSymlink ? undefined : formatFileTime(e.mtime) || undefined}>{e.isSymlink ? '' : formatFileDate(now, e.mtime)}</span>
+      {e.isDir ? <span className="faint files-row-end"><ChevronRight /></span> : null}
     </>
   )
   // A link could lead anywhere, so it is listed but never opened.
@@ -33,7 +42,7 @@ function EntryRow({ e, folder, shown, onDownload, downloading }: {
   const saves = !e.isDir && onDownload !== undefined
   return (
     <div className="files-row">
-      <a className={`lrow${shown ? ' is-active' : ''}`} style={saves ? { ...ROW, paddingRight: 52 } : ROW} aria-current={shown ? 'true' : undefined} {...appLink({ page: 'files', path })}>
+      <a className={`lrow${shown ? ' is-active' : ''}`} style={ROW} aria-current={shown ? 'true' : undefined} {...appLink({ page: 'files', path })}>
         {body}
       </a>
       {saves ? (
@@ -117,7 +126,7 @@ export function FolderColumn({ state, browser, onRefresh = browser.refresh, onSh
         : !listed ? <p className="t-meta" role="status" style={PAD}>Files appear here when they load</p>
         : (
           <div className="col" style={{ gap: 0, opacity: folder.phase === 'loading' ? 0.5 : undefined }} aria-busy={folder.phase === 'loading' || undefined}>
-            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} shown={file?.path === join(listed.path, e.name)} onDownload={onDownload} downloading={downloading} />)}
+            {entries.map((e) => <EntryRow key={e.name} e={e} folder={listed.path} now={listed.asOf} shown={file?.path === join(listed.path, e.name)} onDownload={onDownload} downloading={downloading} />)}
             {listed.entries.length === 0 ? <p className="t-meta" style={PAD}>This folder is empty.</p>
               : entries.length === 0 ? <p className="t-meta" style={PAD}>Only hidden files here. Turn on Show hidden to see them.</p> : null}
             {listed.truncated ? <p className="t-meta" style={PAD}>Only the first 10,000 entries are listed.</p> : null}
