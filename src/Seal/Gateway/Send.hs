@@ -58,6 +58,7 @@ import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
 
 import Seal.Agent.Def.Types (AgentDef)
+import Seal.Agent.Injection (idleWakeText)
 import Seal.Channels.Chat.RateLimit (StreamProgressConfig (..), shouldEdit)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
@@ -501,7 +502,7 @@ wakeIdleSession deps sid = loop (0 :: Int)
                       -- the re-check, so a follow-up frame (this loop's
                       -- next iteration, or a concurrent wake) can acquire
                       -- it.
-                      _ <- runSessionTurn td adapter meta Nothing "."
+                      _ <- runSessionTurn td adapter meta Nothing idleWakeText
                              `finally` releaseWake (sdWakeMutex deps) sid
                       globalLogIO DebugS (ls ("[idle-diag] wakeIdleSession: synthetic turn completed for sid=" <> sessionIdText sid))
                       -- A completion that arrived during the synthetic turn

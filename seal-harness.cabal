@@ -294,6 +294,7 @@ library
         Seal.Vault.Commands
         Seal.Agent.Env
         Seal.Agent.Loop
+        Seal.Agent.Injection
         Seal.Agent.ContextTruncation
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
@@ -723,6 +724,7 @@ test-suite tests
         Seal.Vault.IdentityPathScopingFailSpec
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
+        Seal.Agent.InjectionSpec
         Seal.Agent.ContextTruncationSpec
         Seal.ISA.DispatchSpec
         Seal.ISA.IntegrationSpec

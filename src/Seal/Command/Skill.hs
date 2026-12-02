@@ -35,6 +35,7 @@ import Seal.Core.Types (OpName (..))
 import Seal.ISA.Opcode (OpResult (..))
 import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), mkSkillId, skillIdText)
+import Seal.Agent.Injection (Injection (..), injectionMarker)
 
 -- | The synthetic user message used as the follow-up turn text when
 -- @/skill load@ is invoked WITHOUT a trailing message (e.g.
@@ -46,8 +47,7 @@ import Seal.Skills.Types (Skill (..), mkSkillId, skillIdText)
 -- trailing message (e.g. @/skill load start #123@), THAT text is used
 -- instead — the user's intent takes precedence over the synthetic prompt.
 skillLoadFollowUpText :: Text
-skillLoadFollowUpText =
-  "Skill loaded. Follow the instructions in the skill above."
+skillLoadFollowUpText = injectionMarker InSkillFollowUp
 
 -- | The @/skill@ command spec. Closes over the 'SkillBackend' (for
 -- @/skill list@ \/ @/skill info@, which read the materialized view of the
