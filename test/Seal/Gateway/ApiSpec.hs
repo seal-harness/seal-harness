@@ -69,7 +69,7 @@ import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures)
-import Seal.Gateway.StreamBroker (newStreamBroker, setFailedSessions, setNeedsYou, setThinking, subscribe)
+import Seal.Gateway.StreamBroker (addLiveTurn, newStreamBroker, setFailedSessions, setNeedsYou, setThinking, subscribe)
 import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..), changedFrameType)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
@@ -2782,6 +2782,25 @@ spec = describe "Seal.Gateway.API" $ do
               -- the text order for these same-prefix ids).
               length xs `shouldBe` 2
             other -> error ("unexpected thinkingSessionIds: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists lists a session as working while its turn waits for a person" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      broker <- newStreamBroker 64
+      let sidA = case mkSessionId "20260701-120000-aaa" of Right s -> s; Left _ -> error "sidA"
+      _ <- addLiveTurn broker sidA "turn-1"
+      setThinking broker sidA False
+      setNeedsYou broker sidA 1 0
+      let app = apiApp deps { adBroker = Just broker }
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          lookupK "workingSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
+          -- The thinking set keeps its meaning for the chat channels.
+          lookupK "thinkingSessionIds" o `shouldBe` Just (A.Array mempty)
         other -> error ("unexpected lists body: " ++ show other)
 
   it "GET /api/lists lists the sessions waiting for a person" $

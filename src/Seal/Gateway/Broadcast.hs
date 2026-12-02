@@ -71,7 +71,8 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , failedSessions, needsYouSessions, setFailedSessions, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText )
+  , failedSessions, needsYouSessions, setFailedSessions, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
+  , workingSessions )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
 
@@ -82,9 +83,10 @@ import Seal.Tabs (TabsHandle)
 broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
 broadcastListsSnapshot broker tabsH paths = do
   thinkingSids <- thinkingSessions broker
+  workingSids <- workingSessions broker
   needsYouSids <- needsYouSessions broker
   failedSids <- failedSessions broker
-  snap <- buildListsSnapshot tabsH paths thinkingSids needsYouSids failedSids
+  snap <- buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids
   -- Merge the "type": "lists" tag into the snapshot object so the WS frame
   -- carries the discriminator the frontend's useListsStream dispatches on.
   let snapObj = case A.toJSON snap of

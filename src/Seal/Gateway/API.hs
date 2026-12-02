@@ -152,7 +152,7 @@ import Seal.Gateway.Setup
 import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
-  , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
+  , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock, workingSessions )
 import Seal.Gateway.OpenApi (encodeOpenApi)
 import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
 import Seal.Transcript.TurnFailure (FailureCause)
@@ -428,9 +428,10 @@ dispatchApi deps req respond =
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker
         Nothing    -> pure Set.empty
+      workingSids <- maybe (pure Set.empty) workingSessions (adBroker deps)
       needsYouSids <- maybe (pure Set.empty) needsYouSessions (adBroker deps)
       failedSids <- maybe (pure Set.empty) failedSessions (adBroker deps)
-      snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids needsYouSids failedSids
+      snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids workingSids needsYouSids failedSids
       respond (jsonLBS status200 (A.encode snap))
     -- GET /api/sessions -> the recent, non-archived sessions. Archiving is a
     -- pure UI hint persisted as an @archived@ marker file in the session
