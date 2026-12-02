@@ -577,14 +577,14 @@ The filter echo lists only the filters actually applied, so the agent can see
 ### 6.4 `orRecorded`
 
 Secret-free by construction (`Session.hs:9-12`): `query`, `from`, the filter
-echo, `session_count`, `match_total`, `session_ids`. **No snippets, no
-indices' content** — indices are integers and are not secret, but snippets are
-transcript content and belong in `orParts` only.
+echo, `match_count`, `match_total`, `session_ids`. No snippets, no index
+content (indices are integers and not secret; snippets are transcript content
+and belong in `orParts` only).
 
-Keep `match_count`/`match_total` as today rather than renaming to
-`session_count` (gate finding: rev 1 renamed silently). `orRecorded` is not
-model-visible — it feeds `Dispatch`'s frontend rendering only — so anything the
-agent needs for its *next* argument must be in `orParts`, not here.
+`match_count`/`match_total` keep today's names and meaning (shown vs true
+total); rev 1 renamed `match_count` to `session_count` silently, which is an
+undocumented change to recorded metadata. `orRecorded` is not model-visible, so
+anything the agent needs for its next argument must be in `orParts`, not here.
 
 ### 6.5 The `toDesc` rewrite (gate finding: rev 1 left it unspecified)
 
