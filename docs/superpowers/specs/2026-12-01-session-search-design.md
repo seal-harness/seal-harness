@@ -281,15 +281,14 @@ data SearchQuery = SearchQuery
   , sqAuthor           :: !AuthorFilter
   , sqMaxSnippets      :: !Int           -- ^ default 3 (Decision 3 — NOT tunable)
   , sqSnippetWidth     :: !Int           -- ^ default 120
-  , sqRedactSecretOps  :: !(Set OpName)  -- ^ from Registry.secretOpcodes
   , sqMatchDescription :: !(Maybe Text)  -- ^ Just desc: desc-only candidate to
                                          --   include under FilterAny (DoD 9)
   } deriving stock (Eq, Show)
 
-defaultSearchQuery :: Text -> Set OpName -> SearchQuery
-defaultSearchQuery t ops = SearchQuery
+defaultSearchQuery :: Text -> SearchQuery
+defaultSearchQuery t = SearchQuery
   { sqText = t, sqAuthor = FilterAny, sqMaxSnippets = 3
-  , sqSnippetWidth = 120, sqRedactSecretOps = ops, sqMatchDescription = Nothing }
+  , sqSnippetWidth = 120, sqMatchDescription = Nothing }
 
 data Hit = Hit
   { hitIndex   :: !Int      -- ^ global conversation.jsonl line index
@@ -377,16 +376,21 @@ go :: Int -> Set ToolCallId -> [Hit] -> Int -> SessionHits
 
 Per message, in this order (steps 1-2 are the correction above):
 
-1. Redact first: replace every `CbToolResult` whose tool-call id is in the
-   accumulator with the existing `<redacted:secret>` placeholder
-   (`Transcript.hs:774`) — reused, not re-invented.
-2. Seed the accumulator from this message's `CbToolUse` blocks for
-   `sqRedactSecretOps`. Tool-use precedes its result (`Loop.hs:608-614`), and
-   the set is threaded across batches, so a use in batch N redacts a result in
-   batch N+1.
-3. Match against the redacted content only.
-4. Emit hits whose Author matches the filter, and count everything into
-   `shTotal` including hits beyond `sqMaxSnippets`.
+1. Seed first: add this message's `CbToolUse` ids for the module-level
+   `secretOpcodes` (`Registry.hs:99-100`) to the accumulator, exactly as
+   `redactWindowedRead` does (`Session.hs:310`). Seeding must precede redaction
+   within the same message, since a message may carry a tool-use and its result
+   together; redacting first would miss that case.
+2. Then redact: replace every `CbToolResult` whose id is in the accumulator
+   with the existing `<redacted:secret>` placeholder (`Transcript.hs:774`),
+   reused rather than re-invented.
+3. Match against the redacted content only. A secret's bytes are never
+   consulted, which is what closes the oracle.
+4. Emit hits whose `Author` matches the filter, and count everything into
+   `shTotal` beyond `sqMaxSnippets`.
+
+The accumulator is threaded through the batch fold, so a tool-use in batch N
+redacts its result in batch N+1.
 
 Matching: case-insensitive substring via `T.toCaseFold` (`Search.hs:85`). One
 helper, one definition — F2's divergence cannot recur, and any prefilter may
@@ -405,8 +409,11 @@ one line (`T.unwords . T.words`), truncated at `sqSnippetWidth`.
 | `CbToolUse` | `[tool call: <opname>]` — arguments never rendered; they are not redacted (`Transcript.hs:770` covers results only) |
 | `CbToolResult` | `<opname>: <text>` |
 
-`sqRedactSecretOps` is threaded in from `Registry.secretOpcodes`
-(`Registry.hs:99-100`) so the engine has no ISA dependency.
+The secret-op set is the module-level `Registry.secretOpcodes`
+(`Registry.hs:99-100`), imported directly — not threaded through
+`SearchQuery`. `Seal.ISA.Ops.Session` already imports it that way for `get`
+(`Session.hs:52`); threading it would have been an inconsistency, and it is not
+caller-tunable state.
 
 ---
 
