@@ -28,23 +28,45 @@ function host(folders = FOLDERS, store?: ReturnType<typeof createFakePorts>) {
 
 const flush = () => new Promise<void>((r) => setTimeout(r, 0))
 const asked = (f: ReturnType<typeof createFakePorts>) => f.requests.map((r) => new URL(r.path, 'http://x').searchParams.get('path'))
-/** The tree as lines: two spaces per level, `+`/`-` for a closed/open folder, `@` a link, `!` failed. */
+/** The tree as lines: two spaces per level, `+`/`-` for a closed/open folder, `.` one known to hold no folders, `!` failed. */
 function lines(nodes: TreeNode[], depth = 0): string[] {
   return nodes.flatMap((n) => {
-    const mark = n.kind === 'folder' ? (n.expanded ? '-' : '+') : n.kind === 'link' ? '@' : ' '
+    const mark = n.leaf ? '.' : n.expanded ? '-' : '+'
     const own = `${'  '.repeat(depth)}${mark}${n.name}${n.selected ? ' *' : ''}${n.status === 'failed' ? ' !' : n.status === 'loading' ? ' …' : ''}`
     return [own, ...(n.children ? lines(n.children, depth + 1) : [])]
   })
 }
 
-it('is rooted at /, lists it once, and shows folders first; hidden names only on request; names that would escape never', async () => {
+it('is rooted at /, lists it once, and shows folders only; hidden names only on request; names that would escape never', async () => {
   const f = host()
   const t = openFolderTree(f.ports)
   t.start()
   await flush()
   expect(asked(f)).toEqual(['/'])
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['+home', '+srv', ' vmlinuz'])
-  expect(lines(treeNodes(t.get(), { showHidden: true, selected: null }))).toEqual(['+.snap', '+home', '+srv', ' vmlinuz'])
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['+home', '+srv'])
+  expect(lines(treeNodes(t.get(), { showHidden: true, selected: null }))).toEqual(['+.snap', '+home', '+srv'])
+})
+
+it('lists no files and no links; a folder is a leaf once it is listed and holds no folders, and can be opened until then', async () => {
+  const f = host()
+  const t = openFolderTree(f.ports)
+  t.start()
+  t.toggle('/home')
+  t.toggle('/srv')
+  await flush()
+  await flush()
+  // /srv is empty: a leaf. /home/user is not listed yet, so it may hold folders.
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  +user', '.srv'])
+  t.toggle('/home/user')
+  await flush()
+  // Its file a.md and its link current are not in the tree; src holds only a file, but isn't listed yet.
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  -user', '    +src', '.srv'])
+  t.toggle('/home/user/src')
+  await flush()
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  -user', '    .src', '.srv'])
+  // A folder whose only folder is hidden is a leaf while hidden names aren't shown.
+  expect(lines(treeNodes({ ...t.get(), listings: { ...t.get().listings, '/srv': [dir('.cache'), file('x')] } }, { showHidden: false, selected: null })).at(-1)).toBe('.srv')
+  expect(lines(treeNodes({ ...t.get(), listings: { ...t.get().listings, '/srv': [dir('.cache'), file('x')] } }, { showHidden: true, selected: null })).slice(-2)).toEqual(['-srv', '  +.cache'])
 })
 
 it('opens the folders above the address, but never one the person closed; the address itself is marked', async () => {
@@ -55,11 +77,11 @@ it('opens the folders above the address, but never one the person closed; the ad
   await flush()
   await flush()
   expect(lines(treeNodes(t.get(), { showHidden: false, selected: '/home/user/src/main.ts' }))).toEqual([
-    '-home', '  -user', '    -src', '       main.ts *', '     a.md', '    @current', '+srv', ' vmlinuz',
+    '-home', '  -user', '    .src', '+srv',
   ])
   t.toggle('/home/user')
   t.follow('/home/user/a.md')
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  +user', '+srv', ' vmlinuz'])
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  +user', '+srv'])
   // Opening it again by hand clears that; closing one above keeps it closed however the address moves.
   t.toggle('/home/user')
   t.toggle('/home')
@@ -77,7 +99,7 @@ it('lists a folder the first time it is opened, and only folders reached through
   t.toggle('/srv')
   expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toContain('-srv …')
   await flush()
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toContain('-srv')
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toContain('.srv')
   t.toggle('/srv')
   t.toggle('/srv')
   await flush()
@@ -117,7 +139,7 @@ it('a folder that fails to list says so and can be tried again; Refresh lists ev
   host(FOLDERS, f)
   t.retry('/srv')
   await flush()
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toContain('-srv')
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toContain('.srv')
   const before = f.requests.length
   t.refresh()
   await flush()

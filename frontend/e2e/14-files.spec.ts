@@ -212,10 +212,15 @@ test('the folder tree: folders above the address are open, a folder opens and cl
   await mine.click()
   await expect(mine).toHaveAttribute('aria-expanded', 'true')
   const sub = row(`${dir}/sub`)
+  // Folders only: the files beside sub are not in the tree.
+  await expect(sub).toBeVisible()
+  await expect(tree.locator(`a.files-tree-row[title^="${dir}/"]`)).toHaveCount(1)
+  // sub isn't listed yet, so it may hold folders; once listed it holds none, and has nothing to open.
+  await expect(sub).toHaveAttribute('aria-expanded', 'false')
   await sub.click()
   await expect(page).toHaveURL(addressOf(`${dir}/sub`))
-  await expect(sub).toHaveAttribute('aria-expanded', 'true')
-  await expect(row(`${dir}/sub/inner.txt`)).toBeVisible()
+  await expect(sub).not.toHaveAttribute('aria-expanded')
+  await expect(row(`${dir}/sub/inner.txt`)).toHaveCount(0)
   // Hidden names stay hidden in the tree too until Show hidden is on.
   await expect(row(`${dir}/.hidden`)).toHaveCount(0)
 
@@ -228,7 +233,7 @@ test('the folder tree: folders above the address are open, a folder opens and cl
   // Opened again, the folders below come back as they were.
   await home.click()
   await expect(mine).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
-  await expect(sub).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
+  await expect(sub).toBeVisible({ timeout: 15_000 })
 })
 
 test('on a narrow window the folder tree opens from Folders and leads back to the list', async ({ page, gateway }) => {

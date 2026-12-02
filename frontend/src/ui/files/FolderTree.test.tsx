@@ -7,11 +7,11 @@ import { FolderTree } from './FolderTree'
 const dir = (name: string): FileEntry => ({ name, isDir: true, isSymlink: false, size: null, mtime: null })
 const file = (name: string): FileEntry => ({ name, isDir: false, isSymlink: false, size: 1, mtime: null })
 const link = (name: string): FileEntry => ({ name, isDir: false, isSymlink: true, size: 4, mtime: null })
-const FOLDERS: Record<string, FileEntry[]> = { '/': [dir('srv'), file('notes'), link('data')], '/srv': [file('a.txt')] }
+const FOLDERS: Record<string, FileEntry[]> = { '/': [dir('srv'), file('notes'), link('data')], '/srv': [dir('app'), file('a.txt')], '/srv/app': [file('b.txt')] }
 
 const flush = () => act(() => new Promise<void>((r) => setTimeout(r, 0)))
 
-it('folders open and close in place and lead there; a file leads there; a link is listed but not a link', async () => {
+it('folders open and close in place and lead there; files and links are not in it; a folder with no folders has nothing to open', async () => {
   const f = createFakePorts()
   f.answerHttp((req) => {
     const path = new URL(req.path, 'http://x').searchParams.get('path') ?? ''
@@ -20,24 +20,34 @@ it('folders open and close in place and lead there; a file leads there; a link i
   const tree = openFolderTree(f.ports)
   tree.start()
   const went: string[] = []
-  render(<FolderTree tree={tree} showHidden={false} selected="/notes" onOpen={(p) => went.push(p)} />)
+  render(<FolderTree tree={tree} showHidden={false} selected="/srv" onOpen={(p) => went.push(p)} />)
   await flush()
   const nav = screen.getByRole('navigation', { name: 'Folder tree' })
   const srv = within(nav).getByRole('link', { name: 'srv' })
   expect(srv).toHaveAttribute('aria-expanded', 'false')
-  expect(within(nav).getByRole('link', { name: 'notes' })).toHaveAttribute('aria-current', 'true')
-  expect(within(nav).queryByRole('link', { name: 'data' })).toBeNull()
-  expect(within(nav).getByText('data')).toBeInTheDocument()
+  expect(srv).toHaveAttribute('aria-current', 'true')
+  expect(within(nav).queryByText('notes')).toBeNull()
+  expect(within(nav).queryByText('data')).toBeNull()
 
   fireEvent.click(srv)
   await flush()
   expect(srv).toHaveAttribute('aria-expanded', 'true')
-  expect(within(nav).getByRole('link', { name: 'a.txt' })).toBeInTheDocument()
-  fireEvent.click(within(nav).getByRole('link', { name: 'a.txt' }))
+  expect(within(nav).queryByText('a.txt')).toBeNull()
+  const app = within(nav).getByRole('link', { name: 'app' })
+  // Not listed yet, so it may hold folders: it can be opened.
+  expect(app).toHaveAttribute('aria-expanded', 'false')
+  expect(app.querySelector('.files-tree-chevron')).toBeVisible()
+  fireEvent.click(app)
+  await flush()
+  // Listed, and it holds no folders: no arrow, nothing to open, and no "empty" either.
+  expect(app).not.toHaveAttribute('aria-expanded')
+  expect(app.querySelector('.files-tree-chevron')).not.toBeVisible()
+  expect(within(nav).queryByText('b.txt')).toBeNull()
+  expect(within(nav).queryByText('empty')).toBeNull()
   fireEvent.click(srv)
   expect(srv).toHaveAttribute('aria-expanded', 'false')
-  expect(within(nav).queryByRole('link', { name: 'a.txt' })).toBeNull()
-  expect(went).toEqual(['/srv', '/srv/a.txt', '/srv'])
+  expect(within(nav).queryByRole('link', { name: 'app' })).toBeNull()
+  expect(went).toEqual(['/srv', '/srv/app', '/srv'])
 })
 
 it('every row is a link to its place; a click with a modifier is left to the browser and changes nothing here', async () => {
@@ -54,7 +64,6 @@ it('every row is a link to its place; a click with a modifier is left to the bro
   const nav = screen.getByRole('navigation', { name: 'Folder tree' })
   const srv = within(nav).getByRole('link', { name: 'srv' })
   expect(srv).toHaveAttribute('href', '/files?path=%2Fsrv')
-  expect(within(nav).getByRole('link', { name: 'notes' })).toHaveAttribute('href', '/files?path=%2Fnotes')
   expect(fireEvent.click(srv, { metaKey: true })).toBe(true)
   await flush()
   expect(srv).toHaveAttribute('aria-expanded', 'false')

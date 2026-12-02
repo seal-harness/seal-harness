@@ -33,11 +33,13 @@ export type TreeState = {
   showHidden: boolean
 }
 
+/** A folder in the tree: files and links are never in it. */
 export type TreeNode = {
   path: string
   name: string
-  kind: 'folder' | 'file' | 'link'
   expanded: boolean
+  /** Listed and known to hold no folders (as shown): there is nothing to open. Until it is listed, it may hold some. */
+  leaf: boolean
   selected: boolean
   status: 'idle' | 'loading' | 'failed'
   /** A folder's entries, once open and listed. */
@@ -78,18 +80,21 @@ function above(path: string): string[] {
   }
 }
 
+/** The folders of a listing as shown: a link is never one, it isn't followed. */
+const folders = (entries: FileEntry[], showHidden: boolean) => visibleEntries(entries, showHidden).filter((e) => e.isDir && !e.isSymlink)
+
 /** The tree's nodes for a state: what is shown, open and marked. */
 export function treeNodes(state: TreeState, opts: { showHidden: boolean; selected: string | null }): TreeNode[] {
   const open = new Set(state.expanded)
   const failed = new Set(state.failed)
   const nodes = (folder: string): TreeNode[] =>
-    visibleEntries(state.listings[folder] ?? [], opts.showHidden).map((e) => {
+    folders(state.listings[folder] ?? [], opts.showHidden).map((e) => {
       const path = join(folder, e.name)
-      const kind = e.isSymlink ? 'link' : e.isDir ? 'folder' : 'file'
-      const expanded = kind === 'folder' && open.has(path)
       const listed = state.listings[path]
+      const leaf = listed !== undefined && folders(listed, opts.showHidden).length === 0
+      const expanded = !leaf && open.has(path)
       const status = failed.has(path) ? 'failed' : expanded && !listed ? 'loading' : 'idle'
-      return { path, name: e.name, kind, expanded, selected: path === opts.selected, status, ...(expanded && listed ? { children: nodes(path) } : {}) }
+      return { path, name: e.name, expanded, leaf, selected: path === opts.selected, status, ...(expanded && listed ? { children: nodes(path) } : {}) }
     })
   return nodes('/')
 }

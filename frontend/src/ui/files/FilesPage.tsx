@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { openFilesBrowser } from '../../core/files/browser'
 import { createChunkedDownload } from '../../core/files/chunked'
+import { normalise } from '../../core/files/paths'
 import { openFolderTree } from '../../core/files/tree'
 import { usePorts, useStore } from '../bind/core'
 import { saveBytes } from '../platform/browserPorts'
@@ -37,7 +38,8 @@ export function FilesPage({ path }: { path?: string }) {
   const d = useStore(download)
   const { folder, file } = state
   useEffect(() => tree.setShowHidden(state.showHidden), [tree, state.showHidden])
-  const selected = path ?? (folder.phase === 'ready' ? folder.path : null)
+  // The tree holds folders only: a file's own folder is the one marked.
+  const selected = folder.path ?? (path === undefined ? null : normalise(path))
   const refresh = () => { browser.refresh(); tree.refresh() }
   // The button that started the download, taken before it is disabled for the
   // lookup, so the size question can give the focus back to it.
