@@ -1129,9 +1129,11 @@ options, so the human has no such control in chat):
   limitation is recorded rather than discovered as a bug report.
 - **`SECRET_MANAGE` secrets are persisted unredacted in the tool-call argument**
   (`cbInput`). A pre-existing transcript-hygiene bug, filed as **#381** and
-  deliberately out of scope here (operator decision, round 3). This design only
-  pins its own match unit to what `get` renders, so search adds no new
-  disclosure over data already on disk.
+  deliberately out of scope here (operator decision, round 3). For **this**
+  data specifically, search adds no new disclosure: the match unit is pinned to
+  what `get` renders and `renderBlock` never references `cbInput`. (The one
+  case search does worsen — a secret echoed into `CbText` or a description —
+  is disclosed separately below.)
 - **`BIN_EXEC`/`gh` results are not in `secretOpcodes`** — a command echoing an
   injected token is redacted by neither `get` nor search. This is a *result*
   leak.
