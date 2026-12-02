@@ -27,7 +27,7 @@ import { AskCard } from './AskCard'
 import { useTray } from './Attachments'
 import { CommandOutputs } from './CommandOutputs'
 import { Composer } from './Composer'
-import type { SendAgain } from './FailureRow'
+import type { Continue, SendAgain } from './FailureRow'
 import { FilesPanel } from './FilesPanel'
 import { ModelPicker } from './ModelPicker'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
@@ -100,6 +100,15 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
     return r
   }))
   const orphanState = useStore(orphanAnswer)
+  // A failed turn's Continue: the word "continue", sent like a message from the box.
+  const [cont] = useState<Continue>(() => {
+    const action = createAction(async () => {
+      const r = await sendMessage(ports, id, 'continue')
+      if (r.ok) onReply('continue', r.value)
+      return r
+    })
+    return { send: () => action.start(undefined) }
+  })
   const provider = providerName(session)
   const model = session?.model ?? null
   const [contextWindow, setContextWindow] = useState<{ key: string; window: number | null } | null>(null)
@@ -150,7 +159,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} onFork={canFork ? fork : undefined} empty={setup} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">

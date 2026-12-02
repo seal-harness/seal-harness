@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { FailedMessage } from '../../core/drafts/sendAgain'
+import type { ActionState } from '../../core/actions/runner'
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { FailureRow } from './FailureRow'
 
@@ -46,4 +47,47 @@ it('replaces the draft only when asked to, and names files Seal no longer has', 
   fireEvent.click(screen.getByRole('button', { name: 'Replace draft' }))
   expect(put).toEqual([message])
   expect(await screen.findByRole('status')).toHaveTextContent('Seal no longer has notes.txt, so it was not put back.')
+})
+
+describe('Continue', () => {
+  function withContinue(opts: { message?: FailedMessage | null; result?: ActionState } = {}) {
+    const sent: number[] = []
+    const cont = { send: () => { sent.push(1); return Promise.resolve(opts.result ?? { phase: 'done' as const }) } }
+    const sendAgain = { hasDraft: () => false, put: () => Promise.resolve([]) }
+    render(<FailureRow row={row} message={opts.message === undefined ? message : opts.message} sendAgain={sendAgain} cont={cont} />)
+    return sent
+  }
+
+  it('is the primary button, with Send again as the secondary one', () => {
+    withContinue()
+    const buttons = screen.getAllByRole('button').filter((b) => b.closest('.fail-actions'))
+    expect(buttons.map((b) => b.textContent)).toEqual(['Continue', 'Send again'])
+    expect(buttons[0]).toHaveClass('btn-primary')
+    expect(buttons[1]).not.toHaveClass('btn-primary')
+    expect(screen.getByText('Continue tells the agent to go on. Send again puts your message back in the box without sending it.')).toBeInTheDocument()
+  })
+
+  it('sends once when pressed, and says it was sent', async () => {
+    const sent = withContinue()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(sent).toEqual([1])
+    expect(await screen.findByRole('status')).toHaveTextContent('Sent "continue".')
+  })
+
+  it('says when sending failed', async () => {
+    withContinue({ result: { phase: 'failed', error: { kind: 'failed', message: 'Seal could not be reached.' } } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Not sent. Seal could not be reached.')
+  })
+
+  it('is offered even when the failed message is not known', () => {
+    withContinue({ message: null })
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('btn-primary')
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull()
+  })
+
+  it('is not offered where nothing can be sent', () => {
+    render(<FailureRow row={row} message={message} sendAgain={null} cont={null} />)
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+  })
 })

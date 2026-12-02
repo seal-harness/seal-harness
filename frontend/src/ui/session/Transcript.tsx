@@ -16,7 +16,7 @@ import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { DecisionRow } from './DecisionRow'
 import { failedMessage } from '../../core/drafts/sendAgain'
-import { FailureRow, type SendAgain } from './FailureRow'
+import { FailureRow, type Continue, type SendAgain } from './FailureRow'
 import { MessageRow } from './MessageRow'
 import { PreambleRow } from './PreambleRow'
 import { RawJsonDialog } from './RawJsonDialog'
@@ -130,6 +130,7 @@ export function Transcript({
   place: placeKeeper,
   seen: seenRecord,
   sendAgain = null,
+  cont = null,
   onFork,
   empty,
 }: {
@@ -139,6 +140,8 @@ export function Transcript({
   seen?: SeenRecord
   /** Lets a failed turn's card put its message back in the box. */
   sendAgain?: SendAgain | null
+  /** Lets a failed turn's card send "continue"; null when nothing can be sent now. */
+  cont?: Continue | null
   /** Offered at each message, step and answer a fork can start at. */
   onFork?: (at: number) => void
   /** Shown instead of "No messages yet." while there are none, e.g. the session's setup. */
@@ -527,7 +530,7 @@ export function Transcript({
                   <Fragment key={drawKey(row, replaced)}>
                     {row.key === newSince ? <NewSince /> : null}
                     {row.kind === 'message' && row.failed ? (
-                      <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} tabIndex={tab} targeted={targeted} />
+                      <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} cont={cont} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'message' ? (
                       <MessageRow row={row} agent={agent} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'decision' ? (

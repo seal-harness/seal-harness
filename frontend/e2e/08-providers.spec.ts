@@ -433,6 +433,27 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     await expect(row.getByRole('img', { name: 'Failed' })).toBeVisible()
   })
 
+  test('Continue sends "continue" as a new message, which starts a turn and is kept in the transcript', async ({ page }) => {
+    const name = await provider(page)
+    const text = `error: Tidy the changelog ${Date.now()}`
+    const id = await failedSession(page, name, text)
+    const card = page.getByRole('article', { name: 'Turn failed' })
+    await expect(card.getByRole('button', { name: 'Continue' })).toHaveClass(/btn-primary/)
+    await expect(card.getByRole('button', { name: 'Send again' })).not.toHaveClass(/btn-primary/)
+    const box = page.getByRole('textbox', { name: /^Message to / })
+    await box.fill('my own draft')
+    const before = (await seenSince(page)).length
+
+    await card.getByRole('button', { name: 'Continue' }).click()
+    await expect(card.getByRole('status')).toHaveText('Sent "continue".')
+    await turnReachedProvider(page, before)
+    await expect(messages(page).filter({ hasText: 'Received:' })).toContainText('continue')
+    await expect(box).toHaveValue('my own draft')
+    await page.reload()
+    await expect(page.getByRole('region', { name: 'Messages' }).getByText('continue', { exact: true })).toHaveCount(1)
+    expect(await (await page.request.get(`/api/sessions/${id}/transcript`)).text()).toContain('"continue"')
+  })
+
   test('Send again puts the failed message and its file back in the box, sends nothing, and asks before replacing a draft', async ({ page }) => {
     const name = await provider(page, 'bad-key')
     const text = `Summarise the notes ${Date.now()}`
