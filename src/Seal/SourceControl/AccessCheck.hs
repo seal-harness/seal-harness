@@ -39,6 +39,12 @@ module Seal.SourceControl.AccessCheck
   , AccessCheckDeps (..)
   , checkRepoAccess
   , httpProbeSend
+    -- * Listing branches
+  , BranchesResult (..)
+  , branchesResultJson
+  , branchesLogLine
+  , branchesReadLimit
+  , listRepoBranches
     -- * One check per repository at a time
   , SingleFlight
   , newSingleFlight
@@ -48,6 +54,7 @@ module Seal.SourceControl.AccessCheck
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar)
 import Control.Exception
   ( Exception (..), SomeAsyncException, SomeException, mask, throwIO, try )
+import Control.Monad (mfilter)
 import Data.Aeson (Value, object, (.=))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -72,7 +79,9 @@ import Seal.Security.Vault (VaultHandle (vhGet))
 import Seal.Security.Vault.Age (VaultError (..))
 import Seal.SourceControl.Clone
   ( ClonePlan (..), CloneError (..), patAuthorization, planClone )
+import Seal.SourceControl.RefAdvert (RefAdvert (..), maxBranches, parseAdvertisement)
 import Seal.SourceControl.Repo (RepoCredential (..), SourceRepo (..), hostAllowed, repoIdText)
+import Seal.Tools.Args (branchNameText)
 
 ----------------------------------------------------------------------------
 -- Results
@@ -321,9 +330,10 @@ classifyHttpException = \case
 
 -- | The check's outside world, injected so tests never touch the network.
 data AccessCheckDeps = AccessCheckDeps
-  { _accessCheck_send :: Request -> IO (Either HttpException ProbeReply)
-    -- ^ Send the probe. Production: 'httpProbeSend' on the provider TLS
-    -- manager, never the gateway's manager (it adds Seal's service token).
+  { _accessCheck_send :: Int -> Request -> IO (Either HttpException ProbeReply)
+    -- ^ Send the probe, reading at most the given number of body bytes.
+    -- Production: 'httpProbeSend' on the provider TLS manager, never the
+    -- gateway's manager (it adds Seal's service token).
   , _accessCheck_vault :: IO (Maybe VaultHandle)
     -- ^ The open vault, or 'Nothing' when it is locked.
   , _accessCheck_lsRemote :: SourceRepo -> IO (Either CloneError Text)
@@ -342,20 +352,43 @@ checkRepoAccess deps repo = case srCredential repo of
   _ -> checkToken deps repo
 
 checkToken :: AccessCheckDeps -> SourceRepo -> IO (Either VaultError AccessResult)
-checkToken deps repo = case mkProbeTarget repo of
-  Left cause -> pure (Right (AccessFailed cause))
+checkToken deps repo =
+  fmap (either AccessFailed (\(ms, ()) -> AccessOk AccessOverHttps ms))
+    <$> probeWithToken deps probeReadLimit repo (\_ r -> classifyProbe r)
+
+-- | Send the probe with the repository's token, reading at most @limit@
+-- bytes of the answer, and judge the answer with @judge@ while the token is
+-- still in scope (it gets the token's forms, to keep them out of what it
+-- returns). The token never leaves this function. 'Left' when nothing
+-- could be sent (the vault is not open).
+probeWithToken
+  :: AccessCheckDeps -> Int -> SourceRepo
+  -> ([ByteString] -> ProbeReply -> Either AccessCause a)
+  -> IO (Either VaultError (Either AccessCause (Word64, a)))
+probeWithToken deps limit repo judge = case mkProbeTarget repo of
+  Left cause -> pure (Right (Left cause))
   Right target -> _accessCheck_vault deps >>= \case
     Nothing -> pure (Left VaultLocked)
     Just vault -> vhGet vault (cVaultKey (srCredential repo)) >>= \case
-      Left (VaultKeyNotFound _) -> pure (Right (AccessFailed AccessSecretMissing))
+      Left (VaultKeyNotFound _) -> pure (Right (Left AccessSecretMissing))
       Left VaultNotFound -> pure (Left VaultLocked)
       Left e -> pure (Left e)
       Right token -> do
-        let req = probeRequest target (patAuthorization repo token)
-        timed deps AccessOverHttps $ trySync (_accessCheck_send deps req) >>= \case
-          Left _ -> pure (Left AccessUnreachable)
-          Right (Left e) -> pure (Left (classifyHttpException e))
-          Right (Right r) -> pure (classifyProbe r)
+        let authorization = patAuthorization repo token
+            secrets = filter (not . BS.null)
+              [token, fromMaybe authorization (BS.stripPrefix "Basic " authorization)]
+            req = probeRequest target authorization
+        started <- _accessCheck_clockMs deps
+        outcome <- timeout (_accessCheck_timeoutMicros deps) $
+          trySync (_accessCheck_send deps limit req) >>= \case
+            Left _ -> pure (Left AccessUnreachable)
+            Right (Left e) -> pure (Left (classifyHttpException e))
+            Right (Right r) -> pure (judge secrets r)
+        ended <- _accessCheck_clockMs deps
+        pure $ Right $ case outcome of
+          Nothing -> Left AccessTimedOut
+          Just (Left cause) -> Left cause
+          Just (Right a) -> Right (ended - started, a)
 
 checkDeployKey :: AccessCheckDeps -> SourceRepo -> IO (Either VaultError AccessResult)
 checkDeployKey deps repo = do
@@ -381,17 +414,6 @@ checkDeployKey deps repo = do
       CloneAgentError _ -> failed AccessKeyNotAccepted
       CloneGitFailed _ -> failed AccessKeyNotAccepted
 
--- | Run a probe under the overall timeout and time it.
-timed :: AccessCheckDeps -> AccessHow -> IO (Either AccessCause ()) -> IO (Either VaultError AccessResult)
-timed deps how act = do
-  started <- _accessCheck_clockMs deps
-  outcome <- timeout (_accessCheck_timeoutMicros deps) act
-  ended <- _accessCheck_clockMs deps
-  pure $ Right $ case outcome of
-    Nothing -> AccessFailed AccessTimedOut
-    Just (Left cause) -> AccessFailed cause
-    Just (Right ()) -> AccessOk how (ended - started)
-
 -- | Catch synchronous exceptions only, so the timeout's own exception still
 -- reaches 'timeout'. The caught exception is dropped unseen.
 trySync :: IO a -> IO (Either SomeException a)
@@ -399,16 +421,75 @@ trySync act = try act >>= \case
   Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
   other -> pure other
 
--- | Send the probe on the given manager, reading at most 'probeReadLimit'
--- bytes of the body. Pass the provider TLS manager.
-httpProbeSend :: Manager -> Request -> IO (Either HttpException ProbeReply)
-httpProbeSend mgr req = try $ withResponse req mgr $ \resp -> do
-  body <- brReadSome (responseBody resp) probeReadLimit
+-- | Send the probe on the given manager, reading at most @limit@ bytes of
+-- the body. Pass the provider TLS manager.
+httpProbeSend :: Manager -> Int -> Request -> IO (Either HttpException ProbeReply)
+httpProbeSend mgr limit req = try $ withResponse req mgr $ \resp -> do
+  body <- brReadSome (responseBody resp) limit
   pure ProbeReply
     { _probeReply_status = statusCode (responseStatus resp)
     , _probeReply_headers = responseHeaders resp
     , _probeReply_body = BL.toStrict body
     }
+
+----------------------------------------------------------------------------
+-- Listing branches
+----------------------------------------------------------------------------
+
+-- | How much of the advertisement is read when listing branches: 128 KiB.
+-- A branch line is about 60 bytes plus the name, and git sorts
+-- @refs\/heads\/*@ before @refs\/pull\/*@ and @refs\/tags\/*@, so this
+-- holds 'maxBranches' branches with names averaging well over 100
+-- characters. A repository with many pull requests or tags advertises
+-- megabytes after its branches; those are never read.
+branchesReadLimit :: Int
+branchesReadLimit = 131072
+
+-- | The branches of a repository, or why Seal could not list them.
+data BranchesResult
+  = BranchesOk !RefAdvert
+  | BranchesFailed !AccessCause
+  deriving stock (Eq, Show)
+
+-- | @{ok:true, branches, default, truncated}@ or @{ok:false, cause, error}@
+-- with the access check's cause codes.
+branchesResultJson :: BranchesResult -> Value
+branchesResultJson = \case
+  BranchesOk a -> object
+    [ "ok" .= True
+    , "branches" .= map branchNameText (_refAdvert_branches a)
+    , "default" .= fmap branchNameText (_refAdvert_default a)
+    , "truncated" .= _refAdvert_truncated a
+    ]
+  BranchesFailed cause -> accessResultJson (AccessFailed cause)
+
+-- | One structured log line: the repository id and the count or the cause.
+-- No address, header, answer text or branch name.
+branchesLogLine :: SourceRepo -> BranchesResult -> Text
+branchesLogLine r = \case
+  BranchesOk a -> "repo-branches id=" <> repoIdText (srId r) <> " count=" <> T.pack (show (length (_refAdvert_branches a)))
+  BranchesFailed cause -> "repo-branches id=" <> repoIdText (srId r) <> " cause=" <> accessCauseWire cause
+
+-- | The branches of a token or bot-account repository, from the same probe
+-- the access check sends, reading up to 'branchesReadLimit'. A deploy-key
+-- repository has no list ('AccessUnsupported'): its only way in is
+-- @git ls-remote@ over SSH, which Seal does not widen to this. A branch
+-- whose name holds the token is left out. 'Left' when nothing could be
+-- sent (the vault is not open).
+listRepoBranches :: AccessCheckDeps -> SourceRepo -> IO (Either VaultError BranchesResult)
+listRepoBranches deps repo = case srCredential repo of
+  CredDeployKey _ -> pure (Right (BranchesFailed AccessUnsupported))
+  _ -> fmap (either BranchesFailed (BranchesOk . snd))
+         <$> probeWithToken deps branchesReadLimit repo judge
+  where
+    judge secrets r = do
+      classifyProbe r
+      a <- maybe (Left AccessUnexpected) Right (parseAdvertisement maxBranches (_probeReply_body r))
+      let clean b = not (any (`BS.isInfixOf` TE.encodeUtf8 (branchNameText b)) secrets)
+      pure a
+        { _refAdvert_branches = filter clean (_refAdvert_branches a)
+        , _refAdvert_default = mfilter clean (_refAdvert_default a)
+        }
 
 ----------------------------------------------------------------------------
 -- Single flight

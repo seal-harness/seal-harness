@@ -92,7 +92,9 @@ import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.Session.Workdir (SessionExec (..))
 import Seal.Session.ExecCache (newSessionExecCache)
 import Seal.SourceControl.Clone (stubCloneDeps)
-import Seal.SourceControl.AccessCheck (AccessCause (..), AccessHow (..), AccessResult (..), accessHeadline)
+import Seal.SourceControl.AccessCheck (AccessCause (..), AccessHow (..), AccessResult (..), BranchesResult (..), accessHeadline)
+import Seal.SourceControl.RefAdvert (RefAdvert (..))
+import Seal.Tools.Args (mkBranchName)
 import Seal.Tools.Exec.Types (RemotePath, mkRemotePath)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
@@ -4533,6 +4535,77 @@ spec = describe "Seal.Gateway.API" $ do
             Just (A.Object o) -> do
               lookupK "code" o `shouldBe` Just (A.String "vault_locked")
               lookupK "ok" o `shouldBe` Nothing
+            _ -> expectationFailure "expected a JSON object"
+
+    describe "GET /api/repos/:id/branches" $ do
+      let addRepo app = do
+            req <- testPost ["api", "repos"]
+              (A.encode (A.object
+                [ "id" .= ("docs" :: T.Text)
+                , "url" .= ("https://github.com/acme/docs.git" :: T.Text)
+                , "vcs_kind" .= ("github" :: T.Text)
+                , "credential" .= A.object [ "kind" .= ("pat" :: T.Text), "vault_key" .= ("seal-pat-docs" :: T.Text) ]
+                ]))
+            (st, _) <- runAppBody app req
+            st `shouldBe` 201
+          withBranches tmp answer = do
+            deps <- mkRepoApp tmp
+            seen <- newIORef []
+            let list r = modifyIORef' seen (r :) >> answer
+            pure (apiApp deps { adSetup = stubSetupDeps { sdRepoBranches = list } }, seen)
+          getBranches app rid = runAppBody app (testRequest methodGet ["api", "repos", rid, "branches"])
+          keysOf body = case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> Just (sort (map Key.toText (KeyMap.keys o)))
+            _ -> Nothing
+          advert = RefAdvert
+            { _refAdvert_branches = either (const []) pure (mkBranchName "dev") <> either (const []) pure (mkBranchName "main")
+            , _refAdvert_default = either (const Nothing) Just (mkBranchName "main")
+            , _refAdvert_truncated = False
+            }
+
+      it "a list is 200 {ok, branches, default, truncated} for the stored repository" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withBranches tmp (pure (Right (BranchesOk advert)))
+          addRepo app
+          (st, body) <- getBranches app "docs"
+          st `shouldBe` 200
+          A.decode body `shouldBe` Just (A.object
+            [ "ok" .= True, "branches" .= (["dev", "main"] :: [T.Text]), "default" .= ("main" :: T.Text), "truncated" .= False ])
+          listed <- readIORef seen
+          map srUrl listed `shouldBe` ["https://github.com/acme/docs.git"]
+
+      it "a failure is 200 {ok:false, cause, error} with the access check's cause" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withBranches tmp (pure (Right (BranchesFailed AccessNotFound)))
+          addRepo app
+          (st, body) <- getBranches app "docs"
+          st `shouldBe` 200
+          keysOf body `shouldBe` Just ["cause", "error", "ok"]
+          A.decode body `shouldBe` Just (A.object
+            [ "ok" .= False, "cause" .= ("not-found" :: T.Text), "error" .= accessHeadline AccessNotFound ])
+
+      it "an unknown repository is 404 and nothing is asked" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withBranches tmp (pure (Right (BranchesOk advert)))
+          (st, _) <- getBranches app "nope"
+          st `shouldBe` 404
+          readIORef seen `shouldReturn` []
+
+      it "a malformed id is 400" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withBranches tmp (pure (Right (BranchesOk advert)))
+          (st, _) <- getBranches app "bad.id"
+          st `shouldBe` 400
+          readIORef seen `shouldReturn` []
+
+      it "a vault that is not open gets the locked-vault answer" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withBranches tmp (pure (Left VaultLocked))
+          addRepo app
+          (st, body) <- getBranches app "docs"
+          st `shouldBe` 500
+          case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "vault_locked")
             _ -> expectationFailure "expected a JSON object"
 
     it "GET /api/repos returns 200 + [] when the registry is empty" $

@@ -30,13 +30,16 @@ import Network.HTTP.Types (ResponseHeaders)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
+import Text.Printf (printf)
 
 import Seal.Security.Vault (VaultHandle)
 import Seal.Security.Vault.Age (VaultError (..))
 import Seal.SourceControl.AccessCheck
 import Seal.SourceControl.Clone (CloneError (..), renderPatHeader)
+import Seal.SourceControl.RefAdvert (RefAdvert (..))
 import Seal.SourceControl.Repo (RepoCredential (..), SourceRepo (..), VcsKind (..), mkRepoId)
 import Seal.TestHelpers.FakeVault (makeFakeVault, makeLockedVault)
+import Seal.Tools.Args (branchNameText)
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -67,6 +70,10 @@ sentinel = "SENTINEL-ghp-0123456789abcdef"
 advertisement :: ByteString
 advertisement = "001e# service=git-upload-pack\n0000"
 
+-- | One pkt-line: its length in four hex digits, then the line.
+pkt :: ByteString -> ByteString
+pkt b = BC.pack (printf "%04x" (BS.length b + 4)) <> b
+
 reply :: Int -> ResponseHeaders -> ByteString -> ProbeReply
 reply s hs b = ProbeReply { _probeReply_status = s, _probeReply_headers = hs, _probeReply_body = b }
 
@@ -79,7 +86,7 @@ depsWith :: VaultHandle -> (Request -> IO (Either HttpException ProbeReply)) -> 
 depsWith vh send = do
   tick <- newIORef (0 :: Integer)
   pure AccessCheckDeps
-    { _accessCheck_send = send
+    { _accessCheck_send = const send
     , _accessCheck_vault = pure (Just vh)
     , _accessCheck_lsRemote = \_ -> pure (Left (CloneGitFailed 128))
     , _accessCheck_clockMs = fromIntegral <$> atomicModifyIORef' tick (\t -> (t + 7, t))
@@ -355,6 +362,77 @@ spec = describe "Seal.SourceControl.AccessCheck" $ do
     it "a failure is {ok, cause, error} and nothing else" $
       accessResultJson (AccessFailed AccessNotFound) `shouldBe` object
         [ "ok" .= False, "cause" .= ("not-found" :: Text), "error" .= accessHeadline AccessNotFound ]
+
+  describe "listRepoBranches" $ do
+    let refsAdvert extra =
+          advertisement
+            <> pkt (BC.replicate 40 'a' <> " HEAD\0multi_ack symref=HEAD:refs/heads/main\n")
+            <> pkt (BC.replicate 40 'a' <> " refs/heads/dev\n")
+            <> pkt (BC.replicate 40 'a' <> " refs/heads/main\n")
+            <> mconcat [ pkt (BC.replicate 40 'a' <> " refs/heads/" <> e <> "\n") | e <- extra ]
+            <> pkt (BC.replicate 40 'a' <> " refs/tags/v1\n")
+            <> "0000"
+        withSend send = do
+          vh <- tokenVault
+          deps <- depsWith vh (\_ -> pure (Right (reply 500 [] "")))
+          limits <- newIORef []
+          reqs <- newIORef []
+          let deps' = deps { _accessCheck_send = \n req -> modifyIORef' limits (n :) >> modifyIORef' reqs (req :) >> send req }
+          pure (deps', limits, reqs)
+        namesOf = \case
+          Right (BranchesOk a) -> Just (map branchNameText (_refAdvert_branches a), fmap branchNameText (_refAdvert_default a))
+          _ -> Nothing
+    it "lists the branches and the default from the same probe, reading up to its own limit" $ do
+      (deps, limits, reqs) <- withSend (answering (reply 200 gitHeaders (refsAdvert [])))
+      res <- listRepoBranches deps patRepo
+      namesOf res `shouldBe` Just (["dev", "main"], Just "main")
+      readIORef limits `shouldReturn` [branchesReadLimit]
+      sent <- readIORef reqs
+      map path sent `shouldBe` ["/acme/widgets.git/info/refs"]
+      map redirectCount sent `shouldBe` [0]
+      [ "Authorization: " <> TE.decodeUtf8 v | req <- sent, (k, v) <- requestHeaders req, k == "Authorization" ]
+        `shouldBe` [renderPatHeader patRepo sentinel]
+    it "the access check still reads only its own limit" $ do
+      (deps, limits, _) <- withSend (answering (reply 200 gitHeaders advertisement))
+      _ <- checkRepoAccess deps patRepo
+      readIORef limits `shouldReturn` [probeReadLimit]
+    it "uses the access check's causes when the host refuses" $ do
+      (deps, _, _) <- withSend (answering (reply 401 [] "Bad credentials"))
+      listRepoBranches deps patRepo `shouldReturn` Right (BranchesFailed AccessTokenRejected)
+    it "an answer that is not an advertisement is unexpected-answer" $ do
+      (deps, _, _) <- withSend (answering (reply 200 [("Content-Type", "text/html")] "<html>"))
+      listRepoBranches deps patRepo `shouldReturn` Right (BranchesFailed AccessUnexpected)
+    it "a locked vault lists nothing" $ do
+      (deps, _, _) <- withSend (answering (reply 200 gitHeaders (refsAdvert [])))
+      listRepoBranches deps { _accessCheck_vault = pure Nothing } patRepo `shouldReturn` Left VaultLocked
+    it "a deploy-key repository has no list, and nothing is sent" $ do
+      (deps, _, reqs) <- withSend (answering (reply 200 gitHeaders (refsAdvert [])))
+      listRepoBranches deps deployRepo `shouldReturn` Right (BranchesFailed AccessUnsupported)
+      length <$> readIORef reqs `shouldReturn` 0
+    it "a branch named with the token is left out" $ do
+      let b64 = B64.encode ("x-access-token:" <> sentinel)
+      (deps, _, _) <- withSend (answering (reply 200 gitHeaders (refsAdvert [sentinel, "x" <> b64, "ok"])))
+      res <- listRepoBranches deps patRepo
+      namesOf res `shouldBe` Just (["dev", "main", "ok"], Just "main")
+    prop "the token never appears in the JSON or the log line, whatever the host answers" $
+      forAll (chooseInt (100, 599)) $ \s -> forAll genHeaders $ \hs -> forAll (elements [refsAdvert [sentinel], advertisement, "junk"]) $ \b -> ioProperty $ do
+        (deps, _, _) <- withSend (answering (reply s (("X-Echo", sentinel) : hs) (b <> sentinel)))
+        res <- listRepoBranches deps patRepo
+        let b64 = B64.encode ("x-access-token:" <> sentinel)
+        pure $ case res of
+          Left _ -> property False
+          Right r -> property (not (any (\o -> containsBytes sentinel o || containsBytes b64 o)
+            [encode (branchesResultJson r), BL.fromStrict (TE.encodeUtf8 (branchesLogLine patRepo r))]))
+
+  describe "branchesResultJson" $ do
+    it "a list is {ok, branches, default, truncated}" $ do
+      vh <- tokenVault
+      deps <- depsWith vh (answering (reply 200 gitHeaders
+        (advertisement <> pkt (BC.replicate 40 'a' <> " refs/heads/main\0symref=HEAD:refs/heads/main\n") <> "0000")))
+      res <- listRepoBranches deps patRepo
+      fmap (encode . branchesResultJson) res `shouldBe` Right "{\"branches\":[\"main\"],\"default\":\"main\",\"ok\":true,\"truncated\":false}"
+    it "a failure is the access check's {ok, cause, error}" $
+      branchesResultJson (BranchesFailed AccessNotFound) `shouldBe` accessResultJson (AccessFailed AccessNotFound)
 
   describe "singleFlight" $ do
     it "a second call while one runs shares its result instead of running again" $ do

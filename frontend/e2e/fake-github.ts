@@ -10,6 +10,21 @@ import { join } from 'node:path'
 export const REJECTED_TOKEN = 'ghp_e2e-rejected'
 /** An owner whose repositories the stand-in doesn't show to any token. */
 export const MISSING_OWNER = 'e2e-missing'
+/** The branches every repository the stand-in shows has, in git's order; HEAD points at `main`. */
+export const BRANCHES = ['dev', 'feature/login', 'main'] as const
+
+/** One pkt-line: its length in four hex digits (counting themselves), then the line. */
+const pkt = (line: string) => (Buffer.byteLength(line) + 4).toString(16).padStart(4, '0') + line
+
+/** A git upload-pack advertisement as GitHub sends it, with pull request and tag refs after the branches. */
+function advertisement(): string {
+  const id = 'a'.repeat(40)
+  const refs = [...BRANCHES.map((b) => `refs/heads/${b}`), 'refs/pull/1/head', 'refs/tags/v1']
+  return pkt('# service=git-upload-pack\n') + '0000'
+    + pkt(`${id} HEAD\0multi_ack side-band-64k symref=HEAD:refs/heads/main agent=git/github-e2e\n`)
+    + refs.map((r) => pkt(`${id} ${r}\n`)).join('')
+    + '0000'
+}
 
 /**
  * A stand-in for github.com's Git endpoint, so no test reaches GitHub. The
@@ -19,7 +34,8 @@ export const MISSING_OWNER = 'e2e-missing'
  * from here. Only github.com is let through; any other host is refused.
  *
  * It answers like GitHub's smart-HTTP endpoint: 401 for the rejected token,
- * 404 for the missing owner, otherwise a git upload-pack advertisement.
+ * 404 for the missing owner, otherwise a git upload-pack advertisement
+ * listing {@link BRANCHES}.
  */
 export async function startFakeGithub(): Promise<{ proxyUrl: string; caFile: string; close(): Promise<void> }> {
   const dir = await mkdtemp(join(tmpdir(), 'seal-e2e-github-'))
@@ -40,7 +56,7 @@ export async function startFakeGithub(): Promise<{ proxyUrl: string; caFile: str
     if (!token || token === REJECTED_TOKEN) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitHub"' }).end(`Invalid credentials for ${token}`); return }
     if (m[1] === MISSING_OWNER) { res.writeHead(404).end('Repository not found.'); return }
     res.writeHead(200, { 'Content-Type': 'application/x-git-upload-pack-advertisement' })
-    res.end('001e# service=git-upload-pack\n0000')
+    res.end(advertisement())
   }
   const github = createHttpsServer({ key: await readFile(join(dir, 'leaf.key')), cert: await readFile(join(dir, 'leaf.pem')) }, answer)
   await new Promise<void>((resolve) => github.listen(0, '127.0.0.1', resolve))

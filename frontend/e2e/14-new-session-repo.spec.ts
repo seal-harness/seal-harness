@@ -15,7 +15,7 @@ test('a session started with a repository clones it before the first message and
   const text = `prompt-has: ${REPO_AGENT_TEXT} | ${REPO_SKILL} | seal-usage | ${Date.now()}`
   await message(page).fill(text)
   await page.getByLabel('Repository').fill(repo.url)
-  await expect(page.getByLabel('Branch')).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Branch' })).toBeVisible()
   await page.getByRole('button', { name: 'Start session' }).click()
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/, { timeout: 60_000 })
   const id = new URL(page.url()).pathname.split('/')[2]!
@@ -44,10 +44,10 @@ test('a repository that cannot be cloned keeps the message; Send anyway sends it
   await page.getByLabel('Repository').fill('file:///tmp/repo')
   await expect(page.getByText('The address must start with https://')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Start session' })).toBeDisabled()
-  await page.getByLabel('Branch').fill('bad..branch')
+  await page.getByRole('combobox', { name: 'Branch' }).fill('bad..branch')
   await page.getByLabel('Repository').fill('git://127.0.0.1:1/nothing-here')
   await expect(page.getByText("The branch can't contain two dots in a row.")).toBeVisible()
-  await page.getByLabel('Branch').fill('')
+  await page.getByRole('combobox', { name: 'Branch' }).fill('')
 
   await page.getByRole('button', { name: 'Start session' }).click()
   const notice = page.getByRole('status').filter({ hasText: 'setting it up failed' })
@@ -110,7 +110,7 @@ test('a repository from Settings is picked by its name, cloned with its sign-in,
     await expect(list.getByRole('option', { name: new RegExp(other.id) })).toContainText('github.com/acme/e2e-other')
     await list.getByRole('option', { name: new RegExp(mine.id) }).click()
     await expect(box).toHaveValue(mine.id)
-    await expect(page.getByLabel('Branch')).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'Branch' })).toBeVisible()
 
     const setUp = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/setup-repo'))
     await page.getByRole('button', { name: 'Start session' }).click()
