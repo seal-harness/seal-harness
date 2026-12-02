@@ -360,7 +360,7 @@ drops undecodable lines. Add to `Seal.Transcript.ConvIndex`:
 -- indices of the lines that survive are their true conversation.jsonl
 -- positions. Batched: memory is bounded by (end - start) lines.
 readConvIndexed :: FilePath -> FilePath -> Int -> Int
-                -> IO (Either ConvIndexError [(Int, A.Value)])
+                -> IO (Either Text [(Int, A.Value)])
 ```
 
 Implementation mirrors `readConvLinesRaw` (`ConvIndex.hs:99-127`), pairing each
@@ -371,6 +371,11 @@ store is read in 500-line windows and never fully resident.
 Decode boundary: the `Value` is decoded once into `Message` at the engine
 boundary — `A.fromJSON` on the paired `Value`. An undecodable line yields no
 hit but does not shift its neighbours' indices.
+
+Returns `Either Text`, matching its sibling `readConvLinesRaw`
+(`ConvIndex.hs:99`) rather than `ConvIndexError`: the ADT's three constructors
+cannot express "conversation.jsonl not found" or "index offset out of bounds",
+which are the failures this reader actually documents.
 
 Index pairing must happen before BOTH the empty-line filter and the decode.
 `readConvLinesRaw` first drops blank lines with `filter (not . BS.null)`
