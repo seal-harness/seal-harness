@@ -238,7 +238,7 @@ metaWithNothing = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing, smAgentChosen = False
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smMachine    = Nothing
   , smCreatedAt  = fixtureTime
   , smLastActive = fixtureTime

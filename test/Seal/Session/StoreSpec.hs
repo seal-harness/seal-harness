@@ -76,7 +76,7 @@ spec = describe "Seal.Session.Store" $ do
                 , smRepoUrl = Nothing
                 ,smMachine    = Nothing
                 , smRepoBranch = Nothing
-                , smBranchedFrom = Nothing, smAgentChosen = False
+                , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
                 , smCreatedAt = aTime, smLastActive = la }
         mk "20260701-120000-001" aTime
         mk "20260701-120000-002" (aTime { utctDay = fromGregorian 2026 7 2 })
@@ -103,7 +103,7 @@ spec = describe "Seal.Session.Store" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
-              , smBranchedFrom = Nothing, smAgentChosen = False
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = aTime, smLastActive = aTime }
         saveChildSessionMeta paths parent child childMeta
         let childMetaPath = agentSessionDir paths parent child </> "session.json"
@@ -128,7 +128,7 @@ spec = describe "Seal.Session.Store" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
-              , smBranchedFrom = Nothing, smAgentChosen = False
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = aTime, smLastActive = aTime }
         saveChildSessionMeta paths parent child childMeta
         metas <- listSessions paths

@@ -560,7 +560,7 @@ dispatchApi deps req respond =
               respond (handleSetupRepoResponse eRes)
     -- GET /api/sessions/:id/agents — the session-scoped agent-defs list
     -- (workdir ⊕ user, workdir-wins). Returns 200 + AgentInfo[] with
-    -- isDefault per §3.2 (user default_agent > repo agents.md > none);
+    -- isDefault per §3.2 (repo agents.md > user default_agent > none);
     -- 404 for an unknown session (no session.json). The frontend's
     -- Session setup Agent dropdown populates from this (W3).
     (m', ["api", "sessions", sid, "agents"]) | m' == methodGet -> do
@@ -1749,6 +1749,7 @@ handleSessionFork deps parentSid n = do
             , smSystemOverride = smSystemOverride parent
             , smSealFrontMatter = smSealFrontMatter parent
             , smAgentChosen = smAgentChosen parent
+            , smModelChosen = smModelChosen parent
             }
       r <- forkSession paths parentSid n child
       case r of
@@ -1777,8 +1778,12 @@ handleBareSessionNew deps v = do
           channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
       fresh <- newSessionMeta paths provider model channel mAgent mMachine
       -- An agent named in the request is the person's choice: a repository
-      -- cloned into the session later does not replace it.
-      let meta = fresh { smAgentChosen = isJust (lookupBodyStr "agent") }
+      -- cloned into the session later does not replace it. The same holds
+      -- for a provider or model named in the request.
+      let meta = fresh
+            { smAgentChosen = isJust (lookupBodyStr "agent")
+            , smModelChosen = isJust (lookupBodyStr "provider") || isJust (lookupBodyStr "model")
+            }
       saveSessionMeta paths meta
       triggerBroadcast deps
       pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))

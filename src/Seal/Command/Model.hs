@@ -275,7 +275,7 @@ useCmd pr resolveMeta save mWriter provLbl mModel = commandAction $ \caps ->
         Nothing -> ccSend caps "no active session to update"
         Just m0 -> do
           let lbl = providerLabel kp
-              m1 = m0 { smProvider = lbl, smModel = model }
+              m1 = m0 { smProvider = lbl, smModel = model, smModelChosen = True }
               confirm = "session model set to " <> lbl <> "/" <> model
           save m1
           case mWriter of

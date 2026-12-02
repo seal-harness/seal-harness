@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { ModelOption } from '../../core/sessions/choices'
 import { choiceLabel, enterChoice, modelRows, type ModelFacts, type ModelRow } from '../../core/sessions/modelBox'
+import { useListPlace } from './useListPlace'
 
 const BARE = { border: 0, background: 'transparent', color: 'inherit', font: 'inherit', padding: 0, outline: 'none' } as const
 
@@ -28,25 +29,13 @@ export function ModelBox({ facts, value, onChange, disabled, label = 'Model' }: 
   const text = editing ? draft : shown
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
-  const [place, setPlace] = useState<CSSProperties | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const wrap = useRef<HTMLSpanElement>(null)
+  const place = useListPlace(open, wrap)
   const listId = useId()
 
   const rows = modelRows(facts, text, value)
   const picks = rows.filter(pickable)
-
-  useEffect(() => {
-    if (!open) return
-    const measure = () => {
-      const r = wrap.current?.getBoundingClientRect()
-      if (r) setPlace({ position: 'fixed', left: r.left, top: r.bottom + 4, minWidth: Math.max(r.width, 280) })
-    }
-    measure()
-    window.addEventListener('scroll', measure, true)
-    window.addEventListener('resize', measure)
-    return () => { window.removeEventListener('scroll', measure, true); window.removeEventListener('resize', measure) }
-  }, [open])
 
   const commit = (m: ModelOption | null) => {
     onChange(m)

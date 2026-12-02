@@ -109,6 +109,12 @@ data SessionMeta = SessionMeta
     -- by a cloned repository's own @.agents\/agents.md@. 'False' for a session
     -- that still runs the agent it was given at creation (and for sessions
     -- written before this field existed).
+  , smModelChosen :: Bool
+    -- ^ Whether the person chose this session's provider and model
+    -- themselves (when starting it, or later with @/model@). A model nobody
+    -- chose follows the agent a cloned repository brings, when that agent
+    -- names one Seal can use. 'False' for sessions written before this
+    -- field existed.
   } deriving stock (Eq, Show)
 
 instance ToJSON SessionMeta where
@@ -130,6 +136,7 @@ instance ToJSON SessionMeta where
     , "created_at"  .= smCreatedAt m
     , "last_active" .= smLastActive m
     , "agent_chosen" .= smAgentChosen m
+    , "model_chosen" .= smModelChosen m
     ]
 
 instance FromJSON SessionMeta where
@@ -156,6 +163,7 @@ instance FromJSON SessionMeta where
     <*> o .:  "created_at"
     <*> o .:  "last_active"
     <*> o .:? "agent_chosen" .!= False
+    <*> o .:? "model_chosen" .!= False
     where
       machineOf t
         | t == machineNameText localMachineName = Just localMachineName

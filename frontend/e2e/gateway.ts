@@ -19,6 +19,8 @@ export type Gateway = {
   home: string
   /** The OpenAI mock's address, ending in /v1. */
   openaiUrl: string
+  /** The folder of stand-ins first on the gateway's PATH (see `standInBin`). */
+  standIns: string
   stop: () => Promise<void>
 }
 
@@ -35,6 +37,7 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
   const ollama = await startFakeOllama()
   const openai = await startFakeOpenAI()
   await mkdir(join(home, 'config'), { recursive: true })
+  const bin2 = await standInBin()
 
   // The bind address is a security setting: it lives in security.toml, not
   // config.toml, so no run depends on the gateway migrating the old place.
@@ -53,7 +56,7 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
   const log = createWriteStream(opts.log)
   const child = spawn(bin, ['serve'], {
     cwd: home, // its log stays out of the repository
-    env: { ...process.env, SEAL_HOME: home },
+    env: { ...process.env, SEAL_HOME: home, PATH: `${bin2}:${process.env.PATH ?? ''}` },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true, // its own process group, so stop() reaches anything it starts
   })
@@ -92,6 +95,7 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
     }
     log.end()
     await rm(home, { recursive: true, force: true })
+    await rm(bin2, { recursive: true, force: true })
     ollama.server.close()
     await openai.close()
   }
@@ -103,7 +107,36 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
     await stop()
     throw e
   }
-  return { url: `http://localhost:${port}`, port, home, openaiUrl: openai.url, stop }
+  return { url: `http://localhost:${port}`, port, home, openaiUrl: openai.url, standIns: bin2, stop }
+}
+
+/**
+ * A folder of stand-ins put first on the gateway's PATH. Seal clones a
+ * repository set up in Settings with an access token through GitHub's `gh`,
+ * which asks GitHub's API first. The stand-in does that clone with git
+ * alone, and a test can point an address at a repository served on this
+ * machine by writing "<address prefix> <replacement>" to `clone-from` in
+ * this folder. Nothing else of `gh` is offered.
+ */
+async function standInBin(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'seal-e2e-bin-'))
+  await writeFile(join(dir, 'gh'), [
+    '#!/bin/sh',
+    'if [ "$1" = repo ] && [ "$2" = clone ]; then',
+    '  url=$3; dest=$4; shift 4',
+    '  [ "$1" = -- ] && shift',
+    '  map="$(dirname "$0")/clone-from"',
+    '  if [ -f "$map" ]; then',
+    '    read -r from to < "$map"',
+    '    case "$url" in "$from"*) url="$to${url#"$from"}" ;; esac',
+    '  fi',
+    '  exec git clone "$@" -- "$url" "$dest"',
+    'fi',
+    'echo "gh: only repo clone is available in these tests" >&2',
+    'exit 1',
+    '',
+  ].join('\n'), { mode: 0o755 })
+  return dir
 }
 
 /** Waits out the moment between the "URL:" line and the bind: the first connection that is accepted. */
