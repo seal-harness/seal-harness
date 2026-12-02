@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { harnessActivity, harnessTabs, isDead, isRawShell, statusText, stillOpen, tabTitle, type HarnessActivity } from '../../core/harness/tabs'
-import { format } from '../../core/routes'
+import { AppLink } from '../kit/AppLink'
 import { rowParts, type RowField } from '../../core/sessions/rowFields'
 import { formatAge } from '../../core/time'
 import { findSession, type Lists, type OpenTab } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
-import { navigate } from '../shell/router'
 import { TabBadge } from './ChatAddress'
 
 const Dot = () => <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="4" /></svg>
@@ -50,11 +49,10 @@ function HarnessRow({ tab, lists, active, look }: { tab: OpenTab; lists: Lists; 
   const session = tab.sessionId ? findSession(lists, tab.sessionId) : undefined
   const parts = session ? rowParts(session, look.fields) : []
   return (
-    <a
-      href={format({ page: 'harness', index: tab.index })}
+    <AppLink
+      to={{ page: 'harness', index: tab.index }}
       className={['srow', active ? 'is-active' : '', isDead(tab) || tab.stale ? 'harness-dim' : ''].filter(Boolean).join(' ')}
       aria-current={active ? 'page' : undefined}
-      onClick={(e) => { e.preventDefault(); navigate({ page: 'harness', index: tab.index }) }}
     >
       <HarnessMark tab={tab} activity={harnessActivity(tab, lists)} />
       <span className="grow" style={{ minWidth: 0 }}>
@@ -73,7 +71,7 @@ function HarnessRow({ tab, lists, active, look }: { tab: OpenTab; lists: Lists; 
         {session && <span className="srow-age">{formatAge(look.now, session.lastActive)}</span>}
         <span className="srow-marks"><TabBadge tab={tab} /></span>
       </span>
-    </a>
+    </AppLink>
   )
 }
 

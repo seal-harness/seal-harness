@@ -128,3 +128,17 @@ it('Active tabs comes first: what waits for you or finished unseen above what is
   expect(within(row('w')).getByRole('img', { name: 'Working' })).toBeInTheDocument()
   expect(within(row('w')).getByRole('img', { name: 'Tab 0' })).toBeInTheDocument()
 })
+
+it('a row is a link to its session; Ctrl or Cmd click opens it the browser\'s way, a plain click in the app', () => {
+  window.history.replaceState(null, '', '/')
+  show()
+  expect(row('a')).toHaveAttribute('href', '/sessions/a')
+  expect(fireEvent.click(row('a'), { ctrlKey: true })).toBe(true)
+  expect(fireEvent.click(row('a'), { metaKey: true })).toBe(true)
+  expect(window.location.pathname).toBe('/')
+  expect(fireEvent.click(row('a'))).toBe(false)
+  expect(window.location.pathname).toBe('/sessions/a')
+  const add = screen.getByRole('link', { name: 'New session' })
+  expect(add).toHaveAttribute('href', '/')
+  expect(fireEvent.click(add, { ctrlKey: true })).toBe(true)
+})

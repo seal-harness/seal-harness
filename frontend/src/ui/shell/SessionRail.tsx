@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
-import { format } from '../../core/routes'
+import { AppLink } from '../kit/AppLink'
 import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
@@ -14,7 +14,6 @@ import { HarnessGroup } from '../harness/HarnessGroup'
 import { harnessTabs, sessionTab } from '../../core/harness/tabs'
 import { TabBadge } from '../harness/ChatAddress'
 import { useLayout } from './layout'
-import { navigate } from './router'
 import { useSessionKeys } from './useSessionKeys'
 
 const FailedCross = () => (
@@ -45,11 +44,10 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
 }) {
   const title = sessionTitle(s)
   return (
-    <a
-      href={format({ page: 'session', id: s.id })}
+    <AppLink
+      to={{ page: 'session', id: s.id }}
       className={active ? 'srow is-active' : 'srow'}
       aria-current={active ? 'page' : undefined}
-      onClick={(e) => { e.preventDefault(); navigate({ page: 'session', id: s.id }) }}
     >
       {kind === 'needs-you'
         ? <span className="srow-icon warn" role="img" aria-label="Needs you"><WarnTriangle /></span>
@@ -71,7 +69,7 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
           <TabBadge tab={tab} />
         </span>
       </span>
-    </a>
+    </AppLink>
   )
 }
 
@@ -101,15 +99,14 @@ const Plus = () => (
 /** Opens the page every session starts from. */
 function NewSessionButton({ current }: { current: boolean }) {
   return (
-    <a
-      href={format({ page: 'start' })}
+    <AppLink
+      to={{ page: 'start' }}
       className={current ? 'btn btn-sm is-current' : 'btn btn-sm'}
       aria-current={current ? 'page' : undefined}
       style={{ margin: '0 0 4px' }}
-      onClick={(e) => { e.preventDefault(); navigate({ page: 'start' }) }}
     >
       <Plus />New session
-    </a>
+    </AppLink>
   )
 }
 

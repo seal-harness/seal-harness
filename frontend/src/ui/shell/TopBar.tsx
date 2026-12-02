@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react'
 import type { Route } from '../../core/routes'
-import { format, sessionsReturn, showsSessions } from '../../core/routes'
+import { sessionsReturn, showsSessions } from '../../core/routes'
+import { AppLink } from '../kit/AppLink'
 import { WarnTriangle } from '../kit/icons'
 import { Logo } from '../kit/Logo'
 import { HealthButton } from '../health/HealthButton'
 import { useAccess } from './access'
 import { useLayout } from './layout'
-import { navigate } from './router'
 
 const AREAS: { label: string; route: Route; matches: Route['page'][] }[] = [
   { label: 'Sessions', route: { page: 'start' }, matches: ['start', 'session', 'fork', 'harness', 'tab'] },
@@ -38,10 +38,9 @@ const OPEN_WARNING = 'Anyone who can reach this address has full control of ever
 function AccessOff() {
   const to: Route = { page: 'settings', section: 'access' }
   return (
-    <a href={format(to)} className="access-off" title={OPEN_WARNING} aria-label={`Access control is off. ${OPEN_WARNING}`}
-      onClick={(e) => { e.preventDefault(); navigate(to) }}>
+    <AppLink to={to} className="access-off" title={OPEN_WARNING} aria-label={`Access control is off. ${OPEN_WARNING}`}>
       <WarnTriangle /><span className="clip">Access control is off</span>
-    </a>
+    </AppLink>
   )
 }
 
@@ -87,15 +86,14 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
           const active = a.matches.includes(route.page)
           const to = a.label === 'Sessions' ? sessions.current : a.route
           return (
-            <a
+            <AppLink
               key={a.label}
-              href={format(to)}
+              to={to}
               className={active ? 'nav-item is-active' : 'nav-item'}
               aria-current={active ? 'page' : undefined}
-              onClick={(e) => { e.preventDefault(); navigate(to) }}
             >
               {a.label}
-            </a>
+            </AppLink>
           )
         })}
       </nav>

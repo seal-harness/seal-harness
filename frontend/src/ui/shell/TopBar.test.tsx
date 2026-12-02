@@ -45,3 +45,16 @@ it('names the version beside the brand', () => {
   show({ page: 'start' })
   expect(screen.getByText('v0.1.0')).toBeInTheDocument()
 })
+
+it('the areas are links: a plain click stays in the app, Ctrl, Cmd or Shift click is left to the browser', () => {
+  window.history.replaceState(null, '', '/health')
+  show({ page: 'health' })
+  for (const name of ['Sessions', 'Files', 'Machines', 'Settings']) {
+    const area = screen.getByRole('link', { name })
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }]) expect(fireEvent.click(area, init)).toBe(true)
+  }
+  expect(window.location.pathname).toBe('/health')
+  expect(screen.getByRole('link', { name: 'Machines' })).toHaveAttribute('href', '/machines')
+  expect(fireEvent.click(screen.getByRole('link', { name: 'Machines' }))).toBe(false)
+  expect(window.location.pathname).toBe('/machines')
+})

@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
 import { healthLook, type HealthLook } from '../../core/health/summary'
 import { useStore } from '../bind/core'
+import { AppLink } from '../kit/AppLink'
 import { IdleDot, WarnTriangle } from '../kit/icons'
 import { ConnectionStatus, useConnection } from '../shell/Connection'
-import { navigate } from '../shell/router'
 import { useHealthStore } from './context'
 import { Check } from './icons'
 
@@ -26,8 +26,8 @@ export function HealthButton(): ReactNode {
   if (conn.s !== 'live' || summary === null) return <ConnectionStatus />
   const look = healthLook(summary)
   return (
-    <button type="button" className={TONE[look.tone]} aria-label={`System health: ${look.text}`} title={look.text} onClick={() => navigate({ page: 'health' })}>
+    <AppLink to={{ page: 'health' }} className={TONE[look.tone]} aria-label={`System health: ${look.text}`} title={look.text}>
       <LookIcon look={look} /><span className="clip">{look.text}</span>
-    </button>
+    </AppLink>
   )
 }

@@ -125,6 +125,9 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .harness-group > span:first-of-type { flex: 1; }
 .seal .srow.harness-dim { opacity: 0.6; }
 
+/* The top bar's health is a link to the health page, styled like the button it was. */
+.seal a.health { text-decoration: none; }
+
 /* Files: rows are links; a file row's own Download sits over its right end; the download line spans the page. */
 .seal a.files-tree-row, .seal .files a.lrow { text-decoration: none; }
 .seal .files-row { position: relative; }
