@@ -1,8 +1,8 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 6 — gate round 2 returned NEEDS_REVISION from PM (7), Designer
-(13) and CTO (13). All fixed; triage in §11. Round 3 pending.
+**Status**: rev 7 — gate round 2 returned NEEDS_REVISION from PM (7), Designer
+(13), CTO (13) and Architect (13). All fixed; triage in §11.
 
 **Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
 `SessionSearchBackend`; the gate held that this contradicts the frozen
@@ -50,7 +50,7 @@ Each verified by reading the cited file, not assumed.
 | F1 | **The "engram semantic search" tier is a stub.** `engramSearch` delegates to the in-memory backend unconditionally | `Search.hs:270-275` |
 | F2 | **The ripgrep tier matches a different set of things** than in-memory: it greps raw JSONL, so it matches role tags, opcode names, and JSON-escaped text; in-memory decodes blocks. A query spanning a JSON escape (`\u2026`) matches in-memory but not rg | `Search.hs:181-205` vs `138-150` |
 | F3 | **`readConvLines` silently drops undecodable lines** (`mapMaybe`), so a returned message's list position is *not* its `conversation.jsonl` line index | `ConvIndex.hs:88-93` |
-| F4 | **The idle wake-up writes a synthetic `"."` user message with no origin** — indistinguishable from a person typing "." | `Send.hs:499` (`runSessionTurn … Nothing "."`) |
+| F4 | **The idle wake-up writes a synthetic `"."` user message with no origin** — indistinguishable from a person typing "." | `Send.hs:504` (`runSessionTurn … Nothing "."`) |
 | F5 | **`msgOrigin` cannot identify human text on CLI/web.** CLI sessions set `aeMessageSource = Nothing` | `Env.hs:250,267`; `Loop.hs:205-206` |
 | F6 | **Context truncation is request-only** — it never reaches `conversation.jsonl` (applied to `sendMsgs` at build time), so `truncationNotice` cannot appear on the search path | `Loop.hs:332-336` |
 | F7 | **The continuation prompt and completion notices *do* reach disk** — both written as `User` role | `Loop.hs:514,531`; `Transcript.hs:864` |
@@ -120,6 +120,9 @@ module Seal.Agent.Injection
   , classifyInjected         -- Text -> Maybe Injection
   , isHarnessAuthored        -- Text -> Bool
   , idleWakeText
+  , Author (..)              -- §3.1; Hit carries it (Architect finding 2)
+  , MessageContext (..)      -- §3.3
+  , classifyMessage          -- §3.3
   ) where
 
 data Injection
@@ -136,7 +139,7 @@ redefined in terms of it — `continuationPrompt = injectionMarker InContinuatio
 `truncationNotice = injectionMarker InTruncationNotice`,
 `skillLoadFollowUpText = injectionMarker InSkillFollowUp`,
 `completionMessage`'s header is built from `injectionMarker InCompletion`, and
-`Send.hs:499` uses `idleWakeText` instead of a literal `"."`. Editing a prompt
+`Send.hs:504` uses `idleWakeText` instead of a literal `"."`. Editing a prompt
 then edits the recogniser, and they cannot drift.
 
 `classifyInjected` matches on the marker. Four markers are fixed prefixes
@@ -402,8 +405,11 @@ which are the failures this reader actually documents.
 
 Index pairing must happen before BOTH the empty-line filter and the decode.
 `readConvLinesRaw` first drops blank lines with `filter (not . BS.null)`
-(`ConvIndex.hs:118`); pairing after that filter still shifts every later index
-by one. A blank line mid-transcript is legal, so this is a live bug.
+(`ConvIndex.hs:124`); pairing after that filter still shifts every later index
+by one. The hazard is a torn tail or short read, not "legal blank lines" —
+`Conv.hs:48-52` documents that a well-formed conversation file never has
+interior empty lines (Architect finding 10). The pairing rule is still right and
+cheap; WU-2 adds the torn-tail case to its red tests.
 
 Batching bound: `searchBatchSize = 500`, matching the existing convention
 (`Search.hs:128`).
@@ -426,7 +432,13 @@ contributes zero hits rather than a redacted one.
 `searchTranscriptDir` folds over windows, carrying a secret-tool-call accumulator:
 
 ```haskell
-go :: Int -> Set ToolCallId -> [Hit] -> Int -> SessionHits
+go :: Int -> Map ToolCallId OpName -> [Hit] -> Int -> SessionHits
+
+-- Architect finding 3: a CbToolResult carries NO opcode name, only cbForId
+-- (Class.hs:72), so rendering "<opname>: <text>" for a result snippet needs an
+-- id->name lookup. Seeding step 1 records cbId -> cbName; redaction keys on the
+-- map; the snippet reads the name back. A bare Set ToolCallId would make the
+-- result snippet unimplementable — and it is in the security-critical section.
 ```
 
 Per message, in this order (steps 1-2 are the correction above):
@@ -481,6 +493,14 @@ caller-tunable state.
 
 ### 6.1 Schema additions
 
+Legacy-shim mapping, stated (Architect finding 1, BLOCKER): handleSearch is
+shared with the legacy SESSION_SEARCH opcode (Session.hs:757), whose only
+non-query property is the boolean archived (Session.hs:748-751). If the rewrite
+read only a new key, SESSION_SEARCH archived=true would silently search ACTIVE
+sessions — an inversion of an existing opcode. So handleSearch maps archived:
+true to the archived scope when the new shape is absent, and WU-5 carries a red
+test that the legacy shim still finds archived sessions.
+
 `sessionManageOp`'s `toInSchema` gains:
 
 | Field | Type | Default | Rule |
@@ -510,6 +530,13 @@ Four gate-driven corrections, each removing a defect:
    boolean; `handleList` keeps reading the boolean (`Session.hs:361`)
    unchanged, and only the search action interprets either shape. Honours the
    requirements and the legacy caller at once, at the cost of a wider schema.
+**`limit` is an intentional re-reading, flagged for the operator** (Architect
+finding 11): the requirements' option table says "max result **rows** (default
+20, max 50)", while its worked example says "84 sessions match… the 20 most
+recent". Since each row now renders a header plus up to 3 snippets, "row" and
+"session" are no longer synonyms. The design follows the **example**; this note
+records the divergence rather than resolving it silently.
+
 3. **`limit` counts sessions**, per the requirements' worked example ("84
    sessions match… the 20 most recent"). Rev 1 left §6.1 and §6.3 disagreeing.
 4. **One invalid-input policy, stated once**: `limit` clamps; `from`, dates and
@@ -552,12 +579,25 @@ includes archived; a child id named in `sessions` is invisible unless
 5. Call `searchTranscriptDir` with `sqDescription` populated. The **engine**
    matches the description only under `FilterAny` (Decision 2) and sets
    `shDescOnly`; drop sessions where `shTotal == 0` and `shDescOnly == False`.
+
+   Single owner, stated plainly (Architect finding 6: §5.1 and §6.2 both
+   claimed this, implying different `shTotal` values): the ENGINE owns it. The
+   opcode only passes `sqDescription` through and never compares it. `shTotal`
+   counts message hits only, so a desc-only row is `shTotal == 0` with
+   `shDescOnly == True` — never a fabricated hit.
    Rev 1 had no description path at all, which silently broke DoD 9.
 
    Ownership matters (PM finding 5): §4 makes the engine the single owner of
    match semantics, so the comparison must not live in the opcode. Splitting the
    `toCaseFold`/`isInfixOf` rule across two modules is the divergence class §4
    exists to prevent.
+
+   Child metadata limits, stated (Architect finding 7): child metas set
+   smAgent = Nothing and smDescription = Nothing (Worker.hs:462-472), so the
+   agent filter and description matching can never match a child. Child rows are
+   therefore EXEMPT from both, stated rather than silently impossible. And
+   listChildSessions ignores archived state (Store.hs:206-227), so a child
+   inherits its parent's archived state rather than carrying its own marker.
 6. Sort by `smLastActive` descending; total = count after step 5.
 
 ### 6.3 Rendering
@@ -576,7 +616,7 @@ Per-session snippets are fixed at 3 (Decision 3) and are **not** caller-tunable.
 **Every row header is clamped and collapsed.** `smDescription` is unbounded and
 model-settable (`handleNew` writes it verbatim, `Session.hs:335-347`), so an
 unclamped description can forge `hits:`/`#N [user]` lines in a later search's
-output, and blow the reply budget. Reuse `capHeader` (`Session.hs:532,932`)
+output, and blow the reply budget. Reuse `capHeader` (`Session.hs:525,932`)
 with a search-specific budget, and collapse with `T.unwords . T.words` first.
 `get` already does exactly this (`getRenderHeaderBytes`); rev 1 omitted it.
 
@@ -933,6 +973,15 @@ Then by hand:
 
 Plus a timed run on a realistic store, reported in the PR.
 
+Option-level DoDs need a mechanical path (Architect finding 8: the recipe had a
+human "choosing" from: user etc., but the requirements say the AGENT picks the
+options, so the human has no such control in chat):
+
+- DoD 1 only is exercised through Telegram/Signal natural language.
+- DoD 2, 5, 6, 9, 10 are exercised by invoking SESSION_MANAGE action=search
+  directly (via /call, or the CLI equivalent) with explicit arguments —
+  mechanical, repeatable, and it exercises the same opcode the agent uses.
+
 ---
 
 ## 8. Risks
@@ -1083,6 +1132,28 @@ CTO also **verified my round-1 fixes genuinely landed**: §5.3's
 redact-before-match, the three oracle tests, `AuthorTool`/`AuthorThinking`,
 description matching, and WU-1's literal pinning — including confirming the
 three cited test lines are exactly as the design describes.
+
+### IN SCOPE — found in round 2 by Architect (all fixed in rev 7)
+
+| # | Finding | Severity | Fixed in |
+|---|---|---|---|
+| 46 | **Legacy `SESSION_SEARCH archived=true` would silently search ACTIVE sessions** — `handleSearch` is shared with the shim, whose only non-query control is that boolean | BLOCKER | §6.1 mapping + WU-5 red test |
+| 47 | **`Seal.Agent.Injection`'s export list omitted `Author`, `MessageContext`, `classifyMessage`** — `Hit` was unimportable, so the plan did not compile | BLOCKER | §3.2 |
+| 48 | **`CbToolResult` carries no opcode name** (only `cbForId`), so §5.3's `<opname>: <text>` snippet was unimplementable with a bare `Set ToolCallId` | BLOCKER | §5.3 `Map ToolCallId OpName` |
+| 49 | PR-1's seam unclean; idle-wake change contradicts its "match set unchanged" criterion | NON-BLOCKING | §7 (idle-wake noted) |
+| 50 | Description matching had two owners (§5.1 vs §6.2) | NON-BLOCKING | §6.2 single owner |
+| 51 | Child metas have `smAgent`/`smDescription` = Nothing, so those filters can never match a child | NON-BLOCKING | §6.2 exemption stated |
+| 52 | §7b not executable for option-level DoDs (the agent picks options, not the human) | NON-BLOCKING | §7b (/call path) |
+| 53 | **Four citation errors**: `Send.hs:499`→504, `ConvIndex.hs:118`→124, `Session.hs:532`→525, and the date-parsing precedent parsed UTCTime not Day | NON-BLOCKING | corrected |
+| 54 | §5.2 overstated the blank-line hazard (`Conv.hs:48-52` says well-formed files never have interior blanks) | CONSTRAINT CORRECTION | §5.2 rationale restated |
+| 55 | `limit` silently re-read against the frozen baseline | NON-BLOCKING | §6.1 operator note |
+| 56 | `limit` "rows" vs "sessions" needs explicit record | NON-BLOCKING | §6.1 |
+| 57 | `readByteRange` short-read bug would be inherited | PRE-EXISTING | §5.2 (use `BS.hGet`) |
+| 58 | DoD 3's index requirement is unconditional; design scopes it to message hits | NON-BLOCKING | §6.3 flagged to operator |
+
+Architect verified **§5.2's index alignment, §5.3's redact-before-match ordering,
+§5.1's directory-based API, and §3.3's delegation-goal exception are all
+correct** — and checked ~40 citations, finding 4 wrong and 36 right.
 
 ### NEW REQUIREMENT — needs operator sign-off
 
