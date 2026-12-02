@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { createReposPage, SIGN_IN, splitAddress } from '../../core/settings/repos'
+import { checkPill, createReposPage, SIGN_IN, splitAddress } from '../../core/settings/repos'
 import { shown, type Selection } from '../../core/settings/selection'
 import type { Repo } from '../../core/api/repos'
 import { usePorts, useStore } from '../bind/core'
@@ -7,6 +7,7 @@ import { Plus } from './icons'
 import { ItemRow } from './ItemRow'
 import { NewRepositoryEditor } from './NewRepositoryEditor'
 import { RepositoryEditor } from './RepositoryEditor'
+import { StatePill } from './StatePill'
 import { EditorEmpty, EditorLoadFailed, EditorLoading, ListColumn, ListEmpty } from './states'
 import { useFollowChanges } from './useFollowChanges'
 import { useLeaveGuard } from './useLeaveGuard'
@@ -22,6 +23,7 @@ export function RepositoriesPage() {
   useFollowChanges('repos', page.list)
   const state = useStore(page.list)
   const chosen = useStore(page.selection)
+  const checks = useStore(page.checks)
   const [typed, setTyped] = useState(false)
   useLeaveGuard(typed)
   const repos = state.data ?? []
@@ -42,11 +44,15 @@ export function RepositoriesPage() {
           <ListEmpty title="No repositories yet" text="A repository is a GitHub project that agents can clone and work in. Seal signs in to it with a key or token kept in the vault.">
             {sel.kind === 'new' ? null : <button type="button" className="btn btn-primary" onClick={startNew}><Plus />Add a repository</button>}
           </ListEmpty>
-        ) : repos.map((r) => (
-          <ItemRow key={r.id} title={r.id} meta={where(r)} active={r === open} onOpen={() => choose({ kind: 'item', id: r.id })}>
-            <span className="pill push">{SIGN_IN[r.signIn].label}</span>
-          </ItemRow>
-        ))}
+        ) : repos.map((r) => {
+          const pill = checkPill(checks[r.id])
+          return (
+            <ItemRow key={r.id} title={r.id} meta={where(r)} active={r === open} onOpen={() => choose({ kind: 'item', id: r.id })}>
+              <span className="pill push">{SIGN_IN[r.signIn].label}</span>
+              {pill ? <StatePill {...pill} /> : null}
+            </ItemRow>
+          )
+        })}
       </ListColumn>
       {sel.kind === 'new' && state.data !== undefined ? <NewRepositoryEditor page={page} onTyped={setTyped} onCancel={() => choose({ kind: 'none' })} />
         : open ? <RepositoryEditor key={open.id} repo={open} page={page} onTyped={setTyped} />

@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Repo } from '../../core/api/repos'
 import {
-  formOfRepo, HOSTS, repoChanged, vaultKeyFor, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, keepsSignInKind, signInChangeProblem, splitAddress,
+  checkBlocked, formOfRepo, HOSTS, repoChanged, vaultKeyFor, repoChangeProblem, repoDrift, repoOnReload, SIGN_IN, keepsSignInKind, signInChangeProblem, splitAddress,
   type RepoForm, type ReposPage, type SignInChange,
 } from '../../core/settings/repos'
 import { usePorts, useStore } from '../bind/core'
 import { ChangedElsewhere, ChooseVersion } from './ChangedElsewhere'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PublicKeyCard } from './PublicKeyCard'
+import { RepoCheckResult } from './RepoCheckResult'
 import { SaveFailed, SaveStatus } from './results'
 import { SignInOptions } from './SignInOptions'
 import { BackToList } from './steps'
@@ -92,12 +93,15 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
   const saving = useStore(save)
   const removing = useStore(remove)
   const offer = useStore(page.signInChange)
+  const check = useStore(page.checks)[r.id]
   const [switching, setSwitching] = useState(false)
   useEffect(() => page.checkSignInChange(), [page])
   const address = splitAddress(r.url)
   const changed = repoChanged(r, form)
   const problem = repoChangeProblem(r, form)
   const token = r.signIn !== 'deploy_key'
+  const blocked = checkBlocked(r, form)
+  const test = () => void page.check(r.id)
   return (
     <div className="editor">
       <div className="page-head">
@@ -141,7 +145,14 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
               <input id="rpToken" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.token} onChange={(e) => edit({ ...form, token: e.target.value })} aria-describedby="rpTokenHint" />
               <span className="hint" id="rpTokenHint">The stored token is never shown. Typing a new one replaces it in the vault as <span className="mono">{r.vaultKey}</span>.{r.vaultKey !== vaultKeyFor(r.id, r.signIn) ? ' Anything else that uses this stored secret gets the new token too.' : ''}</span>
             </div>
-          ) : <PublicKeyCard repo={r} />}
+          ) : <PublicKeyCard repo={r} check={check} blocked={blocked} onTest={test} />}
+          {token ? (
+            <div className="col-4">
+              <span className="t-label">Access</span>
+              <div role="status"><RepoCheckResult repo={r} state={check} /></div>
+              <span className="hint" id="rpCheckHint">{blocked ?? (check ? '' : 'Test access checks that Seal, on the machine it runs on, can read this repository with the saved token.')}</span>
+            </div>
+          ) : null}
         </div>
       </div>
       {drift === 'changed' ? <ChangedElsewhere what="repository" onKeepMine={() => setBase(r)} onTakeTheirs={() => { setBase(r); edit(formOfRepo(r)) }} /> : null}
@@ -156,6 +167,7 @@ export function RepositoryEditor({ repo: r, page, onTyped }: { repo: Repo; page:
         </div>
         <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || drift === 'changed' || saving.phase === 'pending'} onClick={() => void save.start({ f: form, from: base })}>Save changes</button>
         {changed ? <button type="button" className="btn" onClick={() => edit(formOfRepo(r))}>Revert</button> : null}
+        {token ? <button type="button" className="btn" disabled={blocked !== null || check?.phase === 'checking'} aria-describedby="rpCheckHint" onClick={test}>Test access</button> : null}
         <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>Remove repository</button>
       </div>
       {switching ? <ChangeSignIn repo={r} page={page} onClose={() => setSwitching(false)} /> : null}
