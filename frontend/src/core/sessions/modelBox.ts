@@ -146,18 +146,21 @@ export function enterChoice(f: ModelFacts, query: string, current: ModelOption |
 
 /**
  * What an empty box means: the chosen agent's own model, else the default
- * agent's, else the default provider's default model.
+ * agent's, else the default provider's default model. With a repository,
+ * the model its agent names comes first, when Seal can use it.
  */
 export function defaultModelText(s: {
+  repo?: boolean
   agentChosen: boolean
   agentModel: ModelOption | null
   defaultAgentModel: ModelOption | null
   providers: readonly ProviderFacts[]
 }): string {
   if (s.agentChosen && s.agentModel) return `The agent's (${choiceLabel(s.agentModel)})`
-  if (s.defaultAgentModel) return `Default (${choiceLabel(s.defaultAgentModel)})`
   const p = s.providers.find((x) => x.isDefault)
-  return p?.defaultModel ? `Default (${choiceLabel({ provider: p.name, model: p.defaultModel })})` : 'Default'
+  const fallback = s.defaultAgentModel ?? (p?.defaultModel ? { provider: p.name, model: p.defaultModel } : null)
+  if (s.repo) return `The repository agent's, else ${fallback ? choiceLabel(fallback) : 'the default'}`
+  return fallback ? `Default (${choiceLabel(fallback)})` : 'Default'
 }
 
 /** The model a session was last started with, while its provider can still be used; null means Default. */

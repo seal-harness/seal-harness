@@ -1,5 +1,5 @@
 import type { Result } from '../api/client'
-import { needsSetup, prepareSession, type SessionSetup, type SetupApi } from './setup'
+import { agentFileFrom, needsSetup, PASTED_AGENT, prepareSession, setupFor, type SessionSetup, type SetupApi } from './setup'
 
 const good: Result<unknown> = { ok: true, value: null }
 const no = (message: string): Result<never> => ({ ok: false, error: { kind: 'refused', status: 400, message } })
@@ -26,11 +26,11 @@ it('a session with nothing to set up needs nothing done', () => {
   expect(needsSetup({ ...plain, agentFile: { name: 'a.md', content: 'x' } })).toBe(true)
 })
 
-it('clones, remembers the address, then turns off the guidance; a chosen agent needs no call, Seal keeps it', async () => {
+it('turns off the guidance before it clones, so the prompt recorded with the clone is right; then remembers the address', async () => {
   const { api, calls } = fakeApi()
-  const r = await prepareSession(api, 's1', { repo: { url: 'git://h/r', branch: 'dev' }, agent: 'coder', agentFile: null, frontMatter: false })
+  const r = await prepareSession(api, 's1', { repo: { url: 'git://h/r', branch: 'dev' }, agent: null, agentFile: null, frontMatter: false })
   expect(r.ok).toBe(true)
-  expect(calls).toEqual(['repo s1 git://h/r dev', 'remember git://h/r', 'front-matter s1 false'])
+  expect(calls).toEqual(['front-matter s1 false', 'repo s1 git://h/r dev', 'remember git://h/r'])
 })
 
 it("without a chosen agent the repository's own agent stays; the guidance left on needs no call", async () => {
@@ -39,17 +39,20 @@ it("without a chosen agent the repository's own agent stays; the guidance left o
   expect(calls).toEqual(['repo s1 git://h/r -', 'remember git://h/r'])
 })
 
-it('an agent file is used instead of any agent', async () => {
+it('an agent file is used instead of any agent, and is in place before a clone', async () => {
   const { api, calls } = fakeApi()
-  await prepareSession(api, 's1', { ...plain, repo: { url: 'git://h/r', branch: '' }, agentFile: { name: 'one.md', content: 'You review.' } })
-  expect(calls).toEqual(['repo s1 git://h/r -', 'remember git://h/r', 'prompt s1 one.md You review.'])
+  await prepareSession(api, 's1', { ...plain, agentFile: { name: 'one.md', content: 'You review.' } })
+  expect(calls).toEqual(['prompt s1 one.md You review.'])
+  const repo = fakeApi()
+  await prepareSession(repo.api, 's1', { ...plain, repo: { url: 'git://h/r', branch: '' }, agentFile: { name: 'one.md', content: 'You review.' } })
+  expect(repo.calls).toEqual(['prompt s1 one.md You review.', 'repo s1 git://h/r -', 'remember git://h/r'])
 })
 
 it('a clone that fails stops there and says which repository and why', async () => {
   const { api, calls } = fakeApi({ setupRepo: no('clone failed: no such host') })
-  const r = await prepareSession(api, 's1', { repo: { url: 'git://h/r', branch: '' }, agent: 'coder', agentFile: null, frontMatter: false })
+  const r = await prepareSession(api, 's1', { repo: { url: 'git://h/r', branch: '' }, agent: null, agentFile: null, frontMatter: false })
   expect(r).toMatchObject({ ok: false, error: { message: "Seal couldn't set up git://h/r: clone failed: no such host" } })
-  expect(calls).toEqual(['repo s1 git://h/r -'])
+  expect(calls).toEqual(['front-matter s1 false', 'repo s1 git://h/r -'])
 })
 
 it('a failed later step is reported; a failure to remember the address is not', async () => {
@@ -63,15 +66,38 @@ it('a failed later step is reported; a failure to remember the address is not', 
     .toMatchObject({ ok: false, error: { message: "Seal couldn't leave out its guidance and skills: bad body" } })
 })
 
-it('no agent is asked for after the clone, since Seal or the repository would otherwise bind one', async () => {
+it('no agent is asked for before the clone, so the repository does not bind its own', async () => {
   expect(needsSetup({ ...plain, noAgent: true })).toBe(true)
   const bare = fakeApi()
   await prepareSession(bare.api, 's1', { ...plain, noAgent: true })
   expect(bare.calls).toEqual(['no-agent s1'])
   const repo = fakeApi()
   await prepareSession(repo.api, 's1', { ...plain, noAgent: true, repo: { url: 'git://h/r', branch: '' } })
-  expect(repo.calls).toEqual(['repo s1 git://h/r -', 'remember git://h/r', 'no-agent s1'])
+  expect(repo.calls).toEqual(['no-agent s1', 'repo s1 git://h/r -', 'remember git://h/r'])
   const failed = fakeApi({ clearAgent: no('session not found') })
   expect(await prepareSession(failed.api, 's1', { ...plain, noAgent: true }))
     .toMatchObject({ ok: false, error: { message: "Seal couldn't run the session without an agent: session not found" } })
+})
+
+it("with a repository, the repository's own agent is used: a chosen agent, None or an agent file are not sent", () => {
+  const picks = { agent: 'coder', noAgent: true, agentFile: { name: 'one.md', content: 'x' }, frontMatter: false }
+  expect(setupFor({ ...picks, repo: { url: ' git://h/r ', branch: 'dev' } }))
+    .toEqual({ repo: { url: 'git://h/r', branch: 'dev' }, agent: null, noAgent: false, agentFile: null, frontMatter: false })
+})
+
+it('without a repository, the agent, None or agent file chosen are what the session runs', () => {
+  expect(setupFor({ repo: null, agent: 'coder', noAgent: false, agentFile: null, frontMatter: true }))
+    .toEqual({ repo: null, agent: 'coder', noAgent: false, agentFile: null, frontMatter: true })
+  // None is kept only when no agent file replaces the agent anyway; an agent file wins over a chosen agent.
+  expect(setupFor({ repo: null, agent: null, noAgent: true, agentFile: null, frontMatter: true }))
+    .toMatchObject({ agent: null, noAgent: true })
+  expect(setupFor({ repo: null, agent: 'coder', noAgent: true, agentFile: { name: 'a.md', content: 'x' }, frontMatter: true }))
+    .toMatchObject({ agent: null, noAgent: false, agentFile: { name: 'a.md' } })
+})
+
+it('an agent definition, from a file or pasted, is used as it is; an empty one is refused with the reason', () => {
+  expect(agentFileFrom('one.md', 'You review.\n')).toEqual({ ok: true, file: { name: 'one.md', content: 'You review.\n' } })
+  expect(agentFileFrom(PASTED_AGENT, '---\nid: x\n---\nYou review.')).toEqual({ ok: true, file: { name: PASTED_AGENT, content: '---\nid: x\n---\nYou review.' } })
+  expect(agentFileFrom('one.md', ' \n')).toEqual({ ok: false, problem: "one.md is empty, so it can't be the agent's prompt." })
+  expect(agentFileFrom(PASTED_AGENT, '')).toEqual({ ok: false, problem: 'Paste the agent definition first.' })
 })

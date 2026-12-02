@@ -115,6 +115,13 @@ it('says which model Default means', () => {
   expect(defaultModelText({ agentModel: null, agentChosen: false, defaultAgentModel: null, providers: [mock] })).toBe('Default')
 })
 
+it("with a repository, an empty box means the repository agent's model, else the default", () => {
+  expect(defaultModelText({ repo: true, agentModel: null, agentChosen: false, defaultAgentModel: { provider: 'mockai', model: 'mock-gpt' }, providers: [ollama] }))
+    .toBe("The repository agent's, else mock-gpt · mockai")
+  expect(defaultModelText({ repo: true, agentModel: null, agentChosen: false, defaultAgentModel: null, providers: [mock] }))
+    .toBe("The repository agent's, else the default")
+})
+
 it('brings back the model last started with while its provider can still be used', () => {
   expect(restoredModel({ provider: 'mockai', model: 'mock-gpt-mini' }, box)).toEqual({ provider: 'mockai', model: 'mock-gpt-mini' })
   expect(restoredModel({ provider: 'gone', model: 'x' }, box)).toBeNull()
