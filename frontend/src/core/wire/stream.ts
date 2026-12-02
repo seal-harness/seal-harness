@@ -31,7 +31,8 @@ export type ListsFrame = {
   recentSessions: (Obj & { id: string })[]
   archivedSessions: (Obj & { id: string })[]
   tabSessions: (Obj & { id: string })[]
-  thinkingSessionIds: string[]
+  /** Sessions with a turn under way, waiting for a person or not. */
+  workingSessionIds: string[]
   /** Sessions whose last turn failed; missing from older servers. */
   failedSessionIds: string[]
   /** Sessions waiting for a person; missing from older servers. */
@@ -314,16 +315,16 @@ function decodeLists(v: Obj): Decoded<ListsFrame> {
   const recentSessions = sessions(v.recentSessions)
   const archivedSessions = sessions(v.archivedSessions)
   const tabSessions = sessions(v.tabSessions)
-  const thinking = v.thinkingSessionIds ?? []
+  const working = v.workingSessionIds ?? []
   const failed = v.failedSessionIds ?? []
   const needsYou = v.needsYouSessionIds ?? []
   if (!Array.isArray(v.tabs) || !recentSessions || !archivedSessions || !tabSessions) return fail('lists')
-  if (!Array.isArray(thinking) || !thinking.every((t) => typeof t === 'string')) return fail('lists thinking')
+  if (!isStrings(working)) return fail('lists working')
   if (!isStrings(failed)) return fail('lists failed')
   if (!isStrings(needsYou)) return fail('lists needs you')
   return ok({
     type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions,
-    thinkingSessionIds: thinking, failedSessionIds: failed, needsYouSessionIds: needsYou,
+    workingSessionIds: working, failedSessionIds: failed, needsYouSessionIds: needsYou,
   })
 }
 

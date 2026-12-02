@@ -16,7 +16,7 @@ const session: SessionInfo = {
 }
 
 const lists = (tabs: OpenTab[]): Lists =>
-  ({ tabSessions: [session], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], tabs })
+  ({ tabSessions: [session], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], tabs })
 
 const LOOK = { fields: ['channel', 'model', 'machine'] as const, now: Date.parse('2026-01-01T12:00:00Z') }
 

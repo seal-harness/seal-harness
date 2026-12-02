@@ -18,7 +18,7 @@ export function groupSessions(l: Lists): SessionGroups {
   const underHarness = harnessSessionIds(l)
   const listed = open.filter((s) => !underHarness.has(s.id))
   const needsYou = new Set(l.needsYouSessionIds)
-  const working = new Set(l.thinkingSessionIds)
+  const working = new Set(l.workingSessionIds)
   const failed = new Set(l.failedSessionIds ?? [])
   const busy = (s: SessionInfo) => needsYou.has(s.id) || working.has(s.id)
   return {

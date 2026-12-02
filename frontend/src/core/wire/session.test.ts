@@ -30,7 +30,7 @@ it('reads the machine a session runs on; an older server names none', () => {
   expect(() => sessionInfo({ ...base, machine: 3 }, 'session')).toThrow()
 })
 
-const listsWire = { tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [] }
+const listsWire = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [] }
 
 it('reads the open tabs of the lists, harness details included', () => {
   const l = lists({ ...listsWire, tabs: [

@@ -32,17 +32,29 @@ function lastUserText(messages: ChatMessage[]): string {
   return [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
 }
 
+/** Marks a question whose answer gets a long reply (the asking message may be cut from the history by then). */
+const LONG_ANSWER = '(long answer)'
+
 /**
  * A user message `ask: <question> | <choice> | <choice>` makes the model ask
  * the human through Seal's ASK_HUMAN tool, with the choices as buttons (none
  * for an open question). An optional `[channel:user] ` tag in front is ignored.
+ * `slow ask: ...` asks the same with `(long answer)` after the question, and
+ * the reply after the answer is a long one.
  */
 export function askFor(text: string): ToolCall | null {
-  const m = /^(?:\[[^\]]*\]\s*)?ask:\s*(.*)$/s.exec(text)
+  const m = /^(?:\[[^\]]*\]\s*)?(slow )?ask:\s*(.*)$/s.exec(text)
   if (!m) return null
-  const [question = '', ...choices] = m[1]!.split('|').map((p) => p.trim())
+  const [asked = '', ...choices] = m[2]!.split('|').map((p) => p.trim())
+  const question = m[1] ? `${asked} ${LONG_ANSWER}` : asked
   const options = choices.filter(Boolean).map((label) => ({ label, description: `Answer "${label}"` }))
   return { function: { name: 'ASK_HUMAN', arguments: options.length ? { question, options } : { question } } }
+}
+
+/** Whether the model's last call asked a question marked for a long reply. */
+function afterSlowAsk(messages: ChatMessage[]): boolean {
+  const asked = [...messages].reverse().find((m) => m.role === 'assistant')
+  return asked?.tool_calls?.some((c) => c.function.name === 'ASK_HUMAN' && String(c.function.arguments.question ?? '').endsWith(LONG_ANSWER)) ?? false
 }
 
 /**
@@ -153,8 +165,9 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
           return
         }
         if (thought) res.write(chunk('', false, undefined, thought))
-        // `slow:` makes a long reply, so a test has time to stop the turn.
-        const slow = /^(?:\[[^\]]*\]\s*)?slow:/.test(lastUserText(parsed.messages))
+        // `slow:` makes a long reply, so a test has time to stop the turn;
+        // so does the answer to a `slow ask:`.
+        const slow = /^(?:\[[^\]]*\]\s*)?slow:/.test(lastUserText(parsed.messages)) || (last?.role === 'tool' && afterSlowAsk(parsed.messages))
         const text = slow ? `${reply}\n\n${'More detail follows. '.repeat(200)}` : reply
         for (const piece of text.split(/(?<= )/)) {
           if (res.destroyed) return

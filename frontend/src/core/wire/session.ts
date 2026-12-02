@@ -95,7 +95,8 @@ export type Lists = {
   tabSessions: SessionInfo[]
   recentSessions: SessionInfo[]
   archivedSessions: SessionInfo[]
-  thinkingSessionIds: string[]
+  /** Sessions with a turn under way (as the page head shows it), waiting for a person or not. */
+  workingSessionIds: string[]
   /** Sessions waiting for a person (an open question or approval). */
   needsYouSessionIds: string[]
   /** Sessions with an unresolved problem; they stay marked failed until it is resolved. */
@@ -108,7 +109,7 @@ export const lists: Decoder<Lists> = obj({
   tabSessions: arr(sessionInfo),
   recentSessions: arr(sessionInfo),
   archivedSessions: arr(sessionInfo),
-  thinkingSessionIds: arr(str),
+  workingSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
   needsYouSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
   failedSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
   // A tab that can't be read is left out rather than losing the whole list.

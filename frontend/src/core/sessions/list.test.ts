@@ -9,7 +9,7 @@ const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): Ses
 
 it('groups sessions by what they are doing, newest first, each once', () => {
   const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), c = s('c', '2026-01-01T09:00:00Z')
-  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], thinkingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
+  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], workingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
   expect(g.needsYou.map((x) => x.id)).toEqual(['b'])
   expect(g.working.map((x) => x.id)).toEqual(['c'])
   expect(g.idle.map((x) => x.id)).toEqual(['a'])
@@ -18,10 +18,10 @@ it('groups sessions by what they are doing, newest first, each once', () => {
 
 it('a session with an unresolved problem stays in Failed until it works or waits again', () => {
   const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), z = s('z', '2026-01-01T08:00:00Z')
-  const lists = { tabSessions: [], recentSessions: [a, b], archivedSessions: [z], thinkingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a', 'b', 'z'] }
+  const lists = { tabSessions: [], recentSessions: [a, b], archivedSessions: [z], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a', 'b', 'z'] }
   expect(groupSessions(lists).failed.map((x) => x.id)).toEqual(['b', 'a'])
   expect(groupSessions(lists).idle).toEqual([])
-  const busy = groupSessions({ ...lists, thinkingSessionIds: ['a'], needsYouSessionIds: ['b'] })
+  const busy = groupSessions({ ...lists, workingSessionIds: ['a'], needsYouSessionIds: ['b'] })
   expect(busy.failed).toEqual([])
   expect(busy.archived.map((x) => x.id)).toEqual(['z'])
 })
@@ -31,7 +31,7 @@ it('a session a harness works in is left out of the groups; the Harnesses group 
   const tab = (index: number, kind: string, sessionId: string) =>
     ({ index, kind, label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
   const g = groupSessions({
-    tabSessions: [a], recentSessions: [b, c], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: ['b'],
+    tabSessions: [a], recentSessions: [b, c], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: ['b'],
     tabs: [tab(0, 'harness', 'b'), tab(1, 'session:ai', 'a'), tab(2, 'harness', 'c')],
   })
   expect(g.needsYou).toEqual([])
@@ -53,7 +53,7 @@ it('gives an age in the four forms', () => {
 })
 
 it('a listed failed session reads as failed when idle, but working or waiting still shows', () => {
-  const lists = { tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a'] }
+  const lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a'] }
   const idle = { state: { s: 'idle' } as const, waiting: 0, since: null }
   expect(markFailed(idle, lists, 'a').state).toEqual({ s: 'failed' })
   expect(markFailed(idle, lists, 'b').state).toEqual({ s: 'idle' })

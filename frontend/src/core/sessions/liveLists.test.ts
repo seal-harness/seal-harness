@@ -6,7 +6,7 @@ import type { Frame } from '../wire/stream'
 import type { Lists } from '../wire/session'
 import { createLiveLists } from './liveLists'
 
-const empty: Lists = { tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [] }
+const empty: Lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
 const tick = () => new Promise((r) => setTimeout(r))
 
 it('follows lists frames without requests, and reloads once after a reconnect', async () => {
@@ -17,7 +17,7 @@ it('follows lists frames without requests, and reloads once after a reconnect', 
   const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live)
   lists.follow()
   await tick()
-  push({ type: 'lists', tabs: [], tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: ['x'], needsYouSessionIds: ['x'] } as unknown as Frame)
+  push({ type: 'lists', tabs: [], tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: ['x'], needsYouSessionIds: ['x'] } as unknown as Frame)
   expect(lists.get().data?.needsYouSessionIds).toEqual(['x'])
   expect(loads).toBe(1)
   state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
@@ -50,7 +50,7 @@ it('the lists Seal sends after a failed turn mark the session failed, without a 
   const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live)
   lists.follow()
   await tick()
-  push({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['s1'] } as unknown as Frame)
+  push({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['s1'] } as unknown as Frame)
   await tick()
   expect(loads).toBe(1)
   expect(lists.get().data?.failedSessionIds).toEqual(['s1'])
@@ -65,7 +65,7 @@ const following = (load: () => Promise<Result<Lists>>) => {
 }
 const turn = (state: string, outcome: string | null = null) =>
   ({ type: 'activity', sessionId: 's1', activity: { kind: 'turn', turnId: 't', state, outcome } }) as Frame
-const groupsOf = (l: Lists | undefined) => ({ working: l?.thinkingSessionIds, failed: l?.failedSessionIds ?? [], needsYou: l?.needsYouSessionIds })
+const groupsOf = (l: Lists | undefined) => ({ working: l?.workingSessionIds, failed: l?.failedSessionIds ?? [], needsYou: l?.needsYouSessionIds })
 
 it('turn frames move their session at once: starting or running joins Working, ending leaves it', async () => {
   const { lists, push } = following(async () => ({ ok: true, value: empty }))
@@ -73,7 +73,7 @@ it('turn frames move their session at once: starting or running joins Working, e
   push(turn('starting'))
   expect(groupsOf(lists.get().data)).toEqual({ working: ['s1'], failed: [], needsYou: [] })
   push(turn('running'))
-  expect(lists.get().data?.thinkingSessionIds).toEqual(['s1'])
+  expect(lists.get().data?.workingSessionIds).toEqual(['s1'])
   push({ type: 'activity', sessionId: 's1', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
   push(turn('ended', 'completed'))
   expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: [], needsYou: [] })
@@ -101,7 +101,7 @@ it('a reload answer that started before a turn frame does not undo it', async ()
   push(turn('running'))
   // The frame asked for a reload; its answer is still on the way when the turn ends.
   push(turn('ended', 'failed'))
-  answers.shift()!({ ok: true, value: { ...empty, thinkingSessionIds: ['s1'] } })
+  answers.shift()!({ ok: true, value: { ...empty, workingSessionIds: ['s1'] } })
   await tick()
   expect(groupsOf(lists.get().data)).toEqual({ working: [], failed: ['s1'], needsYou: [] })
   // The reload asked for after the frame is what counts.
