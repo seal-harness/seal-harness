@@ -293,6 +293,8 @@ data SendDeps = SendDeps
   , sdOnTurnFailure :: Maybe (TurnFailureNotice -> IO ())
     -- ^ Told about every reported turn failure ('tdOnTurnFailure'). The
     -- gateway updates the provider's health from it; 'Nothing' in tests.
+  , sdOnProviderAnswered :: Maybe (IO ())
+    -- ^ Told after each completed model answer ('tdOnProviderAnswered').
   }
 
 -- | Replace the @call@, @skill@, @stop@, and @model@ specs in a registry with
@@ -344,6 +346,7 @@ mkWebTurnDeps deps = TurnDeps
   , tdOnIdleCompletion = if sdEnableIdleWake deps then Just (wakeIdleSession deps) else Nothing
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
   , tdOnTurnFailure = sdOnTurnFailure deps
+  , tdOnProviderAnswered = sdOnProviderAnswered deps
   }
 
 -- | Like 'mkWebTurnDeps' but resolves the per-session adoption handle. Tests

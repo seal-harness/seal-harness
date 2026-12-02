@@ -514,7 +514,19 @@ data TurnDeps = TurnDeps
     -- ^ Told about every reported turn failure, after its transcript entry
     -- was written (or failed to be). The gateway updates the provider's
     -- health from it; 'Nothing' on surfaces without one (the CLI).
+  , tdOnProviderAnswered :: Maybe (IO ())
+    -- ^ Told each time the model's answer was recorded complete, inside a
+    -- turn as well as at its end. The gateway marks the provider healthy
+    -- from it; 'Nothing' on surfaces without one (the CLI).
   }
+
+-- | Tell @onAnswer@ after each completed model answer the turn records.
+noticeAnswers :: IO () -> IndexedTranscriptHandle -> IndexedTranscriptHandle
+noticeAnswers onAnswer h = h
+  { itwRecordAndAck = \w -> itwRecordAndAck h w >> when (isAnswer (itwEntry w)) onAnswer }
+  where
+    isAnswer e = erKind e == EKResponse
+      && Map.lookup "outcome" (erMeta e) == Just (String "completed")
 
 -- | A failed turn, as the turn engine reports it ('tdOnTurnFailure'): the
 -- failure's closed-vocabulary descriptor, and its own text only as a
@@ -892,7 +904,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teSession       = sid
               , teSystem        = mSystem
               , teRegistry      = isaReg
-              , teTranscript    = tHandle
+              , teTranscript    = maybe id noticeAnswers (tdOnProviderAnswered td) tHandle
               , teUioEnv        = uioEnv
               , teDebugReqPath  = debugRequestsPath paths sid eCfg
               , teDebugRespPath = debugResponsesPath paths sid eCfg
