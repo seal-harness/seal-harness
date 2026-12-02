@@ -3,9 +3,9 @@ import type { ProviderModels } from '../api/sessions'
 import type { ModelOption } from './choices'
 
 /**
- * The model box: a text box that takes any model name, and a list of the
- * models Seal knows, grouped by provider, filtered by what is typed. Used
- * wherever a person picks the model a session runs on.
+ * The model box: a list of the providers, and a text box that takes any
+ * model name with a list of the chosen provider's models under it, filtered
+ * by what is typed. Used where a person picks the model a session starts on.
  */
 
 /** What the box needs to know about a provider. */
@@ -32,7 +32,6 @@ export type ModelFacts = {
 
 export type ModelRow =
   | { kind: 'heading'; text: string }
-  | { kind: 'default'; text: string }
   | { kind: 'pick'; choice: ModelOption; text: string; note: 'default' | null }
   | { kind: 'typed'; choice: ModelOption; text: string }
   | { kind: 'loading'; text: string }
@@ -53,7 +52,7 @@ export function readinessLabel(r: Readiness | null, models: number | null): stri
   }
 }
 
-/** A provider's heading in the list: its name, whether it is the default, and Ollama's state. */
+/** A provider as the Provider list names it: its name, whether it is the default, and Ollama's state. */
 export function providerHeading(p: ProviderFacts): string {
   const r = readinessLabel(p.readiness, p.readinessModels)
   return `${p.name}${p.isDefault ? ' (default)' : ''}${r ? ` (${r})` : ''}`
@@ -77,71 +76,45 @@ export function usableProviders(models: readonly ProviderModels[], facts: readon
 
 const same = (a: ModelOption, b: ModelOption) => a.provider === b.provider && a.model === b.model
 
-/** The provider a typed name goes with unless another is picked: the one in use, else the first. */
-function typingProvider(f: ModelFacts, current: ModelOption | null): string | null {
-  if (current && f.providers.some((p) => p.name === current.provider)) return current.provider
-  return f.providers[0]?.name ?? null
-}
-
 /**
- * The list under the box. While the box is empty or still shows the current
- * choice, everything: Default, each provider's models, then the names typed
- * before. Once something is typed, the typed name with each provider that
- * doesn't list it, then the known models that contain it. While the lists
- * load, a last row says so.
+ * The list under the model box, for the chosen provider only. While the box
+ * is empty or still shows the current model, all of that provider's models,
+ * then the names typed before. Once something is typed, the typed name
+ * (unless the provider lists it), then the models that contain it. While the
+ * lists load, a last row says so.
  */
-export function modelRows(f: ModelFacts, query: string, current: ModelOption | null): ModelRow[] {
+export function modelRows(f: ModelFacts, provider: string, query: string, current: ModelOption | null): ModelRow[] {
   const q = query.trim()
-  const all = q === '' || (current !== null && query === choiceLabel(current))
+  const all = q === '' || (current !== null && current.provider === provider && query === current.model)
   const lower = q.toLowerCase()
-  const matches = (m: ModelOption) => all || choiceLabel(m).toLowerCase().includes(lower)
-  const exact = f.options.some((o) => choiceLabel(o) === q)
+  const matches = (m: ModelOption) => all || m.model.toLowerCase().includes(lower)
+  const own = f.options.filter((o) => o.provider === provider)
   const rows: ModelRow[] = []
-  if (all) rows.push({ kind: 'default', text: f.defaultText })
-  if (!all && !exact) {
-    const typed = f.providers.filter((p) => !f.options.some((o) => same(o, { provider: p.name, model: q })))
-    if (typed.length > 0) {
-      rows.push({ kind: 'heading', text: 'Use the name as typed' })
-      for (const p of typed) {
-        const choice = { provider: p.name, model: q }
-        rows.push({ kind: 'typed', choice, text: choiceLabel(choice) })
-      }
-    }
-  }
-  for (const p of f.providers) {
-    const picks = f.options.filter((o) => o.provider === p.name && matches(o))
-    if (picks.length === 0) continue
-    rows.push({ kind: 'heading', text: providerHeading(p) })
-    for (const o of picks) rows.push({ kind: 'pick', choice: o, text: choiceLabel(o), note: o.model === p.defaultModel ? 'default' : null })
-  }
-  const provider = typingProvider(f, current)
-  if (provider !== null) {
-    const before = f.typedBefore
-      .map((model) => ({ provider, model }))
-      .filter((o) => !f.options.some((x) => same(x, o)) && matches(o))
-    if (before.length > 0) {
-      rows.push({ kind: 'heading', text: 'Typed before' })
-      for (const o of before) rows.push({ kind: 'pick', choice: o, text: choiceLabel(o), note: null })
-    }
+  if (!all && !own.some((o) => o.model === q)) rows.push({ kind: 'typed', choice: { provider, model: q }, text: `Use "${q}"` })
+  const p = f.providers.find((x) => x.name === provider)
+  for (const o of own.filter(matches)) rows.push({ kind: 'pick', choice: o, text: o.model, note: o.model === p?.defaultModel ? 'default' : null })
+  const before = f.typedBefore
+    .map((model) => ({ provider, model }))
+    .filter((o) => !f.options.some((x) => same(x, o)) && matches(o))
+  if (before.length > 0) {
+    rows.push({ kind: 'heading', text: 'Typed before' })
+    for (const o of before) rows.push({ kind: 'pick', choice: o, text: o.model, note: null })
   }
   if (f.loading) rows.push({ kind: 'loading', text: 'Loading models…' })
   return rows
 }
 
-/**
- * What Enter (or leaving the box) chooses from the text alone: nothing for
- * a blank box, which means the default; a known model named in full; else
- * the typed name with the provider in use.
- */
-export function enterChoice(f: ModelFacts, query: string, current: ModelOption | null): ModelOption | null {
+/** What Enter (or leaving the box) chooses: the typed name with the chosen provider; a blank box keeps the choice. */
+export function enterChoice(provider: string, query: string, current: ModelOption | null): ModelOption | null {
   const q = query.trim()
-  if (q === '') return null
-  const byLabel = f.options.find((o) => choiceLabel(o) === q) ?? (current && choiceLabel(current) === q ? current : undefined)
-  if (byLabel) return byLabel
-  const provider = typingProvider(f, current)
-  if (provider === null) return null
-  const own = f.options.find((o) => o.provider === provider && o.model === q)
-  return own ?? f.options.find((o) => o.model === q) ?? { provider, model: q }
+  return q === '' ? current : { provider, model: q }
+}
+
+/** The model a newly chosen provider starts on: its default model, else the first it lists, else none. */
+export function firstModel(f: Pick<ModelFacts, 'providers' | 'options'>, provider: string): ModelOption | null {
+  const d = f.providers.find((p) => p.name === provider)?.defaultModel
+  if (d) return { provider, model: d }
+  return f.options.find((o) => o.provider === provider) ?? null
 }
 
 /**

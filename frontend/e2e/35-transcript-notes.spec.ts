@@ -25,7 +25,7 @@ test('a model change is a small note after the failed turn, not an empty reply, 
   await page.goto(`/sessions/${id}?ui=new`)
   const t = transcript(page)
   await expect(t.getByRole('button', { name: 'Send again' })).toBeVisible()
-  await page.locator('.composer').getByRole('combobox', { name: 'Model' }).selectOption(`ollama/${FAKE_MODEL}`)
+  await page.locator('.composer').getByRole('combobox', { name: 'Model' }).selectOption(FAKE_MODEL)
 
   const note = t.getByRole('article', { name: `Model changed to ${FAKE_MODEL} (ollama)` })
   await expect(note).toBeVisible()
@@ -53,7 +53,8 @@ test('a provider set up elsewhere is offered by the model picker of an open sess
     data: { name, type: 'openai-compatible', base_url: openai, api_key: 'good-key', default_model: 'mock-picked', models: ['mock-picked'] },
   })
   expect(made.status()).toBe(201)
-  await expect(picker.locator('option', { hasText: 'mock-picked' })).toHaveCount(1)
+  // The new provider is offered in the Provider list; its models follow once it is chosen.
+  await expect(page.locator('.composer').getByRole('combobox', { name: 'Provider' }).locator('option', { hasText: name })).toHaveCount(1)
 })
 
 test('a stop with nothing running is a small note, kept after a reload, and changes no reply', async ({ page }) => {

@@ -1,4 +1,4 @@
-import { choiceLabel, defaultModelText, enterChoice, isTyped, modelRows, readinessLabel, restoredModel, usableProviders, type ModelFacts, type ProviderFacts } from './modelBox'
+import { choiceLabel, defaultModelText, enterChoice, firstModel, isTyped, modelRows, providerHeading, readinessLabel, restoredModel, usableProviders, type ModelFacts, type ProviderFacts } from './modelBox'
 
 const facts = (name: string, more: Partial<ProviderFacts> = {}): ProviderFacts => ({
   name, isDefault: false, defaultModel: null, readiness: null, readinessModels: null, ...more,
@@ -44,66 +44,62 @@ it('offers only providers that can be used, the default first', () => {
   ).map((p) => p.name)).toEqual(['ollama', 'mockai'])
 })
 
-it('with nothing typed, lists Default, then every model grouped by provider, marking the defaults and the readiness', () => {
-  expect(texts(modelRows(box, '', null))).toEqual([
-    'default:Default (llama3.2 · ollama)',
-    'heading:ollama (default) (Ready · 1 Model)',
-    'pick:llama3.2 · ollama [default]',
-    'pick:qwen3 · ollama',
-    'heading:mockai',
-    'pick:mock-gpt · mockai [default]',
+it('lists only the chosen provider\'s models, marking its default, then the names typed before', () => {
+  expect(texts(modelRows(box, 'ollama', '', null))).toEqual([
+    'pick:llama3.2 [default]',
+    'pick:qwen3',
     'heading:Typed before',
-    'pick:mock-gpt-mini · ollama',
+    'pick:mock-gpt-mini',
   ])
+  expect(texts(modelRows(box, 'mockai', '', null))).toEqual([
+    'pick:mock-gpt [default]',
+    'heading:Typed before',
+    'pick:mock-gpt-mini',
+  ])
+  expect(modelRows(box, 'mockai', '', null).flatMap((r) => (r.kind === 'pick' ? [r.choice.provider] : []))).toEqual(['mockai', 'mockai'])
 })
 
 it('says the models are loading while its lists load', () => {
   const loading = { ...box, providers: [], options: [], typedBefore: [], loading: true }
-  expect(texts(modelRows(loading, '', null))).toEqual(['default:Default (llama3.2 · ollama)', 'loading:Loading models…'])
-  expect(texts(modelRows({ ...box, loading: true }, '', null)).slice(-1)).toEqual(['loading:Loading models…'])
-  expect(texts(modelRows(box, '', null))).not.toContain('loading:Loading models…')
+  expect(texts(modelRows(loading, 'ollama', '', null))).toEqual(['loading:Loading models…'])
+  expect(texts(modelRows({ ...box, loading: true }, 'ollama', '', null)).slice(-1)).toEqual(['loading:Loading models…'])
+  expect(texts(modelRows(box, 'ollama', '', null))).not.toContain('loading:Loading models…')
 })
 
 it('shows the whole list again while the box still shows the current choice', () => {
-  const current = { provider: 'mockai', model: 'mock-gpt' }
-  expect(modelRows(box, 'mock-gpt · mockai', current)).toHaveLength(8)
-  // A model typed before goes with the provider in use.
-  expect(texts(modelRows(box, 'mock-gpt · mockai', current)).slice(-1)).toEqual(['pick:mock-gpt-mini · mockai'])
+  expect(modelRows(box, 'ollama', 'qwen3', { provider: 'ollama', model: 'qwen3' })).toHaveLength(4)
 })
 
-it('filters by what is typed and offers the typed name with each provider', () => {
-  expect(texts(modelRows(box, 'mini', null))).toEqual([
-    'heading:Use the name as typed',
-    'typed:mini · ollama',
-    'typed:mini · mockai',
+it("filters by what is typed and offers the typed name with the chosen provider", () => {
+  expect(texts(modelRows(box, 'ollama', 'mini', null))).toEqual([
+    'typed:Use "mini"',
     'heading:Typed before',
-    'pick:mock-gpt-mini · ollama',
+    'pick:mock-gpt-mini',
   ])
-  expect(texts(modelRows(box, 'qwen', null))).toEqual([
-    'heading:Use the name as typed',
-    'typed:qwen · ollama',
-    'typed:qwen · mockai',
-    'heading:ollama (default) (Ready · 1 Model)',
-    'pick:qwen3 · ollama',
-  ])
+  expect(texts(modelRows(box, 'ollama', 'qwen', null))).toEqual(['typed:Use "qwen"', 'pick:qwen3'])
+  expect(modelRows(box, 'mockai', 'qwen', null).find((r) => r.kind === 'typed')).toMatchObject({ choice: { provider: 'mockai', model: 'qwen' } })
 })
 
-it('does not offer a typed name again for a provider that lists it', () => {
-  expect(texts(modelRows(box, 'qwen3', null)).slice(0, 3)).toEqual([
-    'heading:Use the name as typed',
-    'typed:qwen3 · mockai',
-    'heading:ollama (default) (Ready · 1 Model)',
-  ])
+it('does not offer a typed name again when the provider lists it', () => {
+  expect(texts(modelRows(box, 'ollama', 'qwen3', null))).toEqual(['pick:qwen3'])
 })
 
-it('Enter takes a listed model typed in full, else the typed name with the first provider', () => {
-  expect(enterChoice(box, 'qwen3', null)).toEqual({ provider: 'ollama', model: 'qwen3' })
-  expect(enterChoice(box, ' mock-gpt ', null)).toEqual({ provider: 'mockai', model: 'mock-gpt' })
-  expect(enterChoice(box, 'my-model', null)).toEqual({ provider: 'ollama', model: 'my-model' })
-  expect(enterChoice(box, 'my-model', { provider: 'mockai', model: 'mock-gpt' })).toEqual({ provider: 'mockai', model: 'my-model' })
-  expect(enterChoice(box, 'mock-gpt · mockai', null)).toEqual({ provider: 'mockai', model: 'mock-gpt' })
-  expect(enterChoice(box, '  ', { provider: 'mockai', model: 'mock-gpt' })).toBeNull()
-  expect(enterChoice({ ...box, providers: [] }, 'x', null)).toBeNull()
+it('Enter takes the typed name with the chosen provider; a blank box keeps the choice', () => {
+  expect(enterChoice('ollama', 'qwen3', null)).toEqual({ provider: 'ollama', model: 'qwen3' })
+  expect(enterChoice('mockai', ' my-model ', { provider: 'ollama', model: 'llama3.2' })).toEqual({ provider: 'mockai', model: 'my-model' })
+  expect(enterChoice('mockai', '  ', { provider: 'mockai', model: 'mock-gpt' })).toEqual({ provider: 'mockai', model: 'mock-gpt' })
+  expect(enterChoice('mockai', '', null)).toBeNull()
+})
+
+it("a newly chosen provider starts on its default model, else its first, else none", () => {
+  expect(firstModel(box, 'mockai')).toEqual({ provider: 'mockai', model: 'mock-gpt' })
+  expect(firstModel({ ...box, providers: [facts('ollama')] }, 'ollama')).toEqual({ provider: 'ollama', model: 'llama3.2' })
+  expect(firstModel({ ...box, providers: [facts('bare')], options: [] }, 'bare')).toBeNull()
+})
+
+it('labels a provider with whether it is the default and its readiness', () => {
+  expect(providerHeading(ollama)).toBe('ollama (default) (Ready · 1 Model)')
+  expect(providerHeading(mock)).toBe('mockai')
 })
 
 it('says which model Default means', () => {

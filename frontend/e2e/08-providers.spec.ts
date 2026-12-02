@@ -177,8 +177,10 @@ test('a provider added with a default model can be chosen on the start page', as
   const name = unique('mock-pick')
   await addThroughForm(page, name, GOOD_KEY)
   await page.goto('/?ui=new')
+  await page.getByRole('combobox', { name: 'Provider' }).selectOption(name)
+  await expect(page.getByRole('combobox', { name: 'Model' })).toHaveValue(MODEL)
   await page.getByRole('combobox', { name: 'Model' }).focus()
-  await expect(page.getByRole('option', { name: `${MODEL} · ${name} default`, exact: true })).toHaveCount(1)
+  await expect(page.getByRole('listbox', { name: 'Models' }).getByRole('option', { name: `${MODEL} default`, exact: true })).toHaveCount(1)
 })
 
 // ── Sessions on an OpenAI-compatible provider ───────────────────────────

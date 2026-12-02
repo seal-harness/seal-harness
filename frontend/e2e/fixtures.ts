@@ -54,10 +54,13 @@ export { expect }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Choose a model on the new-session page by typing its name, then picking it with its provider from the list. */
+/** Choose a model on the new-session page: the provider from its list, then the model by typing its name and picking it. */
 export async function chooseModel(page: Page, provider: string, model: string): Promise<void> {
-  await page.getByRole('combobox', { name: 'Model' }).fill(model)
-  await page.getByRole('option', { name: new RegExp(`^${escape(`${model} · ${provider}`)}( default)?$`) }).click()
+  await page.getByRole('combobox', { name: 'Provider' }).selectOption(provider)
+  const box = page.getByRole('combobox', { name: 'Model' })
+  await box.click()
+  await box.fill(model)
+  await page.getByRole('listbox', { name: 'Models' }).getByRole('option', { name: new RegExp(`^${escape(model)}( default)?$`) }).click()
 }
 
 /**
