@@ -33,8 +33,8 @@ async function withAgent(page: Page, system: string, body: (id: string) => Promi
 
 async function startWithRepo(page: Page, text: string) {
   await message(page).fill(text)
-  await page.getByLabel('Repository').fill(repo.url)
-  await expect(page.getByText("runs the agent it defines in .agents/agents.md")).toBeVisible()
+  await page.getByRole('combobox', { name: 'Repository' }).fill(repo.url)
+  await expect(page.getByText("Runs the agent in the repository's .agents/agents.md.")).toBeVisible()
   // The repository brings its agent, so there is no agent to choose with it.
   await expect(page.getByRole('combobox', { name: 'Agent' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Start session' }).click()

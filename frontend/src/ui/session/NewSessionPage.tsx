@@ -372,10 +372,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           </div>
         </div>
         {hasRepo ? (
-          <p className="hint">
-            Seal clones the repository first and runs the agent it defines in .agents/agents.md.
-            {' '}If it has none, {def ? `your default agent (${def}) runs instead` : 'the session runs without an agent'}.
-          </p>
+          <p className="hint">Runs the agent in the repository's .agents/agents.md.</p>
         ) : (
           <p className="hint">Agent and model come from setup unless you choose others here.</p>
         )}
@@ -389,10 +386,14 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
         )}
         <label className="check">
           <input type="checkbox" checked={frontMatter} disabled={busy} onChange={(e) => setFrontMatter(e.target.checked)} />
-          Add Seal Harness front matter
+          {hasRepo ? "Add Seal's guidance to the repository's agent" : 'Add Seal Harness front matter'}
         </label>
         <p className="hint" style={{ marginTop: -8 }}>
-          {frontMatter ? "Seal's guidance and skills are added to the agent's prompt." : "The agent's prompt is used on its own, with nothing added."}
+          {hasRepo
+            ? (frontMatter
+              ? "Seal adds its tool guidance and lists the skills and agents the agent can use, including the repository's own .agents/skills."
+              : "The repository's .agents/agents.md is the whole prompt; its skills are not listed to the agent.")
+            : (frontMatter ? "Seal's guidance and skills are added to the agent's prompt." : "The agent's prompt is used on its own, with nothing added.")}
         </p>
         {!hasRepo && <AgentFileDrop file={agentFile} onFile={setAgentFile} disabled={busy || !settled} />}
         {filesStop && <p className="t-meta warn" role="status">{TRAY_BLOCK_TEXT[filesStop]}</p>}

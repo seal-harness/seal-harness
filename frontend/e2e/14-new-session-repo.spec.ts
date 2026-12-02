@@ -14,7 +14,7 @@ test('a session started with a repository clones it before the first message and
   await page.goto('/?ui=new')
   const text = `prompt-has: ${REPO_AGENT_TEXT} | ${REPO_SKILL} | seal-usage | ${Date.now()}`
   await message(page).fill(text)
-  await page.getByLabel('Repository').fill(repo.url)
+  await page.getByRole('combobox', { name: 'Repository' }).fill(repo.url)
   await expect(page.getByRole('combobox', { name: 'Branch' })).toBeVisible()
   await page.getByRole('button', { name: 'Start session' }).click()
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/, { timeout: 60_000 })
@@ -41,11 +41,11 @@ test('a repository that cannot be cloned keeps the message; Send anyway sends it
   const text = `Clone this ${Date.now()}`
   await message(page).fill(text)
   // Refused here already, before any session is made.
-  await page.getByLabel('Repository').fill('file:///tmp/repo')
+  await page.getByRole('combobox', { name: 'Repository' }).fill('file:///tmp/repo')
   await expect(page.getByText('The address must start with https://')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Start session' })).toBeDisabled()
   await page.getByRole('combobox', { name: 'Branch' }).fill('bad..branch')
-  await page.getByLabel('Repository').fill('git://127.0.0.1:1/nothing-here')
+  await page.getByRole('combobox', { name: 'Repository' }).fill('git://127.0.0.1:1/nothing-here')
   await expect(page.getByText("The branch can't contain two dots in a row.")).toBeVisible()
   await page.getByRole('combobox', { name: 'Branch' }).fill('')
 
@@ -148,8 +148,16 @@ test('with a repository the agent comes from it; without one an agent or an agen
   await expect(agent).toHaveCount(0)
   await expect(page.getByLabel('Agent file')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Paste it' })).toHaveCount(0)
-  await expect(page.getByText('runs the agent it defines in .agents/agents.md')).toBeVisible()
-  await expect(frontMatter).toBeChecked()
+  await expect(page.getByText("Runs the agent in the repository's .agents/agents.md.")).toBeVisible()
+  await expect(page.getByText('If it has none')).toHaveCount(0)
+  // With a repository the checkbox says whose prompt it adds to.
+  const repoGuidance = page.getByRole('checkbox', { name: "Add Seal's guidance to the repository's agent" })
+  await expect(repoGuidance).toBeChecked()
+  await expect(page.getByText("including the repository's own .agents/skills")).toBeVisible()
+  await repoGuidance.uncheck()
+  await expect(page.getByText("The repository's .agents/agents.md is the whole prompt")).toBeVisible()
+  await repoGuidance.check()
+  await expect(frontMatter).toHaveCount(0)
 
   // Taking the repository away brings the agent choices back.
   await page.getByRole('combobox', { name: 'Repository' }).click()
