@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
 import { format } from '../../core/routes'
 import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
@@ -79,11 +79,11 @@ type RowLook = {
   tabOf: (s: SessionInfo) => OpenTab | undefined
 }
 
-function Group({ label, rows, kind, look }: { label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook }) {
+function Group({ label, rows, kind, look, headRef }: { label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook; headRef?: Ref<HTMLDivElement> }) {
   if (rows.length === 0) return null
   return (
     <>
-      <div className="rail-group"><span>{label}</span><span>{rows.length}</span></div>
+      <div className="rail-group" ref={headRef}><span>{label}</span><span>{rows.length}</span></div>
       {rows.map((s) => (
         <SessionRow key={s.id} s={s} kind={kind(s)} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
           count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)} />
@@ -185,6 +185,12 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   fields: ReturnType<typeof createRowFields>; style?: CSSProperties
 }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
+  const scroller = useRef<HTMLDivElement>(null)
+  const archivedHead = useRef<HTMLDivElement>(null)
+  // Archived opens at the end of the list, out of sight in a long one: bring its heading to the top.
+  useEffect(() => {
+    if (archivedOpen && scroller.current && archivedHead.current) scroller.current.scrollTop = archivedHead.current.offsetTop
+  }, [archivedOpen])
   useStore(record)
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
@@ -194,18 +200,24 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   const none = g.active.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
   const kindOf = (s: SessionInfo) => sessionKind(lists, s.id)
   const idle = () => 'idle' as const
+  // Only the sessions scroll; the wheel over New session or the Archived button below them scrolls them too.
+  const wheel = (e: WheelEvent) => {
+    const list = scroller.current
+    if (!list || !(e.target instanceof Node) || list.contains(e.target) || (e.target instanceof Element && e.target.closest('.row-fields-panel'))) return
+    list.scrollTop += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
+  }
   return (
-    <nav className="rail" aria-label="Sessions" style={style}>
+    <nav className="rail" aria-label="Sessions" style={style} onWheel={wheel}>
       <NewSessionButton current={starting} />
       {shownAsOf ? <p className="t-meta rail-asof">Shown as of {clockTime(shownAsOf)}. Updates again once live updates are back.</p> : null}
       {none ? (
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
-        <div className="rail-scroll">
+        <div className="rail-scroll" ref={scroller}>
           <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} />
           <HarnessGroup lists={lists} activeIndex={harnessIndex} look={look} />
           <Group label="Idle" rows={g.idle} kind={idle} look={look} />
-          {archivedOpen && <Group label="Archived" rows={g.archived} kind={idle} look={look} />}
+          {archivedOpen && <Group label="Archived" rows={g.archived} kind={idle} look={look} headRef={archivedHead} />}
         </div>
       )}
       <div className="rail-foot">
