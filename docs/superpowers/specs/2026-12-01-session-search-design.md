@@ -729,14 +729,18 @@ and `true` returns it as a locatable row carrying `[child of <parent>]`. Rev 1
 tested only the negative, which would pass even if the positive path were
 unimplementable — as it was.
 
-### WU-5 — opcode wiring, rendering, retirement (§4, §6)
+### WU-5 — opcode wiring, rendering, handle widening (§4, §6)
 
 Red: schema accepts the new fields; rendered block matches §6.3 exactly
 (golden text, not `isInfixOf`); row cap honours `limit`; `orRecorded` contains
 no snippet substring; lineage still excluded (DoD 7); `authorizeManage`
 rejects an unknown `from` value.
 
-Then widen the backend handle (§4) and update its call sites.
+Then widen the backend handle (§4), update its call sites, make
+`sessionSearchOp` delegate to the same `handleSearch` the consolidated opcode
+uses, and add `sessionManageOp` to the child registry (`TurnEngine.hs:1633`).
+Those last two are §4's de-drift work, and they live here rather than floating
+unassigned (PM finding 7).
 
 DoD 8 (grammar unchanged) gets a **real test**, not a diff-inspection rule: a
 test asserting the registry's command-name list is byte-identical to today's.
