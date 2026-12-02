@@ -396,6 +396,11 @@ data SessionHits = SessionHits
   , shUnreadable :: !Bool   -- ^ transcript could not be read (Designer F-9), so
                             --   the footer can say so rather than letting the
                             --   caller report "no match" as fact
+  , shOtherAuthor :: !Int   -- ^ hits that matched but the AUTHOR filter rejected
+                            --   (Designer R3-D1). The fold counts every block
+                            --   BEFORE filtering, so this is free; without it
+                            --   §6.3's from:user miss string reports a count no
+                            --   code path can produce.
   } deriving stock (Eq, Show)
 
 -- | Directory-based, not session-id-based (gate finding: child transcripts
@@ -727,6 +732,9 @@ output, and blow the reply budget. Reuse `capHeader` (`Session.hs:525,932`)
 with a search-specific budget, and collapse with `T.unwords . T.words` first.
 `get` already does exactly this (`getRenderHeaderBytes`); rev 1 omitted it.
 
+**Precedence, stated** (Designer R3-D4): state 1 (`from: user` miss) wins when
+`from = user`; state 2 applies otherwise. They can otherwise both be true.
+
 **Total reply budget**: `searchRenderBudgetBytes = 12288` (12 KiB), enforced
 across rows, footer `[output truncated — narrow the search]` when hit.
 
@@ -755,7 +763,9 @@ the agent "you said this" about tool output.
 
 ```
 <sid> | <provider>/<model> | <desc> | last active: <when>
-  description matched (not a message hit): <desc>
+  description matched (not a message hit)
+(The description appears once, in the clamped header — Designer R3-D5. Rev 13
+printed it twice.)
 ```
 
 Designer F-4: rev 4's `#— [description] <desc>` was index-*shaped* but not
@@ -776,7 +786,7 @@ different causes identically, so the agent retried the same call — and
 | query matched nothing, other filters | `(no sessions found for "<query>" — <filter echo>)` |
 | `sessions: []` | `(sessions: [] selected no sessions)` |
 | filters excluded everything | `(0 of <total> sessions survived filters — <filter echo>)` |
-| lineage excluded a match (F-1) | `(<n> matching session(s) excluded — a session cannot search its own lineage)` |
+| lineage excluded a match (F-1) | `(a matching session was not searched — a session cannot search its own lineage)` |
 | `from: user` missed but other authors matched (F-5) | `No sessions match "<q>" in your own messages. (<n> session(s) match assistant/tool/harness text — retry with from: any.)` |
 | a transcript could not be read (F-9) | footer `(<n> session(s) could not be read — index corrupt)` |
 
@@ -785,8 +795,11 @@ The filter echo lists only the filters actually applied, so the agent can see
 
 The lineage row matters most (Designer F-1). Without it, a query whose only
 match is the caller's own session renders `No sessions match` — a falsehood the
-agent then repeats — and DoD 7's worked example becomes unreachable. The count
-is redaction-safe: post-section-5.3 a secret contributes zero hits.
+agent then repeats — and DoD 7's worked example becomes unreachable. It carries
+**no count** (Designer R3-D2): §6.2 step 3 excludes lineage from the metadata
+set before any transcript is read, so a step-3 session was never searched and
+"n matching" is unknowable without a second scan. Dropping the number keeps the
+state implementable and still distinguishes "excluded" from "nothing matched".
 
 The from:user cross-filter hint (F-5) makes the requirements' second example
 reproducible: the agent's "(There are sessions whose harness notices mention
@@ -798,10 +811,12 @@ pre-filter count is required. "Named session not found" is deleted — section
 Filter echo format, pinned (Designer F-8: "lists only the filters applied" left
 format, ordering and default-handling unset, so the golden test was unwritable):
 k=v pairs joined by ", ", fixed order (from, repo, channel, agent, since,
-before, archived, sessions, children), unquoted values, defaults omitted
+before, archived, sessions, include_children), unquoted values, defaults omitted
 (from: any, archived: active, include_children: false never appear), at most 4
 pairs then "+n more". The 500-character query cap is stated in the query
 property description, so a model can avoid a rejection it was never told about.
+The echo key must be the real schema property `include_children` — rev 13 wrote
+`children`, which a model would copy back and have rejected (Designer R3-D3).
 
 ### 6.4 `orRecorded`
 
@@ -1006,6 +1021,10 @@ DoD 8 (grammar unchanged) gets a **real test**, not a diff-inspection rule: a
 test asserting the registry's command-name list is byte-identical to today's.
 
 | legacy shim: `SESSION_SEARCH archived=true` still returns ARCHIVED sessions | — |
+| each of the 7 empty states renders its own string (table-driven) | — |
+| filter echo with `include_children` set emits the real key, not `children` | — |
+| `from: user` miss reports `shOtherAuthor` (the count has a producer) | 2 |
+| lineage-excluded string carries no count | 7 |
 
 Cost, stated (CTO round-3 finding 3): coreCommandSpecs needs a ~15-field
 CoreCommandDeps, so this test either builds one in the test helpers or asserts
