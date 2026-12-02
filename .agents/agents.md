@@ -265,6 +265,36 @@ function typed by trust level (`UntrustedIO` for Untrusted,
 - Naming: user-facing terms are descriptive words, not metaphors — a user
   should know what an opcode does from its name alone.
 
+## Web app
+
+The new app lives in `frontend/src/core` (logic), `frontend/src/ui` (views)
+and `frontend/src/app` (boot). The previous app (`components/`, `hooks/`,
+`lib/`) is only kept running at `?ui=old`; new work never goes there.
+
+- **Logic in the core, views thin.** `core/` is plain TypeScript: no React,
+  nothing from `ui/`, `app/` or the old app, and no browser globals — it
+  reaches the browser, the clock and the network only through the Ports in
+  `core/ports.ts`. `ui/` renders what the core decides.
+- **One way to the server.** Requests go through `core/api`; only
+  `core/connection` opens the WebSocket.
+- **No polling.** Live data arrives over the WebSocket. When the page needs
+  to know something changed, the server announces it; never re-read on a
+  timer (`setInterval` is a lint error).
+- **Styles.** `src/styles/seal.css` holds the design tokens and is not
+  edited; additions go in `src/styles/app.css`.
+- **No HTML strings.** Render elements; never `innerHTML` or
+  `dangerouslySetInnerHTML`.
+- **Exact versions.** Dependencies in `package.json` are pinned to an exact
+  version, so the lock file and the Nix hash only change on purpose.
+- **Tests are not weakened.** Never delete, skip or loosen a test to make a
+  change pass; fix the cause. Browser tests wait for what the page shows,
+  never for a fixed time.
+- **Parity, not quirks.** When something exists in the old app, keep what a
+  person could do with it, not its accidental behaviour.
+
+Most of these are enforced by `frontend/oxlint.config.ts` (run by
+`npm test`); the `seal.css`, test and parity rules are not.
+
 ## Recipes
 
 ### Adding a new opcode
