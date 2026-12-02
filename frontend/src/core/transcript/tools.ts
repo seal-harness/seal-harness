@@ -56,9 +56,10 @@ export function resultLine(name: string, text: string): string | null {
 }
 
 /** A tool use, as the response that asked for it records it. */
-export type Call = { id: string; name: string; input: unknown; entry: string; at: string }
+/** `convLen`: the conversation lines up to and including the entry, when known. */
+export type Call = { id: string; name: string; input: unknown; entry: string; at: string; convLen?: number }
 /** A tool result, as the next request records it. */
-export type Result = { id: string; text: string; parts: ResultPart[]; failed: boolean; entry: string; at: string }
+export type Result = { id: string; text: string; parts: ResultPart[]; failed: boolean; entry: string; at: string; convLen?: number }
 
 type Block = { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown }
 
@@ -90,13 +91,15 @@ function exitCode(text: string): number | null {
   return m ? Number(m[1]) : null
 }
 
+const lines = (e: WireEntry) => (e.convLen !== null ? { convLen: e.convLen } : {})
+
 /** The tool uses a response asked for, in order. */
 export function callsOf(e: WireEntry): Call[] {
   if (e.direction !== 'response' || e.internal === true) return []
   const p = tryParsePayload(e.payload)
   return blocks(p?.content).flatMap((b) =>
     b.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string' && b.name
-      ? [{ id: b.id, name: b.name, input: b.input, entry: e.id, at: e.timestamp }]
+      ? [{ id: b.id, name: b.name, input: b.input, entry: e.id, at: e.timestamp, ...lines(e) }]
       : [],
   )
 }
@@ -114,6 +117,6 @@ export function resultsOf(e: WireEntry): Result[] {
       const parts = resultParts(b.content)
       const text = parts.map((p) => p.text).join('\n')
       const code = exitCode(text)
-      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true || (code !== null && code !== 0), entry: e.id, at: e.timestamp }]
+      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true || (code !== null && code !== 0), entry: e.id, at: e.timestamp, ...lines(e) }]
     })
 }

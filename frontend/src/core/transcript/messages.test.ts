@@ -92,7 +92,7 @@ it('a turn that failed on an image says so in a fixed sentence', () => {
   expect(row).toMatchObject({ from: 'seal', text: '⚠ Turn failed. This model does not accept images.', failed: true })
 })
 
-it('a finished reply that ends its turn is a point to fork from; a reply that uses tools is not', () => {
+it('every message is a point to fork from, a reply that uses tools too; an entry from an old file is not', () => {
   const rows = messageRows('s1', [
     { ...asked('0', 'go'), convLen: 1 },
     { ...replied('1', [{ type: 'text', text: 'Looking' }, { type: 'tool_use', id: 't1', name: 'READ_FILE', input: {} }]), convLen: 2 },
@@ -100,7 +100,29 @@ it('a finished reply that ends its turn is a point to fork from; a reply that us
     replied('3', [{ type: 'text', text: 'From an old file' }]),
   ])
   const messages = rows.filter((r) => r.kind === 'message')
-  expect(messages.map((r) => r.forkAt)).toEqual([undefined, undefined, 4, undefined])
+  expect(messages.map((r) => r.forkAt)).toEqual([1, 2, 4, undefined])
+})
+
+it('each step is a point to fork from: after its result, or after the reply that asked for it while no result is back', () => {
+  const results = (id: string, convLen: number, ...ids: string[]): WireEntry => ({
+    ...base, id, timestamp: '2026-11-30T14:03:00Z', direction: 'request', convLen,
+    payload: { messages: [{ role: 'user', content: ids.map((t) => ({ type: 'tool_result', tool_use_id: t, content: 'ok' })) }] },
+  })
+  const rows = messageRows('s1', [
+    { ...asked('0', 'go'), convLen: 1 },
+    { ...replied('1', [{ type: 'tool_use', id: 't1', name: 'READ_FILE', input: {} }, { type: 'tool_use', id: 't2', name: 'READ_FILE', input: {} }]), convLen: 2 },
+    results('2', 3, 't1', 't2'),
+    { ...replied('3', [{ type: 'tool_use', id: 't3', name: 'SHELL', input: {} }]), convLen: 4 },
+  ])
+  const steps = rows.flatMap((r) => (r.kind === 'steps' ? r.steps : []))
+  expect(steps.map((s) => [s.name, s.forkAt])).toEqual([['READ_FILE', 3], ['READ_FILE', 3], ['SHELL', 4]])
+})
+
+it('a failed turn and a message shown to the person are points to fork from', () => {
+  const failed: WireEntry = { ...base, id: '5', timestamp: '', direction: 'request', convLen: 3, payload: { failure: { headline: 'boom', cause: 'provider', ref: 'r1' } } }
+  const shown: WireEntry = { ...replied('6', [{ type: 'tool_use', id: 's1', name: 'SHOW_HUMAN', input: { message: 'Look' } }]), convLen: 4 }
+  const rows = talk(messageRows('s1', [failed, shown]))
+  expect(rows.map((r) => r.kind === 'message' && [r.text, r.forkAt])).toEqual([['⚠ Turn failed — boom', 3], ['Look', 4]])
 })
 
 it('a repository set up for the session is its own row, saying what was cloned and from where', () => {

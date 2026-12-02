@@ -48,7 +48,7 @@ export const FailureRow = memo(function FailureRow({ row, message, sendAgain, ta
         <span className="mark mark-bad" aria-hidden="true"><Cross /></span>
         <span className="t-head">{row.text.replace(/^⚠\s*/, '')}</span>
         {time ? <span className="t-meta muted push nowrap">failed <time dateTime={row.at}>{time}</time></span> : <span className="push" />}
-        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title="Turn failed" /> : null}
+        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title="Turn failed" forkAt={row.forkAt} /> : null}
       </div>
       <div className="fail-body">
         <div>The agent stopped partway. Commands it had already run and files it had already changed stay as they are.</div>

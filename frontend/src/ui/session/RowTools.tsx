@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from 'react'
-import { Check } from '../kit/icons'
+import { Branch, Check } from '../kit/icons'
 
 /** What a row's tools do; given by the transcript. */
 export type Audit = {
@@ -10,6 +10,9 @@ export type Audit = {
 }
 
 export const AuditContext = createContext<Audit | null>(null)
+
+/** Opens the fork draft at a point (a count of conversation lines); null where Seal cannot fork. */
+export const ForkContext = createContext<((at: number) => void) | null>(null)
 
 const LinkIcon = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
@@ -28,14 +31,26 @@ const BracesIcon = () => (
 // Fits a meta line without making it taller.
 const SMALL = { height: 16, padding: '0 4px' }
 
+/** Branch the session from a point: opens the fork draft there. */
+function BranchHere({ at }: { at: number | undefined }) {
+  const fork = useContext(ForkContext)
+  if (!fork || at === undefined) return null
+  return (
+    <button type="button" className="btn btn-xs btn-quiet" style={SMALL} aria-label="Branch session from here" title="Branch session from here" onClick={() => fork(at)}>
+      <Branch />
+    </button>
+  )
+}
+
 /**
- * A row's own tools: copy a link to it, and show its entry as recorded.
- * `what` names the row for assistive technology ("message", "step").
+ * A row's own tools: copy a link to it, show its entry as recorded, and,
+ * with `forkAt`, branch the session from it. `what` names the row for
+ * assistive technology ("message", "step").
  */
-export function RowTools({ anchor, entry, title, what = 'message' }: { anchor: string; entry: string | null; title: string; what?: string }) {
+export function RowTools({ anchor, entry, title, what = 'message', forkAt }: { anchor: string; entry: string | null; title: string; what?: string; forkAt?: number }) {
   const audit = useContext(AuditContext)
   const [copied, setCopied] = useState<boolean | null>(null)
-  if (!audit) return null
+  if (!audit) return <BranchHere at={forkAt} />
   const copy = async () => setCopied(await audit.copyLink(anchor))
   return (
     <span className="row-tools">
@@ -48,6 +63,7 @@ export function RowTools({ anchor, entry, title, what = 'message' }: { anchor: s
           <BracesIcon />
         </button>
       ) : null}
+      <BranchHere at={forkAt} />
     </span>
   )
 }

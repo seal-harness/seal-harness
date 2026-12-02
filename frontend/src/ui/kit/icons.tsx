@@ -22,6 +22,16 @@ export const Cross = () => (
 export const ChevronLeft = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><path d="M10 3 L5 8 L10 13" /></svg>
 )
+/** Branch a session from a point: a line splitting off another. */
+export const Branch = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-icon="branch" style={{ flexShrink: 0 }}>
+    <circle cx="5" cy="4" r="1.6" />
+    <circle cx="5" cy="12" r="1.6" />
+    <circle cx="11" cy="7" r="1.6" />
+    <path d="M5 5.6 V10.4" />
+    <path d="M5 8 q0 -2.4 4.4 -2.4" />
+  </svg>
+)
 export const Magnifier = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 L14 14" /></svg>
 )

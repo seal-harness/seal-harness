@@ -66,7 +66,7 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
                   <span className={`clip ${s.failed ? 'bad' : 'muted'}`} title={s.result}>{s.result || 'No output'}</span>
                 ) : !s.done ? <span className="muted">No result yet</span> : null}
               </span>
-              <RowTools anchor={s.anchor} entry={s.entry} title={`Step ${s.name}`} what="step" />
+              <RowTools anchor={s.anchor} entry={s.entry} title={`Step ${s.name}`} what="step" forkAt={s.forkAt} />
               {s.full ? (
                 <button type="button" className="btn btn-xs" aria-expanded={inputs.has(s.key)} onClick={() => setInputs((was) => toggled(was, s.key))}>
                   {inputs.has(s.key) ? 'Hide input' : 'Show input'}

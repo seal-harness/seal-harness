@@ -26,6 +26,12 @@ export type Step = {
   /** The result is back. */
   done: boolean
   failed: boolean
+  /**
+   * How many conversation lines a fork made at this step copies: up to its
+   * result, or up to the reply that asked for it while no result is back.
+   * Left out when unknown.
+   */
+  forkAt?: number
 }
 
 /** Tool uses in a row, between messages. */
@@ -58,6 +64,12 @@ export function durationText(ms: number): string {
   return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
 }
 
+/** Where a fork at a tool use starts: after its result, or after the reply that asked for it. */
+export function forkPoint(call: Call, result: Result | undefined): { forkAt?: number } {
+  const at = result ? result.convLen : call.convLen
+  return at !== undefined ? { forkAt: at } : {}
+}
+
 /** The step for a tool use and its result, once back. */
 export function stepOf(call: Call, result: Result | undefined): Step {
   return {
@@ -71,6 +83,7 @@ export function stepOf(call: Call, result: Result | undefined): Step {
     parts: result && !HIDDEN.has(call.name) ? result.parts : null,
     done: result !== undefined,
     failed: result?.failed ?? false,
+    ...forkPoint(call, result),
   }
 }
 

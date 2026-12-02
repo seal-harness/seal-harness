@@ -23,7 +23,7 @@ test('Fork at a reply: a draft with the copied messages; Start fork opens the ne
   await expect(messages).toHaveCount(2)
   // Nothing is made until the fork starts.
   const before = (await (await page.request.get('/api/sessions')).json()).length as number
-  await messages.nth(1).getByRole('button', { name: 'Fork the session at this reply' }).click()
+  await messages.nth(1).getByRole('button', { name: 'Branch session from here' }).click()
 
   await expect(page).toHaveURL(new RegExp(`/sessions/${original}/fork/\\d+$`))
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Fork of Cache the provider model list')
@@ -56,9 +56,34 @@ test('Cancel leaves the draft without making a session', async ({ page }) => {
   const original = await sessionWithReply(page, 'Write the changelog')
   await page.goto(`/sessions/${original}?ui=new`)
   const before = (await (await page.request.get('/api/sessions')).json()).length as number
-  await page.getByRole('button', { name: 'Fork the session at this reply' }).click()
+  await page.getByRole('button', { name: 'Branch session from here' }).last().click()
   await page.getByRole('textbox', { name: 'First message to the fork' }).fill('Never sent')
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page).toHaveURL(new RegExp(`/sessions/${original}$`))
   expect((await (await page.request.get('/api/sessions')).json()).length).toBe(before)
+})
+
+test('Branch at a step: the fork copies the turn up to that step and its result', async ({ page }) => {
+  const original = await sessionWithReply(page, 'tool: look around')
+  await page.goto(`/sessions/${original}?ui=new`)
+  const t = page.getByRole('region', { name: 'Messages' })
+  // Wait for the whole turn: the reply after the steps.
+  await expect(t.getByRole('article').filter({ hasText: 'Tools used.' })).toHaveCount(1)
+  await t.getByRole('button', { name: /2 steps/ }).click()
+  const step = t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' })
+  await step.getByRole('button', { name: 'Branch session from here' }).click()
+
+  await expect(page).toHaveURL(new RegExp(`/sessions/${original}/fork/\\d+$`))
+  await expect(page.getByRole('note')).toContainText('That point is the step NO_SUCH_TOOL')
+  const copied = page.getByRole('region', { name: 'Copied messages' })
+  await expect(copied.getByRole('article', { name: /2 steps, 1 failed/ })).toHaveCount(1)
+  await expect(copied).not.toContainText('Tools used.')
+
+  await page.getByRole('textbox', { name: 'First message to the fork' }).fill('Try the other tool instead')
+  await page.getByRole('button', { name: 'Start fork' }).click()
+  await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
+  const fork = new URL(page.url()).pathname.split('/').pop()!
+  expect(fork).not.toBe(original)
+  await expect.poll(() => transcriptText(page, fork)).toContain('Try the other tool instead')
+  expect(await transcriptText(page, fork)).toContain('NO_SUCH_TOOL')
 })

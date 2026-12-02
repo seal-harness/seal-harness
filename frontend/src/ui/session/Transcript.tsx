@@ -20,7 +20,7 @@ import { FailureRow, type SendAgain } from './FailureRow'
 import { MessageRow } from './MessageRow'
 import { PreambleRow } from './PreambleRow'
 import { RawJsonDialog } from './RawJsonDialog'
-import { AuditContext, type Audit } from './RowTools'
+import { AuditContext, ForkContext, type Audit } from './RowTools'
 import { StepsRow } from './StepsRow'
 import { copyText } from '../platform/clipboard'
 import { useRenderTiming } from '../perf/useRenderTiming'
@@ -139,7 +139,7 @@ export function Transcript({
   seen?: SeenRecord
   /** Lets a failed turn's card put its message back in the box. */
   sendAgain?: SendAgain | null
-  /** Offered at each reply a fork can start at. */
+  /** Offered at each message, step and answer a fork can start at. */
   onFork?: (at: number) => void
   /** Shown instead of "No messages yet." while there are none, e.g. the session's setup. */
   empty?: ReactNode
@@ -505,6 +505,7 @@ export function Transcript({
           onKeyDown={onKeyDown}
           onFocus={onFocus}
         >
+          <ForkContext.Provider value={onFork ?? null}>
           <AuditContext.Provider value={transcript.entry ? audit : null}>
           <div ref={contentRef} style={ROWS}>
             {view.phase === 'loading' ? (
@@ -528,7 +529,7 @@ export function Transcript({
                     {row.kind === 'message' && row.failed ? (
                       <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'message' ? (
-                      <MessageRow row={row} agent={agent} tabIndex={tab} onFork={onFork} targeted={targeted} />
+                      <MessageRow row={row} agent={agent} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'decision' ? (
                       <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'preamble' ? (
@@ -544,6 +545,7 @@ export function Transcript({
             )}
           </div>
           </AuditContext.Provider>
+          </ForkContext.Provider>
         </section>
         <span id={helpId} style={UNSEEN}>{READING_KEYS_HELP}</span>
         {!nearTop && rows.length > 0 ? (

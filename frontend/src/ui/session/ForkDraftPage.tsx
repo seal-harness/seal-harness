@@ -10,7 +10,7 @@ import { modelCommand } from '../../core/sessions/model'
 import { copiedEntries } from '../../core/sessions/fork'
 import { createStart, type StartState } from '../../core/sessions/start'
 import { getWholeTranscript } from '../../core/transcript/load'
-import { clockTime, messageRows, type MessageRow as Row, type TranscriptRow } from '../../core/transcript/messages'
+import { clockTime, messageRows, type TranscriptRow } from '../../core/transcript/messages'
 import { findSession, sessionTitle, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { navigate } from '../shell/router'
@@ -27,12 +27,25 @@ const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
 /** The draft's key beside the sessions' own drafts. */
 export const forkDraftKey = (id: string, at: number) => `fork:${id}:${at}`
 
-/** Where the fork starts: the copied reply, said plainly. */
+/** Where the fork starts: the last copied message or step at that point, said plainly. */
 function pointText(rows: readonly TranscriptRow[], at: number, agent: string): string {
-  const reply = rows.filter((r): r is Row => r.kind === 'message').find((r) => r.forkAt === at)
-  if (!reply) return 'The original session is not changed.'
-  const time = clockTime(reply.at)
-  return `That point is ${reply.sender ?? agent}'s reply${time ? ` at ${time}` : ''}. The original session is not changed.`
+  const same = 'The original session is not changed.'
+  const row = [...rows].reverse().find((r) => (r.kind === 'steps' ? r.steps.some((s) => s.forkAt === at) : r.forkAt === at))
+  if (!row) return same
+  if (row.kind === 'steps') {
+    const step = [...row.steps].reverse().find((s) => s.forkAt === at)
+    return `That point is the step ${step?.name ?? ''}${timeText(row.at)}. ${same}`
+  }
+  if (row.kind === 'message') {
+    const what = row.from === 'you' ? 'your message' : row.from === 'agent' ? `${row.sender ?? agent}'s reply` : 'the failed turn'
+    return `That point is ${what}${timeText(row.at)}. ${same}`
+  }
+  return `That point is ${row.kind === 'preamble' ? row.title : 'the answer'}${timeText(row.at)}. ${same}`
+}
+
+const timeText = (at: string) => {
+  const time = clockTime(at)
+  return time ? ` at ${time}` : ''
 }
 
 /**

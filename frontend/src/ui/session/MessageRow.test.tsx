@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { MessageRow } from './MessageRow'
+import { ForkContext } from './RowTools'
 
 const at = new Date(2026, 11, 1, 14, 6).toISOString()
 const reply: Row = {
@@ -20,18 +21,29 @@ it('a finished reply says nothing about stopping', () => {
   expect(screen.getByRole('article')).not.toHaveTextContent(/stopped/i)
 })
 
-it('a reply a fork can start at offers Fork, which hands over the point', () => {
+const branch = (ui: React.ReactNode, asked: number[] = []) =>
+  render(<ForkContext.Provider value={(at) => asked.push(at)}>{ui}</ForkContext.Provider>)
+
+it.each([
+  ['a reply', reply],
+  ['your message', { ...reply, from: 'you' as const, sender: 'You' }],
+])('%s offers "Branch session from here" with the branch icon, which hands over its point', (_, row) => {
   const asked: number[] = []
-  render(<MessageRow row={{ ...reply, forkAt: 4 }} agent="seal-coder" onFork={(at) => asked.push(at)} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Fork the session at this reply' }))
+  branch(<MessageRow row={{ ...row, forkAt: 4 }} agent="seal-coder" />, asked)
+  const button = screen.getByRole('button', { name: 'Branch session from here' })
+  expect(button).toHaveAttribute('title', 'Branch session from here')
+  expect(button.querySelector('svg[data-icon="branch"]')).not.toBeNull()
+  expect(button).not.toHaveTextContent(/\S/)
+  fireEvent.click(button)
   expect(asked).toEqual([4])
 })
 
-it('offers no Fork where a fork cannot start, or when Seal cannot fork', () => {
-  const { rerender } = render(<MessageRow row={reply} agent="seal-coder" onFork={() => {}} />)
-  expect(screen.queryByRole('button', { name: /Fork/ })).toBeNull()
-  rerender(<MessageRow row={{ ...reply, forkAt: 4 }} agent="seal-coder" />)
-  expect(screen.queryByRole('button', { name: /Fork/ })).toBeNull()
+it('offers no branch where a fork cannot start, or when Seal cannot fork', () => {
+  branch(<MessageRow row={reply} agent="seal-coder" />)
+  expect(screen.queryByRole('button', { name: /Branch/ })).toBeNull()
+  cleanup()
+  render(<MessageRow row={{ ...reply, forkAt: 4 }} agent="seal-coder" />)
+  expect(screen.queryByRole('button', { name: /Branch/ })).toBeNull()
 })
 
 it('thinking is closed under a Thinking button and opens to its text', () => {
@@ -48,8 +60,8 @@ it('a message from an earlier day shows its date, not only the time', () => {
 
 it('a note from Seal is one small line, with no fork', () => {
   const note: Row = { kind: 'message', key: 'm-model', entry: 'm', from: 'seal', sender: 'Seal', at, model: null, tokens: null, text: 'Model changed to fake:latest (ollama)', note: true, streaming: false }
-  render(<MessageRow row={note} agent="seal-coder" onFork={() => {}} />)
+  branch(<MessageRow row={note} agent="seal-coder" />)
   const row = screen.getByRole('article', { name: 'Model changed to fake:latest (ollama)' })
   expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
-  expect(screen.queryByRole('button', { name: /Fork/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Branch/ })).toBeNull()
 })

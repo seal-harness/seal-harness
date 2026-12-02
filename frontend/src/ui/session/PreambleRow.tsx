@@ -14,7 +14,7 @@ export const PreambleRow = memo(function PreambleRow({ row, tabIndex = -1, targe
         <span className="strong">Seal</span>
         <span>Sent to the model</span>
         <span className="push" />
-        <RowTools anchor={row.key} entry={row.entry} title={row.title} what="part" />
+        <RowTools anchor={row.key} entry={row.entry} title={row.title} what="part" forkAt={row.forkAt} />
       </div>
       <Disclosure label={row.title} summary={row.summary} open={targeted}>
         <pre className={row.mono ? 'card card-pad mono' : 'card card-pad'} style={BODY}>{row.body}</pre>

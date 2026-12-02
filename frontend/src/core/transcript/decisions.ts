@@ -27,6 +27,8 @@ export type DecisionRow = {
   tool: string | null
   /** One short line of what the tool was to do; empty when there is nothing safe to say. */
   input: string
+  /** How many conversation lines a fork made at this answer copies; left out where a fork can't start. */
+  forkAt?: number
 }
 
 const SCOPES: Record<string, [string, boolean]> = {
@@ -69,5 +71,6 @@ export function answerRow(call: Call | undefined, result: Result, key: string): 
     question: typeof q === 'string' && q.trim() ? q : null,
     answer: answered ? result.text : null,
     tool: null, input: '',
+    ...(result.convLen !== undefined ? { forkAt: result.convLen } : {}),
   }
 }

@@ -44,7 +44,7 @@ export const DecisionRow = memo(function DecisionRow({ row, tabIndex = -1, targe
         <span className="strong" style={{ color: 'var(--text)' }}>Question</span>
         <Time at={row.at} prefix="" />
         <span className="push" />
-        <RowTools anchor={row.key} entry={row.entry} title={`Question: ${row.outcome}`} what="question" />
+        <RowTools anchor={row.key} entry={row.entry} title={`Question: ${row.outcome}`} what="question" forkAt={row.forkAt} />
       </div>
       {row.question !== null ? <div className="msg-body" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.question}</div> : null}
       <div className="step">

@@ -10,7 +10,7 @@ import { attachmentUrl } from '../api/attachments'
 import type { WireEntry } from '../wire/entry'
 import { answerRow, approvalOf, type DecisionRow } from './decisions'
 import { rendererFor, type Message } from './rows'
-import { stepOf, stepsRow, type Step, type StepsRow } from './steps'
+import { forkPoint, stepOf, stepsRow, type Step, type StepsRow } from './steps'
 import { callsOf, oneLine, resultsOf, type Call, type Result } from './tools'
 
 export type { DecisionRow } from './decisions'
@@ -58,9 +58,9 @@ export type MessageRow = {
   /** A short note from Seal (e.g. the model was changed), shown small; left out otherwise. */
   note?: true
   /**
-   * How many conversation lines a fork made at this message copies. Set on a
-   * reply that ends its turn (no tool uses waiting for results); left out
-   * where a fork can't start.
+   * How many conversation lines a fork made at this message copies: up to
+   * and including it. Left out where a fork can't start (a note from Seal,
+   * the reply being written, an entry that does not say).
    */
   forkAt?: number
   streaming: boolean
@@ -84,6 +84,8 @@ export type PreambleRow = {
   body: string
   /** The body is code (JSON) rather than prose. */
   mono: boolean
+  /** On a loaded skill: how many conversation lines a fork made here copies. */
+  forkAt?: number
 }
 
 /** Any row of the transcript. */
@@ -161,8 +163,11 @@ function skillRow(m: Message, e: WireEntry, call: { input: unknown; result?: str
   const body = call.result ?? ''
   const description = typeof result.description === 'string' ? result.description.trim() : ''
   const summary = description || oneLine(body.split('\n').find((l) => l.trim()) ?? '')
-  return { kind: 'preamble', key: m.id, entry: e.id, at: e.timestamp, streaming: false, title: id ? `Skill ${id}` : 'Skill', summary, body, mono: false }
+  return { kind: 'preamble', key: m.id, entry: e.id, at: e.timestamp, streaming: false, title: id ? `Skill ${id}` : 'Skill', summary, body, mono: false, ...forkOf(e) }
 }
+
+/** Where a fork at an entry starts: after it, when the entry says. */
+const forkOf = (e: WireEntry): { forkAt?: number } => (e.convLen !== null ? { forkAt: e.convLen } : {})
 
 function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | PreambleRow | null {
   if (m.id === `${e.id}-sys` || m.id === `${e.id}-tools`) return preambleRow(m, e)
@@ -172,7 +177,7 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
     const attachments = attachmentsOf(m, sessionId)
     if (!text && attachments.length === 0) return null
     const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
-    return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}) }
+    return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}), ...forkOf(e) }
   }
   // A loaded skill is its own row: its name, and the skill itself in a part that opens.
   const skill = m.id === `${e.id}-skillload` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
@@ -181,20 +186,19 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
   if (m.kind === 'note') return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: 'Seal', at, model: null, tokens: null, text, note: true, streaming: false }
   // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
   const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
-  if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false }
+  if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false, ...forkOf(e) }
   const thinking = m.blocks.flatMap((b) => (b.thinkingText ? [b.thinkingText] : []))
   if (!text && thinking.length === 0) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {
     const stopped = e.direction === 'response' && e.outcome === 'stopped'
-    const forkAt = e.direction === 'response' && e.convLen !== null && callsOf(e).length === 0 ? e.convLen : null
     const split = splitOf(e)
     return {
       kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: split && split.in + split.out, text, streaming: false,
-      ...(thinking.length ? { thinking } : {}), ...(split ? { split } : {}), ...(stopped ? { stopped: true as const } : {}), ...(forkAt !== null ? { forkAt } : {}),
+      ...(thinking.length ? { thinking } : {}), ...(split ? { split } : {}), ...(stopped ? { stopped: true as const } : {}), ...forkOf(e),
     }
   }
   const failed = m.kind === 'turn-failure'
-  return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false, ...(failed ? { failed: true as const } : {}) }
+  return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false, ...(failed ? { failed: true as const, ...forkOf(e) } : {}) }
 }
 
 function piecesFor(e: WireEntry, messages: readonly Message[], sessionId: string): Piece[] {
@@ -230,16 +234,17 @@ function cachedAnswer(call: Call | undefined, result: Result): DecisionRow {
 
 const ASK = 'ASK_HUMAN'
 const SHOW = 'SHOW_HUMAN'
-const shownCache = new WeakMap<Call, MessageRow | null>()
+const shownCache = new WeakMap<Call, { result: Result | undefined; row: MessageRow | null }>()
 
 /** What the agent showed the person, as one of its messages; null when the call carries no message. */
-function shownRow(call: Call): MessageRow | null {
-  if (shownCache.has(call)) return shownCache.get(call) ?? null
+function shownRow(call: Call, result: Result | undefined): MessageRow | null {
+  const had = shownCache.get(call)
+  if (had && had.result === result) return had.row
   const text = (call.input as { message?: unknown } | null)?.message
   const row: MessageRow | null = typeof text === 'string' && text.trim()
-    ? { kind: 'message', key: `${call.entry}-show-${call.id}`, entry: call.entry, from: 'agent', sender: null, at: call.at, model: null, tokens: null, text, streaming: false }
+    ? { kind: 'message', key: `${call.entry}-show-${call.id}`, entry: call.entry, from: 'agent', sender: null, at: call.at, model: null, tokens: null, text, streaming: false, ...forkPoint(call, result) }
     : null
-  shownCache.set(call, row)
+  shownCache.set(call, { result, row })
   return row
 }
 
@@ -295,7 +300,7 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[], vi
         flush()
         rows.push(p.row)
       } else if ('call' in p) {
-        const shown = p.call.name === SHOW ? shownRow(p.call) : null
+        const shown = p.call.name === SHOW ? shownRow(p.call, resultOf.get(p.call)) : null
         if (shown) {
           flush()
           rows.push(shown)

@@ -92,18 +92,15 @@ function Thinking({ text }: { text: string }) {
 
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
-// Fits the meta line without making it taller.
-const META_BUTTON = { height: 16 }
 
 /**
  * One message: who wrote it, when, and its formatted text. `tabIndex` 0 makes
- * it the transcript's one tab stop. With `onFork`, a reply a fork can start
- * at offers Fork. `targeted`: a link the page was opened with leads here.
+ * it the transcript's one tab stop. A message a fork can start at offers to
+ * branch the session from it. `targeted`: a link the page was opened with leads here.
  */
-export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, onFork, targeted = false }: {
-  row: Row; agent: string; tabIndex?: number; onFork?: (at: number) => void; targeted?: boolean
+export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, targeted = false }: {
+  row: Row; agent: string; tabIndex?: number; targeted?: boolean
 }) {
-  const forkAt = row.forkAt
   const time = messageTime(row.at)
   const sender = row.sender ?? agent
   if (row.note) {
@@ -129,12 +126,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
         {row.model ? <span className="mono">{row.model}</span> : null}
         {row.tokens !== null ? <span>{tokensSplitText(row.tokens, row.split)}</span> : null}
         <span className="push" />
-        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} /> : null}
-        {onFork && forkAt !== undefined ? (
-          <button type="button" className="btn btn-xs btn-quiet" style={META_BUTTON} aria-label="Fork the session at this reply" title="Start a new session from this point" onClick={() => onFork(forkAt)}>
-            Fork
-          </button>
-        ) : null}
+        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} forkAt={row.forkAt} /> : null}
       </div>
       {row.thinking?.map((t, i) => <Thinking key={i} text={t} />)}
       {row.text ? <Markdown text={row.text} streaming={row.streaming} /> : null}

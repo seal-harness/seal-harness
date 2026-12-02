@@ -117,7 +117,7 @@ test('the model is changed for the next turns from the message box, and Seal not
 test('a fork can start on another model', async ({ page }) => {
   const id = await sessionWithReply(page, `Fork model ${Date.now()}`, 'other-model')
   await page.goto(`/sessions/${id}?ui=new`)
-  await page.getByRole('region', { name: 'Messages' }).getByRole('article').nth(1).getByRole('button', { name: 'Fork the session at this reply' }).click()
+  await page.getByRole('region', { name: 'Messages' }).getByRole('article').nth(1).getByRole('button', { name: 'Branch session from here' }).click()
   await expect(page).toHaveURL(new RegExp(`/sessions/${id}/fork/\\d+$`))
   const picker = page.locator('.composer').getByRole('combobox', { name: 'Model' })
   await expect(picker).toHaveValue('other-model')

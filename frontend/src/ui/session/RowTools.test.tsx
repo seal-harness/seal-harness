@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { StepsRow as Steps } from '../../core/transcript/steps'
-import { AuditContext, type Audit } from './RowTools'
+import { AuditContext, ForkContext, type Audit } from './RowTools'
 import { RawJsonDialog } from './RawJsonDialog'
 import { StepsRow } from './StepsRow'
 
@@ -45,4 +45,16 @@ it('the recorded JSON shows as a tree with JSON in strings opened, or as text, a
   expect(screen.getByRole('tabpanel')).toHaveTextContent('"model": "llama3.2"')
   fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
   expect(closed).toBe(1)
+})
+
+it('every step offers "Branch session from here" with the branch icon, which hands over its point', () => {
+  const asked: number[] = []
+  const two: Steps = { ...steps, steps: [{ ...steps.steps[0]!, forkAt: 3 }, { ...steps.steps[0]!, key: '1-t2', name: 'SHELL', anchor: 'tc-t2', failed: true, forkAt: 5 }] }
+  render(<ForkContext.Provider value={(at) => asked.push(at)}><StepsRow row={two} /></ForkContext.Provider>)
+  fireEvent.click(screen.getByRole('button', { name: /2 steps/ }))
+  const buttons = screen.getAllByRole('button', { name: 'Branch session from here' })
+  expect(buttons).toHaveLength(2)
+  for (const b of buttons) expect(b.querySelector('svg[data-icon="branch"]')).not.toBeNull()
+  fireEvent.click(buttons[1]!)
+  expect(asked).toEqual([5])
 })
