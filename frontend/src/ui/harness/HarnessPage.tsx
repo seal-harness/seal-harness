@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { createAction, type ActionState } from '../../core/actions/runner'
 import { acknowledgeTab, closeTab, destroyHarness, dismissTab, releaseHarness } from '../../core/api/tabs'
 import { chatAddress, followTab, identityOf, isAdopted, isDead, isRawShell, statusText, tabTitle, type TabIdentity } from '../../core/harness/tabs'
-import { format } from '../../core/routes'
 import { findSession, sessionTitle, type Lists, type OpenTab } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
+import { AppLink } from '../kit/AppLink'
 import { WarnTriangle } from '../kit/icons'
 import { CopyCommand } from '../setup/parts'
 import { navigate, redirect } from '../shell/router'
@@ -67,7 +67,7 @@ export function HarnessPage({ index, lists }: { index: number; lists: Lists | un
         <div className="editor-body">
           <div className="notice" role="status">
             <span className="grow">This harness is no longer open. It may have been closed or destroyed.</span>
-            <a className="btn btn-sm" href={format({ page: 'start' })} onClick={(e) => { e.preventDefault(); navigate({ page: 'start' }) }}>New session</a>
+            <AppLink className="btn btn-sm" to={{ page: 'start' }}>New session</AppLink>
           </div>
         </div>
       </main>
@@ -99,14 +99,10 @@ export function HarnessPage({ index, lists }: { index: number; lists: Lists | un
             </span>
             <span>Associated session</span>
             {tab.sessionId ? (
-              <a
-                href={format({ page: 'session', id: tab.sessionId })}
-                className="col-4"
-                onClick={(e) => { e.preventDefault(); navigate({ page: 'session', id: tab.sessionId! }) }}
-              >
+              <AppLink to={{ page: 'session', id: tab.sessionId }} className="col-4">
                 {session && <span>{sessionTitle(session)}</span>}
                 <span className="t-meta mono">{tab.sessionId}</span>
-              </a>
+              </AppLink>
             ) : <span className="faint">No session associated yet.</span>}
             {session && <><span>Agent</span><span>{session.agent ?? '—'}</span></>}
             {session && <><span>Model</span><span>{session.model || '—'}</span></>}

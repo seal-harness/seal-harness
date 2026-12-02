@@ -53,3 +53,22 @@ it('a file row has its own Download; folders and links have none, and it is off 
   rerender(view(true))
   expect(screen.getByRole('button', { name: 'Download a.txt' })).toBeDisabled()
 })
+
+it('the folder path above the list is links to each folder on the way', () => {
+  window.history.replaceState(null, '', '/files?path=%2Fsrv%2Fsub')
+  const state: BrowserState = { folder: { phase: 'ready', path: '/srv/sub', entries: [], truncated: false, warning: null, asOf: 0 }, file: null, showHidden: false }
+  render(<FolderColumn state={state} browser={openFilesBrowser(createFakePorts().ports)} />)
+  const srv = screen.getByRole('link', { name: 'srv' })
+  expect(srv).toHaveAttribute('href', '/files?path=%2Fsrv')
+  expect(screen.getByRole('link', { name: '/' })).toHaveAttribute('href', '/files?path=%2F')
+  expect(fireEvent.click(srv, { metaKey: true })).toBe(true)
+  expect(window.location.search).toBe('?path=%2Fsrv%2Fsub')
+  expect(fireEvent.click(srv)).toBe(false)
+  expect(window.location.search).toBe('?path=%2Fsrv')
+})
+
+it('a folder that is gone links to the home folder', () => {
+  const state: BrowserState = { folder: { phase: 'failed', path: '/gone', problem: { kind: 'missing', text: 'gone' } }, file: null, showHidden: false }
+  render(<FolderColumn state={state} browser={openFilesBrowser(createFakePorts().ports)} />)
+  expect(screen.getByRole('link', { name: 'Go to your home folder' })).toHaveAttribute('href', '/files')
+})

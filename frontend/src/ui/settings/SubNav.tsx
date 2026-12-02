@@ -1,5 +1,6 @@
-import { useId, type MouseEvent } from 'react'
-import { format, type AutomationSection, type Route, type SettingsSection } from '../../core/routes'
+import { useId } from 'react'
+import { type AutomationSection, type Route, type SettingsSection } from '../../core/routes'
+import { AppLink } from '../kit/AppLink'
 import { useLayout } from '../shell/layout'
 import { navigate } from '../shell/router'
 
@@ -36,13 +37,12 @@ export function SubNav({ active }: { active: MenuKey }) {
     <nav className="subnav" aria-label="Settings">
       {MENU.map(({ key, label, group, route }) => {
         const on = key === active
-        const open = (e: MouseEvent) => { e.preventDefault(); navigate(route) }
         return (
           <span key={key} style={{ display: 'contents' }}>
             {group ? <div className="subnav-group">{group}</div> : null}
-            <a href={format(route)} className={on ? 'subnav-item is-active' : 'subnav-item'} aria-current={on ? 'page' : undefined} onClick={open}>
+            <AppLink to={route} className={on ? 'subnav-item is-active' : 'subnav-item'} aria-current={on ? 'page' : undefined}>
               {label}
-            </a>
+            </AppLink>
           </span>
         )
       })}

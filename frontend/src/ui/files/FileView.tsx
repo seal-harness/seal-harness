@@ -7,11 +7,11 @@ import { parent } from '../../core/files/paths'
 import { IMAGE_PREVIEW_LIMIT, prettyJson, TEXT_PREVIEW_LIMIT } from '../../core/files/preview'
 import type { RowAttachment } from '../../core/transcript/messages'
 import { useStore } from '../bind/core'
+import { AppLink } from '../kit/AppLink'
 import { ChevronLeft } from '../kit/icons'
 import { ImageViewer } from '../session/ImageViewer'
 import { Markdown } from '../session/Markdown'
 import { useLayout } from '../shell/layout'
-import { navigate } from '../shell/router'
 import { TextView } from './TextView'
 import { useCopy } from './useCopy'
 
@@ -80,9 +80,9 @@ export function FileView({ file, download, onDownload = (p) => void download.sta
     <section className="editor" aria-label={`File ${file.name}`}>
       <div className="page-head">
         {slim ? (
-          <button type="button" className="btn btn-sm btn-quiet" onClick={() => navigate({ page: 'files', path: parent(file.path) })}>
+          <AppLink to={{ page: 'files', path: parent(file.path) }} className="btn btn-sm btn-quiet">
             <ChevronLeft />Files
-          </button>
+          </AppLink>
         ) : null}
         <h2 className="t-head clip" title={file.path}>{file.name}</h2>
         <span className="t-meta nowrap">{meta}</span>

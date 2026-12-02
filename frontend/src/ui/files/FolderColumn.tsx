@@ -3,9 +3,8 @@ import { visibleEntries, type BrowserState, type FilesBrowser } from '../../core
 import { formatClock, formatFileSize, formatFileTime } from '../../core/files/format'
 import { collapseCrumbs, crumbs } from '../../core/files/paths'
 import type { Problem } from '../../core/files/problem'
-import { appLink } from '../kit/AppLink'
+import { AppLink, appLink } from '../kit/AppLink'
 import { ChevronRight, WarnTriangle } from '../kit/icons'
-import { navigate } from '../shell/router'
 import { CopyIcon, DownloadIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
 import { useCopy } from './useCopy'
 
@@ -13,7 +12,6 @@ const PAD = { padding: '12px 16px', margin: 0 } as const
 const ROW = { flexDirection: 'row', alignItems: 'center', gap: 8, padding: '8px 16px', minHeight: 40 } as const
 const CRUMB = { display: 'inline-flex', alignItems: 'center', minHeight: 24, padding: 0, border: 'none', background: 'none', color: 'var(--acc)', textDecoration: 'underline' } as const
 
-const open = (path: string) => navigate({ page: 'files', path })
 const join = (folder: string, name: string) => (folder === '/' ? `/${name}` : `${folder}/${name}`)
 
 function EntryRow({ e, folder, shown, onDownload, downloading }: {
@@ -54,7 +52,7 @@ function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => 
       <span className="row" style={{ marginTop: 8 }}>
         {problem.kind === 'unreachable' || problem.kind === 'other' ? <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button> : null}
         {problem.kind === 'missing' || problem.kind === 'blocked' || problem.kind === 'denied'
-          ? <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'files' })}>Go to your home folder</button> : null}
+          ? <AppLink to={{ page: 'files' }} className="btn btn-sm">Go to your home folder</AppLink> : null}
       </span>
     </div>
   )
@@ -96,7 +94,7 @@ export function FolderColumn({ state, browser, onRefresh = browser.refresh, onSh
               {trail.map((c, i) => i === trail.length - 1
                 ? <span key={c.path} className="strong" aria-current="page" style={{ overflowWrap: 'anywhere' }}>{c.name}</span>
                 : <span key={`${c.name}${c.path}`} className="row" style={{ gap: 4 }}>
-                    <button type="button" style={CRUMB} onClick={() => open(c.path)} title={c.path}>{c.name}</button>
+                    <a style={CRUMB} title={c.path} {...appLink({ page: 'files', path: c.path })}>{c.name}</a>
                     {c.name === '/' ? null : <span className="faint" aria-hidden="true">/</span>}
                   </span>)}
             </nav>
