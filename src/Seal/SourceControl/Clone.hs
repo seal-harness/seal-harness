@@ -63,6 +63,7 @@ module Seal.SourceControl.Clone
   , cloneWithin
   , renderCloneError
   , renderPatHeader
+  , patAuthorization
   , stubCloneDeps
   ) where
 
@@ -565,13 +566,18 @@ resolveVaultHandle deps = do
 -- 'TE.decodeUtf8Lenient' is lossless.
 renderPatHeader :: SourceRepo -> ByteString -> Text
 renderPatHeader repo tokenBytes =
+  "Authorization: " <> TE.decodeUtf8Lenient (patAuthorization repo tokenBytes)
+
+-- | The @Authorization@ header value alone (@Basic \<base64(user:token)\>@),
+-- as 'renderPatHeader' renders it. The repository access check sends exactly
+-- this value, so the check and the clone sign in the same way.
+patAuthorization :: SourceRepo -> ByteString -> ByteString
+patAuthorization repo tokenBytes =
   let userBytes = case srCredential repo of
         CredPat _            -> "x-access-token"
         CredMachineUser _ u  -> TE.encodeUtf8 u
         CredDeployKey _       -> "x-access-token"
-      basic = userBytes <> ":" <> tokenBytes
-      encoded = B64.encode basic
-  in "Authorization: Basic " <> TE.decodeUtf8Lenient encoded
+  in "Basic " <> B64.encode (userBytes <> ":" <> tokenBytes)
 
 ----------------------------------------------------------------------------
 -- Private temp file writer (random suffix + O_EXCL — §5.5)

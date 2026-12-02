@@ -219,6 +219,7 @@ import qualified Seal.SourceControl.RegistrySpec
 import qualified Seal.SourceControl.AgentRegistrySpec
 import qualified Seal.TestHelpers.SshAgentGuardSpec
 import qualified Seal.SourceControl.CloneSpec
+import qualified Seal.SourceControl.AccessCheckSpec
 import qualified Seal.Phase6aSpec
 import qualified Seal.Phase6bSpec
 import qualified Seal.Phase7aSpec
@@ -487,6 +488,7 @@ specs = do
   Seal.SourceControl.AgentRegistrySpec.spec
   Seal.TestHelpers.SshAgentGuardSpec.spec
   Seal.SourceControl.CloneSpec.spec
+  Seal.SourceControl.AccessCheckSpec.spec
   Seal.Phase6aSpec.spec
   Seal.Phase6bSpec.spec
   Seal.Phase7aSpec.spec
