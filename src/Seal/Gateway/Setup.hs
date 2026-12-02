@@ -84,7 +84,7 @@ import Seal.Security.Vault
   ( UnlockMode (UnlockStartup), VaultConfig (..), VaultHandle (..), openVault )
 import Seal.Security.Vault.Age
   ( AgeIdentity (..), AgeRecipient (..), VaultError (..) )
-import Seal.SourceControl.AccessCheck (AccessResult)
+import Seal.SourceControl.AccessCheck (AccessResult, BranchesResult)
 import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
   ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
@@ -117,6 +117,10 @@ data SetupDeps = SetupDeps
     -- ^ Whether Seal can read a repository with its saved sign-in
     -- (@POST \/api\/repos\/:id\/check@). 'Left' when nothing could be
     -- checked. Real wiring sends one probe on the provider TLS manager.
+  , sdRepoBranches    :: SourceRepo -> IO (Either VaultError BranchesResult)
+    -- ^ The branches of a repository and its default one
+    -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
+    -- when nothing could be sent.
   }
 
 -- | Everything the handlers need from the running gateway. Built at the
@@ -158,6 +162,7 @@ stubSetupDeps = SetupDeps
   , sdResolveProvider = \_ _ -> pure (Left "stub setup deps")
   , sdListedModels = noListedModels
   , sdCheckRepo = \_ -> pure (Left VaultLocked)
+  , sdRepoBranches = \_ -> pure (Left VaultLocked)
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"

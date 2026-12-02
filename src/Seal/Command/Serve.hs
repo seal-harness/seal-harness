@@ -142,7 +142,7 @@ import Seal.Security.Vault (VaultConfig (..), VaultHandle (..), openVault)
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.SourceControl.Clone (lsRemoteRepo)
 import Seal.SourceControl.AccessCheck
-  ( AccessCheckDeps (..), accessLogLine, checkRepoAccess, httpProbeSend
+  ( AccessCheckDeps (..), accessLogLine, branchesLogLine, checkRepoAccess, httpProbeSend, listRepoBranches
   , newSingleFlight, singleFlight )
 import Seal.SourceControl.Repo (SourceRepo (srId))
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
@@ -629,6 +629,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         res <- checkRepoAccess repoCheckDeps sr
         forM_ res (logIO logger InfoS . ls . accessLogLine sr)
         pure res
+  -- The branches New session offers: the same probe, reading further.
+  repoBranchesGate <- newSingleFlight
+  let repoBranches sr = singleFlight repoBranchesGate (srId sr) $ do
+        res <- listRepoBranches repoCheckDeps sr
+        forM_ res (logIO logger InfoS . ls . branchesLogLine sr)
+        pure res
   -- W5: persisting tab handle. Load the persisted tab list, drop tabs whose
   -- session.json is missing on disk (stale), and seed the TVar. Harness tabs
   -- (BoundHarness) are kept as-is; the periodic reconcile sweep (run later)
@@ -881,6 +887,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                   Right rc' -> resolveProviderByName mh' mgr rc' name model callCounter
             , sdListedModels = listedModels
             , sdCheckRepo = checkRepo
+            , sdRepoBranches = repoBranches
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef

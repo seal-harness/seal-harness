@@ -635,6 +635,7 @@ harnessAppWith config paths ref calls tested = do
             , sdResolveProvider = resolver
             , sdListedModels = listedStore
             , sdCheckRepo = sdCheckRepo stubSetupDeps
+            , sdRepoBranches = sdRepoBranches stubSetupDeps
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adSecurityConfig = defaultSecurityConfig

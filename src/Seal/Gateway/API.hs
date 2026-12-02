@@ -185,7 +185,7 @@ import Seal.SourceControl.Registry
   ( RepoRegistryHandle (..), removeRepo, upsertRepo )
 import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
 import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked, VaultNotFound))
-import Seal.SourceControl.AccessCheck (accessResultJson)
+import Seal.SourceControl.AccessCheck (accessResultJson, branchesResultJson)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (forkSession)
@@ -829,6 +829,12 @@ dispatchApi deps req respond =
     -- vault answer. Nothing is stored.
     (m', ["api", "repos", rid, "check"]) | m' == methodPost ->
       respond =<< handleRepoCheck deps rid
+    -- GET /api/repos/:id/branches -> the repository's branches and its
+    -- default one, read from the same probe as the check. 200 {ok:true,
+    -- branches, default, truncated} or {ok:false, cause, error}; 400 bad
+    -- id, 404 unknown repo, vault not open -> the locked vault answer.
+    (m', ["api", "repos", rid, "branches"]) | m' == methodGet ->
+      respond =<< handleRepoBranches deps rid
     -- GET /api/secrets -> all vault key names (values are NEVER returned).
     -- 500 when the vault is unconfigured/locked. Trust boundary:
     -- loopback-only, matching /api/repos.
@@ -3355,6 +3361,25 @@ handleRepoCheck deps ridTxt =
             Left VaultNotFound -> pure vaultLockedJson
             Left _ -> pure (errJson status500 "the vault could not be read")
             Right res -> pure (jsonOk (accessResultJson res))
+
+-- | Handle GET /api/repos/:id/branches. Shaped like 'handleRepoCheck': a
+-- listing that asked the host is 200 either way, with the check's cause
+-- code on failure and never the host's text.
+handleRepoBranches :: ApiDeps -> Text -> IO Response
+handleRepoBranches deps ridTxt =
+  case mkRepoId ridTxt of
+    Left e -> pure (errJson status400 ("invalid repo id: " <> e))
+    Right rid -> do
+      eRepos <- rrhList (adRepoRegistry deps)
+      case eRepos of
+        Left err -> pure (errJson status500 err)
+        Right rs -> case findRepo rid rs of
+          Nothing -> pure (errJson status404 "repo not found")
+          Just r -> sdRepoBranches (adSetup deps) r >>= \case
+            Left VaultLocked -> pure vaultLockedJson
+            Left VaultNotFound -> pure vaultLockedJson
+            Left _ -> pure (errJson status500 "the vault could not be read")
+            Right res -> pure (jsonOk (branchesResultJson res))
 
 -- | The secret name Seal gives a repository's own token or key:
 -- @seal-\<kind\>-\<id\>@.
