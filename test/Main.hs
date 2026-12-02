@@ -224,6 +224,7 @@ import qualified Seal.Providers.ContextWindowSpec
 import qualified Seal.Providers.RegistrySpec
 import qualified Seal.Agent.LoopSpec
 import qualified Seal.Agent.InjectionSpec
+import qualified Seal.Transcript.ConvIndexReadSpec
 import qualified Seal.Agent.ContextTruncationSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
@@ -474,6 +475,7 @@ specs = do
   Seal.Providers.RegistrySpec.spec
   Seal.Agent.LoopSpec.spec
   Seal.Agent.InjectionSpec.spec
+  Seal.Transcript.ConvIndexReadSpec.spec
   Seal.Agent.ContextTruncationSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec

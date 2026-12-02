@@ -725,6 +725,7 @@ test-suite tests
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
         Seal.Agent.InjectionSpec
+        Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.ContextTruncationSpec
         Seal.ISA.DispatchSpec
         Seal.ISA.IntegrationSpec
