@@ -86,3 +86,33 @@ export function endRange(keys: readonly string[], r: RowRange): RowRange {
   const { start } = place(keys, r)
   return rangeOf(keys, Math.max(start, keys.length - INITIAL), keys.length)
 }
+
+/** The range around row `at`: a batch above it and a start's worth below, stretched to keep the `pinned` rows. */
+export function around(keys: readonly string[], at: number, pinned: ReadonlySet<string> = new Set()): RowRange {
+  let s = Math.max(0, at - BATCH)
+  let e = Math.min(keys.length, at + INITIAL + 1)
+  keys.forEach((k, i) => {
+    if (!pinned.has(k)) return
+    s = Math.min(s, i)
+    e = Math.max(e, i + 1)
+  })
+  return rangeOf(keys, s, e)
+}
+
+/** The height `heights` take with `gap` between them, as one block. */
+export function spanOf(heights: readonly number[], gap: number): number {
+  if (heights.length === 0) return 0
+  let sum = 0
+  for (const h of heights) sum += h
+  return sum + gap * (heights.length - 1)
+}
+
+/** The row at `y` px below the top of the first row, rows having `heights` and `gap` between them. */
+export function indexAt(heights: readonly number[], gap: number, y: number): number {
+  let bottom = 0
+  for (let i = 0; i < heights.length; i++) {
+    bottom += heights[i]! + gap
+    if (y < bottom) return i
+  }
+  return Math.max(0, heights.length - 1)
+}

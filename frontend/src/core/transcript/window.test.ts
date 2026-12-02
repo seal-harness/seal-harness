@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BATCH, INITIAL, WHOLE, endRange, fix, nextRange, place, type Edges, type RowRange } from './window'
+import { BATCH, INITIAL, WHOLE, around, endRange, fix, indexAt, nextRange, place, spanOf, type Edges, type RowRange } from './window'
 
 const keys = (n: number, prefix = 'r') => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
 const quiet: Edges = { above: 2000, below: 2000, screen: 1000, farAbove: 0, farBelow: 0 }
@@ -68,5 +68,33 @@ describe('the rows on the page', () => {
       if (pin) expect(k.indexOf(pin)).toBeGreaterThanOrEqual(now.start)
       if (pin) expect(k.indexOf(pin)).toBeLessThan(now.end)
     }
+  })
+})
+
+describe('rows the reader went past', () => {
+  it('take the space of their heights and the gaps between them', () => {
+    expect(spanOf([], 20)).toBe(0)
+    expect(spanOf([100], 20)).toBe(100)
+    expect(spanOf([100, 50, 30], 20)).toBe(220)
+  })
+
+  it('are found by where they are', () => {
+    const h = [100, 50, 30]
+    expect(indexAt(h, 20, 0)).toBe(0)
+    expect(indexAt(h, 20, 119)).toBe(0)
+    expect(indexAt(h, 20, 120)).toBe(1)
+    expect(indexAt(h, 20, 189)).toBe(1)
+    expect(indexAt(h, 20, 190)).toBe(2)
+    expect(indexAt(h, 20, 10_000)).toBe(2)
+    expect(indexAt([], 20, 50)).toBe(0)
+  })
+
+  it('are put on the page with a batch above and a start below, keeping the pinned rows', () => {
+    const k = keys(200)
+    expect(around(k, 100)).toEqual({ first: `r${100 - BATCH}`, last: `r${100 + INITIAL}` })
+    expect(around(k, 3)).toEqual({ first: 'r0', last: `r${3 + INITIAL}` })
+    expect(around(k, 190)).toEqual({ first: `r${190 - BATCH}`, last: null })
+    expect(around(k, 100, new Set(['r20']))).toEqual({ first: 'r20', last: `r${100 + INITIAL}` })
+    expect(around(k, 50, new Set(['r170']))).toEqual({ first: `r${50 - BATCH}`, last: 'r170' })
   })
 })
