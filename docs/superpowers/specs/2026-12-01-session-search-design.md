@@ -1,8 +1,12 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 10 — round 3: CTO **APPROVED**; PM NEEDS_REVISION (fixed).
-Architect, Security, Designer pending. Rounds 1–2: all 5 NEEDS_REVISION, fixed.
+**Status**: rev 15 — **gate complete on 4 of 5 reviewers** (operator decision).
+Round 4: **Security APPROVED**; CTO, Designer and PM returned NEEDS_REVISION
+with 14 findings, all fixed in rev 15. **The Architect did not return** in
+round 4 (it also timed out in round 1); its round-3 findings are all fixed and
+recorded in §11. Rounds 1–3: all 5 returned NEEDS_REVISION; ~95 findings total,
+every one triaged in §11.
 
 **Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
 `SessionSearchBackend`; the gate held that this contradicts the frozen
