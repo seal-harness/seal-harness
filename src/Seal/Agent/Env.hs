@@ -15,6 +15,7 @@ import Data.Aeson (Value)
 import Seal.Core.Types (ModelId, OpName, SessionId)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
 import Seal.ISA.Opcode (BackendExec, localBackend)
 import Seal.ISA.Registry (Registry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
@@ -72,6 +73,13 @@ data AgentEnv = AgentEnv
     -- retries, 2s base delay, 2.0 backoff, 50KB output cap). Loaded from
     -- @config.toml@ @[tool_timeout]@ at startup via
     -- 'Seal.Config.File.toolTimeoutConfig'.
+  , aeStreamTimeout :: StreamTimeoutConfig
+    -- ^ The provider-stream watchdog windows for this loop: the idle
+    -- window (kill a stream that has received no chunk for this long —
+    -- default 300s) and the total-cap backstop (default 1800s, raised
+    -- from the old flat 5-minute cap that killed every legitimately-long
+    -- generation, #369). Loaded from @config.toml@ @[stream_timeout]@ via
+    -- 'Seal.Config.File.streamTimeoutConfig'.
   , aeCaps :: ChannelCaps
   , aeSession :: SessionId
   , aeMaxTurns :: Int
@@ -242,6 +250,8 @@ data TurnEnv = TurnEnv
     -- 'teAbortFlag'), so identical session reads across turns count
     -- against the same window.
   , teToolTimeout   :: ToolTimeoutConfig
+  , teStreamTimeout :: StreamTimeoutConfig
+    -- ^ The provider-stream watchdog windows (see 'aeStreamTimeout').
   }
 
 -- | Build the per-turn 'AgentEnv' from a 'TurnEnv'. The 'aeBackend' is
@@ -282,4 +292,5 @@ mkSessionAgentEnv te = AgentEnv
   , aeAbortFlag  = teAbortFlag te
   , aeRepeatTrack = teRepeatTrack te
   , aeToolTimeout = teToolTimeout te
+  , aeStreamTimeout = teStreamTimeout te
   }

@@ -34,11 +34,10 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime, diffUTCTime)
 import qualified System.IO as IO
-import System.Timeout (timeout)
-
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Images (ImageCache, ImageLoader (..), loadImages, newImageCache)
 import Seal.Attachment (AttachmentRef)
+import Seal.Agent.StreamTimeout
 import Seal.Agent.ContextTruncation
   ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
 import Seal.Core.ChannelKind (channelKindToText)
@@ -154,18 +153,6 @@ denialReasonText DrNoAnswer      = "no_answer"
 denialReasonText DrTimedOut      = "timed_out"
 denialReasonText DrCancelled     = "cancelled"
 denialReasonText DrChildNoPrompt = "child_no_prompt"
-
--- | Hard timeout for a single provider streaming call, in microseconds.
--- 5 minutes gives generous headroom for large contexts on remote models
--- (the Ollama HTTP client has its own 5-minute response timeout; this is
--- a safety net for a stalled connection that never closes). If the stream
--- does not complete within this window, the turn aborts with a provider
--- error so the session does not hang forever in "thinking" with no log
--- output. The error is logged to seal.log and surfaced to the user as a
--- normal provider error (not an exception), so the bracket cleanup in
--- the send path still fires the idle broadcast.
-streamTimeoutUs :: Int
-streamTimeoutUs = 5 * 60 * 1_000_000
 
 -- | The synthetic user message appended after a 'StopMaxTokens' truncation
 -- with no tool calls, asking the model to continue exactly where it left off
@@ -433,20 +420,41 @@ runTurnWithAttachments env userText attachments = do
       -- Events are collected in an IORef so we can reconstruct the final
       -- ContentBlocks for the transcript entry after the stream completes.
       collectedRef <- liftIO (newIORef ([] :: [StreamEvent]))
+      streamStart <- liftIO getCurrentTime
+      progressRef <- liftIO (newIORef (initialStreamProgress streamStart))
       let streamSends = ccStreaming (aeCaps env)
-      let isTransient = isTransientError
-      -- Wrap the stream in a hard timeout so a stalled provider
-      -- connection (TCP open but no data) cannot hang the session
-      -- forever in "thinking". On timeout, the turn surfaces a provider
-      -- error — logged to seal.log + the transcript — and the bracket@.
-      -- cleanup in the send path fires the idle broadcast.
-      -- Race the provider stream against the abort-poll so a /stop
+          isTransient = isTransientError
+          onEvent ev = do
+            case ev of
+              StreamTextChunk delta ->
+                case aeOnTextDelta env of
+                  Just hook -> hook delta
+                  Nothing
+                    | streamSends -> ccSend (aeCaps env) delta
+                    | otherwise   -> pure ()
+              _ -> pure ()
+            -- Every event feeds the watchdog's progress accounting; the
+            -- idle window counts from the LAST chunk of any kind.
+            evNow <- getCurrentTime
+            modifyIORef' progressRef (noteStreamEvent evNow ev)
+            modifyIORef' collectedRef (++ [ev])
+            pure True
+      -- Race the provider stream against BOTH the abort-poll and the
+      -- [stream_timeout] watchdog. The watchdog enforces two windows: the
+      -- idle window (no chunk for N seconds — a genuinely stalled
+      -- connection) and the total-cap backstop (a stream that never
+      -- finishes). Unlike the flat 5-minute System.Timeout this replaces
+      -- (#369), a response that is actively streaming is never killed by
+      -- the idle window, and a kill reports what actually happened
+      -- (chunks, bytes, elapsed, provider/model) via 'renderStreamKill' —
+      -- the old message claimed "no data" for what was in fact a
+      -- total-duration cap. The watchdog subsumes that cap entirely; no
+      -- outer timeout remains. The abort-poll keeps its 100ms interval
+      -- (matching the tool-call poll, ttcAbortPollMicros) so a /stop
       -- (web POST /api/sessions/:id/stop, CLI Ctrl+C, channel /stop)
-      -- interrupts the in-flight LLM call, not just tool calls. When
+      -- still interrupts the in-flight LLM call, not just tool calls; when
       -- abort wins the race, the stream is cancelled and a "(stopped)"
-      -- message is recorded — the user can immediately send a new
-      -- prompt. The abort poll interval matches the tool-call poll
-      -- (100ms, from ttcAbortPollMicros).
+      -- message is recorded — the user can immediately send a new prompt.
       let abortPoll = do
             aborted <- isAborted (aeAbortFlag env)
             if aborted then pure () else do
@@ -455,23 +463,19 @@ runTurnWithAttachments env userText attachments = do
       -- Already stopped (before the turn started, or during the last tool
       -- call): don't call the model at all.
       stoppedAlready <- liftIO (isAborted (aeAbortFlag env))
-      mResult <- if stoppedAlready then pure (Just (Left ())) else liftIO (timeout streamTimeoutUs $
-        race abortPoll
-             (providerStreamWithRetry (aeProvider env) isTransient req (\ev -> do
-               case ev of
-                 StreamTextChunk delta ->
-                   case aeOnTextDelta env of
-                     Just hook -> hook delta
-                     Nothing
-                       | streamSends -> ccSend (aeCaps env) delta
-                       | otherwise   -> pure ()
-                 _ -> pure ()
-               modifyIORef' collectedRef (++ [ev])
-               pure True)))
-      let estream = case mResult of
-            Nothing -> Left "stream timed out (no data for 5 minutes)"
-            Just (Left ()) -> Left "(stopped)"
-            Just (Right r) -> r
+      mResult <- if stoppedAlready then pure (Left ()) else
+        liftIO (race abortPoll
+                  (race (runStreamWatchdog (aeStreamTimeout env) progressRef)
+                        (providerStreamWithRetry (aeProvider env) isTransient req onEvent)))
+      estream <- liftIO $ case mResult of
+        Left ()           -> pure (Left "(stopped)")
+        Right (Right r)   -> pure r
+        Right (Left kill) -> do
+          killNow <- getCurrentTime
+          progressNow <- readIORef progressRef
+          let ModelId m = aeModel env
+          pure (Left (renderStreamKill (aeStreamTimeout env) kill killNow progressNow
+                        (aeProviderLabel env) m))
       liftIO (logStreamResult (aeLogPath env) estream)
       case estream of
         Left err -> liftIO $ do

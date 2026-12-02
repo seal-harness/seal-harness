@@ -75,6 +75,7 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM
   ( TMVar, TVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, readTVar, readTVarIO
   , takeTMVar, tryPutTMVar, writeTVar, tryReadTMVar )
+import Control.Exception (onException)
 import Control.Monad (void)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, object, withObject, (.:), (.:?), (.!=), (.=))
 import Data.Aeson.Key (fromText)
@@ -482,19 +483,32 @@ askHumanCore store sid kind question meta opts notify = do
   let pa = PendingAsk { paId = qid, paKind = kind, paSession = sid, paQuestion = question
                       , paCreatedAt = now, paMeta = meta, paOptions = opts, paSlot = slot }
   atomically (modifyTVar' (arsPending store) (Map.insert qid pa))
-  notify qid
-  timeoutUs <- readIORef (arsTimeoutUs store)
-  if timeoutUs <= 0
-    then atomically (takeTMVar slot)
-    else do
-      _ <- forkIO $ do
-        threadDelay timeoutUs
-        atomically $ do
-          m <- readTVar (arsPending store)
-          case Map.lookup qid m of
-            Nothing -> pure ()
-            Just pendingPa -> void (tryPutTMVar (paSlot pendingPa) (Left AoTimedOut))
-      atomically (takeTMVar slot)
+  -- The entry is registered above and removed only by 'deliverAnswer',
+  -- 'cancelAsk' or 'cancelSessionAsks'. None of those runs if this thread
+  -- exits some other way -- an async exception (turn abort, server shutdown,
+  -- 'killThread'), or 'notify' throwing. The entry would then sit in
+  -- 'arsPending' for the life of the process, and
+  -- GET /api/sessions/:id/questions would keep returning a question that no
+  -- turn is waiting on. The web UI renders that authoritative list, so it
+  -- would show an already-resolved question on every visit to the session.
+  -- Reap our own entry on any abnormal exit: a stranded ask must be
+  -- structurally impossible, not merely unlikely.
+  let reap = atomically (modifyTVar' (arsPending store) (Map.delete qid))
+      wait = do
+        notify qid
+        timeoutUs <- readIORef (arsTimeoutUs store)
+        if timeoutUs <= 0
+          then atomically (takeTMVar slot)
+          else do
+            _ <- forkIO $ do
+              threadDelay timeoutUs
+              atomically $ do
+                m <- readTVar (arsPending store)
+                case Map.lookup qid m of
+                  Nothing -> pure ()
+                  Just pendingPa -> void (tryPutTMVar (paSlot pendingPa) (Left AoTimedOut))
+            atomically (takeTMVar slot)
+  wait `onException` reap
 
 -- | Deliver an answer to a pending question. Returns 'True' if the answer
 -- | was accepted (the question was pending and not yet answered), 'False'

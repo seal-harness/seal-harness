@@ -46,6 +46,7 @@ import System.Directory (createDirectoryIfMissing)
 import Seal.Agent.Def.Backend (AgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
 import Seal.Agent.Loop (ChildStopKind (..), childStopKind, runTurn)
 import Seal.Agent.Runtime.Delegation
   ( AgentWorkerBuilder
@@ -285,6 +286,11 @@ data DelegationWorkerDeps = DelegationWorkerDeps
   , dwdToolTimeout :: ToolTimeoutConfig
     -- ^ The per-call timeout/retry config, inherited from the parent
     -- (loaded once from @config.toml@ @[tool_timeout]@ at startup).
+  , dwdStreamTimeout :: StreamTimeoutConfig
+    -- ^ The provider-stream watchdog windows for the child's loop:
+    -- idle stall detection + total-cap backstop (loaded from
+    -- @config.toml@ @[stream_timeout]@ — same resolution as the
+    -- parent's, so children inherit the operator's windows).
   , dwdTopLevel :: !Bool
     -- ^ When 'True', the worker creates a **top-level** session (used by
     -- @AGENT_MANAGE action=handoff@) instead of a child session nested
@@ -427,6 +433,7 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                , aeAbortFlag  = childAbortFlag
                , aeRepeatTrack = childRepeatTrack
                , aeToolTimeout = dwdToolTimeout deps
+              , aeStreamTimeout = dwdStreamTimeout deps
               }
         catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
           writeIORef terminalReasonRef (Just CerError)

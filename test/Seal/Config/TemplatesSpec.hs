@@ -38,7 +38,7 @@ import Test.Hspec
 import Toml qualified
 
 import Seal.Config.File
-  ( AgentConfig (..), AttachmentsFileConfig (..), DelegationFileConfig (..), EmbeddingConfig (..)
+  ( AgentConfig (..), AttachmentsFileConfig (..), DelegationFileConfig (..), EmbeddingConfig (..), StreamTimeoutFileConfig (..)
   , ProviderConfig (..), RetrievalConfig (..), RuntimeConfig (..)
   , SkillsConfig (..), ToolTimeoutFileConfig (..), WebConfig (..)
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
@@ -363,6 +363,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)
                                (Just 50000) (Just 100000))
+  , rcStreamTimeout     = Just (StreamTimeoutFileConfig (Just 300) (Just 1800))
   , rcEmbedding       = Just (EmbeddingConfig (Just "engram") (Just "/bin/engram")
                                (Just "/idx"))
   }

@@ -308,6 +308,7 @@ library
         Seal.Vault.Commands
         Seal.Agent.Env
         Seal.Agent.Loop
+        Seal.Agent.StreamTimeout
         Seal.Agent.ContextTruncation
         Seal.Agent.Images
         Seal.Agent.PromptParts
@@ -761,6 +762,7 @@ test-suite tests
         Seal.Vault.IdentityPathScopingFailSpec
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
+        Seal.Agent.StreamTimeoutSpec
         Seal.Agent.ContextTruncationSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec

@@ -131,6 +131,12 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
       classifyProviderError "could not reach http://localhost:11434" `shouldBe` CauseProviderUnreachable
       classifyProviderError "HTTP 400: something odd" `shouldBe` CauseProviderError
 
+    it "counts a stream the watchdog killed as a timeout, idle or at the total cap" $ do
+      classifyProviderError "stream stalled: no data from ollama/m for 0.15s (1 chunk, 1 byte received over 0.2s; the provider connection is open but silent)"
+        `shouldBe` CauseProviderTimeout
+      classifyProviderError "stream reached the 0.3s total cap while still receiving from ollama/m (30 chunks)"
+        `shouldBe` CauseProviderTimeout
+
     it "tells a reply that broke off from a provider that could not be reached" $ do
       classifyProviderError "the reply from http://127.0.0.1:9/v1 broke off before it finished"
         `shouldBe` CauseReplyBrokeOff

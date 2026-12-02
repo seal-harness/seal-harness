@@ -56,6 +56,7 @@ import Seal.Tools.Exec.Abort (newAbortFlag)
 import Seal.Tools.Exec.UIO.Internal
   (mkRemoteUntrustedIOStub, mkTestUIOEnv)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -647,6 +648,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
       -- the CHILD's own track from the minted child sid at spawn time
       -- (session-read hardening WU4).
     , dwdToolTimeout = defaultToolTimeoutConfig
+    , dwdStreamTimeout = defaultStreamTimeoutConfig
     , dwdTopLevel = False
     }
 

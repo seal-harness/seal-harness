@@ -113,6 +113,8 @@ classifyProviderError err
   | has "HTTP 429"                         = CauseProviderRateLimited
   | has "HTTP 401" || has "HTTP 403"       = CauseProviderKeyRejected
   | has "timed out" || has "HTTP 408" || has "HTTP 504" = CauseProviderTimeout
+  -- The stream watchdog's two kills ('Seal.Agent.StreamTimeout.renderStreamKill').
+  | has "stream stalled" || has "total cap while still receiving" = CauseProviderTimeout
   | has "broke off"                        = CauseReplyBrokeOff
   | has "could not reach" || has "connection or transport error" = CauseProviderUnreachable
   | otherwise                              = CauseProviderError

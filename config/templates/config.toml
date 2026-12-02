@@ -102,6 +102,23 @@ max_output_bytes = 50000
 abort_poll_micros = 100000
 
 # ---------------------------------------------------------------------------
+# Provider streaming
+# ---------------------------------------------------------------------------
+
+[stream_timeout]
+# The agent loop's provider-stream watchdog. Two windows, both in seconds:
+#   idle_seconds  -- kill a stream that has received no chunk for this long
+#                   (a genuinely stalled connection; default 300).
+#   total_seconds -- backstop: kill a stream that has run this long, however
+#                   actively it is receiving (default 1800). Raised from the
+#                   old flat 5-minute cap, which killed every legitimately
+#                   long generation on slow or hosted models and reported it
+#                   as "no data" (#369). A kill names the window that fired,
+#                   what had been received, and the provider/model.
+idle_seconds = 300
+total_seconds = 1800
+
+# ---------------------------------------------------------------------------
 # Sub-agents
 # ---------------------------------------------------------------------------
 
