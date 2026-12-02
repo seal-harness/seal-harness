@@ -325,7 +325,7 @@ spec = describe "Seal.SourceControl.AccessCheck" $ do
     let runLs ls = do
           vh <- tokenVault
           deps <- depsWith vh (\_ -> expectationFailure "deploy keys send no HTTP request" >> pure (Right (reply 500 [] "")))
-          checkRepoAccess deps { _accessCheck_lsRemote = \_ -> ls } deployRepo
+          checkRepoAccess deps { _accessCheck_lsRemote = const ls } deployRepo
     it "a key git accepts can read, over SSH" $
       runLs (pure (Right "abc\tHEAD")) `shouldReturn` Right (AccessOk AccessOverSsh 7)
     it "a key git refuses is key-not-accepted" $
@@ -382,7 +382,7 @@ spec = describe "Seal.SourceControl.AccessCheck" $ do
     it "runs again once the first call is over" $ do
       gate <- newSingleFlight
       runs <- newIORef (0 :: Int)
-      let act = modifyIORef' runs (+ 1) >> pure ()
+      let act = modifyIORef' runs (+ 1)
       singleFlight gate ("demo" :: Text) act
       singleFlight gate "demo" act
       readIORef runs `shouldReturn` 2
