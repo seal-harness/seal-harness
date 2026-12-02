@@ -31,12 +31,12 @@ it('the breadcrumb runs from the session folder to the open folder', () => {
 
 it('from the top folder, paths and crumbs have one slash between names', () => {
   expect(childPath('/', '/', 'home')).toBe('/home')
-  expect(crumbs('/', '/home/rs')).toEqual([{ name: '/', path: '/' }, { name: 'home', path: '/home' }, { name: 'rs', path: '/home/rs' }])
+  expect(crumbs('/', '/home/user')).toEqual([{ name: '/', path: '/' }, { name: 'home', path: '/home' }, { name: 'user', path: '/home/user' }])
   expect(crumbs('/', '/')).toEqual([{ name: '/', path: '/' }])
 })
 
 it('the folder holding a path, and the top folder holds itself', () => {
-  expect(parent('/home/rs/a.txt')).toBe('/home/rs')
+  expect(parent('/home/user/a.txt')).toBe('/home/user')
   expect(parent('/home')).toBe('/')
   expect(parent('/')).toBe('/')
 })

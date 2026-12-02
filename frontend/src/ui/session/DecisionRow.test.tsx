@@ -2,7 +2,9 @@ import { render, screen } from '@testing-library/react'
 import type { DecisionRow as Row } from '../../core/transcript/messages'
 import { DecisionRow } from './DecisionRow'
 
-const at = new Date(2026, 11, 1, 14, 21).toISOString()
+// Today at 14:21: a decision from today shows only the time.
+const today = new Date()
+const at = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 14, 21).toISOString()
 const approval: Row = {
   kind: 'decision', key: '9-approval', entry: '9', at, streaming: false,
   outcome: 'Allowed once', ok: true, question: null, answer: null, tool: 'SHELL_EXEC', input: 'git push origin fix/utf8-writer',

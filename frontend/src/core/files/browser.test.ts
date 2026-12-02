@@ -17,7 +17,7 @@ function host(folders: Record<string, FileEntry[]>, texts: Record<string, string
     const url = new URL(req.path, 'http://x')
     const path = url.searchParams.get('path')
     if (url.pathname === '/api/files') {
-      const p = path ?? '/home/rs'
+      const p = path ?? '/home/user'
       if (folders[p]) return listing(p, folders[p])
       return texts[p] !== undefined ? notADir : { status: 404, body: { error: 'path not found' } }
     }
@@ -29,7 +29,7 @@ function host(folders: Record<string, FileEntry[]>, texts: Record<string, string
   return f
 }
 
-const HOME = { '/home/rs': [file('b.txt'), dir('src'), file('.env'), dir('.git'), file('a.md')], '/home/rs/src': [file('main.ts')] }
+const HOME = { '/home/user': [file('b.txt'), dir('src'), file('.env'), dir('.git'), file('a.md')], '/home/user/src': [file('main.ts')] }
 const flush = () => new Promise<void>((r) => setTimeout(r, 0))
 const paths = (f: ReturnType<typeof createFakePorts>) => f.requests.map((r) => r.path)
 
@@ -41,39 +41,39 @@ it('with no path it lists the home folder, folders first and then by name', asyn
   await flush()
   const folder = b.get().folder
   expect(paths(f)).toEqual(['/api/files'])
-  expect(folder.phase === 'ready' && folder.path).toBe('/home/rs')
+  expect(folder.phase === 'ready' && folder.path).toBe('/home/user')
   expect(folder.phase === 'ready' && folder.entries.map((e) => e.name)).toEqual(['.git', 'src', '.env', 'a.md', 'b.txt'])
 })
 
 it('a folder path lists that folder', async () => {
   const f = host(HOME)
   const b = openFilesBrowser(f.ports)
-  b.go('/home/rs/src')
+  b.go('/home/user/src')
   await flush()
-  expect(paths(f)).toEqual(['/api/files?path=%2Fhome%2Frs%2Fsrc'])
-  expect(b.get().folder).toMatchObject({ phase: 'ready', path: '/home/rs/src' })
+  expect(paths(f)).toEqual(['/api/files?path=%2Fhome%2Fuser%2Fsrc'])
+  expect(b.get().folder).toMatchObject({ phase: 'ready', path: '/home/user/src' })
   expect(b.get().file).toBeNull()
 })
 
 it('a file path lists the folder holding it and shows the file', async () => {
-  const f = host(HOME, { '/home/rs/b.txt': 'hello' })
+  const f = host(HOME, { '/home/user/b.txt': 'hello' })
   const b = openFilesBrowser(f.ports)
-  b.go('/home/rs/b.txt')
+  b.go('/home/user/b.txt')
   await flush()
-  expect(b.get().folder).toMatchObject({ phase: 'ready', path: '/home/rs' })
-  expect(b.get().file).toMatchObject({ phase: 'ready', path: '/home/rs/b.txt', name: 'b.txt', kind: 'text', entry: { size: 10 }, text: { content: 'hello' } })
+  expect(b.get().folder).toMatchObject({ phase: 'ready', path: '/home/user' })
+  expect(b.get().file).toMatchObject({ phase: 'ready', path: '/home/user/b.txt', name: 'b.txt', kind: 'text', entry: { size: 10 }, text: { content: 'hello' } })
 })
 
 it('opening a file of the shown folder reads only the file, and going back to the folder reads nothing', async () => {
-  const f = host(HOME, { '/home/rs/b.txt': 'hello' })
+  const f = host(HOME, { '/home/user/b.txt': 'hello' })
   const b = openFilesBrowser(f.ports)
-  b.go('/home/rs')
+  b.go('/home/user')
   await flush()
   f.requests.length = 0
-  b.go('/home/rs/b.txt')
+  b.go('/home/user/b.txt')
   await flush()
-  expect(paths(f)).toEqual(['/api/files/content?path=%2Fhome%2Frs%2Fb.txt'])
-  b.go('/home/rs')
+  expect(paths(f)).toEqual(['/api/files/content?path=%2Fhome%2Fuser%2Fb.txt'])
+  b.go('/home/user')
   expect(b.get().file).toBeNull()
   expect(paths(f)).toHaveLength(1)
 })
@@ -117,11 +117,11 @@ it('only the last place asked for is shown, however the answers arrive', async (
 it('while another folder loads, the rows shown before stay as they were', async () => {
   const f = host(HOME)
   const b = openFilesBrowser(f.ports)
-  b.go('/home/rs')
+  b.go('/home/user')
   await flush()
   const before = b.get().folder
-  b.go('/home/rs/src')
-  expect(b.get().folder).toEqual({ phase: 'loading', path: '/home/rs/src', previous: before })
+  b.go('/home/user/src')
+  expect(b.get().folder).toEqual({ phase: 'loading', path: '/home/user/src', previous: before })
 })
 
 it('a switched-off explorer and a missing folder say so', async () => {
@@ -143,7 +143,7 @@ it('hidden entries show only when asked, and the choice is kept for the tab', ()
   const f = host(HOME)
   const b = openFilesBrowser(f.ports)
   expect(b.get().showHidden).toBe(false)
-  const all = HOME['/home/rs']
+  const all = HOME['/home/user']
   expect(visibleEntries(all, false).map((e) => e.name)).toEqual(['b.txt', 'src', 'a.md'])
   expect(visibleEntries(all, true)).toHaveLength(5)
   b.setShowHidden(true)
@@ -152,13 +152,13 @@ it('hidden entries show only when asked, and the choice is kept for the tab', ()
 })
 
 it('refresh reads the folder and the shown file again', async () => {
-  const f = host(HOME, { '/home/rs/b.txt': 'hello' })
+  const f = host(HOME, { '/home/user/b.txt': 'hello' })
   const b = openFilesBrowser(f.ports)
-  b.go('/home/rs/b.txt')
+  b.go('/home/user/b.txt')
   await flush()
   f.requests.length = 0
   b.refresh()
   await flush()
-  expect(paths(f)).toEqual(['/api/files?path=%2Fhome%2Frs', '/api/files/content?path=%2Fhome%2Frs%2Fb.txt'])
+  expect(paths(f)).toEqual(['/api/files?path=%2Fhome%2Fuser', '/api/files/content?path=%2Fhome%2Fuser%2Fb.txt'])
   expect(b.get().file).toMatchObject({ phase: 'ready', name: 'b.txt' })
 })

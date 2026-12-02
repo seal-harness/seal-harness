@@ -15,7 +15,7 @@ it('each route survives a trip to its path and back', () => {
     { page: 'machines' },
     { page: 'files' },
     { page: 'files', path: '/' },
-    { page: 'files', path: '/home/rs/repo/README.md' },
+    { page: 'files', path: '/home/user/repo/README.md' },
     { page: 'files', path: '/tmp/a b/50% #1?.txt' },
     { page: 'harness', index: 0 },
     { page: 'harness', index: 12 },
@@ -48,16 +48,16 @@ it("today's app opens a session at its own address, and the link switches to it"
 it('the files page keeps its absolute path in the query, never in the address path', () => {
   expect(format({ page: 'files' })).toBe('/files')
   expect(format({ page: 'files', path: '/' })).toBe('/files?path=%2F')
-  expect(format({ page: 'files', path: '/home/rs/a b' })).toBe('/files?path=%2Fhome%2Frs%2Fa+b')
+  expect(format({ page: 'files', path: '/home/user/a b' })).toBe('/files?path=%2Fhome%2Fuser%2Fa+b')
   expect(format({ page: 'files', path: '/home/u/.ssh' })).toBe('/files?path=%2Fhome%2Fu%2F.ssh')
-  expect(parse('/files', '?path=%2Fhome%2Frs%2Fa+b')).toEqual({ page: 'files', path: '/home/rs/a b' })
-  expect(parse('/files', '?path=//home///rs/')).toEqual({ page: 'files', path: '/home/rs' })
+  expect(parse('/files', '?path=%2Fhome%2Fuser%2Fa+b')).toEqual({ page: 'files', path: '/home/user/a b' })
+  expect(parse('/files', '?path=//home///user/')).toEqual({ page: 'files', path: '/home/user' })
   expect(parse('/files', '?path=/')).toEqual({ page: 'files', path: '/' })
 })
 
 it('a files address with the path in its segments still leads there', () => {
-  expect(parse('/files/home/rs/a%20b')).toEqual({ page: 'files', path: '/home/rs/a b' })
-  expect(parse('/files/home/rs/a%20b/')).toEqual({ page: 'files', path: '/home/rs/a b' })
+  expect(parse('/files/home/user/a%20b')).toEqual({ page: 'files', path: '/home/user/a b' })
+  expect(parse('/files/home/user/a%20b/')).toEqual({ page: 'files', path: '/home/user/a b' })
   expect(parse('/files/')).toEqual({ page: 'files', path: '/' })
 })
 
@@ -77,7 +77,7 @@ it('a files address that would climb, or hides a slash in a segment, opens the h
 })
 
 it("today's files address, with the path in the query, leads to the same place", () => {
-  expect(parse('/files', '?path=%2Fhome%2Frs%2Fnotes.md')).toEqual({ page: 'files', path: '/home/rs/notes.md' })
+  expect(parse('/files', '?path=%2Fhome%2Fuser%2Fnotes.md')).toEqual({ page: 'files', path: '/home/user/notes.md' })
   expect(parse('/files', '?ui=new&path=/srv')).toEqual({ page: 'files', path: '/srv' })
   expect(parse('/files', '?path=relative')).toEqual({ page: 'files' })
   expect(parse('/files', '?path=/a/../b')).toEqual({ page: 'files' })

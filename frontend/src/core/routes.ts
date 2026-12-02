@@ -54,7 +54,7 @@ function filesPath(segments: string[], decoded = false): string | null {
 }
 
 /**
- * The files page keeps its path in the query, `/files?path=/home/rs`, as
+ * The files page keeps its path in the query, `/files?path=/home/user`, as
  * today's app does: the gateway logs request paths, and a host path has no
  * place there.
  */
