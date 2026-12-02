@@ -29,7 +29,7 @@ it('decodes the frames the gateway sends today', () => {
         recentSessions: [{ id: '20261130-183333-627', model: 'llama3.2' }],
         tabSessions: [],
         tabs: [],
-        thinkingSessionIds: [],
+        workingSessionIds: [],
         type: 'lists',
       }),
     ),
@@ -142,7 +142,7 @@ it('decodes what the server offers and the health summary', () => {
   expect(decodeFrame(j({ type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'] }))).toEqual({
     type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'],
   })
-  const lists = { type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [] }
+  const lists = { type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [] }
   expect(decodeFrame(j({ ...lists, failedSessionIds: ['s1'] }))).toMatchObject({ failedSessionIds: ['s1'] })
   expect(decodeFrame(j(lists))).toMatchObject({ failedSessionIds: [] })
   // A damaged summary is dropped rather than shown.
@@ -151,7 +151,7 @@ it('decodes what the server offers and the health summary', () => {
 })
 
 it('keeps which sessions need a person in a lists frame', () => {
-  const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], thinkingSessionIds: [], needsYouSessionIds: ['s1'] }))
+  const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: ['s1'] }))
   expect(f).toMatchObject({ type: 'lists', needsYouSessionIds: ['s1'] })
   const old = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [] }))
   expect(old).toMatchObject({ type: 'lists', needsYouSessionIds: [] })

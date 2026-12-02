@@ -13,7 +13,7 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
   lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', ...p,
 })
 
-const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [] }
+const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
 
 function show(unreadIds: string[] = [], counts: Record<string, number> = {}) {
   const fake = createFakePorts()

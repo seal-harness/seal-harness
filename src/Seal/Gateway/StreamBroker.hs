@@ -28,6 +28,7 @@ module Seal.Gateway.StreamBroker
   , broadcastMachinesChanged
   , subscriberCount
   , thinkingSessions
+  , workingSessions
   , setThinking
   , touchThinking
   , reconcileStaleThinking
@@ -552,6 +553,17 @@ subscriberCount broker = length <$> readTVarIO (sbSubs broker)
 thinkingSessions :: StreamBroker -> IO (Set SessionId)
 thinkingSessions broker =
   Map.keysSet <$> readTVarIO (sbThinking broker)
+
+-- | The sessions with a turn under way, as the session list shows them: a
+-- turn the gateway accepted that has not ended ('liveTurns', what the
+-- session page follows), or a session in the thinking set (a turn started
+-- elsewhere, e.g. a wake-up). Unlike 'thinkingSessions' it keeps a session
+-- whose turn waits for a person, which the thinking set drops for the ask.
+workingSessions :: StreamBroker -> IO (Set SessionId)
+workingSessions broker = atomically $ do
+  thinking <- readTVar (sbThinking broker)
+  turns <- readTVar (sbTurns broker)
+  pure (Map.keysSet thinking `Set.union` Map.keysSet (Map.filter (not . null) turns))
 
 -- | Add ('True') or remove ('False') a session from the thinking set.
 -- Idempotent. Called by 'broadcastHarnessStatus' so the broker's

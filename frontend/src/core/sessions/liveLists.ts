@@ -56,7 +56,7 @@ export function createLiveLists(
       latest++
       store.set({ phase: 'ready', data: {
         ...data,
-        thinkingSessionIds: toggle(data.thinkingSessionIds, id, m.working),
+        workingSessionIds: toggle(data.workingSessionIds, id, m.working),
         failedSessionIds: toggle(data.failedSessionIds ?? [], id, m.failed),
         needsYouSessionIds: toggle(data.needsYouSessionIds, id, m.needsYou),
       } })

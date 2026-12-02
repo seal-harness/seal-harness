@@ -381,6 +381,31 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       -- Ids and counts only — the event payload must never reach the log.
       joined `shouldNotSatisfy` T.isInfixOf secret
 
+  describe "Seal.Gateway.StreamBroker.workingSessions" $ do
+    it "counts a session whose turn waits for a person as working" $ do
+      broker <- newStreamBroker 10
+      _ <- addLiveTurn broker (mkSid "asking") "t1"
+      -- Waiting for an answer takes the session out of the thinking set.
+      setThinking broker (mkSid "asking") True
+      setThinking broker (mkSid "asking") False
+      working <- workingSessions broker
+      working `shouldBe` Set.fromList [mkSid "asking"]
+
+    it "counts a thinking session without a recorded turn as working" $ do
+      broker <- newStreamBroker 10
+      setThinking broker (mkSid "woken") True
+      working <- workingSessions broker
+      working `shouldBe` Set.fromList [mkSid "woken"]
+
+    it "drops a session once its turn ended and it stopped thinking" $ do
+      broker <- newStreamBroker 10
+      _ <- addLiveTurn broker (mkSid "done") "t1"
+      setThinking broker (mkSid "done") True
+      _ <- removeLiveTurn broker (mkSid "done") "t1"
+      setThinking broker (mkSid "done") False
+      working <- workingSessions broker
+      Set.null working `shouldBe` True
+
   -- ── reconcileStaleThinking ──────────────────────────────────────────
   --
   -- The stale-thinking sweep must never clear a session that is still

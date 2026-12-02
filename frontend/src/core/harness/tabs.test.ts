@@ -11,7 +11,7 @@ const session = (id: string, description: string): SessionInfo => ({
 })
 
 const lists = (tabs: OpenTab[], sessions: SessionInfo[] = []): Lists =>
-  ({ tabSessions: sessions, recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [], tabs })
+  ({ tabSessions: sessions, recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], tabs })
 
 it('lists harnesses and session-less tabs; a tab showing a session is listed as that session', () => {
   const l = lists([tab(0), tab(1, { kind: 'session:provider', label: null, sessionId: 's1' }), tab(2, { kind: 'shell', label: null }), tab(3, { sessionId: 's2' })])
@@ -83,8 +83,8 @@ it("a harness row shows its session's state: needs you, working, failed, or noth
   const base = lists([])
   const t = tab(0, { sessionId: 's1' })
   expect(harnessActivity(t, base)).toBeNull()
-  expect(harnessActivity(tab(0), { ...base, thinkingSessionIds: ['s1'] })).toBeNull()
+  expect(harnessActivity(tab(0), { ...base, workingSessionIds: ['s1'] })).toBeNull()
   expect(harnessActivity(t, { ...base, failedSessionIds: ['s1'] })).toBe('failed')
-  expect(harnessActivity(t, { ...base, failedSessionIds: ['s1'], thinkingSessionIds: ['s1'] })).toBe('working')
-  expect(harnessActivity(t, { ...base, thinkingSessionIds: ['s1'], needsYouSessionIds: ['s1'] })).toBe('needs-you')
+  expect(harnessActivity(t, { ...base, failedSessionIds: ['s1'], workingSessionIds: ['s1'] })).toBe('working')
+  expect(harnessActivity(t, { ...base, workingSessionIds: ['s1'], needsYouSessionIds: ['s1'] })).toBe('needs-you')
 })

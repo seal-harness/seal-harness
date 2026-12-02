@@ -110,7 +110,7 @@ export function harnessActivity(t: OpenTab, l: Lists): HarnessActivity | null {
   const id = t.sessionId
   if (id === null) return null
   if (l.needsYouSessionIds.includes(id)) return 'needs-you'
-  if (l.thinkingSessionIds.includes(id)) return 'working'
+  if (l.workingSessionIds.includes(id)) return 'working'
   if ((l.failedSessionIds ?? []).includes(id)) return 'failed'
   return null
 }

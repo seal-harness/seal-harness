@@ -35,12 +35,12 @@ export const LISTS = {
     session('s-a3', 'Signal channel spike', at('10:00', '2026-11-25')),
     session('s-a4', 'Tidy the Makefile', at('10:00', '2026-11-24')),
   ],
-  thinkingSessionIds: ['s-allow'],
+  workingSessionIds: ['s-allow'],
   needsYouSessionIds: ['s-cache', 's-utf8'],
   failedSessionIds: ['s-nightly'],
 }
 
-export const NO_SESSIONS = { tabSessions: [], recentSessions: [], archivedSessions: [], thinkingSessionIds: [], needsYouSessionIds: [] }
+export const NO_SESSIONS = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
 
 export const SIGNED_IN = { state: 'open', authenticated: true, origin: null, rp_id: null, usable_credentials: 0, enrollment_via: 'none' }
 export const SETUP_DONE = { required_complete: true, steps: [], providers: [] }

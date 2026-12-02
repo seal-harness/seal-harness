@@ -12,7 +12,7 @@ const lists: Lists = {
   tabSessions: [],
   recentSessions: [s('i2', 50), s('n2', 20), s('w', 5), s('i1', 30), s('n1', 10)],
   archivedSessions: [s('x', 1)],
-  thinkingSessionIds: ['w'],
+  workingSessionIds: ['w'],
   needsYouSessionIds: ['n1', 'n2'],
 }
 
