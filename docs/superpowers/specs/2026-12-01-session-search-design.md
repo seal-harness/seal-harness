@@ -223,6 +223,7 @@ unfalsifiable):
 Pinned target (Security round-3 finding 73): the flag applies to the **first
 `User`-role message** of the transcript, not line 0 — otherwise a child whose
 goal is not at index 0 fails open and renders `[user]`.
+
 | Site | What it writes | Classified as |
 |---|---|---|
 | `Loop.hs:205` | the inbound text | `AuthorUser`, or `AuthorHarness` if it matches a marker |
@@ -527,13 +528,6 @@ returns `hits: 1` and the oracle round 1 closed via results reopens via
 arguments. Pinned by a WU-3 test: a `SECRET_MANAGE put value=<fake>` fixture,
 query == the fake value => `shTotal == 0`, no row.
 
--- Architect finding 3: a CbToolResult carries NO opcode name, only cbForId
--- (Class.hs:72), so rendering "<opname>: <text>" for a result snippet needs an
--- id->name lookup. Seeding step 1 records cbId -> cbName; redaction keys on the
--- map; the snippet reads the name back. A bare Set ToolCallId would make the
--- result snippet unimplementable — and it is in the security-critical section.
-```
-
 Per message, in this order (steps 1-2 are the correction above):
 
 1. Seed first: add this message's `CbToolUse` ids whose `cbName ∈ secretOpcodes`
@@ -764,9 +758,9 @@ the agent "you said this" about tool output.
 ```
 <sid> | <provider>/<model> | <desc> | last active: <when>
   description matched (not a message hit)
-(The description appears once, in the clamped header — Designer R3-D5. Rev 13
-printed it twice.)
 ```
+The description appears once, in the clamped header (Designer R3-D5; rev 13
+printed it twice).
 
 Designer F-4: rev 4's `#— [description] <desc>` was index-*shaped* but not
 actionable — a model may copy `—` into `around_index` and get a parse error —
@@ -963,7 +957,6 @@ were, so any implementation satisfied whatever property got written):
 whole-file read, no windows, no batching, no short-circuit, applying the same
 documented rules. It is NOT the engine. Without a named reference oracle the
 property is satisfiable by any implementation at all.
-| benchmark: p95 < 2s over 200 seeded sessions / ~50 MB (§8's budget) | — |
 
 ### WU-4 — filters (§6.2)
 
