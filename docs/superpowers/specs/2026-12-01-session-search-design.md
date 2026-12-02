@@ -452,13 +452,16 @@ contributes zero hits rather than a redacted one.
 ```haskell
 go :: Int -> Map ToolCallId OpName -> [Hit] -> Int -> SessionHits
 
-BLOCKER (Security round 2, finding 1): the match unit must be pinned to what
-`get` renders, because the secret of a `SECRET_MANAGE put` is a tool-call
-ARGUMENT — `authorizePut` requires `value` (Secret.hs:141-146) and `handlePut`
-reads `valueField` (Secret.hs:178-183) — and `Loop.hs` persists the model's
-cbinInput verbatim in the CbToolUse block. `redactMessages` redacts RESULTS
-only (`redactBlock _ other = other`, Transcript.hs:770), so that plaintext is on
-disk unredacted.
+Scope note (operator decision, round 3). That a `SECRET_MANAGE put` secret sits
+unredacted on disk is a PRE-EXISTING transcript-hygiene bug: `redactMessages`
+redacts results only (`redactBlock _ other = other`, `Transcript.hs:770`),
+while `put` takes the secret as its `value` argument (`Secret.hs:141-146`,
+`178-183`) which `Loop.hs` persists in `cbInput`. It is **filed separately and
+is not this feature's work**.
+
+What IS this feature's business: search must not become a NEW oracle over that
+already-present data. So the match unit is pinned to what `get` renders —
+exactly the disclosure `get` already makes, no wider.
 
 Therefore: **the match unit is exactly the text `get` renders** — `renderBlock`
 (Session.hs:997-1004). `CbToolUse` matches on `<opname>` only; `cbInput` is
@@ -1049,6 +1052,12 @@ options, so the human has no such control in chat):
   will be correct; `get` is not. File an issue. WU-6 pins the behaviour so the
   limitation is recorded rather than discovered as a bug report.
 - **`BIN_EXEC`/`gh` results are not in `secretOpcodes`** — a command echoing an
+- **`SECRET_MANAGE` secrets are persisted unredacted in the tool-call argument**
+  (`cbInput`). A pre-existing transcript-hygiene bug, filed as **#381** and
+  deliberately out of scope here (operator decision, round 3). This design only
+  pins its own match unit to what `get` renders, so search adds no new
+  disclosure over data already on disk.
+
   injected token is redacted by neither `get` nor search. This is a *result*
   leak, wider than the argument leak above.
 - **Child-session search today matches only the first user message**
