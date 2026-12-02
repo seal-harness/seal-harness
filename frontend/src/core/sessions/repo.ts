@@ -1,7 +1,7 @@
 /**
  * The repository a new session starts with: the same checks Seal makes
  * before it clones, so a wrong address or branch is caught before any
- * session is made, and the addresses to suggest.
+ * session is made, and the repositories to offer.
  */
 
 /** Characters Seal refuses in a repository address. */
@@ -51,12 +51,88 @@ export function branchProblem(raw: string): string | null {
   return null
 }
 
-/** Addresses to offer: the repositories set up in Settings first, then the ones used before, each once. */
-export function repoSuggestions(registered: readonly string[], history: readonly string[]): string[] {
-  const out: string[] = []
-  for (const u of [...registered, ...history]) {
-    const t = u.trim()
-    if (t !== '' && !out.includes(t)) out.push(t)
+/** A repository set up in Settings: its name there and its address. */
+export type RegisteredRepo = { id: string; url: string }
+
+/** What the repository box knows. */
+export type RepoFacts = {
+  /** The repositories set up in Settings, in their order. */
+  registered: readonly RegisteredRepo[]
+  /** Addresses sessions were started with before, most recent first. */
+  history: readonly string[]
+  /** The repositories from Settings are still being read. */
+  loading?: boolean
+  /** The repositories from Settings could not be read. */
+  failed?: boolean
+}
+
+export type RepoRow =
+  | { kind: 'none'; text: string }
+  | { kind: 'heading'; text: string }
+  | { kind: 'registered'; url: string; text: string; where: string }
+  | { kind: 'history'; url: string; text: string }
+  | { kind: 'typed'; url: string; text: string }
+  | { kind: 'note'; text: string }
+
+export const NO_REPOSITORY = 'No repository'
+
+/** Where a repository lives, for a person: the host and path, without the scheme, sign-in or .git. */
+export function repoWhere(url: string): string {
+  let t = url.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+  const at = t.indexOf('@')
+  const slash = t.indexOf('/')
+  if (at >= 0 && (slash < 0 || at < slash)) t = t.slice(at + 1)
+  // git@host:owner/repo reads as host/owner/repo.
+  if (!url.includes('://')) t = t.replace(':', '/')
+  return t.replace(/\/+$/, '').replace(/\.git$/, '')
+}
+
+/** What the box shows for a chosen address: the name from Settings when it has one, else the address. */
+export function repoLabel(f: Pick<RepoFacts, 'registered'>, url: string): string {
+  const t = url.trim()
+  return f.registered.find((r) => r.url === t)?.id ?? t
+}
+
+/** The address the text in the box stands for: a name from Settings is its address; anything else is taken as typed. */
+export function resolveRepo(f: Pick<RepoFacts, 'registered'>, text: string): string {
+  const t = text.trim()
+  return f.registered.find((r) => r.id === t)?.url ?? t
+}
+
+/**
+ * The list under the repository box. While the box is empty or still shows
+ * the current choice, everything: No repository, the repositories from
+ * Settings by name, then the addresses used before. Once something is typed,
+ * the ones whose name or address contain it, then the address as typed when
+ * Seal would take it.
+ */
+export function repoRows(f: RepoFacts, query: string, current: string): RepoRow[] {
+  const q = query.trim()
+  const all = q === '' || (current.trim() !== '' && q === repoLabel(f, current))
+  const lower = q.toLowerCase()
+  const matches = (...texts: string[]) => all || texts.some((t) => t.toLowerCase().includes(lower))
+  const rows: RepoRow[] = [{ kind: 'none', text: NO_REPOSITORY }]
+  const registered = f.registered.filter((r) => matches(r.id, r.url))
+  if (registered.length > 0) {
+    rows.push({ kind: 'heading', text: 'From Settings' })
+    for (const r of registered) rows.push({ kind: 'registered', url: r.url, text: r.id, where: repoWhere(r.url) })
   }
-  return out
+  const before: string[] = []
+  for (const u of f.history) {
+    const t = u.trim()
+    if (t !== '' && !before.includes(t) && !f.registered.some((r) => r.url === t)) before.push(t)
+  }
+  const used = before.filter((u) => matches(u))
+  if (used.length > 0) {
+    rows.push({ kind: 'heading', text: 'Used before' })
+    for (const u of used) rows.push({ kind: 'history', url: u, text: u })
+  }
+  const known = f.registered.some((r) => r.id === q || r.url === q) || before.includes(q)
+  if (!all && !known && repoProblem(q) === null) {
+    rows.push({ kind: 'heading', text: 'Use the address as typed' })
+    rows.push({ kind: 'typed', url: q, text: q })
+  }
+  if (f.failed) rows.push({ kind: 'note', text: "Seal couldn't list the repositories from Settings." })
+  else if (f.loading) rows.push({ kind: 'note', text: 'Loading repositories…' })
+  return rows
 }

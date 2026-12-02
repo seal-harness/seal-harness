@@ -1,4 +1,4 @@
-import { branchProblem, repoProblem, repoSuggestions } from './repo'
+import { branchProblem, repoLabel, repoProblem, repoRows, repoWhere, resolveRepo, type RepoFacts, type RepoRow } from './repo'
 
 it('takes the addresses Seal clones from', () => {
   for (const url of [
@@ -34,8 +34,59 @@ it('takes a blank branch as the default one and refuses what git refuses', () =>
   }
 })
 
-it('suggests the repositories set up in Settings first, then the ones used before, each once', () => {
-  expect(repoSuggestions(['https://github.com/o/a', 'https://github.com/o/b'], ['git@h:x/y', 'https://github.com/o/a', ' '])).toEqual([
-    'https://github.com/o/a', 'https://github.com/o/b', 'git@h:x/y',
+const facts = (over: Partial<RepoFacts> = {}): RepoFacts => ({
+  registered: [
+    { id: 'seal-harness', url: 'https://github.com/o/seal-harness.git' },
+    { id: 'docs', url: 'git@github.com:o/docs.git' },
+  ],
+  history: ['git://127.0.0.1:9418/e2e-repo', 'https://github.com/o/seal-harness.git', ' '],
+  ...over,
+})
+const shown = (rows: RepoRow[]) => rows.map((r) => `${r.kind}:${r.text}${r.kind === 'registered' ? ` (${r.where})` : ''}`)
+
+it('offers no repository, then the repositories from Settings by name, then the ones used before, each once', () => {
+  expect(shown(repoRows(facts(), '', ''))).toEqual([
+    'none:No repository',
+    'heading:From Settings',
+    'registered:seal-harness (github.com/o/seal-harness)',
+    'registered:docs (github.com/o/docs)',
+    'heading:Used before',
+    'history:git://127.0.0.1:9418/e2e-repo',
   ])
+})
+
+it('a repository chosen before still lists every other one', () => {
+  const current = 'https://github.com/o/seal-harness.git'
+  expect(repoLabel(facts(), current)).toBe('seal-harness')
+  expect(shown(repoRows(facts(), 'seal-harness', current))).toEqual(shown(repoRows(facts(), '', '')))
+  const used = 'git://127.0.0.1:9418/e2e-repo'
+  expect(shown(repoRows(facts(), used, used))).toEqual(shown(repoRows(facts(), '', '')))
+})
+
+it('typing narrows by name or address, and offers the address as typed last', () => {
+  expect(shown(repoRows(facts(), 'DOCS', ''))).toEqual(['none:No repository', 'heading:From Settings', 'registered:docs (github.com/o/docs)'])
+  expect(shown(repoRows(facts(), '9418', ''))).toEqual(['none:No repository', 'heading:Used before', 'history:git://127.0.0.1:9418/e2e-repo'])
+  expect(shown(repoRows(facts(), 'https://h/other', ''))).toEqual(['none:No repository', 'heading:Use the address as typed', 'typed:https://h/other'])
+  // A name or address already listed is not offered twice.
+  expect(repoRows(facts(), 'git@github.com:o/docs.git', '').some((r) => r.kind === 'typed')).toBe(false)
+})
+
+it('says when the repositories from Settings are still loading or could not be listed', () => {
+  expect(shown(repoRows(facts({ registered: [], loading: true }), '', '')).slice(-1)).toEqual(['note:Loading repositories…'])
+  expect(shown(repoRows(facts({ registered: [], failed: true }), '', '')).slice(-1)).toEqual(["note:Seal couldn't list the repositories from Settings."])
+})
+
+it('a name from Settings stands for its address; anything else is the address itself', () => {
+  expect(resolveRepo(facts(), ' docs ')).toBe('git@github.com:o/docs.git')
+  expect(resolveRepo(facts(), 'git://h/r ')).toBe('git://h/r')
+  expect(resolveRepo(facts(), '')).toBe('')
+  expect(repoLabel(facts(), 'git://h/r')).toBe('git://h/r')
+  expect(repoLabel(facts(), '')).toBe('')
+})
+
+it('says where a repository lives without the scheme, sign-in or .git', () => {
+  expect(repoWhere('https://github.com/o/r.git')).toBe('github.com/o/r')
+  expect(repoWhere('ssh://git@host:22/o/r/')).toBe('host:22/o/r')
+  expect(repoWhere('git@github.com:o/r.git')).toBe('github.com/o/r')
+  expect(repoWhere('git://127.0.0.1:9418/e2e-repo')).toBe('127.0.0.1:9418/e2e-repo')
 })

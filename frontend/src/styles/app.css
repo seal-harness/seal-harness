@@ -214,3 +214,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 
 /* shell: the session list while live updates are down */
 .seal .rail-asof { padding: 4px 8px 8px; margin: 0; }
+
+/* New session: repository box */
+.seal .repo-box-chevron { display: inline-flex; align-items: center; border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
+.seal .repo-box-chevron:disabled { cursor: default; }

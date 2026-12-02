@@ -15,12 +15,13 @@ import { followChanges } from '../../core/settings/live'
 import { NO_AGENT } from '../../core/sessions/agentName'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
 import { defaultModelText, isTyped, restoredModel, usableProviders, type ModelFacts } from '../../core/sessions/modelBox'
-import { branchProblem, repoProblem, repoSuggestions } from '../../core/sessions/repo'
-import { needsSetup, prepareSession, type AgentFile, type SessionSetup, type SetupApi } from '../../core/sessions/setup'
+import { branchProblem, repoProblem, type RepoFacts } from '../../core/sessions/repo'
+import { agentFileFrom, needsSetup, PASTED_AGENT, prepareSession, setupFor, type AgentFile, type SetupApi } from '../../core/sessions/setup'
 import { createStart, onMachine, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
 import { ModelBox } from '../kit/ModelBox'
+import { RepoBox } from '../kit/RepoBox'
 import { navigate } from '../shell/router'
 import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
 
@@ -103,11 +104,22 @@ export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: 
   return null
 }
 
-/** The one-off agent file: dropped here or chosen, its text is the session's whole agent prompt. */
+/**
+ * The one-off agent definition: a file dropped here or chosen, or text
+ * pasted in. Its text is the session's whole agent prompt.
+ */
 export function AgentFileDrop({ file, onFile, disabled }: { file: Pick<AgentFile, 'name'> | null; onFile: (f: AgentFile | null) => void; disabled: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
-  const read = async (f: File | undefined) => { if (f) onFile({ name: f.name, content: await f.text() }) }
+  const [pasting, setPasting] = useState(false)
+  const [pasted, setPasted] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const use = (name: string, content: string) => {
+    const r = agentFileFrom(name, content)
+    setProblem(r.ok ? null : r.problem)
+    if (r.ok) { onFile(r.file); setPasting(false); setPasted('') }
+  }
+  const read = async (f: File | undefined) => { if (f) use(f.name, await f.text()) }
   const drop = (e: DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
@@ -129,13 +141,31 @@ export function AgentFileDrop({ file, onFile, disabled }: { file: Pick<AgentFile
             <span className="mono">{file.name}</span>
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => onFile(null)}>Remove</button>
           </>
+        ) : pasting ? (
+          <div className="col-8 grow">
+            <textarea
+              className="input mono"
+              rows={6}
+              aria-label="Agent definition"
+              placeholder="Paste the agent definition: its prompt, with or without front matter."
+              value={pasted}
+              disabled={disabled}
+              onChange={(e) => { setPasted(e.target.value); setProblem(null) }}
+            />
+            <div className="row-8">
+              <button type="button" className="btn btn-sm" disabled={disabled || pasted.trim() === ''} onClick={() => use(PASTED_AGENT, pasted)}>Use this definition</button>
+              <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => { setPasting(false); setPasted(''); setProblem(null) }}>Cancel</button>
+            </div>
+          </div>
         ) : (
           <>
             <span className="muted">Drop a .md or .txt file here to use as the system prompt, or</span>
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => input.current?.click()}>Choose a file</button>
+            <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => setPasting(true)}>Paste it</button>
           </>
         )}
       </div>
+      {problem && <p className="field-error" role="status">{problem}</p>}
     </div>
   )
 }
@@ -169,7 +199,13 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const [reposRes] = useState(() => createResource(() => listRepos(ports)))
   const [uiStateRes] = useState(() => createResource(() => getUiState(ports)))
   const remembered = useStore(uiStateRes).data
-  const suggestions = repoSuggestions((useStore(reposRes).data ?? []).map((r) => r.url), remembered?.repoHistory ?? [])
+  const reposNow = useStore(reposRes)
+  const repoFacts: RepoFacts = {
+    registered: (reposNow.data ?? []).map((r) => ({ id: r.id, url: r.url })),
+    history: remembered?.repoHistory ?? [],
+    loading: reposNow.phase === 'loading',
+    failed: reposNow.phase === 'failed',
+  }
   const live = useLive()
   // Every list follows its changes: agents, providers and repositories added or removed elsewhere show up here.
   useEffect(() => followChanges(live, 'agent-defs', agentsRes.reload), [live, agentsRes])
@@ -242,14 +278,16 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   // Only a finished start leaves the page, and only while the page is still shown.
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
-  // An agent file replaces the agent; otherwise the agent the person chose wins over a repository's own.
-  const chosenAgent = agentFile || noAgent ? null : agentId
+  // Step one decides step two: a repository brings its own agent, so the agent picks below only count without one.
+  const setup = setupFor({ repo: hasRepo ? { url: repo, branch } : null, agent: agentId, noAgent, agentFile, frontMatter })
+  const chosenAgent = setup.agent
   const facts: ModelFacts = {
     providers: usable,
     options: models,
     typedBefore: remembered?.typedModels ?? [],
     loading: providersNow.phase === 'loading' || modelsNow.phase === 'loading',
     defaultText: defaultModelText({
+      repo: hasRepo,
       agentChosen: chosenAgent !== null,
       agentModel: agentModelOf(agents, chosenAgent),
       // The gateway falls back to the default agent's model whenever none is sent.
@@ -264,7 +302,6 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   }
   const submit = async (anyway = false) => {
     if (blank || filesStop || setupProblem || noProvider) return
-    const setup: SessionSetup = { repo: hasRepo ? { url: repo, branch } : null, agent: chosenAgent, noAgent: noAgent && !agentFile, agentFile, frontMatter }
     const prepare = needsSetup(setup) ? (id: string) => prepareSession(setupApi, id, setup) : undefined
     const s = await start.start(draft.text, onMachine(startChoice(agents, chosenAgent, model), machine), { anyway, prepare })
     if ('sessionId' in s) rememberChoices()
@@ -294,7 +331,8 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           />
           <AttachedFiles tray={tray} provider={provider} waitsForSession={state.phase === 'idle' || state.phase === 'refused' || state.phase === 'creating' || state.phase === 'unsure' || state.phase === 'preparing'} />
           <div className="composer-bar" style={{ flexWrap: 'wrap' }}>
-            <Picker
+            <RepoBox facts={repoFacts} value={repo} onChange={(u) => { setRepo(u); start.reset() }} disabled={busy} />
+            {!hasRepo && <Picker
               label="Agent"
               value={agentFile ? '' : noAgent ? NONE : agentId ?? ''}
               onChange={(v) => { setNoAgent(v === NONE); setAgentId(v === '' || v === NONE ? null : v) }}
@@ -305,17 +343,8 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
                 ...(def ? [{ value: NONE, text: 'None' }] : []),
                 ...agents.map((a) => ({ value: a.id, text: `${a.displayName ?? a.id}${a.isDefault ? ' (default)' : ''}` })),
               ]}
-            />
+            />}
             <ModelBox facts={facts} value={model} onChange={setModel} disabled={busy} />
-            <label className="chip">
-              <span className="muted">Repository</span>
-              <input
-                className="mono" style={{ ...BARE, width: hasRepo ? 240 : 100 }} type="text" list="nsRepoList" autoComplete="off" spellCheck={false}
-                aria-label="Repository" placeholder="No repository" value={repo} readOnly={busy}
-                onChange={(e) => { setRepo(e.target.value); start.reset() }}
-              />
-              <datalist id="nsRepoList">{suggestions.map((u) => <option key={u} value={u} />)}</datalist>
-            </label>
             {hasRepo && (
               <label className="chip">
                 <span className="muted">Branch</span>
@@ -340,8 +369,15 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
             <AttachButton tray={tray} disabled={busy} />
           </div>
         </div>
-        <p className="hint">Agent and model come from setup unless you choose others here.</p>
-        {hasRepo && <p className="hint">Seal clones the repository first. If you leave the agent on Default, a repository with .agents/agents.md brings its own agent; an agent, None or an agent file you choose here is kept.</p>}
+        {hasRepo ? (
+          <p className="hint">
+            Seal clones the repository first and runs the agent it defines in .agents/agents.md.
+            {' '}If it has none, {def ? `your default agent (${def}) runs instead` : 'the session runs without an agent'}.
+          </p>
+        ) : (
+          <p className="hint">Agent and model come from setup unless you choose others here.</p>
+        )}
+        {repoFacts.failed && <p className="t-meta warn" role="status">Seal couldn't list the repositories from Settings. You can still type an address.</p>}
         {setupProblem && <p className="field-error" role="status">{setupProblem}</p>}
         {noProvider && (
           <p className="t-meta warn" role="status">
@@ -356,7 +392,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
         <p className="hint" style={{ marginTop: -8 }}>
           {frontMatter ? "Seal's guidance and skills are added to the agent's prompt." : "The agent's prompt is used on its own, with nothing added."}
         </p>
-        <AgentFileDrop file={agentFile} onFile={setAgentFile} disabled={busy || !settled} />
+        {!hasRepo && <AgentFileDrop file={agentFile} onFile={setAgentFile} disabled={busy || !settled} />}
         {filesStop && <p className="t-meta warn" role="status">{TRAY_BLOCK_TEXT[filesStop]}</p>}
         <Outcome
           state={state}
