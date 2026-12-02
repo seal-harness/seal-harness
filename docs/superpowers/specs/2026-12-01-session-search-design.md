@@ -207,10 +207,10 @@ So the exemption keys on the CREATING CHANNEL, not on directory nesting.
 - `smChannel` ∈ {"agent", "cron"} — the handoff and cron cases, which are
   TOP-LEVEL sessions that `listSessions` enumerates.
 
-Cron is
-recorded explicitly: an operator-typed prompt IS human text per Decision 1, a
+Cron is recorded explicitly: an operator-typed prompt IS human text per Decision 1, a
 model-created one is not, so it gets its own fixture case rather than silence.
-the requirements never granted.
+
+This honours DoD 2 rather than assuming a child exemption the requirements never granted.
 
 Completeness: every User-role construction site, classified (gate finding:
 rev 1 asserted DoD 2 without enumerating them, so "we covered them all" was
