@@ -37,7 +37,7 @@ it('the second line shows the chosen fields in order, leaving out the ones a ses
     .toEqual(['anthropic', 'sonnet-4', 'reviewer', 'widgets', 'Telegram: 42', 'on gpu-box'])
   expect(rowParts(s, ['repo'])[0]).toEqual({ field: 'repo', text: 'widgets', title: 'git@github.com:acme/widgets.git' })
   const plain = { ...s, agent: null, repoUrl: null, channel: null, machine: 'local', runtime: '' }
-  expect(rowParts(plain, ['agent', 'repo', 'machine', 'provider', 'channel']).map((p) => p.text)).toEqual(['Web app'])
+  expect(rowParts(plain, ['agent', 'repo', 'machine', 'provider', 'channel']).map((p) => p.text)).toEqual(['Web'])
 })
 
 it('remembers the choice in this browser', () => {

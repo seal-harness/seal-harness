@@ -21,7 +21,7 @@ const Cross = () => (
 
 function startedBy(s: SessionInfo): string {
   const o = originParts(s)
-  const from = o.from === 'Web app' ? 'Started in the web app' : 'Started from a chat channel'
+  const from = o.web ? 'Started in the web app' : 'Started from a chat channel'
   return [from, s.agent, o.repo, o.machine ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
 }
 

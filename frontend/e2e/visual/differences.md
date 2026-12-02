@@ -37,13 +37,13 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `d609d566514a` |
 | WorkFirstSession.dark | 116,271 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `fd8cb895effb` |
 | WorkFirstSession.light | 116,066 of 1,296,000 | 9.0% | reported: not approved yet | `7c653fa0c42c` |
-| WorkFork.light | 101,233 of 1,296,000 | 7.8% | reported: not approved yet | `0794e30ab463` |
+| WorkFork.light | 123,844 of 1,296,000 | 9.6% | reported: not approved yet | `c5e1aa523d94` |
 | WorkNarrow.dark | 258,689 of 720,000 | 35.9% | reported: dark scene, not approved yet | `715e9357bbca` |
 | WorkNarrow.light | 256,884 of 720,000 | 35.7% | reported: not approved yet | `7d2ca2e106c6` |
-| WorkNarrowList.light | 197,390 of 720,000 | 27.4% | reported: not approved yet | `6d192baba9e7` |
-| WorkSession.dark | 213,023 of 1,296,000 | 16.4% | reported: dark scene, not approved yet | `87bb8b44e14d` |
-| WorkSession.light | 209,370 of 1,296,000 | 16.2% | reported: not approved yet | `28cb49c54665` |
-| WorkSessionFailed.light | 254,868 of 1,296,000 | 19.7% | reported: not approved yet | `42925013c674` |
+| WorkNarrowList.light | 205,205 of 720,000 | 28.5% | reported: not approved yet | `48045ffba217` |
+| WorkSession.dark | 245,548 of 1,296,000 | 18.9% | reported: dark scene, not approved yet | `49e7243e5f18` |
+| WorkSession.light | 241,334 of 1,296,000 | 18.6% | reported: not approved yet | `9cd6398f89f1` |
+| WorkSessionFailed.light | 298,082 of 1,296,000 | 23.0% | reported: not approved yet | `da2d0d679cdc` |
 
 ## How to approve a scene
 
@@ -79,9 +79,9 @@ Where the list is drawn: the wide screens, and the narrow list opened from the t
 
 Scenes: WorkSession.light, WorkSession.dark, WorkNarrowList.light, WorkSessionFailed.light, WorkFork.light.
 
-6. **Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design's fixed height, so a blank line remains.
-7. **The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.
-8. **The failed nightly check says "Web app", not "Schedule: nightly".** The example session has no channel, and Seal doesn't mark sessions a schedule started.
+6. **Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out, and rows are two lines high, denser than the design's three, with section headings set apart by a rule.
+7. **The sub-line says "Web · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.
+8. **The failed nightly check says "Web", not "Schedule: nightly".** The example session has no channel, and Seal doesn't mark sessions a schedule started.
 9. **No unread dot on "Telegram pairing flow".** The app has unread dots, but the example data has no newest-entry time to compare with, so every row reads as seen.
 
 ## WorkSession (a session waiting for an answer)

@@ -147,8 +147,10 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15); max-height: 320px; overflow-y: auto; }
 .seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
 .seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
-.seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
-.seal .srow-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; }
+.seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+/* the reply count and the tab's character share the line under the age */
+.seal .srow-marks { display: flex; align-items: center; gap: 4px; }
+.seal .srow-count { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 16px; font-weight: 600; text-align: center; }
 .seal .brand-version { font-weight: 400; letter-spacing: 0; color: var(--faint); }
 
 /* Transcript: the row a link leads to, a row's own tools, and an entry as recorded. */
@@ -208,8 +210,8 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .perf-nums { padding-left: 8px; color: var(--muted); }
 
 /* Shell: a tab's character in the session list, and how a chat channel writes to it. */
-.seal .srow-tab { min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
-  font-size: 11px; line-height: 16px; text-align: center; }
+.seal .srow-tab { min-width: 16px; height: 16px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
+  font-size: 11px; line-height: 14px; text-align: center; }
 .seal .chat-address { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
 
 /* shell: the session list while live updates are down */

@@ -190,15 +190,18 @@
 .seal .rail{position:relative;width:280px;flex-shrink:0;display:flex;flex-direction:column;gap:4px;padding:12px 8px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
 /* New session and the closed Archived row stay put; the sessions between them scroll */
 .seal .rail>*{flex-shrink:0}
-.seal .rail>.rail-scroll{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;margin:0 -8px;padding:0 8px 4px;overflow-x:hidden;overflow-y:auto}
+.seal .rail>.rail-scroll{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;gap:2px;margin:0 -8px;padding:0 8px 4px;overflow-x:hidden;overflow-y:auto}
 .seal .rail-scroll>*{flex-shrink:0}
-.seal .rail-group{display:flex;align-items:center;gap:8px;padding:12px 8px 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--faint)}
-.seal .srow{display:flex;gap:8px;padding:8px;border-radius:8px;border:none;background:transparent;color:var(--text);text-align:left;width:100%;text-decoration:none}
+/* a section heading: a rule above, small capitals, bolder than the rows; the count beside it stays quiet */
+.seal .rail-group{display:flex;align-items:center;gap:8px;margin-top:6px;padding:8px 8px 4px;border-top:1px solid var(--line);font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:var(--muted)}
+.seal .rail-group>span:last-child{font-weight:500;letter-spacing:0;color:var(--faint)}
+.seal .rail-scroll>.rail-group:first-child{margin-top:0;border-top:none;padding-top:4px}
+.seal .srow{display:flex;gap:8px;padding:5px 8px;border-radius:8px;border:none;background:transparent;color:var(--text);text-align:left;width:100%;text-decoration:none}
 .seal .srow.is-active,.seal .lrow.is-active{background:var(--acc-soft);box-shadow:inset 0 0 0 1px var(--acc)}
 .seal .srow-icon{width:16px;height:20px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .seal .srow-title{font-size:14px;line-height:20px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* each row has three fixed lines: title, what is happening, who and where. A status change never changes its height */
-.seal .srow:has(.srow-sub){min-height:68px}
+/* a row with details is always two lines high, so a status change or a new reply count never changes its height */
+.seal .srow:has(.srow-sub){min-height:46px}
 .seal .srow-sub{font-size:12px;line-height:16px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seal .srow-age{font-size:12px;line-height:20px;color:var(--faint);flex-shrink:0}
 .seal .main{flex:1;min-width:0;display:flex;flex-direction:column}

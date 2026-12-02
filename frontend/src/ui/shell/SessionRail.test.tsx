@@ -35,7 +35,7 @@ it('a row shows its whole title as a tooltip', () => {
 
 it('what each row shows can be chosen and ordered, and the choice is kept', () => {
   const { fake, view } = show()
-  expect(row('a')).toHaveTextContent('Web app · widgets')
+  expect(row('a')).toHaveTextContent('Web · widgets')
   fireEvent.click(screen.getByRole('button', { name: /^Row details/ }))
   const panel = screen.getByRole('group', { name: 'Details on each row' })
   fireEvent.click(within(panel).getByRole('checkbox', { name: 'Model' }))

@@ -66,8 +66,10 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
       </span>
       <span className="srow-end">
         <span className="srow-age">{formatAge(now, s.lastActive)}</span>
-        {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
-        <TabBadge tab={tab} />
+        <span className="srow-marks">
+          {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
+          <TabBadge tab={tab} />
+        </span>
       </span>
     </a>
   )

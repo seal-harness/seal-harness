@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { cleanup, render } from '@testing-library/react'
 import { createFakePorts } from '../../core/connection/fakePorts'
+import { createStore } from '../../core/store'
 import type { Unread } from '../../core/sessions/unread'
 import type { Lists, SessionInfo } from '../../core/wire/session'
 import { PortsProvider } from '../bind/core'
@@ -27,7 +28,7 @@ const lists: Lists = {
 
 const NO_UNREAD: Unread = { get: () => 0, subscribe: () => () => {}, isUnread: () => false }
 
-function mount(layout: Partial<Layout> = {}) {
+function mount(layout: Partial<Layout> = {}, shown: Lists = lists, unread: Unread = NO_UNREAD, counts: Record<string, number> = {}) {
   const value: Layout = { narrow: false, slim: false, railOpen: false, showRail: () => undefined, hideRail: () => undefined, ...layout }
   render(
     <PortsProvider ports={createFakePorts().ports}>
@@ -35,7 +36,7 @@ function mount(layout: Partial<Layout> = {}) {
         <div className="seal-app seal seal-light app" style={{ height: '100vh' }}>
           <div className="topbar" />
           <div className="body">
-            <SessionRail lists={lists} unread={NO_UNREAD} now={Date.parse('2026-11-30T10:05:00Z')} />
+            <SessionRail lists={shown} unread={unread} counts={createStore<Readonly<Record<string, number>>>(counts)} now={Date.parse('2026-11-30T10:05:00Z')} />
             <main className="main" />
           </div>
         </div>
@@ -79,7 +80,7 @@ describe('opening Archived in a list longer than the window', () => {
   it('beside the page: shows the archived sessions, and the wheel over the button scrolls down to the last', async () => {
     await page.viewport(1280, 720)
     mount()
-    expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight * 2)
+    expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight)
     expect(await openArchivedAndScroll()).toEqual({ firstShown: true, lastShown: true })
     expect(rail().getBoundingClientRect().bottom).toBeLessThanOrEqual(720)
   })
@@ -88,5 +89,35 @@ describe('opening Archived in a list longer than the window', () => {
     await page.viewport(900, 700)
     mount({ narrow: true, railOpen: true })
     expect(await openArchivedAndScroll()).toEqual({ firstShown: true, lastShown: true })
+  })
+})
+
+describe('rows and headings', () => {
+  const tab = (index: number, sessionId: string) => ({ index, kind: 'session', label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  const marked: Lists = { ...lists, tabs: [tab(1, 'tab0'), tab(2, 'tab1')] }
+  const unreadOne: Unread = { get: () => 1, subscribe: () => () => {}, isUnread: (x) => x.id === 'tab1' }
+
+  it('a row with details is at most 48 px high, also with a reply count and a tab character on it', async () => {
+    await page.viewport(1280, 720)
+    mount({}, marked, unreadOne, { tab1: 3 })
+    await frame()
+    const rows = [...document.querySelectorAll<HTMLElement>('.rail-scroll .srow')]
+    const heights = new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height)))
+    expect(document.querySelector('.rail-scroll .srow-count')).not.toBeNull()
+    expect(document.querySelector('.rail-scroll .srow-tab')).not.toBeNull()
+    // Every row the same height, whatever marks it carries.
+    expect(heights.size).toBe(1)
+    expect([...heights][0]).toBeLessThanOrEqual(48)
+  })
+
+  it('a section heading is set apart from the rows: bolder than a row\'s title, with a rule above', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const heading = [...document.querySelectorAll<HTMLElement>('.rail-group')].find((h) => /Idle/.test(h.textContent ?? ''))!
+    const title = document.querySelector<HTMLElement>('.srow-title')!
+    const h = getComputedStyle(heading)
+    expect(Number(h.fontWeight)).toBeGreaterThan(Number(getComputedStyle(title).fontWeight))
+    expect(parseFloat(h.borderTopWidth)).toBeGreaterThanOrEqual(1)
   })
 })

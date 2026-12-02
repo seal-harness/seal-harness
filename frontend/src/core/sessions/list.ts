@@ -60,10 +60,12 @@ function repoName(url: string | null): string {
 }
 
 /** Where a session came from, its repository, and the machine it runs on. */
-export function originParts(s: SessionInfo): { from: string; repo: string; machine: string | null } {
-  const from = !s.channel || s.channel === 'web' ? 'Web app'
-    : `${s.channel[0]!.toUpperCase()}${s.channel.slice(1)}${s.channelUserId ? `: ${s.channelUserId}` : ''}`
-  return { from, repo: repoName(s.repoUrl), machine: s.machine ?? null }
+export function originParts(s: SessionInfo): { from: string; web: boolean; repo: string; machine: string | null } {
+  const ch = s.channel
+  const web = !ch || ch === 'web'
+  const from = !ch || ch === 'web' ? 'Web'
+    : `${ch[0]!.toUpperCase()}${ch.slice(1)}${s.channelUserId ? `: ${s.channelUserId}` : ''}`
+  return { from, web, repo: repoName(s.repoUrl), machine: s.machine ?? null }
 }
 
 /** Where a session came from, and its repository; the machine too when it isn't this one (`local`). */

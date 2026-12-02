@@ -43,9 +43,9 @@ export const NOTES: NoteSection[] = [
     scenes: WITH_LIST,
     intro: 'Where the list is drawn: the wide screens, and the narrow list opened from the top bar.',
     items: [
-      '**Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out. Rows keep the design\'s fixed height, so a blank line remains.',
-      '**The sub-line says "Web app · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.',
-      '**The failed nightly check says "Web app", not "Schedule: nightly".** The example session has no channel, and Seal doesn\'t mark sessions a schedule started.',
+      '**Rows show one sub-line.** Seal has no step text ("Waiting for your answer", "Reading files", "Provider rate limit", "Replied, 3 unread"), so that line is left out, and rows are two lines high, denser than the design\'s three, with section headings set apart by a rule.',
+      '**The sub-line says "Web · seal-harness", not "You · seal-harness".** Seal only knows a signed-in browser started the session, not who.',
+      '**The failed nightly check says "Web", not "Schedule: nightly".** The example session has no channel, and Seal doesn\'t mark sessions a schedule started.',
       '**No unread dot on "Telegram pairing flow".** The app has unread dots, but the example data has no newest-entry time to compare with, so every row reads as seen.',
     ],
   },

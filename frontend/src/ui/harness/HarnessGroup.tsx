@@ -71,7 +71,7 @@ function HarnessRow({ tab, lists, active, look }: { tab: OpenTab; lists: Lists; 
       </span>
       <span className="srow-end">
         {session && <span className="srow-age">{formatAge(look.now, session.lastActive)}</span>}
-        <TabBadge tab={tab} />
+        <span className="srow-marks"><TabBadge tab={tab} /></span>
       </span>
     </a>
   )

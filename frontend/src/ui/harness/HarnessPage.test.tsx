@@ -106,7 +106,7 @@ it("a harness row shows its session's details and age, its tab character, and to
   }
   render(<PortsProvider ports={s.ports}><HarnessGroup lists={l} look={LOOK} /></PortsProvider>)
   const row = screen.getByRole('link')
-  expect(row).toHaveTextContent(/Fix the build.*Running · spawned · Web app · qwen3 · on builder/)
+  expect(row).toHaveTextContent(/Fix the build.*Running · spawned · Web · qwen3 · on builder/)
   expect(row).toHaveTextContent('1h')
   expect(screen.getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
   expect(screen.getByRole('img', { name: 'Tab b' })).toHaveAttribute('title', 'Tab b. From Telegram or Signal: /b <message>')

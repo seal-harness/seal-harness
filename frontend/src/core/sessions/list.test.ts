@@ -1,6 +1,6 @@
 import { formatAge } from '../time'
 import type { SessionInfo } from '../wire/session'
-import { groupSessions, markFailed, sessionKind, sessionOrigin } from './list'
+import { groupSessions, markFailed, originParts, sessionKind, sessionOrigin } from './list'
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
@@ -62,10 +62,16 @@ it('a session a harness works in is left out of the groups; the Harnesses group 
 })
 
 it('names where a session came from', () => {
-  expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git' }))).toBe('Web app · seal-harness')
+  expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git' }))).toBe('Web · seal-harness')
   expect(sessionOrigin(s('a', '', { channel: 'telegram', channelUserId: '42' }))).toBe('Telegram: 42')
-  expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git', machine: 'builder' }))).toBe('Web app · seal-harness · on builder')
-  expect(sessionOrigin(s('a', '', { machine: 'local' }))).toBe('Web app')
+  expect(sessionOrigin(s('a', '', { repoUrl: 'git@github.com:x/seal-harness.git', machine: 'builder' }))).toBe('Web · seal-harness · on builder')
+  expect(sessionOrigin(s('a', '', { machine: 'local' }))).toBe('Web')
+})
+
+it('says whether a session was started in the browser, also when it names its channel', () => {
+  expect(originParts(s('a', '')).web).toBe(true)
+  expect(originParts(s('a', '', { channel: 'web' }))).toMatchObject({ from: 'Web', web: true })
+  expect(originParts(s('a', '', { channel: 'telegram', channelUserId: '42' }))).toMatchObject({ from: 'Telegram: 42', web: false })
 })
 
 it('gives an age in the four forms', () => {
