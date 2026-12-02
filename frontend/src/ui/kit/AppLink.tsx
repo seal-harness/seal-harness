@@ -35,7 +35,7 @@ type Props = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & {
  * A place in the app as a real link: Ctrl or Cmd click, the middle button and
  * "Open in new tab" work, and a plain click stays in the page without a reload.
  */
-export function AppLink({ to, onNavigate, onClick, ...rest }: Props) {
+export function AppLink({ to, onNavigate, onClick, children, ...rest }: Props) {
   const link = appLink(to, onNavigate)
   return (
     <a
@@ -45,6 +45,8 @@ export function AppLink({ to, onNavigate, onClick, ...rest }: Props) {
         onClick?.(e)
         link.onClick(e)
       }}
-    />
+    >
+      {children}
+    </a>
   )
 }
