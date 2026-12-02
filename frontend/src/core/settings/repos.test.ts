@@ -2,7 +2,7 @@ import type { Repo } from '../api/repos'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
 import {
-  createReposPage, emptyNewRepo, formOfRepo, idTaken, newRepoBody, newRepoId, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeBody, signInChangeProblem, splitAddress,
+  checkBlocked, checkFailureSentence, checkPassDetail, createReposPage, emptyNewRepo, formOfRepo, idTaken, newRepoBody, newRepoId, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeBody, signInChangeProblem, splitAddress,
 } from './repos'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -100,6 +100,7 @@ it('a token is sent once and never written to the tab; a failed removal keeps th
     reqs.push(req)
     if (req.method === 'GET') return Promise.resolve({ status: 200, body: rows })
     if (req.method === 'DELETE') return Promise.resolve({ status: 500, body: { error: 'registry write failed' } })
+    if (req.path.endsWith('/check')) return Promise.resolve({ status: 200, body: { ok: true, how: 'https', latencyMs: 80 } })
     rows.push(wire('docs', 'pat', 'https://github.com/acme/docs.git'))
     return Promise.resolve({ status: 201, body: rows[1] })
   }
@@ -219,4 +220,118 @@ it('a sign-in change needs the other sign-in, a bot name for a bot account, and 
   expect(signInChangeProblem(pat, { kind: 'machine_user', username: ' ', token: 'x' })).toMatch(/user name/)
   expect(signInChangeProblem(pat, { kind: 'machine_user', username: 'bot', token: ' ' })).toMatch(/access token/)
   expect(signInChangeProblem(pat, toBot)).toBeNull()
+})
+
+/** A gateway with the given rows that answers every access check with `answer`, counting the checks. */
+function checkGateway(rows: unknown[], answer: () => Promise<{ status: number; body: unknown }>) {
+  const fake = createFakePorts()
+  fake.ports.http = (req: HttpRequest) => {
+    fake.requests.push(req)
+    if (req.path.endsWith('/check')) return answer()
+    if (req.method === 'GET') return Promise.resolve({ status: 200, body: rows })
+    if (req.method === 'POST') return Promise.resolve({ status: 201, body: rows[rows.length - 1] })
+    return Promise.resolve({ status: 200, body: rows[0] })
+  }
+  const checks = () => fake.requests.filter((q) => q.path.endsWith('/check')).map((q) => `${q.method} ${q.path}`)
+  return { fake, checks }
+}
+
+const passed = () => Promise.resolve({ status: 200, body: { ok: true, how: 'https', latencyMs: 120 } })
+
+it('adding a token repository checks access right away; adding a deploy-key repository does not', async () => {
+  const { fake, checks } = checkGateway([wire('docs', 'pat', 'https://github.com/acme/docs.git')], passed)
+  const page = createReposPage(fake.ports)
+  await tick()
+  await page.create({ ...emptyNewRepo(), owner: 'acme', name: 'docs', signIn: 'pat', token: 'ghp_x' })
+  await tick()
+  expect(checks()).toEqual(['POST /api/repos/docs/check'])
+  expect(page.checks.get().docs).toEqual({ phase: 'done', result: { ok: true, how: 'https', latencyMs: 120 } })
+
+  const keyed = checkGateway([wire('tools')], passed)
+  const keyPage = createReposPage(keyed.fake.ports)
+  await tick()
+  await keyPage.create({ ...emptyNewRepo(), owner: 'acme', name: 'tools', signIn: 'deploy_key' })
+  await tick()
+  expect(keyed.checks()).toEqual([])
+})
+
+it('a failed check never undoes the add: the repository is stored and the cause is kept', async () => {
+  const { fake } = checkGateway([wire('docs', 'pat', 'https://github.com/acme/docs.git')], () => Promise.resolve({ status: 200, body: { ok: false, cause: 'token-rejected', error: 'GitHub rejected the token' } }))
+  const page = createReposPage(fake.ports)
+  await tick()
+  const made = await page.create({ ...emptyNewRepo(), owner: 'acme', name: 'docs', signIn: 'pat', token: 'ghp_x' })
+  await tick()
+  expect(made.ok).toBe(true)
+  expect(page.checks.get().docs).toEqual({ phase: 'done', result: { ok: false, cause: 'token-rejected' } })
+})
+
+it('a save that changes the token or the address checks again; a save that changes nothing else does not', async () => {
+  const { fake, checks } = checkGateway([wire('docs', 'pat', 'https://github.com/acme/docs.git')], passed)
+  const page = createReposPage(fake.ports)
+  await tick()
+  const docs = page.list.get().data?.[0]
+  if (!docs) throw new Error('no row')
+  await page.save('docs', { ...formOfRepo(docs), token: 'ghp_new' })
+  await tick()
+  expect(checks()).toHaveLength(1)
+  await page.save('docs', { ...formOfRepo(docs), owner: 'acme-docs' })
+  await tick()
+  expect(checks()).toHaveLength(2)
+  await page.save('docs', formOfRepo(docs))
+  await tick()
+  expect(checks()).toHaveLength(2)
+})
+
+it('a deploy-key save is never checked on its own: its key may not be on GitHub yet', async () => {
+  const { fake, checks } = checkGateway([wire('tools')], passed)
+  const page = createReposPage(fake.ports)
+  await tick()
+  const tools = page.list.get().data?.[0]
+  if (!tools) throw new Error('no row')
+  await page.save('tools', { ...formOfRepo(tools), owner: 'other' })
+  await tick()
+  expect(checks()).toEqual([])
+})
+
+it('a second Test access while one runs is ignored', async () => {
+  let answer: (v: { status: number; body: unknown }) => void = () => {}
+  const { fake, checks } = checkGateway([wire('docs', 'pat', 'https://github.com/acme/docs.git')], () => new Promise((done) => { answer = done }))
+  const page = createReposPage(fake.ports)
+  await tick()
+  const first = page.check('docs')
+  const second = page.check('docs')
+  expect(page.checks.get().docs).toEqual({ phase: 'checking' })
+  answer({ status: 200, body: { ok: true, how: 'https', latencyMs: 5 } })
+  await Promise.all([first, second])
+  expect(checks()).toEqual(['POST /api/repos/docs/check'])
+  expect(page.checks.get().docs).toMatchObject({ phase: 'done' })
+})
+
+it('a check with no usable answer says nothing was checked, never that the repository is readable', async () => {
+  const { fake } = checkGateway([wire('docs', 'pat', 'https://github.com/acme/docs.git')], () => Promise.resolve({ status: 500, body: { error: 'vault locked — run /vault unlock', code: 'vault_locked' } }))
+  const page = createReposPage(fake.ports)
+  await tick()
+  await page.check('docs')
+  expect(page.checks.get().docs).toMatchObject({ phase: 'failed' })
+})
+
+it('Test access uses what is saved, so it waits for a typed token or address to be saved', () => {
+  const docs = repo('docs', { url: 'https://github.com/acme/docs.git', signIn: 'pat', vaultKey: 'seal-pat-docs' })
+  expect(checkBlocked(docs, formOfRepo(docs))).toBeNull()
+  expect(checkBlocked(docs, { ...formOfRepo(docs), token: 'ghp_new' })).toBe('Test access uses the saved token. Save the new token first.')
+  expect(checkBlocked(docs, { ...formOfRepo(docs), owner: 'other' })).toMatch(/saved address/)
+})
+
+it('every cause has its own fixed sentence; an unknown cause falls back and server text is never used', () => {
+  const docs = repo('docs', { url: 'https://github.com/acme/docs.git', signIn: 'pat', vaultKey: 'seal-pat-docs' })
+  const causes = ['token-rejected', 'not-found', 'forbidden', 'sso-required', 'rate-limited', 'moved', 'host-error', 'unexpected-answer', 'unreachable', 'timed-out', 'secret-missing', 'key-not-accepted', 'unsupported']
+  const sentences = causes.map((c) => checkFailureSentence(c, docs))
+  expect(new Set(sentences).size).toBe(causes.length)
+  for (const s of sentences) expect(s).not.toBe('Seal could not check this repository.')
+  expect(checkFailureSentence('not-found', docs)).toContain('acme/docs')
+  expect(checkFailureSentence('secret-missing', docs)).toContain('seal-pat-docs')
+  expect(checkFailureSentence('<b>GitHub said so</b>', docs)).toBe('Seal could not check this repository.')
+  expect(checkFailureSentence('toString', docs)).toBe('Seal could not check this repository.')
+  expect(checkPassDetail({ ok: true, how: 'https', latencyMs: 120 })).toBe('120 ms · over HTTPS')
+  expect(checkPassDetail({ ok: true, how: 'ssh', latencyMs: 9 })).toBe('9 ms · over SSH')
 })
