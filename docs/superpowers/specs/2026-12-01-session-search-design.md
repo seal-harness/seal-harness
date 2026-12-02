@@ -157,7 +157,10 @@ distinct string (§3.4), not `"."`.
 -- so a message holding both human text and a tool block could not give each
 -- block its own hitAuthor — round-1 finding 3 re-surfacing one layer down.
 data MessageContext = MessageContext
-  { mcChildFirstMessage :: !Bool  -- ^ a child transcript's delegation goal
+  { mcFirstMessageHarness :: !Bool -- ^ the first message is model-authored
+                                   --   (child goal, handoff goal, or cron
+                                   --   prompt) — mirrors
+                                   --   SearchQuery.sqFirstMessageHarness
   }
 
 classifyMessage :: MessageContext -> Message -> [(Author, ContentBlock)]
@@ -184,10 +187,6 @@ a bare `CbText` with no marker, so the table above would classify it
 `AuthorUser` and render `[user]` — the agent telling the operator "you asked
 for this, in your own words" about its own delegation prompt.
 
-`classifyMessage` therefore takes a `Bool` — "this transcript is a child
-transcript, and this is its first message" — and returns `AuthorHarness` for
-that one message. The flag comes from the opcode, which already resolves child
-dirs (§6.2 step 4). This honours DoD 2 rather than assuming a child exemption
 BLOCKER (Security findings 4 and 5): "is a child transcript" is the WRONG
 predicate. Two more model-authored first messages are created as TOP-LEVEL
 sessions, so directory nesting cannot identify them:
@@ -201,8 +200,14 @@ sessions, so directory nesting cannot identify them:
   as turn text on a session with `smChannel = "cron"` (Cron.hs:60-61,93;
   Serve.hs:467), written as a User message with no origin.
 
-So the exemption keys on the CREATING CHANNEL, not on directory nesting:
-`smChannel` in {"agent"} => the first message is harness-authored. Cron is
+So the exemption keys on the CREATING CHANNEL, not on directory nesting.
+`sqFirstMessageHarness = True` when EITHER:
+
+- this is a child transcript (the delegation case), OR
+- `smChannel` ∈ {"agent", "cron"} — the handoff and cron cases, which are
+  TOP-LEVEL sessions that `listSessions` enumerates.
+
+Cron is
 recorded explicitly: an operator-typed prompt IS human text per Decision 1, a
 model-created one is not, so it gets its own fixture case rather than silence.
 the requirements never granted.
@@ -574,6 +579,13 @@ Four gate-driven corrections, each removing a defect:
    unchanged, and only the search action interprets either shape. Honours the
    requirements and the legacy caller at once, at the cost of a wider schema.
 **`limit` is an intentional re-reading, flagged for the operator** (Architect
+**`channel` does not enumerate — recorded for the operator** (PM round-3
+finding 6): the frozen table lists `cli|web|telegram|signal`, but the field
+accepts any value, because `new` defaults `smChannel` to `api`, delegation and
+handoff use `agent`, and cron uses `cron`. An enum would make those sessions
+permanently unreachable. Treated consistently with the `limit` note below.
+
+**`limit` is an intentional re-reading, flagged for the operator** (Architect
 finding 11): the requirements' option table says "max result **rows** (default
 20, max 50)", while its worked example says "84 sessions match… the 20 most
 recent". Since each row now renders a header plus up to 3 snippets, "row" and
@@ -617,8 +629,12 @@ includes archived; a child id named in `sessions` is invisible unless
    `resolveChildSessionPath` / `agentSessionDir` (`Paths.hs:351-361`), and their
    row keeps `[child of <parent>]` (`Session.hs:843-844`) — rev 1 dropped it,
    making child rows indistinguishable from top-level ones.
-   For a child, `sqFirstMessageHarness = True` (§5.1) so its delegation goal
-   classifies `AuthorHarness`.
+   Set `sqFirstMessageHarness = True` (§5.1) when EITHER this is a child
+   transcript OR `smChannel` ∈ {"agent", "cron"} — the delegation, handoff and
+   cron cases all have a model-authored first message, and handoff/cron
+   sessions are TOP-LEVEL so directory nesting cannot identify them
+   (PM round-3 finding 1: rev 8 stated this in §3.3 but plumbed only the child
+   case, so a handoff goal would still render `[user]`).
 5. Call `searchTranscriptDir` with `sqDescription` populated. The **engine**
    matches the description only under `FilterAny` (Decision 2) and sets
    `shDescOnly`; drop sessions where `shTotal == 0` and `shDescOnly == False`.
@@ -984,6 +1000,9 @@ Fixture script seeds one session per match class, so each DoD is visible:
 7. description-only match
 8. SECRET_MANAGE tool result containing a fake secret
 9. a child session with a delegation goal
+10. a handoff session (`smChannel = "agent"`, top-level) whose goal is
+    model-authored
+11. a cron session (`smChannel = "cron"`)
 
 The fixture script is itself a deliverable (CTO finding 5: rev 4 said "a
 fixture script" with no location, no JSONL shape, and no entry in section 10,
@@ -1175,7 +1194,7 @@ rendering, child rows, and `from` validation all confirmed fixed against source.
 | 42 | §5.2 still said `ConvIndexError` after §5.1 argued `Either Text` | MEDIUM | §5.2 |
 | 43 | `Author` missing from the export list | LOW | §5.1 |
 | 44 | `InCompletion` "cannot drift" overclaimed (only the prefix is pinned) | LOW | §3.2 |
-| 45 | DoD 1's Signal half is environment-blocked (`signal-cli` not in the dev shell) | MEDIUM | §7b |
+| 45 | DoD 1's Signal half is environment-blocked (`signal-cli` is not in the dev shell, `flake.nix:123`) | MEDIUM | §7b states the prerequisite; if unavailable, the PR records Signal as **not verified by hand** and relies on the shared chat-loop path. Corrected per PM round-3 finding 4: rev 8 claimed §7b fixed it while §7b had no fallback |
 
 CTO also **verified my round-1 fixes genuinely landed**: §5.3's
 redact-before-match, the three oracle tests, `AuthorTool`/`AuthorThinking`,
@@ -1213,8 +1232,8 @@ correct** — and checked ~40 citations, finding 4 wrong and 36 right.
 | 61 | `classifyMessage`'s flag still had no `SearchQuery` field in the revision reviewed | BLOCKER | `sqFirstMessageHarness` (already present) |
 | 62 | **Handoff goals are model-authored but create TOP-LEVEL sessions** (`smParent = Nothing`, `smChannel = "agent"`), so "is a child dir" is the wrong predicate | BLOCKER | §3.3 keys on creating channel |
 | 63 | Cron prompts are model-authored on `smChannel = "cron"` | MEDIUM | §3.3 recorded explicitly |
-| 64 | `shTotal` can count `<redacted:secret>` placeholder matches, leaking *that* a secret op ran | LOW | §5.3 (exclude the placeholder from matching) |
-| 65 | DoD 6's manual assertion can't distinguish "redacted" from "contained the placeholder" | MEDIUM | §7b (prefix sweep is the proof) |
+| 64 | `shTotal` can count `<redacted:secret>` placeholder matches, leaking *that* a secret op ran | LOW | **Accepted, not fixed**: matching the placeholder is parity with `get`, which already renders it. Excluding it would require a special case in the matcher for a string that is not transcript content, and the leak is only "a secret op ran", never the value. Stated so nobody later reads `hits: 0` for a secret as proof no secret op ran |
+| 65 | DoD 6's manual assertion can't distinguish "redacted" from "contained the placeholder" | MEDIUM | WU-3's prefix sweep is the primary proof (not §7b — corrected per PM round-3 finding 3) |
 | 66 | `archived` vs the legacy shim: a caller asking archived-only would get ACTIVE sessions | LOW-MED | §6.1 (same as Architect f1) |
 | 67 | Row forgery: same-line `| hits: 99` injection is not prevented | LOW | §6.3 (collapse load-bearing test) |
 | 68 | rg prefilter sees `cbInput`; only safe if the engine's decision excludes arguments | MEDIUM | §4 + WU-3 over-collect test |
@@ -1223,6 +1242,21 @@ Security **confirmed safe**: description matching is not a new leak
 (`smDescription` is already disclosed in every row header), and
 `~/.seal/{security.toml,keys,vault}` is untouched — the only write is
 `state/sessions/<sid>/conversation.idx`.
+
+### ROUND 3 — found by PM (all fixed in rev 9)
+
+| # | Finding | Severity | Fixed in |
+|---|---|---|---|
+| 69 | DoD 2 hole: the channel-keyed exemption was stated in §3.3 but §6.2 plumbed only the child case — handoff (smParent = Nothing) and cron sessions are TOP-LEVEL, so their model-authored first message would render [user] | BLOCKER | §6.2 step 4: children OR smChannel in {agent, cron} |
+| 70 | §11 row 64 claimed a placeholder exclusion §5.3 does not contain | MEDIUM | restated as accepted-and-why |
+| 71 | §11 row 65 mis-attributed the prefix sweep to §7b | LOW | corrected to WU-3 |
+| 72 | §11 row 45 claimed the Signal gap fixed; §7b had no fallback | LOW | row 45 states the substitute proof |
+| 73 | Rev-8 patch spliced §3.3 and §9 | EDITORIAL | both repaired |
+| 74 | `channel` non-enumeration diverges from the frozen table without an operator note | LOW | §6.1 note |
+| 75 | `mcChildFirstMessage` named one case; the field covers three | LOW | renamed `mcFirstMessageHarness` |
+
+PM confirmed both its round-2 blockers are genuinely closed and regression-checked
+every round-1/2 fix as still intact.
 
 ### NEW REQUIREMENT — needs operator sign-off
 
