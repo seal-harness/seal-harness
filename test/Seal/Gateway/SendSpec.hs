@@ -359,6 +359,7 @@ mkSendDepsWith paths resolveStub = do
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
         }
   pure sendDeps
 
@@ -2830,6 +2831,34 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       map (\n -> (_turnFailureNotice_entryId n, _turnFailureNotice_saved n)) got
         `shouldBe` [ (erId e, True) | e <- entries, erHarness e == Just "turn-failure" ]
       length got `shouldBe` 1
+
+  -- The provider health check counts every answer the model gives, not
+  -- only finished turns: a long turn answers many times before it ends.
+  it "tells the answer listener about every model answer in a turn, and nothing when the provider fails" $
+    withSystemTempDirectory "seal-turn-answered" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-answered"
+      seedSession paths sid
+      script <- newIORef
+        [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "NO_SUCH_TOOL") (A.object [])] StopToolUse (Usage 0 0)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0) ]
+      answered <- newIORef (0 :: Int)
+      baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider (ScriptProvider script), ModelId "llama3.2")))
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnProviderAnswered = Just (modifyIORef' answered (+ 1)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      readIORef answered `shouldReturn` 2
+      let sid2 = mkSid "sess-answered-fails"
+      seedSession paths sid2
+      failing <- newIORef (0 :: Int)
+      baseDeps2 <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2")))
+      let deps2 = baseDeps2 { sdTabsHandle = tabsH
+                            , sdOnProviderAnswered = Just (modifyIORef' failing (+ 1)) }
+          td2 = mkWebTurnDeps deps2
+      _ <- runSessionTurn td2 (testTurnAdapter td2) (tfMeta sid2) Nothing "hello"
+      readIORef failing `shouldReturn` 0
 
   it "records an unresolved provider only once the session lock is free" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do

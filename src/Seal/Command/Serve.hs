@@ -793,6 +793,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
           -- ^ Irrelevant in production ('sdMkWorker' is 'Nothing'); the
           -- default keeps the depth-conditional stub semantics coherent.
         , sdOnTurnFailure = Just noteTurnFailure
+        , sdOnProviderAnswered = Just $ do
+            now <- getCurrentTime
+            atomically (writeTVar providerOutcomeVar (Just (ProviderAnswered now)))
+            healthChanged
         }
   -- Publish the fully-constructed sendDeps to the cron fire delegate so
   -- the scheduler can start spawning sessions for due jobs.

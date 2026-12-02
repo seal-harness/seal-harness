@@ -307,6 +307,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdOnIdleCompletion = Nothing
               , tdOnTurnEnd = Nothing
               , tdOnTurnFailure = Nothing
+              , tdOnProviderAnswered = Nothing
               }
             bgAdapter = TurnAdapter
               { taCaps          = bgCaps
@@ -368,6 +369,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdOnIdleCompletion = Nothing
               , tdOnTurnEnd = Nothing
               , tdOnTurnFailure = Nothing
+              , tdOnProviderAnswered = Nothing
               }
         TurnEngine.callDispatcher td caps sid "cli" callOpName val
       plainHandler t = do
@@ -402,6 +404,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdOnIdleCompletion = Nothing
               , tdOnTurnEnd = Nothing
               , tdOnTurnFailure = Nothing
+              , tdOnProviderAnswered = Nothing
               }
             adapter = TurnAdapter
               { taCaps          = caps

@@ -608,6 +608,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = False
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
         , sdResolveProviderOverride =
             if atoChildProvider opts
               then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))

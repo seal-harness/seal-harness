@@ -7732,6 +7732,7 @@ spec = describe "Seal.Gateway.API" $ do
         , sdWakeMutex = error "sdWakeMutex: unused on the 404 path"
         , sdEnableIdleWake = False
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -7855,6 +7856,7 @@ spec = describe "Seal.Gateway.API" $ do
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -8040,6 +8042,7 @@ spec = describe "Seal.Gateway.API" $ do
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             , sdAgentReg    = fakeAgentRegH
             }
           deps = ApiDeps
@@ -8181,6 +8184,7 @@ spec = describe "Seal.Gateway.API" $ do
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -8324,6 +8328,7 @@ spec = describe "Seal.Gateway.API" $ do
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
         , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
