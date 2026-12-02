@@ -1,8 +1,9 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 3 — gate round 1 returned 4x NEEDS_REVISION (Architect timed
-out). All 13 blocking findings are fixed; the triage is in §11. Round 2 pending.
+**Status**: rev 5 — gate round 2 returned NEEDS_REVISION from PM (7 findings)
+and Designer (13 findings, 7 blocking). All fixed; triage in §11. Round 3
+pending.
 
 **Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
 `SessionSearchBackend`; the gate held that this contradicts the frozen
@@ -95,6 +96,15 @@ selects them, so `[tool]`/`[thinking]` appear only under `from: any`.
 
 Thinking and tool blocks are deliberately *not* `AuthorAssistant`: they are not
 the assistant's words, and `from: assistant` reads as "what it told me".
+
+Correction (Designer F-6): "`from: any` is a superset of current behaviour" is
+false for tool-call arguments. The engine matches rendered block text, and
+CbToolUse renders only `[tool call: <opname>]`, so arguments stop matching. The
+rg tier greps raw JSONL today and does match them, so this is a silent narrowing
+on rg-backed stores. It is the honest trade — arguments are not redacted (§5.3
+covers results only) so matching them would reopen a leak — but the claim is now
+scoped to the in-memory path, and the from property description says arguments
+are not matched.
 
 ### 3.2 The mechanism — one owner for the markers
 
@@ -328,6 +338,9 @@ data SessionHits = SessionHits
   , shTotal :: !Int         -- ^ TRUE total hit count (unit: one per matching
                             --   block, at most one per message index)
   , shDescOnly :: !Bool     -- ^ True when the only match was the description
+  , shUnreadable :: !Bool   -- ^ transcript could not be read (Designer F-9), so
+                            --   the footer can say so rather than letting the
+                            --   caller report "no match" as fact
   } deriving stock (Eq, Show)
 
 -- | Directory-based, not session-id-based (gate finding: child transcripts
@@ -585,13 +598,16 @@ the agent "you said this" about tool output.
 
 ```
 <sid> | <provider>/<model> | <desc> | last active: <when>
-  hits: 0 (description matched)
-  #— [description] <desc>
+  description matched (not a message hit): <desc>
 ```
 
-DoD 3's "every row carries an index" is scoped to *message* hits; a
-description is metadata and has no message position. Stated rather than left
-for the implementer to guess.
+Designer F-4: rev 4's `#— [description] <desc>` was index-*shaped* but not
+actionable — a model may copy `—` into `around_index` and get a parse error —
+printed `<desc>` twice, invented a sixth tag absent from the tag table, and put
+`hits: 0` beside a returned row. No index-shaped token is now emitted.
+
+DoD 3's "every row carries an index" is scoped to *message* hits; a description
+is metadata with no message position.
 
 **Empty states are distinguishable** (gate finding: rev 1 rendered four
 different causes identically, so the agent retried the same call — and
@@ -602,11 +618,33 @@ different causes identically, so the agent retried the same call — and
 | query matched nothing, `from: user` | `No sessions match "<query>" in your own messages.` (verbatim from the requirements) |
 | query matched nothing, other filters | `(no sessions found for "<query>" — <filter echo>)` |
 | `sessions: []` | `(sessions: [] selected no sessions)` |
-| named session not found | `(session <id> was not found)` |
-| filters excluded everything | `(no sessions matched the filters — <filter echo>)` |
+| filters excluded everything | `(0 of <total> sessions survived filters — <filter echo>)` |
+| lineage excluded a match (F-1) | `(<n> matching session(s) excluded — a session cannot search its own lineage)` |
+| `from: user` missed but other authors matched (F-5) | `No sessions match "<q>" in your own messages. (<n> session(s) match assistant/tool/harness text — retry with from: any.)` |
+| a transcript could not be read (F-9) | footer `(<n> session(s) could not be read — index corrupt)` |
 
 The filter echo lists only the filters actually applied, so the agent can see
 *why* nothing came back and adjust rather than repeat.
+
+The lineage row matters most (Designer F-1). Without it, a query whose only
+match is the caller's own session renders `No sessions match` — a falsehood the
+agent then repeats — and DoD 7's worked example becomes unreachable. The count
+is redaction-safe: post-section-5.3 a secret contributes zero hits.
+
+The from:user cross-filter hint (F-5) makes the requirements' second example
+reproducible: the agent's "(There are sessions whose harness notices mention
+it)" needs a second from:any call it would otherwise have to invent.
+
+Empty states 2/5 needed a discriminator (F-7): both leave zero candidates, so a
+pre-filter count is required. "Named session not found" is deleted — section
+6.2 step 2 makes sessions narrow within the enumerated set, so it cannot fire.
+Filter echo format, pinned (Designer F-8: "lists only the filters applied" left
+format, ordering and default-handling unset, so the golden test was unwritable):
+k=v pairs joined by ", ", fixed order (from, repo, channel, agent, since,
+before, archived, sessions, children), unquoted values, defaults omitted
+(from: any, archived: active, include_children: false never appear), at most 4
+pairs then "+n more". The 500-character query cap is stated in the query
+property description, so a model can avoid a rejection it was never told about.
 
 ### 6.4 `orRecorded`
 
@@ -633,8 +671,33 @@ minimum:
 - `archived` is `active|archived|both`;
 - `limit` defaults 20 and caps at 50, counting sessions.
 
-The exact string is specified in WU-5 and golden-tested like the render, so the
-model's tool description cannot drift from the behaviour.
+**The literal string, so it cannot dangle** (Designer F-2: rev 4 said "specified
+in WU-5" while WU-5 specified nothing). WU-5 ships this verbatim and golden-tests
+it:
+
+> Search sessions. Use action to select: new, list, search, get. For search:
+> from=user means text a HUMAN TYPED — it excludes assistant prose, tool
+> calls/results, thinking, and harness-injected notices. Use from=user when the
+> person asks what they said; use from=any (default) to search everything. Each
+> result row carries #N, a message index — pass it as get around_index=N to read
+> the surrounding context. Search never returns this session's lineage (itself
+> or ancestors). If from=user returns nothing but the reply says other authors
+> matched, retry with from=any. limit defaults to 20 sessions (max 50); query is
+> capped at 500 characters. include_children defaults false; archived is
+> active|archived|both.
+
+Four clauses are load-bearing and were missing from rev 4's bullets: the
+#N to get around_index round trip (DoD 3's whole point), the from-retry rule,
+the retained lineage clause, and the query cap.
+
+`archived` and `limit` must each carry BOTH actions' meanings, because one flat
+properties bag serves all four actions (Designer F-3, F-10):
+
+- `archived`: `(list/search) list: boolean, true = archived sessions. search:
+  active|archived|both, default active; boolean true maps to archived, false to
+  active, matching today's behaviour.`
+- `limit`: `(get: max messages, default 50, max 200; search: max sessions,
+  default 20, max 50, clamped).`
 
 ---
 
@@ -919,6 +982,26 @@ bucketed per the gate protocol.
 | 18 | §4's delegation refactor and child-registry line had no work unit | PM | §7 PR split → WU-5 |
 | 19 | PR-1 required throwaway shim code | PM | §7 PR split moved |
 | 20 | Child-registry justification was factually wrong (chat turns use `buildSessionRegistry`) | PM | §4 |
+
+### IN SCOPE — found in round 2 by Designer (all fixed in rev 5)
+
+| # | Finding | Severity | Fixed in |
+|---|---|---|---|
+| 21 | Lineage exclusion invisible: a query matching only the caller's own session rendered "No sessions match", a falsehood, and DoD 7's example was unreachable | Blocker | §6.3 sixth empty state |
+| 22 | `from: user` miss gave no cross-filter hint, so the requirements' 2nd example was not reproducible | Major | §6.3 cross-filter state |
+| 23 | `toDesc` was a dangling pointer: "specified in WU-5" while WU-5 had no string, and 4 load-bearing clauses were missing | Blocker | §6.5 literal string |
+| 24 | `archived`/`limit` overload one property with unstated per-action meanings; `list` silently coerces a string to active | Blocker | §6.1, §6.5 |
+| 25 | Description-only row was index-shaped but not actionable (`#-`, `hits: 0`, a 6th tag) | Blocker | §6.3 |
+| 26 | "`any` is a superset" is false for tool-call arguments: silent narrowing on rg-backed stores | Major | §3.1 |
+| 27 | Empty states 2/5 indistinguishable; "named session not found" unreachable | Blocker | §6.3 |
+| 28 | Filter echo not implementable as written | Major | §6.3 pinned format |
+| 29 | `Either Text` had no consumer policy: an unreadable transcript was indistinguishable from no-match | Major | `shUnreadable` + footer |
+| 30 | `limit` inherits two meanings | Minor | §6.5 |
+| 31 | Stale `archived_scope` references after the rename reversal | Major | grep-cleaned |
+| 32 | Status header said rev 3 while the body said rev 4 | Minor | header |
+
+The Designer also **verified my round-1 fixes genuinely landed**: Author/tool
+rendering, child rows, and `from` validation all confirmed fixed against source.
 
 ### NEW REQUIREMENT — needs operator sign-off
 
