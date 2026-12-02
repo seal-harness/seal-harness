@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { listAgents, type Agent } from '../../core/api/agents'
 import { listMachines } from '../../core/api/machines'
 import type { Result } from '../../core/api/client'
 import { listProviders } from '../../core/api/providers'
-import { listRepos } from '../../core/api/repos'
+import { listBranches, listRepos } from '../../core/api/repos'
 import { addRepoHistory, addTypedModel, clearSessionAgent, getUiState, putLastOptions, setSealFrontMatter, setSessionPrompt, setupRepo } from '../../core/api/sessionSetup'
 import { createSession, listProviderModels, sendMessage } from '../../core/api/sessions'
 import { attachmentLimits } from '../../core/attachments/limits'
@@ -13,6 +13,7 @@ import { chosenMachine, machinePicker } from '../../core/machines/picker'
 import { createResource } from '../../core/resources/resource'
 import { followChanges } from '../../core/settings/live'
 import { NO_AGENT } from '../../core/sessions/agentName'
+import { branchesFrom, createBranchLoader } from '../../core/sessions/branches'
 import { defaultAgentId, modelOptions, startChoice, type ModelOption } from '../../core/sessions/choices'
 import { defaultModelText, isTyped, restoredModel, usableProviders, type ModelFacts } from '../../core/sessions/modelBox'
 import { branchProblem, repoProblem, type RepoFacts } from '../../core/sessions/repo'
@@ -20,6 +21,7 @@ import { agentFileFrom, needsSetup, PASTED_AGENT, prepareSession, setupFor, type
 import { createStart, onMachine, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
+import { BranchBox } from '../kit/BranchBox'
 import { ModelBox } from '../kit/ModelBox'
 import { RepoBox } from '../kit/RepoBox'
 import { navigate } from '../shell/router'
@@ -235,6 +237,13 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     if (!touched.current.repo && last && last.repo.trim() !== '') setRepoState(last.repo)
   }, [ready, remembered, usable])
   const [branch, setBranch] = useState('')
+  // A repository from Settings that signs in with a token offers its branches; they load when it is picked.
+  const [branchLoader] = useState(() => createBranchLoader((id) => listBranches(ports, id)))
+  // Shown again when the repositories from Settings change, so a listing that failed is tried again then.
+  const registeredRepos = reposNow.data
+  const branchSource = useMemo(() => branchesFrom(registeredRepos ?? [], repo), [registeredRepos, repo])
+  useEffect(() => branchLoader.show(branchSource), [branchLoader, branchSource])
+  const branchList = useStore(branchLoader)
   const [frontMatter, setFrontMatter] = useState(true)
   const [agentFile, setAgentFile] = useState<AgentFile | null>(null)
   const hasRepo = repo.trim() !== ''
@@ -346,14 +355,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
             />}
             <ModelBox facts={facts} value={model} onChange={setModel} disabled={busy} />
             {hasRepo && (
-              <label className="chip">
-                <span className="muted">Branch</span>
-                <input
-                  className="mono" style={{ ...BARE, width: 120 }} type="text" autoComplete="off" spellCheck={false}
-                  aria-label="Branch" placeholder="Default" value={branch} readOnly={busy}
-                  onChange={(e) => { setBranch(e.target.value); start.reset() }}
-                />
-              </label>
+              <BranchBox list={branchList} value={branch} onChange={(b) => { setBranch(b); start.reset() }} disabled={busy} />
             )}
             {picker.shown && (
               <Picker
