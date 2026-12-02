@@ -102,3 +102,29 @@ it('while live updates are down the list says as of when it is shown', () => {
   )
   expect(nav).not.toHaveTextContent('Shown as of')
 })
+
+it('Active tabs comes first: what waits for you or finished unseen above what is still working; the rest is Idle', () => {
+  const tab = (index: number, sessionId: string) =>
+    ({ index, kind: 'session:ai', label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  // The working session is the newest, so newest-first alone would put it on top.
+  const withTabs: Lists = {
+    tabSessions: [s('w', { lastActive: '2026-11-30T10:04:00Z' }), s('u', { lastActive: '2026-11-30T10:01:00Z' }), s('n', { lastActive: '2026-11-30T09:00:00Z' }), s('r', { lastActive: '2026-11-30T10:03:00Z' })],
+    recentSessions: [s('old')], archivedSessions: [], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
+    tabs: [tab(0, 'w'), tab(1, 'u'), tab(2, 'n'), tab(3, 'r')],
+  }
+  render(
+    <PortsProvider ports={createFakePorts().ports}>
+      <SessionRail lists={withTabs} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: (x) => x.id === 'u' }} now={Date.parse('2026-11-30T10:05:00Z')} />
+    </PortsProvider>,
+  )
+  const nav = screen.getByRole('navigation', { name: 'Sessions' })
+  const headings = Array.from(nav.querySelectorAll('.rail-group')).map((h) => h.firstElementChild?.textContent)
+  expect(headings).toEqual(['Active tabs', 'Idle'])
+  expect(headings).not.toContain('Working')
+  const order = within(nav).getAllByRole('link', { name: /session \w+ / }).map((a) => /session (\w+) /.exec(a.textContent ?? '')?.[1])
+  expect(order).toEqual(['n', 'u', 'r', 'w', 'old'])
+  expect(within(row('n')).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
+  expect(within(row('u')).getByRole('img', { name: 'Idle, unread' })).toBeInTheDocument()
+  expect(within(row('w')).getByRole('img', { name: 'Working' })).toBeInTheDocument()
+  expect(within(row('w')).getByRole('img', { name: 'Tab 0' })).toBeInTheDocument()
+})

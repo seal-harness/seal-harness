@@ -54,9 +54,17 @@ it('reads Alt with the arrow keys, and nothing with other modifiers', () => {
   expect(sessionKeyTarget(lists, 'w', 'previous')).toBe('n2')
 })
 
-it('next and previous go through the Failed group too, between Working and Idle', () => {
+it('next and previous follow the Active tabs order: failed above working', () => {
   const withFailed: Lists = { ...lists, recentSessions: [...lists.recentSessions, s('f', 40)], failedSessionIds: ['f'] }
-  expect(stepSession(withFailed, 'w', 1)).toBe('f')
-  expect(stepSession(withFailed, 'f', 1)).toBe('i1')
-  expect(stepSession(withFailed, 'i1', -1)).toBe('f')
+  expect(stepSession(withFailed, 'n2', 1)).toBe('f')
+  expect(stepSession(withFailed, 'f', 1)).toBe('w')
+  expect(stepSession(withFailed, 'w', 1)).toBe('i1')
+})
+
+it('next and previous put unread tabs above read ones, as the list does', () => {
+  const tabbed: Lists = { ...lists, tabSessions: [s('t-read', 1), s('t-unread', 60)] }
+  const unread = (x: { id: string }) => x.id === 't-unread'
+  expect(sessionKeyTarget(tabbed, 'n2', 'next', unread)).toBe('t-unread')
+  expect(sessionKeyTarget(tabbed, 't-unread', 'next', unread)).toBe('t-read')
+  expect(sessionKeyTarget(tabbed, 't-read', 'next', unread)).toBe('w')
 })

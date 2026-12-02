@@ -2,30 +2,55 @@ import { harnessSessionIds } from '../harness/tabs'
 import type { Lists, SessionInfo } from '../wire/session'
 import type { SessionStatus } from './status'
 
-export type SessionGroups = { needsYou: SessionInfo[]; working: SessionInfo[]; failed: SessionInfo[]; idle: SessionInfo[]; archived: SessionInfo[] }
+export type SessionGroups = {
+  /** Open tabs, and any other session that waits for a person, works or failed; in the order below. */
+  active: SessionInfo[]
+  /** The sessions waiting for a person, newest first. */
+  needsYou: SessionInfo[]
+  idle: SessionInfo[]
+  archived: SessionInfo[]
+}
+
+/** What a session is doing: waiting for a person comes before working, failed only when neither. */
+export type SessionKind = 'needs-you' | 'working' | 'failed' | 'idle'
+
+export function sessionKind(l: Lists, id: string): SessionKind {
+  if (l.needsYouSessionIds.includes(id)) return 'needs-you'
+  if (l.workingSessionIds.includes(id)) return 'working'
+  if (l.failedSessionIds?.includes(id)) return 'failed'
+  return 'idle'
+}
 
 const newestFirst = (a: SessionInfo, b: SessionInfo) => Date.parse(b.lastActive) - Date.parse(a.lastActive)
 
 /**
- * Sessions grouped by what they need, each group newest first; a session is
- * in one group. A session is in Failed while its most recent turn failed, as
- * the server says; waiting for a person or working comes first. A session a
- * harness works in is listed once, under its harness in the Harnesses group.
+ * The Active tabs order: what needs a person on top, what is still working at
+ * the bottom (it isn't waiting for anyone). Waiting for a person, then a
+ * failed turn, then a reply not seen yet, then the rest; working last.
  */
-export function groupSessions(l: Lists): SessionGroups {
+const RANK: Record<SessionKind | 'unread', number> = { 'needs-you': 0, failed: 1, unread: 2, idle: 3, working: 4 }
+
+/**
+ * Sessions grouped for the list. Active tabs: the open tabs, and any session
+ * that waits for a person, works or failed, ranked as above and newest first
+ * within each rank. Idle: the rest, newest first. A session is listed once;
+ * one a harness works in is listed under its harness in the Harnesses group.
+ */
+export function groupSessions(l: Lists, isUnread: (s: SessionInfo) => boolean = () => false): SessionGroups {
   const seen = new Set<string>()
   const open = [...l.tabSessions, ...l.recentSessions].filter((s) => !seen.has(s.id) && seen.add(s.id))
   const underHarness = harnessSessionIds(l)
   const listed = open.filter((s) => !underHarness.has(s.id))
-  const needsYou = new Set(l.needsYouSessionIds)
-  const working = new Set(l.workingSessionIds)
-  const failed = new Set(l.failedSessionIds ?? [])
-  const busy = (s: SessionInfo) => needsYou.has(s.id) || working.has(s.id)
+  const inTab = new Set(l.tabSessions.map((s) => s.id))
+  const rank = (s: SessionInfo) => {
+    const kind = sessionKind(l, s.id)
+    return RANK[kind === 'idle' && isUnread(s) ? 'unread' : kind]
+  }
+  const isActive = (s: SessionInfo) => inTab.has(s.id) || sessionKind(l, s.id) !== 'idle'
   return {
-    needsYou: listed.filter((s) => needsYou.has(s.id)).sort(newestFirst),
-    working: listed.filter((s) => !needsYou.has(s.id) && working.has(s.id)).sort(newestFirst),
-    failed: listed.filter((s) => !busy(s) && failed.has(s.id)).sort(newestFirst),
-    idle: listed.filter((s) => !busy(s) && !failed.has(s.id)).sort(newestFirst),
+    active: listed.filter(isActive).sort((a, b) => rank(a) - rank(b) || newestFirst(a, b)),
+    needsYou: listed.filter((s) => sessionKind(l, s.id) === 'needs-you').sort(newestFirst),
+    idle: listed.filter((s) => !isActive(s)).sort(newestFirst),
     archived: l.archivedSessions.filter((s) => !seen.has(s.id)).sort(newestFirst),
   }
 }

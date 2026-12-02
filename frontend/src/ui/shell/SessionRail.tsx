@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { format } from '../../core/routes'
-import { groupSessions } from '../../core/sessions/list'
+import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
@@ -21,7 +21,7 @@ const FailedCross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M4 4 L12 12 M12 4 L4 12" /></svg>
 )
 
-type Kind = 'needs-you' | 'working' | 'failed' | 'idle'
+type Kind = SessionKind
 
 const UnreadDot = () => (
   <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="4" /></svg>
@@ -79,13 +79,13 @@ type RowLook = {
   tabOf: (s: SessionInfo) => OpenTab | undefined
 }
 
-function Group({ label, rows, kind, look }: { label: string; rows: SessionInfo[]; kind: Kind; look: RowLook }) {
+function Group({ label, rows, kind, look }: { label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook }) {
   if (rows.length === 0) return null
   return (
     <>
       <div className="rail-group"><span>{label}</span><span>{rows.length}</span></div>
       {rows.map((s) => (
-        <SessionRow key={s.id} s={s} kind={kind} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
+        <SessionRow key={s.id} s={s} kind={kind(s)} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
           count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)} />
       ))}
     </>
@@ -173,7 +173,7 @@ export function SessionRail(props: RailProps) {
   // Here, so the narrow list opening and closing doesn't read the choice again.
   const [fields] = useState(() => createRowFields(ports.sharedStore))
   // Here, not in the list: the keys work while the narrow list is closed too.
-  useSessionKeys(props.lists, props.activeId)
+  useSessionKeys(props.lists, props.activeId, props.unread)
   if (!layout.narrow) return <RailList {...props} fields={fields} />
   if (!layout.railOpen) return null
   return <RailPanel onClose={layout.hideRail}><RailList {...props} fields={fields} style={IN_PANEL} /></RailPanel>
@@ -190,8 +190,10 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   const fields = useStore(fieldStore)
   const look: RowLook = { activeId, unread: (s) => record.isUnread(s), counts, fields, now, tabOf: (s) => (lists ? sessionTab(lists, s.id) : undefined) }
   if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
-  const g = groupSessions(lists)
-  const none = g.needsYou.length + g.working.length + g.failed.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
+  const g = groupSessions(lists, (s) => record.isUnread(s))
+  const none = g.active.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
+  const kindOf = (s: SessionInfo) => sessionKind(lists, s.id)
+  const idle = () => 'idle' as const
   return (
     <nav className="rail" aria-label="Sessions" style={style}>
       <NewSessionButton current={starting} />
@@ -200,12 +202,10 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
         <div className="rail-scroll">
-          <Group label="Needs you" rows={g.needsYou} kind="needs-you" look={look} />
-          <Group label="Working" rows={g.working} kind="working" look={look} />
-          <Group label="Failed" rows={g.failed} kind="failed" look={look} />
+          <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} />
           <HarnessGroup lists={lists} activeIndex={harnessIndex} look={look} />
-          <Group label="Idle" rows={g.idle} kind="idle" look={look} />
-          {archivedOpen && <Group label="Archived" rows={g.archived} kind="idle" look={look} />}
+          <Group label="Idle" rows={g.idle} kind={idle} look={look} />
+          {archivedOpen && <Group label="Archived" rows={g.archived} kind={idle} look={look} />}
         </div>
       )}
       <div className="rail-foot">

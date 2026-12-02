@@ -1,28 +1,50 @@
 import { formatAge } from '../time'
 import type { SessionInfo } from '../wire/session'
-import { groupSessions, markFailed, sessionOrigin } from './list'
+import { groupSessions, markFailed, sessionKind, sessionOrigin } from './list'
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
   description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, ...more,
 })
 
-it('groups sessions by what they are doing, newest first, each once', () => {
-  const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), c = s('c', '2026-01-01T09:00:00Z')
-  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], workingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
+it('open tabs and busy sessions are Active tabs; the rest is Idle, newest first; each once', () => {
+  const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), c = s('c', '2026-01-01T09:00:00Z'), d = s('d', '2026-01-01T12:00:00Z')
+  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c, d], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], workingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
+  // b needs you, a is an idle tab, c works (not in a tab, still active, below the idle tab).
+  expect(g.active.map((x) => x.id)).toEqual(['b', 'a', 'c'])
   expect(g.needsYou.map((x) => x.id)).toEqual(['b'])
-  expect(g.working.map((x) => x.id)).toEqual(['c'])
-  expect(g.idle.map((x) => x.id)).toEqual(['a'])
+  expect(g.idle.map((x) => x.id)).toEqual(['d'])
   expect(g.archived.map((x) => x.id)).toEqual(['z'])
 })
 
-it('a session with an unresolved problem stays in Failed until it works or waits again', () => {
+it('Active tabs: what waits for a person first, then failed, unread, read, and working last; newest first in each', () => {
+  const at = (h: number) => `2026-01-01T${String(h).padStart(2, '0')}:00:00Z`
+  const tabs = [
+    s('work-new', at(23)), s('work-old', at(1)),
+    s('read-new', at(22)), s('read-old', at(2)),
+    s('unread-old', at(3)), s('unread-new', at(21)),
+    s('failed', at(4)),
+    s('asks-old', at(5)), s('asks-new', at(20)),
+  ]
+  const g = groupSessions(
+    { tabSessions: tabs, recentSessions: [], archivedSessions: [], workingSessionIds: ['work-new', 'work-old', 'asks-old'], needsYouSessionIds: ['asks-old', 'asks-new'], failedSessionIds: ['failed'] },
+    (x) => x.id.startsWith('unread') || x.id === 'work-new' || x.id === 'failed',
+  )
+  expect(g.active.map((x) => x.id)).toEqual(['asks-new', 'asks-old', 'failed', 'unread-new', 'unread-old', 'read-new', 'read-old', 'work-new', 'work-old'])
+})
+
+it('says what each session is doing: waiting for a person over working, failed only when neither', () => {
+  const l = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: ['a', 'b'], needsYouSessionIds: ['a'], failedSessionIds: ['a', 'b', 'c'] }
+  expect(['a', 'b', 'c', 'd'].map((id) => sessionKind(l, id))).toEqual(['needs-you', 'working', 'failed', 'idle'])
+})
+
+it('a session with an unresolved problem stays failed until it works or waits again', () => {
   const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), z = s('z', '2026-01-01T08:00:00Z')
   const lists = { tabSessions: [], recentSessions: [a, b], archivedSessions: [z], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a', 'b', 'z'] }
-  expect(groupSessions(lists).failed.map((x) => x.id)).toEqual(['b', 'a'])
+  expect(groupSessions(lists).active.map((x) => x.id)).toEqual(['b', 'a'])
   expect(groupSessions(lists).idle).toEqual([])
   const busy = groupSessions({ ...lists, workingSessionIds: ['a'], needsYouSessionIds: ['b'] })
-  expect(busy.failed).toEqual([])
+  expect(busy.active.map((x) => x.id)).toEqual(['b', 'a'])
   expect(busy.archived.map((x) => x.id)).toEqual(['z'])
 })
 
@@ -35,7 +57,8 @@ it('a session a harness works in is left out of the groups; the Harnesses group 
     tabs: [tab(0, 'harness', 'b'), tab(1, 'session:ai', 'a'), tab(2, 'harness', 'c')],
   })
   expect(g.needsYou).toEqual([])
-  expect(g.idle.map((x) => x.id)).toEqual(['a'])
+  expect(g.active.map((x) => x.id)).toEqual(['a'])
+  expect(g.idle).toEqual([])
 })
 
 it('names where a session came from', () => {
