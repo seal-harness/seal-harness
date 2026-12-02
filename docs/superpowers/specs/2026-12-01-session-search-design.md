@@ -257,6 +257,12 @@ rg-as-prefilter was universally safe; it is not.
 sub-agent has only the legacy shim — `query` and `archived`, no filters, no
 author, no hit indices. A chat request handled inside a sub-agent would get
 none of this feature.
+ 
+Correction (PM round 2, verified): that last sentence is false. Chat turns run
+through `buildSessionRegistry`, which already registers both ops
+(`TurnEngine.hs:339-340`). The real motive for touching the child registry is
+de-drift — keeping one search implementation across both registries — not a
+broken chat path.
 
 **Correction.** `sessionSearchOp` becomes a thin delegation to the same
 `handleSearch` the consolidated opcode uses (it already delegates for `get`),
@@ -297,14 +303,19 @@ data SearchQuery = SearchQuery
   , sqAuthor           :: !AuthorFilter
   , sqMaxSnippets      :: !Int           -- ^ default 3 (Decision 3 — NOT tunable)
   , sqSnippetWidth     :: !Int           -- ^ default 120
-  , sqMatchDescription :: !(Maybe Text)  -- ^ Just desc: desc-only candidate to
-                                         --   include under FilterAny (DoD 9)
+  , sqDescription      :: !(Maybe Text)  -- ^ the session description; the ENGINE
+                                         --   decides whether it matches (FilterAny
+                                         --   only), not the opcode (PM finding 5)
+  , sqFirstMessageHarness :: !Bool       -- ^ True for a child transcript: its
+                                         --   first message is a delegation goal,
+                                         --   model-authored (PM finding 1)
   } deriving stock (Eq, Show)
 
 defaultSearchQuery :: Text -> SearchQuery
 defaultSearchQuery t = SearchQuery
   { sqText = t, sqAuthor = FilterAny, sqMaxSnippets = 3
-  , sqSnippetWidth = 120, sqMatchDescription = Nothing }
+  , sqSnippetWidth = 120, sqDescription = Nothing
+  , sqFirstMessageHarness = False }
 
 data Hit = Hit
   { hitIndex   :: !Int      -- ^ global conversation.jsonl line index
@@ -402,8 +413,13 @@ Per message, in this order (steps 1-2 are the correction above):
    reused rather than re-invented.
 3. Match against the redacted content only. A secret's bytes are never
    consulted, which is what closes the oracle.
-4. Emit hits whose `Author` matches the filter, and count everything into
-   `shTotal` beyond `sqMaxSnippets`.
+4. Emit hits whose `Author` matches the filter, and count **only those** into
+   `shTotal` — including matches beyond `sqMaxSnippets`, but excluding hits the
+   filter rejected. (PM finding 3: "count everything" read literally would let a
+   `from: user` search report `hits: N` with zero rendered rows.)
+
+   Pinned by a test: a session matching only in tool results, searched with
+   `from: user`, yields `hits: 0`, no rows, and is dropped entirely.
 
 The accumulator is threaded through the batch fold, so a tool-use in batch N
 redacts its result in batch N+1.
@@ -448,7 +464,7 @@ caller-tunable state.
 | `agent` | string | absent | matches `bareAgentDefIdText` (bare or repo-qualified, `Def/Types.hs:63`) |
 | `since` | string `YYYY-MM-DD` | absent | UTC: `smLastActive >= start of that day` |
 | `before` | string `YYYY-MM-DD` | absent | UTC: `smLastActive < start of next day` |
-| `archived_scope` | `active\|archived\|both` | `active` | **new key**, not a repurposed boolean |
+| `archived` | `active\|archived\|both` (string) **or** boolean (legacy) | `active` | **frozen name kept**; see below |
 | `include_children` | boolean | `false` | **behaviour change** |
 | `limit` | integer | 20 | max result **sessions** (row = header + up to 3 snippets); clamped `[1,50]` |
 
@@ -458,11 +474,14 @@ Four gate-driven corrections, each removing a defect:
    WU-5 — contradictory. Reject wins: a model passing `from: "human"` would
    otherwise receive assistant and harness text under a filter it believes is
    human-only, which is the Constraint 3 failure mode exactly.
-2. **`archived` becomes `archived_scope`.** One JSON property cannot be both
-   boolean and a 3-valued enum, and the existing property is read by
-   `handleList` via `boolField` (`Session.hs:361`) — repurposing it would
-   silently make `action: list` with a string value return *active* sessions. A
-   new key leaves `handleList` and the legacy shim untouched. No shim needed.
+2. **`archived` keeps its frozen name and accepts either shape.** Rev 3 renamed
+   it to `archived_scope`; the PM correctly called that a scope change — the
+   requirements pin the name and the three values, and shipping a different
+   option name than the operator approved is what the frozen baseline forbids.
+   So the property accepts a string (`active|archived|both`) or the legacy
+   boolean; `handleList` keeps reading the boolean (`Session.hs:361`)
+   unchanged, and only the search action interprets either shape. Honours the
+   requirements and the legacy caller at once, at the cost of a wider schema.
 3. **`limit` counts sessions**, per the requirements' worked example ("84
    sessions match… the 20 most recent"). Rev 1 left §6.1 and §6.3 disagreeing.
 4. **One invalid-input policy, stated once**: `limit` clamps; `from`, dates and
@@ -500,11 +519,17 @@ includes archived; a child id named in `sessions` is invisible unless
    `resolveChildSessionPath` / `agentSessionDir` (`Paths.hs:351-361`), and their
    row keeps `[child of <parent>]` (`Session.hs:843-844`) — rev 1 dropped it,
    making child rows indistinguishable from top-level ones.
-5. Description match first, **under `FilterAny` only** (Decision 2: a
-   description is metadata, not a message). If it matches and no message does,
-   keep the session with `shDescOnly = True`. Then `searchTranscriptDir`; drop
-   sessions where `shTotal == 0` and `shDescOnly == False`. Rev 1 had no
-   description path at all, which silently broke DoD 9.
+   For a child, `sqFirstMessageHarness = True` (§5.1) so its delegation goal
+   classifies `AuthorHarness`.
+5. Call `searchTranscriptDir` with `sqDescription` populated. The **engine**
+   matches the description only under `FilterAny` (Decision 2) and sets
+   `shDescOnly`; drop sessions where `shTotal == 0` and `shDescOnly == False`.
+   Rev 1 had no description path at all, which silently broke DoD 9.
+
+   Ownership matters (PM finding 5): §4 makes the engine the single owner of
+   match semantics, so the comparison must not live in the opcode. Splitting the
+   `toCaseFold`/`isInfixOf` rule across two modules is the divergence class §4
+   exists to prevent.
 6. Sort by `smLastActive` descending; total = count after step 5.
 
 ### 6.3 Rendering
@@ -527,12 +552,16 @@ output, and blow the reply budget. Reuse `capHeader` (`Session.hs:532,932`)
 with a search-specific budget, and collapse with `T.unwords . T.words` first.
 `get` already does exactly this (`getRenderHeaderBytes`); rev 1 omitted it.
 
-**Total reply budget**: `searchRenderBudgetBytes = 32768` (32 KiB), chosen to
-stay inside one or two chat chunks (`defaultTelegramChunkLimit = 3900`). The
-budget is enforced across rows; when hit, the footer says
-`[output truncated — narrow the search]`. Rev 1 had only a row cap and no byte
-budget, while `get` has one (`getRenderBudgetBytes`, 96 KiB) — the asymmetry is
-what let a 50-row reply reach ~28 KB.
+**Total reply budget**: `searchRenderBudgetBytes = 12288` (12 KiB), enforced
+across rows, footer `[output truncated — narrow the search]` when hit.
+
+Rev 3 claimed 32 KiB was "one or two chat chunks"; that arithmetic was wrong
+(PM finding 4). The limits are `defaultTelegramChunkLimit = 3900`
+(`Telegram/Config.hs:100`) and `defaultSignalChunkLimit = 4000`
+(`Signal/Config.hs:88`), so 32 KiB is roughly nine chunks — larger than the
+~28 KB rev 1 was itself faulted for. 12 KiB is about three chunks on both
+platforms, which is the actual intent. The number is now derived from those
+limits rather than asserted.
 
 **Author tags** — a truthful signal about what actually matched:
 
@@ -721,13 +750,21 @@ cannot be red-first before the fields parse. Schema parsing and
 
 ### PR split (gate finding: rev 1 was ~16 files / 4 concerns)
 
-Two PRs, split at the refactor seam:
+Two PRs. Rev 3 put the handle widening in PR-1, which the PM correctly called
+out (finding 9): the widened signature returns `Either Text [SessionHits]`, so
+preserving today's semantics through it means writing a shim that PR-2
+immediately deletes. Boundary moved:
 
-- **PR-1 — prerequisites**: WU-1 (`Injection` + literal pinning) and WU-2
-  (`readConvIndexed`) plus the §4 handle widening, ported so today's match set
-  is *unchanged*. Acceptance: existing specs pass with mechanical edits only,
-  and the ASCII prefilter is exercised. Independently human-runnable.
-- **PR-2 — the feature**: WU-3/4/5/6, delivering DoD 1-10.
+- **PR-1 — self-contained prerequisites**: WU-1 (`Injection` + literal pinning)
+  and WU-2 (`readConvIndexed`) only. Both are independently useful and
+  human-runnable, and neither needs throwaway code.
+- **PR-2 — the feature**: the §4 handle widening plus WU-3/4/5/6, delivering
+  DoD 1-10.
+
+§4's `sessionSearchOp`-delegates-to-`handleSearch` refactor and the child
+registry's `sessionManageOp` line now belong explicitly to **WU-5** (PM finding
+7: rev 3 left them unassigned, and an unassigned change in a TDD plan is the
+one that lands untested).
 
 ### WU-6 — integration
 
@@ -861,6 +898,39 @@ bucketed per the gate protocol.
 | 11 | Property test vacuous; hit unit undefined | CTO, PM | §5.3, §7 |
 | 12 | No manual verification recipe | CTO | §7b |
 | 13 | Plan not executable: `Author` homeless, WU-4 before its schema, WU-5 too large, not one PR | CTO | §5.1, §7 deps, §7 split |
+
+### IN SCOPE — found in round 2 (all fixed in rev 4)
+
+| # | Finding | Found by | Fixed in |
+|---|---|---|---|
+| 14 | **Delegation-goal flag described but not plumbed** — `classifyMessage`'s `Bool` had no way to reach it; the WU-3 child test was unwritable | PM | §5.1 `sqFirstMessageHarness` |
+| 15 | `shTotal` counted filter-rejected hits, so `from: user` could report `hits: N` with no rows | PM | §5.3 step 4 + test |
+| 16 | Reply-budget arithmetic false: 32 KiB is ~9 chat chunks, not 1-2 | PM | §6.3 (12 KiB, derived) |
+| 17 | Description matching owned by the opcode, contradicting §4's single-owner invariant | PM | §5.1 `sqDescription`, §6.2 step 5 |
+| 18 | §4's delegation refactor and child-registry line had no work unit | PM | §7 PR split → WU-5 |
+| 19 | PR-1 required throwaway shim code | PM | §7 PR split moved |
+| 20 | Child-registry justification was factually wrong (chat turns use `buildSessionRegistry`) | PM | §4 |
+
+### NEW REQUIREMENT — needs operator sign-off
+
+**`archived` name.** Rev 3 renamed the frozen option to `archived_scope`; the
+PM correctly ruled that a scope change. Rev 4 **restores the frozen name** and
+accepts string-or-boolean, so no sign-off is needed. Recorded here because the
+alternative (a rename) would have required it.
+
+**Model-visible `idleWakeText` change** (§3.4). This edits prompt text no
+requirement mentions, and rev 3 triaged it nowhere. Recorded for sign-off. The
+WU-3 regression test (a human typing `"."` still matches `from: user`) is the
+compensating control.
+
+### Triage corrections (PM finding 12)
+
+Rev 3's table double-bucketed rows 7 (`archived`) and 10 (`get` divergence):
+each appeared as both IN SCOPE and CONSTRAINT CORRECTION/PRE-EXISTING. Fixed —
+`archived` is now a NEW REQUIREMENT resolved by restoring the frozen name;
+`get`'s divergence is PRE-EXISTING only. Row 5 (delegation goal) was marked
+"fixed" when only the mechanism was described; it is now genuinely fixed
+(row 14) and the plumbing is named.
 
 ### IN SCOPE — non-blocking (fixed opportunistically)
 
