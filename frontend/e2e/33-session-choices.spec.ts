@@ -6,8 +6,10 @@ import { REPO_AGENT_TEXT, serveGitRepo } from './gitRepo'
 /** What a person chooses for a session is what it keeps: its agent, its agent file, its machine. */
 
 let repo: Awaited<ReturnType<typeof serveGitRepo>>
-test.beforeAll(async () => { repo = await serveGitRepo() })
-test.afterAll(async () => { await repo.close() })
+/** A repository with no .agents of its own. */
+let bare: Awaited<ReturnType<typeof serveGitRepo>>
+test.beforeAll(async () => { repo = await serveGitRepo(); bare = await serveGitRepo({ agents: false }) })
+test.afterAll(async () => { await repo.close(); await bare.close() })
 
 type Listed = { id: string; agent: string | null; machine?: string | null; agentFile?: string | null }
 async function listed(page: Page, id: string): Promise<Listed | undefined> {
@@ -31,24 +33,40 @@ async function withAgent(page: Page, system: string, body: (id: string) => Promi
   }
 }
 
-async function startWithRepo(page: Page, text: string) {
+async function startWithRepo(page: Page, text: string, url = repo.url) {
   await message(page).fill(text)
-  await page.getByRole('combobox', { name: 'Repository' }).fill(repo.url)
-  await expect(page.getByText("Runs the agent in the repository's .agents/agents.md.")).toBeVisible()
-  // The repository brings its agent, so there is no agent to choose with it.
-  await expect(page.getByRole('combobox', { name: 'Agent' })).toHaveCount(0)
+  await page.getByRole('combobox', { name: 'Repository' }).fill(url)
+  await expect(page.getByText("Runs the repository's .agents/agents.md when it has one, unless you choose an agent here.")).toBeVisible()
+  // The agents from Settings stay on offer with a repository.
+  await expect(page.getByRole('combobox', { name: 'Agent' })).toBeVisible()
   await page.getByRole('button', { name: 'Start session' }).click()
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/, { timeout: 60_000 })
 }
 
-test("repository after an agent was chosen: the repository's own agent is used", async ({ page }) => {
+test('repository + an agent chosen from Settings: the chosen agent is used, not agents.md', async ({ page }) => {
   const chosen = 'You are the agent chosen for this session.'
   await withAgent(page, chosen, async (agent) => {
     await page.goto('/?ui=new')
     await page.getByRole('combobox', { name: 'Agent' }).selectOption(agent)
     await startWithRepo(page, `prompt-has: ${chosen} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
-    await expect(promptRow(page)).toContainText(`${chosen}=no; ${REPO_AGENT_TEXT}=yes`)
-    expect((await listed(page, sessionId(page)))?.agent).toMatch(/agents-md$/)
+    await expect(promptRow(page)).toContainText(`${chosen}=yes; ${REPO_AGENT_TEXT}=no`)
+    expect((await listed(page, sessionId(page)))?.agent).toBe(agent)
+  })
+})
+
+test('a repository without .agents still offers the agents from Settings, and the one chosen is used', async ({ page }) => {
+  const chosen = 'You are the Settings agent for a bare repository.'
+  await withAgent(page, chosen, async (agent) => {
+    await page.goto('/?ui=new')
+    await page.getByRole('combobox', { name: 'Repository' }).fill(bare.url)
+    await expect(page.getByRole('combobox', { name: 'Branch' })).toBeVisible()
+    const picker = page.getByRole('combobox', { name: 'Agent' })
+    await expect(picker).toBeEnabled()
+    await picker.selectOption(agent)
+    await startWithRepo(page, `prompt-has: ${chosen} | ${Date.now()}`, bare.url)
+    await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article').filter({ hasText: 'Cloned into' })).toHaveCount(1)
+    await expect(promptRow(page)).toContainText(`${chosen}=yes`)
+    expect((await listed(page, sessionId(page)))?.agent).toBe(agent)
   })
 })
 
@@ -62,14 +80,14 @@ test('repository + nothing chosen uses agents.md', async ({ page }) => {
   }, { asDefault: true })
 })
 
-test("repository after None was chosen: the repository's own agent is used", async ({ page }) => {
+test('repository + None: the session runs without an agent, not even the repository\'s', async ({ page }) => {
   const usual = 'You are the usual default agent.'
   await withAgent(page, usual, async () => {
     await page.goto('/?ui=new')
     await page.getByRole('combobox', { name: 'Agent' }).selectOption({ label: 'None' })
     await startWithRepo(page, `prompt-has: ${usual} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
-    await expect(promptRow(page)).toContainText(`${usual}=no; ${REPO_AGENT_TEXT}=yes`)
-    expect((await listed(page, sessionId(page)))?.agent).toMatch(/agents-md$/)
+    await expect(promptRow(page)).toContainText(`${usual}=no; ${REPO_AGENT_TEXT}=no`)
+    expect((await listed(page, sessionId(page)))?.agent ?? null).toBeNull()
   }, { asDefault: true })
 })
 

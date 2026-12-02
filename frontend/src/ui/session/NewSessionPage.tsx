@@ -287,16 +287,18 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   // Only a finished start leaves the page, and only while the page is still shown.
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
-  // Step one decides step two: a repository brings its own agent, so the agent picks below only count without one.
+  // A repository brings its own agent unless one (or None) is chosen; an agent file only counts without a repository.
   const setup = setupFor({ repo: hasRepo ? { url: repo, branch } : null, agent: agentId, noAgent, agentFile, frontMatter })
   const chosenAgent = setup.agent
+  // The repository's own agent runs only when no agent and not None is chosen.
+  const repoAgent = hasRepo && chosenAgent === null && setup.noAgent !== true
   const facts: ModelFacts = {
     providers: usable,
     options: models,
     typedBefore: remembered?.typedModels ?? [],
     loading: providersNow.phase === 'loading' || modelsNow.phase === 'loading',
     defaultText: defaultModelText({
-      repo: hasRepo,
+      repo: repoAgent,
       agentChosen: chosenAgent !== null,
       agentModel: agentModelOf(agents, chosenAgent),
       // The gateway falls back to the default agent's model whenever none is sent.
@@ -319,6 +321,8 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const def = defaultAgentId(agents)
   const provider = startChoice(agents, chosenAgent, model).provider ?? defaultProvider
   const settled = state.phase === 'idle' || state.phase === 'refused'
+  // An agent file stands in for the agent only without a repository.
+  const fileUsed = agentFile !== null && !hasRepo
 
   return (
     <main className="main" aria-label="New session">
@@ -341,18 +345,18 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           <AttachedFiles tray={tray} provider={provider} waitsForSession={state.phase === 'idle' || state.phase === 'refused' || state.phase === 'creating' || state.phase === 'unsure' || state.phase === 'preparing'} />
           <div className="composer-bar" style={{ flexWrap: 'wrap' }}>
             <RepoBox facts={repoFacts} value={repo} onChange={(u) => { setRepo(u); start.reset() }} disabled={busy} />
-            {!hasRepo && <Picker
+            <Picker
               label="Agent"
-              value={agentFile ? '' : noAgent ? NONE : agentId ?? ''}
+              value={fileUsed ? '' : noAgent ? NONE : agentId ?? ''}
               onChange={(v) => { setNoAgent(v === NONE); setAgentId(v === '' || v === NONE ? null : v) }}
-              disabled={agentFile !== null}
+              disabled={fileUsed}
               options={[
-                { value: '', text: agentFile ? 'The agent file' : def ? `Default (${def})` : NO_AGENT },
-                // With a default agent, "None" is the only way to start without one.
-                ...(def ? [{ value: NONE, text: 'None' }] : []),
+                { value: '', text: fileUsed ? 'The agent file' : hasRepo ? `The repository's, else ${def ?? 'none'}` : def ? `Default (${def})` : NO_AGENT },
+                // With a default agent or a repository's own, "None" is the only way to start without one.
+                ...(def || hasRepo || noAgent ? [{ value: NONE, text: 'None' }] : []),
                 ...agents.map((a) => ({ value: a.id, text: `${a.displayName ?? a.id}${a.isDefault ? ' (default)' : ''}` })),
               ]}
-            />}
+            />
             <ModelBox facts={facts} value={model} onChange={setModel} disabled={busy} />
             {hasRepo && (
               <BranchBox list={branchList} value={branch} onChange={(b) => { setBranch(b); start.reset() }} disabled={busy} />
@@ -372,7 +376,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           </div>
         </div>
         {hasRepo ? (
-          <p className="hint">Runs the agent in the repository's .agents/agents.md.</p>
+          <p className="hint">Runs the repository's .agents/agents.md when it has one, unless you choose an agent here.</p>
         ) : (
           <p className="hint">Agent and model come from setup unless you choose others here.</p>
         )}
@@ -386,10 +390,10 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
         )}
         <label className="check">
           <input type="checkbox" checked={frontMatter} disabled={busy} onChange={(e) => setFrontMatter(e.target.checked)} />
-          {hasRepo ? "Add Seal's guidance to the repository's agent" : 'Add Seal Harness front matter'}
+          {repoAgent ? "Add Seal's guidance to the repository's agent" : 'Add Seal Harness front matter'}
         </label>
         <p className="hint" style={{ marginTop: -8 }}>
-          {hasRepo
+          {repoAgent
             ? (frontMatter
               ? "Seal adds its tool guidance and lists the skills and agents the agent can use, including the repository's own .agents/skills."
               : "The repository's .agents/agents.md is the whole prompt; its skills are not listed to the agent.")

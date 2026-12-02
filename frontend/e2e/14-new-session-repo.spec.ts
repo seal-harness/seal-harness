@@ -137,7 +137,7 @@ test('a repository from Settings is picked by its name, cloned with its sign-in,
   await rm(cloneFrom, { force: true })
 })
 
-test('with a repository the agent comes from it; without one an agent or an agent file can be chosen', async ({ page }, info) => {
+test('with a repository the agents from Settings stay on offer, its own agent is the default; without one an agent file can be chosen too', async ({ page }, info) => {
   await page.goto('/?ui=new')
   const agent = page.getByRole('combobox', { name: 'Agent' })
   const frontMatter = page.getByRole('checkbox', { name: 'Add Seal Harness front matter' })
@@ -145,10 +145,11 @@ test('with a repository the agent comes from it; without one an agent or an agen
   await expect(page.getByRole('button', { name: 'Choose a file' })).toBeVisible()
 
   await page.getByRole('combobox', { name: 'Repository' }).fill(repo.url)
-  await expect(agent).toHaveCount(0)
+  await expect(agent).toBeEnabled()
+  await expect(agent.locator('option:checked')).toHaveText(/^The repository's, else /)
   await expect(page.getByLabel('Agent file')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Paste it' })).toHaveCount(0)
-  await expect(page.getByText("Runs the agent in the repository's .agents/agents.md.")).toBeVisible()
+  await expect(page.getByText("Runs the repository's .agents/agents.md when it has one, unless you choose an agent here.")).toBeVisible()
   await expect(page.getByText('If it has none')).toHaveCount(0)
   // With a repository the checkbox says whose prompt it adds to.
   const repoGuidance = page.getByRole('checkbox', { name: "Add Seal's guidance to the repository's agent" })
@@ -159,7 +160,7 @@ test('with a repository the agent comes from it; without one an agent or an agen
   await repoGuidance.check()
   await expect(frontMatter).toHaveCount(0)
 
-  // Taking the repository away brings the agent choices back.
+  // Taking the repository away brings the agent file back.
   await page.getByRole('combobox', { name: 'Repository' }).click()
   await page.getByRole('option', { name: 'No repository' }).click()
   await expect(agent).toBeVisible()

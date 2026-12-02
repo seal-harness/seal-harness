@@ -41,15 +41,23 @@ export type SetupForm = {
 }
 
 /**
- * What a new session is set up with. A repository brings its own agent
- * (its .agents/agents.md, or Seal's default agent when it has none), so with
- * one the agent, None and agent file picked without it are not used; they
- * stay on the page in case the repository is taken away again. Without a
- * repository an agent file replaces the agent, and None means no agent.
+ * What a new session is set up with. The agents from Settings can always be
+ * chosen, and None means no agent. With a repository and no agent chosen,
+ * the repository brings its own (its .agents/agents.md, or Seal's default
+ * agent when it has none); a chosen agent or None wins over it. An agent
+ * file is not used with a repository; it stays on the page in case the
+ * repository is taken away again. Without a repository an agent file
+ * replaces the agent.
  */
 export function setupFor(f: SetupForm): SessionSetup {
   if (f.repo) {
-    return { repo: { url: f.repo.url.trim(), branch: f.repo.branch.trim() }, agent: null, noAgent: false, agentFile: null, frontMatter: f.frontMatter }
+    return {
+      repo: { url: f.repo.url.trim(), branch: f.repo.branch.trim() },
+      agent: f.noAgent ? null : f.agent,
+      noAgent: f.noAgent,
+      agentFile: null,
+      frontMatter: f.frontMatter,
+    }
   }
   return {
     repo: null,

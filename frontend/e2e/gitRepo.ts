@@ -11,14 +11,14 @@ export const REPO_SKILL = 'e2e-repo-skill'
 
 /**
  * A small git repository with its own agent (.agents/agents.md) and a skill,
- * served read-only over git:// on a free port. Seal refuses file:// addresses,
+ * or with no .agents at all, served read-only over git:// on a free port. Seal refuses file:// addresses,
  * and a clone over git:// needs no credentials. Each connection is answered
  * by its own `git daemon --inetd`, so the address works as soon as it is given.
  */
-export async function serveGitRepo(): Promise<{ url: string; close(): Promise<void> }> {
+export async function serveGitRepo(opts: { agents?: boolean } = {}): Promise<{ url: string; close(): Promise<void> }> {
   const base = await mkdtemp(join(tmpdir(), 'seal-e2e-git-'))
   const repo = join(base, 'e2e-repo')
-  const files: Record<string, string> = {
+  const files: Record<string, string> = opts.agents === false ? { 'README.md': '# e2e repo\n' } : {
     'README.md': '# e2e repo\n',
     '.agents/agents.md': `${REPO_AGENT_TEXT}\n`,
     [`.agents/skills/${REPO_SKILL}/SKILL.md`]: `---\nname: ${REPO_SKILL}\ndescription: A skill that comes with the e2e repository.\n---\n\nSay hello.\n`,

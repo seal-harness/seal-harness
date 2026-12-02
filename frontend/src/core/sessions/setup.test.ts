@@ -79,10 +79,23 @@ it('no agent is asked for before the clone, so the repository does not bind its 
     .toMatchObject({ ok: false, error: { message: "Seal couldn't run the session without an agent: session not found" } })
 })
 
-it("with a repository, the repository's own agent is used: a chosen agent, None or an agent file are not sent", () => {
-  const picks = { agent: 'coder', noAgent: true, agentFile: { name: 'one.md', content: 'x' }, frontMatter: false }
-  expect(setupFor({ ...picks, repo: { url: ' git://h/r ', branch: 'dev' } }))
-    .toEqual({ repo: { url: 'git://h/r', branch: 'dev' }, agent: null, noAgent: false, agentFile: null, frontMatter: false })
+it("with a repository, an agent from Settings or None chosen is what the session runs; an agent file is not sent", () => {
+  const repo = { url: ' git://h/r ', branch: 'dev' }
+  expect(setupFor({ repo, agent: 'coder', noAgent: false, agentFile: { name: 'one.md', content: 'x' }, frontMatter: false }))
+    .toEqual({ repo: { url: 'git://h/r', branch: 'dev' }, agent: 'coder', noAgent: false, agentFile: null, frontMatter: false })
+  expect(setupFor({ repo, agent: null, noAgent: true, agentFile: null, frontMatter: true }))
+    .toMatchObject({ agent: null, noAgent: true })
+})
+
+it("with a repository and no agent chosen, the repository's own agent is used", () => {
+  expect(setupFor({ repo: { url: 'git://h/r', branch: '' }, agent: null, noAgent: false, agentFile: null, frontMatter: true }))
+    .toEqual({ repo: { url: 'git://h/r', branch: '' }, agent: null, noAgent: false, agentFile: null, frontMatter: true })
+})
+
+it('with a repository, None is set before the clone so the repository does not bring its agent back', async () => {
+  const { api, calls } = fakeApi()
+  await prepareSession(api, 's1', setupFor({ repo: { url: 'git://h/r', branch: '' }, agent: null, noAgent: true, agentFile: null, frontMatter: true }))
+  expect(calls).toEqual(['no-agent s1', 'repo s1 git://h/r -', 'remember git://h/r'])
 })
 
 it('without a repository, the agent, None or agent file chosen are what the session runs', () => {
