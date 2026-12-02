@@ -8,9 +8,9 @@ import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/ke
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { GapState } from '../../core/stream/reduce'
 import { drawKey, type TranscriptStore } from '../../core/transcript/session'
-import { BATCH, INITIAL, endRange, fix, nextRange, place, WHOLE, type RowRange } from '../../core/transcript/window'
+import { around, endRange, fix, indexAt, nextRange, place, spanOf, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
-import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowTop, scrollerOf, scrollEvents, type ScrollKeeper } from '../platform/scrollDom'
+import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowHeights, rowTop, scrollerOf, scrollEvents, viewInContent, type ScrollKeeper } from '../platform/scrollDom'
 import { useSlim } from '../shell/useNarrow'
 import { EdgeLine } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
@@ -28,7 +28,10 @@ import { useRenderTiming } from '../perf/useRenderTiming'
 const SPIN = { width: 12, height: 12 }
 const EMPTY = { justifyContent: 'flex-start', padding: 0 }
 // The rows keep the transcript's own spacing inside the measured content box.
-const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
+const GAP = 20
+const ROWS = { display: 'flex', flexDirection: 'column', gap: GAP } as const
+// A row's height before it was ever on the page.
+const GUESS = 120
 const NO_ROWS: readonly Row[] = []
 const NO_REPLACED: ReadonlyMap<string, string> = new Map()
 // A link to a steps row as a whole names none of its steps.
@@ -165,8 +168,22 @@ export function Transcript({
   if (anchor) pending.current = null
   const [raw, setRaw] = useState<{ title: string; text: string } | null>(null)
   const [, redraw] = useState(0)
+  // The height of every row that was on the page, so the space left for
+  // rows that are not is the space they take, and the scrollbar stands for
+  // the whole session; rows never on the page are given the first rows' average.
+  const heights = useRef(new Map<string, number>())
+  const guess = useRef<number | null>(null)
+  const remember = () => {
+    const content = contentRef.current
+    if (!content) return
+    const now = rowHeights(content)
+    for (const [k, h] of now) heights.current.set(k, h)
+    if (guess.current === null && now.size > 0) guess.current = spanOf([...now.values()], 0) / now.size
+  }
+  const heightOf = (key: string) => heights.current.get(key) ?? guess.current ?? GUESS
   /** Changes the rows on the page, keeping the reader's place. */
   const showRange = (next: RowRange) => {
+    remember()
     keeper.current?.prepare()
     range.current = next
     flushSync(() => redraw((n) => n + 1))
@@ -247,7 +264,12 @@ export function Transcript({
       raf = 0
       const content = contentRef.current
       if (!content) return
-      const next = nextRange(keys, range.current, measureEdges(scroller, content), pinnedKeys(content))
+      remember()
+      const view = viewInContent(scroller, content)
+      // Past every row on the page: put the rows the reader went to there.
+      const next = view.missed
+        ? around(keys, indexAt(keys.map(heightOf), GAP, view.top), pinnedKeys(content))
+        : nextRange(keys, range.current, measureEdges(scroller, content), pinnedKeys(content))
       if (next) showRange(next)
       const near = measureEdges(scroller, content).above < scroller.clientHeight && place(keys, range.current).start === 0
       setNearTop(near)
@@ -300,7 +322,7 @@ export function Transcript({
     const scroller = boxRef.current
     const top = scroller && rowTop(scroller, content, want.key)
     if (top === null || top === undefined) {
-      range.current = { first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) }
+      range.current = around(keys, at)
       redraw((n) => n + 1)
       return
     }
@@ -328,7 +350,7 @@ export function Transcript({
     if (!scroller || !content) return false
     if (rowTop(scroller, content, key) !== null) return true
     const at = keys.indexOf(key)
-    range.current = { first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) }
+    range.current = around(keys, at)
     redraw((n) => n + 1)
     return false
   }
@@ -378,7 +400,7 @@ export function Transcript({
     const scroller = boxRef.current
     if (scroller && rowTop(scroller, content, key) === null) {
       const at = keys.indexOf(key)
-      showRange({ first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) })
+      showRange(around(keys, at))
     }
     keeper.current?.toRow(key, jumpIsSmooth())
   }
@@ -405,7 +427,7 @@ export function Transcript({
     const scroller = boxRef.current
     if (scroller && rowTop(scroller, content, key) === null) {
       const at = keys.indexOf(key)
-      showRange({ first: keys[Math.max(0, at - BATCH)] ?? null, last: at + INITIAL >= keys.length ? null : (keys[at + INITIAL] ?? null) })
+      showRange(around(keys, at))
     }
     flushSync(() => setCurrent(key))
     content.querySelector<HTMLElement>(`[data-scroll-key="${CSS.escape(key)}"]`)?.focus()
@@ -459,6 +481,7 @@ export function Transcript({
 
   // Every change to the rows is settled before the browser draws it.
   useLayoutEffect(() => {
+    remember()
     goToGoal()
     goToPlace()
     keeper.current?.apply()
@@ -494,7 +517,9 @@ export function Transcript({
             ) : view.rows.length === 0 ? (
               <div className="empty" style={EMPTY}>{empty ?? <span className="muted">No messages yet.</span>}</div>
             ) : (
-              rows.slice(start, end).map((row) => {
+              <>
+              {start > 0 ? <div aria-hidden="true" style={{ flexShrink: 0, height: spanOf(keys.slice(0, start).map(heightOf), GAP) }} /> : null}
+              {rows.slice(start, end).map((row) => {
                 const tab = row.key === tabStop ? 0 : -1
                 const targeted = target?.key === row.key
                 return (
@@ -513,7 +538,9 @@ export function Transcript({
                     )}
                   </Fragment>
                 )
-              })
+              })}
+              {end < keys.length ? <div aria-hidden="true" style={{ flexShrink: 0, height: spanOf(keys.slice(end).map(heightOf), GAP) }} /> : null}
+              </>
             )}
           </div>
           </AuditContext.Provider>

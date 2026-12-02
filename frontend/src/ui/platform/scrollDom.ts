@@ -53,18 +53,42 @@ export function measure(scroller: HTMLElement, content: HTMLElement): Layout {
   }
 }
 
-/** How much transcript lies beyond each edge of the view, and which rows are far beyond it. */
+/**
+ * How much of the rows on the page lies beyond each edge of the view, and
+ * which rows are far beyond it. The space standing in for rows that are not
+ * on the page does not count.
+ */
 export function measureEdges(scroller: HTMLElement, content: HTMLElement): Edges {
   const screen = scroller.clientHeight
   const top = scroller.scrollTop
   const origin = originOf(scroller)
-  const box = contentBox(origin, content)
   const rows = rowsOf(content).map((el) => contentBox(origin, el))
+  const first = rows[0] ?? contentBox(origin, content)
+  const last = rows[rows.length - 1] ?? first
   let farAbove = 0
   while (farAbove < rows.length - 1 && rows[farAbove]!.top + rows[farAbove]!.height < top - 2 * screen) farAbove++
   let farBelow = 0
   while (farBelow < rows.length - 1 && rows[rows.length - 1 - farBelow]!.top > top + 3 * screen) farBelow++
-  return { above: Math.max(0, top - box.top), below: Math.max(0, box.top + box.height - top - screen), screen, farAbove, farBelow }
+  return { above: Math.max(0, top - first.top), below: Math.max(0, last.top + last.height - top - screen), screen, farAbove, farBelow }
+}
+
+/** The heights of the rows on the page, by key. */
+export function rowHeights(content: HTMLElement): Map<string, number> {
+  return new Map(rowsOf(content).map((el) => [el.dataset.scrollKey ?? '', el.getBoundingClientRect().height]))
+}
+
+/**
+ * Where the top of the view is, measured from the top of the content, and
+ * whether no row on the page is in view: the reader went past them, e.g.
+ * by dragging the scrollbar.
+ */
+export function viewInContent(scroller: HTMLElement, content: HTMLElement): { top: number; missed: boolean } {
+  const origin = originOf(scroller)
+  const top = scroller.scrollTop
+  const bottom = top + scroller.clientHeight
+  const rows = rowsOf(content).map((el) => contentBox(origin, el))
+  const missed = rows.length > 0 && !rows.some((b) => b.top < bottom && b.top + b.height > top)
+  return { top: top - contentBox(origin, content).top, missed }
 }
 
 /** Keys of the rows holding keyboard focus or either end of the selected text. */

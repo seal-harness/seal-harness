@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { readingPlace } from '../../core/scroll/position'
+import { startSampler } from '../../test/browser/sampler'
 import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, toTop, topOf, worstGapToEnd } from '../../test/browser/transcriptFixture'
 
 describe('following a reply', () => {
@@ -219,7 +220,7 @@ describe('a bounded number of rows on the page', () => {
     await readAt(m, 0.5)
     let worst = 0
     for (let i = 0; i < 6; i++) {
-      m.scroller.scrollTop = 50
+      m.scroller.scrollTop -= m.scroller.clientHeight
       await frame()
       const key = keyAt(m, 0.3)
       worst = Math.max(worst, await driftOf(m, key, () => frames(2)))
@@ -233,7 +234,7 @@ describe('a bounded number of rows on the page', () => {
     rows[200] = { ...rows[200]!, text: `${rows[200]!.text} See [the notes](https://example.com/notes).` }
     const m = await mountTranscript(rows)
     while (!m.scroller.querySelector('[data-scroll-key="m200"]')) {
-      m.scroller.scrollTop = 0
+      m.scroller.scrollTop -= m.scroller.clientHeight
       await frames(2)
     }
     const link = m.scroller.querySelector<HTMLAnchorElement>('[data-scroll-key="m200"] a')!
@@ -257,6 +258,60 @@ describe('a bounded number of rows on the page', () => {
     m.scroller.scrollTop = m.scroller.scrollHeight
     await frames(4)
     expect(m.scroller.querySelector('[data-scroll-key="m200"]')).toBeNull()
+  })
+})
+
+describe('scrolling through a long session', () => {
+  const thumb = (m: Awaited<ReturnType<typeof mountTranscript>>) => m.scroller.clientHeight / m.scroller.scrollHeight
+  const shown = (m: Awaited<ReturnType<typeof mountTranscript>>) => {
+    const r = m.scroller.getBoundingClientRect()
+    return Array.from(m.scroller.querySelectorAll('[data-scroll-key]')).some((el) => {
+      const b = el.getBoundingClientRect()
+      return b.bottom > r.top && b.top < r.bottom
+    })
+  }
+
+  it('scrolling down from the start never moves the position back', async () => {
+    const m = await mountTranscript(makeRows(300))
+    await toTop(m)
+    const sampler = startSampler(() => m.scroller.scrollTop)
+    for (let i = 0; i < 20; i++) {
+      await userEvent.wheel(m.scroller, { delta: { y: 200 } })
+      await frame()
+    }
+    await sampler.frames(4)
+    const tops = sampler.stop()
+    const back = tops.reduce((worst, t, i) => Math.max(worst, (tops[i - 1] ?? t) - t), 0)
+    expect(back).toBeLessThanOrEqual(1)
+    expect(tops[tops.length - 1]!).toBeGreaterThan(500)
+  })
+
+  it('the scrollbar stands for the whole session wherever the reader is', async () => {
+    const m = await mountTranscript(makeRows(300))
+    await toTop(m)
+    const sizes: number[] = []
+    for (let i = 0; i < 30; i++) {
+      m.scroller.scrollTop += 400
+      await frames(2)
+      sizes.push(thumb(m))
+    }
+    expect(Math.max(...sizes) / Math.min(...sizes)).toBeLessThan(1.1)
+    // Every row of the session is behind the scrollbar, not only the rows on the page.
+    expect(thumb(m)).toBeLessThan(0.05)
+  })
+
+  it('a drag of the scrollbar stays where the reader puts it, with rows in view', async () => {
+    const m = await mountTranscript(makeRows(300))
+    await toTop(m)
+    let worst = 0
+    for (const f of [0.1, 0.3, 0.5, 0.7, 0.9, 0.6, 0.2]) {
+      const to = Math.round((m.scroller.scrollHeight - m.scroller.clientHeight) * f)
+      m.scroller.scrollTop = to
+      await frames(4)
+      worst = Math.max(worst, Math.abs(m.scroller.scrollTop - to) / m.scroller.scrollHeight)
+      expect(shown(m)).toBe(true)
+    }
+    expect(worst).toBeLessThan(0.02)
   })
 })
 
