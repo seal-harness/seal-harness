@@ -1149,11 +1149,9 @@ search is. So search turns that text into a store-wide membership oracle
 needs value-based redaction, which the frozen baseline excludes. Disclosed here
 rather than denied; Constraint 1 is parity with `get`, not absolute secrecy.
 
-Search snippets gain redaction
-(Constraint 1) — parity with `get`, not absolute secrecy: `redactMessages`
-covers tool *results* only, so a model echoing a secret into its own prose is
-not redacted on either path. Stating this as parity, not as "no secrets", is
-what prevents the false confidence the oracle finding exploited.
+Search snippets gain redaction (Constraint 1) as **parity with `get`** — not as
+"no secrets". States that plainly because over-claiming is what produced the
+original oracle finding.
 
 ---
 
