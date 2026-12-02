@@ -1,4 +1,6 @@
 import { createContext, useContext, useState } from 'react'
+import type { Route } from '../../core/routes'
+import { AppLink } from '../kit/AppLink'
 import { Branch, Check } from '../kit/icons'
 
 /** What a row's tools do; given by the transcript. */
@@ -11,8 +13,8 @@ export type Audit = {
 
 export const AuditContext = createContext<Audit | null>(null)
 
-/** Opens the fork draft at a point (a count of conversation lines); null where Seal cannot fork. */
-export const ForkContext = createContext<((at: number) => void) | null>(null)
+/** The fork draft's page at a point (a count of conversation lines); null where Seal cannot fork. */
+export const ForkContext = createContext<((at: number) => Route) | null>(null)
 
 const LinkIcon = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
@@ -31,14 +33,14 @@ const BracesIcon = () => (
 // Fits a meta line without making it taller.
 const SMALL = { height: 16, padding: '0 4px' }
 
-/** Branch the session from a point: opens the fork draft there. */
+/** Branch the session from a point: a link to the fork draft there. */
 function BranchHere({ at }: { at: number | undefined }) {
   const fork = useContext(ForkContext)
   if (!fork || at === undefined) return null
   return (
-    <button type="button" className="btn btn-xs btn-quiet" style={SMALL} aria-label="Branch session from here" title="Branch session from here" onClick={() => fork(at)}>
+    <AppLink to={fork(at)} className="btn btn-xs btn-quiet" style={SMALL} aria-label="Branch session from here" title="Branch session from here">
       <Branch />
-    </button>
+    </AppLink>
   )
 }
 

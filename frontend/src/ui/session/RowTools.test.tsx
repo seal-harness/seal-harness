@@ -47,14 +47,17 @@ it('the recorded JSON shows as a tree with JSON in strings opened, or as text, a
   expect(closed).toBe(1)
 })
 
-it('every step offers "Branch session from here" with the branch icon, which hands over its point', () => {
-  const asked: number[] = []
+it('every step offers "Branch session from here" with the branch icon, a link to the fork draft at its point', () => {
+  window.history.replaceState(null, '', '/sessions/s1')
   const two: Steps = { ...steps, steps: [{ ...steps.steps[0]!, forkAt: 3 }, { ...steps.steps[0]!, key: '1-t2', name: 'SHELL', anchor: 'tc-t2', failed: true, forkAt: 5 }] }
-  render(<ForkContext.Provider value={(at) => asked.push(at)}><StepsRow row={two} /></ForkContext.Provider>)
+  render(<ForkContext.Provider value={(at) => ({ page: 'fork', id: 's1', at })}><StepsRow row={two} /></ForkContext.Provider>)
   fireEvent.click(screen.getByRole('button', { name: /2 steps/ }))
-  const buttons = screen.getAllByRole('button', { name: 'Branch session from here' })
-  expect(buttons).toHaveLength(2)
-  for (const b of buttons) expect(b.querySelector('svg[data-icon="branch"]')).not.toBeNull()
-  fireEvent.click(buttons[1]!)
-  expect(asked).toEqual([5])
+  const links = screen.getAllByRole('link', { name: 'Branch session from here' })
+  expect(links).toHaveLength(2)
+  for (const b of links) expect(b.querySelector('svg[data-icon="branch"]')).not.toBeNull()
+  expect(links[1]).toHaveAttribute('href', '/sessions/s1/fork/5')
+  expect(fireEvent.click(links[1]!, { ctrlKey: true })).toBe(true)
+  expect(window.location.pathname).toBe('/sessions/s1')
+  fireEvent.click(links[1]!)
+  expect(window.location.pathname).toBe('/sessions/s1/fork/5')
 })

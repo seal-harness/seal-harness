@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import type { Route } from '../../core/routes'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { TranscriptRow as Row } from '../../core/transcript/messages'
@@ -142,8 +143,8 @@ export function Transcript({
   sendAgain?: SendAgain | null
   /** Lets a failed turn's card send "continue"; null when nothing can be sent now. */
   cont?: Continue | null
-  /** Offered at each message, step and answer a fork can start at. */
-  onFork?: (at: number) => void
+  /** The fork draft's page, offered as a link at each message, step and answer a fork can start at. */
+  onFork?: (at: number) => Route
   /** Shown instead of "No messages yet." while there are none, e.g. the session's setup. */
   empty?: ReactNode
 }) {

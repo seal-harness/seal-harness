@@ -21,29 +21,30 @@ it('a finished reply says nothing about stopping', () => {
   expect(screen.getByRole('article')).not.toHaveTextContent(/stopped/i)
 })
 
-const branch = (ui: React.ReactNode, asked: number[] = []) =>
-  render(<ForkContext.Provider value={(at) => asked.push(at)}>{ui}</ForkContext.Provider>)
+const branch = (ui: React.ReactNode) =>
+  render(<ForkContext.Provider value={(at) => ({ page: 'fork', id: 's1', at })}>{ui}</ForkContext.Provider>)
 
 it.each([
   ['a reply', reply],
   ['your message', { ...reply, from: 'you' as const, sender: 'You' }],
-])('%s offers "Branch session from here" with the branch icon, which hands over its point', (_, row) => {
-  const asked: number[] = []
-  branch(<MessageRow row={{ ...row, forkAt: 4 }} agent="seal-coder" />, asked)
-  const button = screen.getByRole('button', { name: 'Branch session from here' })
-  expect(button).toHaveAttribute('title', 'Branch session from here')
-  expect(button.querySelector('svg[data-icon="branch"]')).not.toBeNull()
-  expect(button).not.toHaveTextContent(/\S/)
-  fireEvent.click(button)
-  expect(asked).toEqual([4])
+])('%s offers "Branch session from here" with the branch icon, a link to the fork draft at its point', (_, row) => {
+  window.history.replaceState(null, '', '/sessions/s1')
+  branch(<MessageRow row={{ ...row, forkAt: 4 }} agent="seal-coder" />)
+  const link = screen.getByRole('link', { name: 'Branch session from here' })
+  expect(link).toHaveAttribute('title', 'Branch session from here')
+  expect(link).toHaveAttribute('href', '/sessions/s1/fork/4')
+  expect(link.querySelector('svg[data-icon="branch"]')).not.toBeNull()
+  expect(link).not.toHaveTextContent(/\S/)
+  fireEvent.click(link)
+  expect(window.location.pathname).toBe('/sessions/s1/fork/4')
 })
 
 it('offers no branch where a fork cannot start, or when Seal cannot fork', () => {
   branch(<MessageRow row={reply} agent="seal-coder" />)
-  expect(screen.queryByRole('button', { name: /Branch/ })).toBeNull()
+  expect(screen.queryByRole('link', { name: /Branch/ })).toBeNull()
   cleanup()
   render(<MessageRow row={{ ...reply, forkAt: 4 }} agent="seal-coder" />)
-  expect(screen.queryByRole('button', { name: /Branch/ })).toBeNull()
+  expect(screen.queryByRole('link', { name: /Branch/ })).toBeNull()
 })
 
 it('thinking is closed under a Thinking button and opens to its text', () => {
@@ -63,5 +64,5 @@ it('a note from Seal is one small line, with no fork', () => {
   branch(<MessageRow row={note} agent="seal-coder" />)
   const row = screen.getByRole('article', { name: 'Model changed to fake:latest (ollama)' })
   expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
-  expect(screen.queryByRole('button', { name: /Branch/ })).toBeNull()
+  expect(screen.queryByRole('link', { name: /Branch/ })).toBeNull()
 })

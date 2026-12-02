@@ -21,6 +21,7 @@ import { agentFileFrom, needsSetup, PASTED_AGENT, prepareSession, setupFor, type
 import { createStart, onMachine, type StartState } from '../../core/sessions/start'
 import { usePorts, useStore } from '../bind/core'
 import { useLive } from '../bind/live'
+import { AppLink } from '../kit/AppLink'
 import { BranchBox } from '../kit/BranchBox'
 import { ModelBox } from '../kit/ModelBox'
 import { RepoBox } from '../kit/RepoBox'
@@ -53,6 +54,11 @@ function Picker({ label, value, onChange, options, mono, disabled }: {
 }
 
 /** What became of a start that didn't simply succeed, and what can be done next. */
+/** A link to the session just started; a plain click hands over (keeping the draft as the page says). */
+function OpenSession({ id, onOpen }: { id: string; onOpen: (id: string) => void }) {
+  return <AppLink to={{ page: 'session', id }} className="btn btn-sm" onNavigate={() => onOpen(id)}>Open the session</AppLink>
+}
+
 export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: {
   state: StartState; onAnyway: () => void; onSendAgain: () => void; onSendAnyway?: () => void; onOpen: (id: string) => void
 }) {
@@ -76,7 +82,7 @@ export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: 
           <span>{state.error.message} Your message is still here.</span>
         </div>
         {onSendAnyway && <button type="button" className="btn btn-sm" onClick={onSendAnyway}>Send anyway</button>}
-        <button type="button" className="btn btn-sm" onClick={() => onOpen(state.sessionId)}>Open the session</button>
+        <OpenSession id={state.sessionId} onOpen={onOpen} />
       </div>
     )
   }
@@ -88,7 +94,7 @@ export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: 
           <span>{state.error.message} Your message is still here.</span>
         </div>
         <button type="button" className="btn btn-sm" onClick={onSendAgain}>Send again</button>
-        <button type="button" className="btn btn-sm" onClick={() => onOpen(state.sessionId)}>Open the session</button>
+        <OpenSession id={state.sessionId} onOpen={onOpen} />
       </div>
     )
   }
@@ -99,7 +105,7 @@ export function Outcome({ state, onAnyway, onSendAgain, onSendAnyway, onOpen }: 
           <span className="t-label">The session was started, but Seal didn't confirm the first message arrived.</span>
           <span>Open the session and check its messages before sending it again.</span>
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => onOpen(state.sessionId)}>Open the session</button>
+        <OpenSession id={state.sessionId} onOpen={onOpen} />
       </div>
     )
   }
@@ -385,7 +391,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
         {noProvider && (
           <p className="t-meta warn" role="status">
             No provider can answer yet: set an API key or install Ollama.{' '}
-            <a href="/settings/providers" onClick={(e) => { e.preventDefault(); navigate({ page: 'settings', section: 'providers' }) }}>Open Settings › Providers</a>
+            <AppLink to={{ page: 'settings', section: 'providers' }}>Open Settings › Providers</AppLink>
           </p>
         )}
         <label className="check">

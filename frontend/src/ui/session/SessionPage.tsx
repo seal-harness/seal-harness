@@ -3,6 +3,7 @@ import { createAction } from '../../core/actions/runner'
 import { getContextWindow, sendMessage, setArchived } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { boxHasDraft, putBack } from '../../core/drafts/sendAgain'
+import type { Route } from '../../core/routes'
 import { createArchive } from '../../core/sessions/archive'
 import { agentName, providerName } from '../../core/sessions/agentName'
 import { openAsks, type OpenAsk } from '../../core/sessions/asks'
@@ -79,7 +80,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
     }
   })
   const canFork = useFeature('fork')
-  const [fork] = useState(() => (at: number) => navigate({ page: 'fork', id, at }))
+  const [fork] = useState(() => (at: number): Route => ({ page: 'fork', id, at }))
   // What commands answered: shown here only, never saved; a command that started a session opens it.
   const [outputs] = useState(() => createCommandOutputs())
   const shownOutputs = useStore(outputs)

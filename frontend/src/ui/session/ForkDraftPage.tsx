@@ -3,7 +3,7 @@ import type { Result } from '../../core/api/client'
 import { createFork, sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { createResource } from '../../core/resources/resource'
-import { format, type Route } from '../../core/routes'
+import type { Route } from '../../core/routes'
 import { agentName, providerName } from '../../core/sessions/agentName'
 import type { ModelOption } from '../../core/sessions/choices'
 import { modelCommand } from '../../core/sessions/model'
@@ -13,6 +13,7 @@ import { getWholeTranscript } from '../../core/transcript/load'
 import { clockTime, messageRows, type TranscriptRow } from '../../core/transcript/messages'
 import { findSession, sessionTitle, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
+import { AppLink } from '../kit/AppLink'
 import { navigate } from '../shell/router'
 import { DecisionRow } from './DecisionRow'
 import { MessageRow } from './MessageRow'
@@ -101,7 +102,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
         <h1 className="t-head clip">Fork of {original ? sessionTitle(original) : 'a session'}</h1>
         <span className="pill">Draft, not started</span>
         {original?.agent && <span className="t-meta nowrap">{original.agent}</span>}
-        <a href={format(back)} className="btn btn-sm push" onClick={(e) => { e.preventDefault(); navigate(back) }}>Open the original session</a>
+        <AppLink to={back} className="btn btn-sm push">Open the original session</AppLink>
       </div>
       <div className="session-split">
         <div className="session-column">
