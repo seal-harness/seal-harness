@@ -24,10 +24,12 @@
 --    @sahKill@. Exactly one identity is live at forwarding time (the
 --    security-critical scoping — design §4.6).
 --
--- 3. **PAT (fallback) uses @http.extraHeader@ in argv (memory, no file).**
---    The token lives only in the git config args (in-memory argv); it is
---    NEVER written to disk. The token-in-untrusted-memory residual is
---    documented (deploy keys preferred).
+-- 3. **PAT (fallback) passes @http.extraHeader@ in the environment (memory,
+--    no file).** The header travels in @GIT_CONFIG_PARAMETERS@ in the child's
+--    environment, never in argv, so it does not show in a process listing;
+--    the @gh@ path gets the raw token as @GH_TOKEN@. It is NEVER written to
+--    disk. The token-in-untrusted-memory residual is documented (deploy keys
+--    preferred).
 --
 -- 4. **Pinned @known_hosts@ (public data).** 'cdPinnedKnownHosts' is the
 --    compile-time-embedded GitHub host keys (tamper-resistant via
