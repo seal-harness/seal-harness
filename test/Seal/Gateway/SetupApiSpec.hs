@@ -56,7 +56,7 @@ import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
-import Seal.Gateway.Setup (SetupDeps (..))
+import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
 import Seal.Gateway.Health (HealthDeps (..), HealthSources (..), ProviderOutcome (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
@@ -634,6 +634,7 @@ harnessAppWith config paths ref calls tested = do
             { sdProvision = provisionDepsFor config paths
             , sdResolveProvider = resolver
             , sdListedModels = listedStore
+            , sdCheckRepo = sdCheckRepo stubSetupDeps
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adSecurityConfig = defaultSecurityConfig

@@ -128,6 +128,7 @@ openApiMeta = \case
   RouteRepoDelete -> api (match "repos" ./ capture oaRepoId ./ end) qend bodyless (resp (one ffBody)) M.delete
   RouteRepoDeployKey -> api (match "repos" ./ capture oaRepoId ./ match "deploy-key" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteRepoDeployKeyGenerate -> api (match "repos" ./ capture oaRepoId ./ match "deploy-key" ./ match "generate" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteRepoCheck -> api (match "repos" ./ capture oaRepoId ./ match "check" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteProvidersList -> api (match "providers" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteProviderModels -> api (match "providers" ./ capture oaText ./ match "models" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteProviderModelContext -> api (match "providers" ./ capture oaText ./ match "models" ./ capture oaText ./ match "context" ./ end) qend bodyless (resp (one ffBody)) M.get

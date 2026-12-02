@@ -14,6 +14,7 @@ import Data.Foldable (for_, forM_)
 import Data.Either (fromRight)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import GHC.Clock (getMonotonicTimeNSec)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Time (getCurrentTime)
@@ -140,6 +141,10 @@ import Seal.Security.TlsCert
 import Seal.Security.Vault (VaultConfig (..), VaultHandle (..), openVault)
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.SourceControl.Clone (lsRemoteRepo)
+import Seal.SourceControl.AccessCheck
+  ( AccessCheckDeps (..), accessLogLine, checkRepoAccess, httpProbeSend
+  , newSingleFlight, singleFlight )
+import Seal.SourceControl.Repo (SourceRepo (srId))
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.Session.AgentMetaCache
   ( agentMetaCacheDir, gcAgentMetaCache, agentMetaCacheKeepN )
@@ -607,6 +612,23 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- 'Nothing' if the vault is not configured — in that case /repo test
   -- surfaces 'vault locked' (fail-closed) and /repo info skips the advisory.
   repoSeam <- mkRepoTestSeam rt repoRegH agentRegH paths
+  -- The repository access check (POST /api/repos/:id/check). It runs here,
+  -- on the control plane, where the vault is: the token never travels to an
+  -- execution machine for a check. The probe uses the PROVIDER manager
+  -- @mgr@, never 'gatewayManager' (which adds Seal's service token to every
+  -- request). One check per repository at a time.
+  repoCheckGate <- newSingleFlight
+  let repoCheckDeps = AccessCheckDeps
+        { _accessCheck_send = httpProbeSend mgr
+        , _accessCheck_vault = readIORef (vrHandleRef rt)
+        , _accessCheck_lsRemote = rtsLsRemote repoSeam
+        , _accessCheck_clockMs = (`div` 1000000) <$> getMonotonicTimeNSec
+        , _accessCheck_timeoutMicros = 15000000
+        }
+      checkRepo sr = singleFlight repoCheckGate (srId sr) $ do
+        res <- checkRepoAccess repoCheckDeps sr
+        forM_ res (logIO logger InfoS . ls . accessLogLine sr)
+        pure res
   -- W5: persisting tab handle. Load the persisted tab list, drop tabs whose
   -- session.json is missing on disk (stale), and seed the TVar. Harness tabs
   -- (BoundHarness) are kept as-is; the periodic reconcile sweep (run later)
@@ -858,6 +880,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                   Left err -> pure (Left err)
                   Right rc' -> resolveProviderByName mh' mgr rc' name model callCounter
             , sdListedModels = listedModels
+            , sdCheckRepo = checkRepo
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef
