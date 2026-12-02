@@ -1051,15 +1051,14 @@ options, so the human has no such control in chat):
   while `readConvLines` drops undecodable lines (`ConvIndex.hs:88-93`). Search
   will be correct; `get` is not. File an issue. WU-6 pins the behaviour so the
   limitation is recorded rather than discovered as a bug report.
-- **`BIN_EXEC`/`gh` results are not in `secretOpcodes`** — a command echoing an
 - **`SECRET_MANAGE` secrets are persisted unredacted in the tool-call argument**
   (`cbInput`). A pre-existing transcript-hygiene bug, filed as **#381** and
   deliberately out of scope here (operator decision, round 3). This design only
   pins its own match unit to what `get` renders, so search adds no new
   disclosure over data already on disk.
-
+- **`BIN_EXEC`/`gh` results are not in `secretOpcodes`** — a command echoing an
   injected token is redacted by neither `get` nor search. This is a *result*
-  leak, wider than the argument leak above.
+  leak.
 - **Child-session search today matches only the first user message**
   (`Session.hs:832-838`), so it is nearly useless independent of this work.
   `include_children` supersedes it; the pre-existing path is not fixed here.
