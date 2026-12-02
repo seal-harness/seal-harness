@@ -184,7 +184,8 @@ import Seal.SourceControl.Repo
 import Seal.SourceControl.Registry
   ( RepoRegistryHandle (..), removeRepo, upsertRepo )
 import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
-import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked))
+import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked, VaultNotFound))
+import Seal.SourceControl.AccessCheck (accessResultJson)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (forkSession)
@@ -822,6 +823,12 @@ dispatchApi deps req respond =
     -- new public key + instructions. 404/400 as above.
     (m', ["api", "repos", rid, "deploy-key", "generate"]) | m' == methodPost ->
       respond =<< handleRepoDeployKeyGenerate deps rid
+    -- POST /api/repos/:id/check -> can Seal read the repository with its
+    -- saved sign-in? 200 {ok:true, how, latencyMs} or {ok:false, cause,
+    -- error}; 400 bad id, 404 unknown repo, vault not open -> the locked
+    -- vault answer. Nothing is stored.
+    (m', ["api", "repos", rid, "check"]) | m' == methodPost ->
+      respond =<< handleRepoCheck deps rid
     -- GET /api/secrets -> all vault key names (values are NEVER returned).
     -- 500 when the vault is unconfigured/locked. Trust boundary:
     -- loopback-only, matching /api/repos.
@@ -3327,6 +3334,27 @@ handleRepoUpdate deps ridTxt body =
                             bestEffortCommitRepos deps
                             broadcastReposChanged (adBroker deps)
                             pure (jsonOk (repoInfoJson repo'))
+
+-- | Handle POST /api/repos/:id/check. A check that asked the host (or found
+-- nothing to ask with) is 200 either way, with a fixed cause code on
+-- failure and never the host's text. Only "nothing was checked" is an
+-- HTTP error: a malformed id (400), an unknown repo (404), a vault that is
+-- not open (the locked-vault answer).
+handleRepoCheck :: ApiDeps -> Text -> IO Response
+handleRepoCheck deps ridTxt =
+  case mkRepoId ridTxt of
+    Left e -> pure (errJson status400 ("invalid repo id: " <> e))
+    Right rid -> do
+      eRepos <- rrhList (adRepoRegistry deps)
+      case eRepos of
+        Left err -> pure (errJson status500 err)
+        Right rs -> case findRepo rid rs of
+          Nothing -> pure (errJson status404 "repo not found")
+          Just r -> sdCheckRepo (adSetup deps) r >>= \case
+            Left VaultLocked -> pure vaultLockedJson
+            Left VaultNotFound -> pure vaultLockedJson
+            Left _ -> pure (errJson status500 "the vault could not be read")
+            Right res -> pure (jsonOk (accessResultJson res))
 
 -- | The secret name Seal gives a repository's own token or key:
 -- @seal-\<kind\>-\<id\>@.

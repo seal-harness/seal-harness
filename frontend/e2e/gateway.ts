@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { startFakeGithub } from './fake-github'
 import { startFakeOllama } from './fake-ollama'
 import { startFakeOpenAI } from './fake-openai'
 
@@ -36,6 +37,9 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
   const home = await mkdtemp(join(tmpdir(), 'seal-e2e-'))
   const ollama = await startFakeOllama()
   const openai = await startFakeOpenAI()
+  // github.com, as far as this gateway can tell: its HTTPS goes through a
+  // local proxy to a stand-in, signed by a throwaway authority it alone trusts.
+  const github = await startFakeGithub()
   await mkdir(join(home, 'config'), { recursive: true })
   const bin2 = await standInBin()
 
@@ -56,7 +60,15 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
   const log = createWriteStream(opts.log)
   const child = spawn(bin, ['serve'], {
     cwd: home, // its log stays out of the repository
-    env: { ...process.env, SEAL_HOME: home, PATH: `${bin2}:${process.env.PATH ?? ''}` },
+    env: {
+      ...process.env,
+      SEAL_HOME: home,
+      PATH: `${bin2}:${process.env.PATH ?? ''}`,
+      https_proxy: github.proxyUrl,
+      HTTPS_PROXY: github.proxyUrl,
+      SSL_CERT_FILE: github.caFile,
+      SYSTEM_CERTIFICATE_PATH: github.caFile,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true, // its own process group, so stop() reaches anything it starts
   })
@@ -98,6 +110,7 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
     await rm(bin2, { recursive: true, force: true })
     ollama.server.close()
     await openai.close()
+    await github.close()
   }
 
   try {

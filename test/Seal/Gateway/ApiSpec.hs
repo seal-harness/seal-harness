@@ -18,6 +18,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Either (isRight)
 import Data.Maybe (fromJust, fromMaybe, isJust, listToMaybe, mapMaybe)
@@ -63,7 +64,7 @@ import Seal.Core.Types
   ( ModelId (..), SessionId, mkSystemSessionId, mkSessionId, sessionIdText
   , ToolCallId (..), OpName (..) )
 import Seal.Gateway.API
-import Seal.Gateway.Setup (stubSetupDeps)
+import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
@@ -91,6 +92,7 @@ import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.Session.Workdir (SessionExec (..))
 import Seal.Session.ExecCache (newSessionExecCache)
 import Seal.SourceControl.Clone (stubCloneDeps)
+import Seal.SourceControl.AccessCheck (AccessCause (..), AccessHow (..), AccessResult (..), accessHeadline)
 import Seal.Tools.Exec.Types (RemotePath, mkRemotePath)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
@@ -111,6 +113,7 @@ import Seal.ISA.RepeatDetect (SessionRepeatRegistry, newSessionRepeatRegistry)
 import Seal.Skills.Backend qualified as Skill (markdownSkillBackend, noneBackend, sbCreate)
 import Seal.Skills.Types (Skill (..), mkSkillId)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..), mkRepoRegistryHandle)
+import Seal.SourceControl.Repo (SourceRepo (..))
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHandle)
 import Seal.Handles.Tab (TabKind (KindAi, KindHarness, KindProvider))
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
@@ -4445,6 +4448,73 @@ spec = describe "Seal.Gateway.API" $ do
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
+
+    describe "POST /api/repos/:id/check" $ do
+      let addRepo app = do
+            req <- testPost ["api", "repos"]
+              (A.encode (A.object
+                [ "id" .= ("docs" :: T.Text)
+                , "url" .= ("https://github.com/acme/docs.git" :: T.Text)
+                , "vcs_kind" .= ("github" :: T.Text)
+                , "credential" .= A.object [ "kind" .= ("pat" :: T.Text), "vault_key" .= ("seal-pat-docs" :: T.Text) ]
+                ]))
+            (st, _) <- runAppBody app req
+            st `shouldBe` 201
+          withCheck tmp answer = do
+            deps <- mkRepoApp tmp
+            seen <- newIORef []
+            let check r = modifyIORef' seen (r :) >> answer
+            pure (apiApp deps { adSetup = stubSetupDeps { sdCheckRepo = check } }, seen)
+          postCheck app rid = runAppBody app =<< testPost ["api", "repos", rid, "check"] ""
+          keysOf body = case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> Just (sort (map Key.toText (KeyMap.keys o)))
+            _ -> Nothing
+
+      it "a pass is 200 {ok, how, latencyMs} and checks the stored repository" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withCheck tmp (pure (Right (AccessOk AccessOverHttps 42)))
+          addRepo app
+          (st, body) <- postCheck app "docs"
+          st `shouldBe` 200
+          A.decode body `shouldBe` Just (A.object [ "ok" .= True, "how" .= ("https" :: T.Text), "latencyMs" .= (42 :: Int) ])
+          checked <- readIORef seen
+          map srUrl checked `shouldBe` ["https://github.com/acme/docs.git"]
+
+      it "a failure is 200 {ok:false, cause, error} with nothing else" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withCheck tmp (pure (Right (AccessFailed AccessTokenRejected)))
+          addRepo app
+          (st, body) <- postCheck app "docs"
+          st `shouldBe` 200
+          keysOf body `shouldBe` Just ["cause", "error", "ok"]
+          A.decode body `shouldBe` Just (A.object
+            [ "ok" .= False, "cause" .= ("token-rejected" :: T.Text), "error" .= accessHeadline AccessTokenRejected ])
+
+      it "an unknown repository is 404 and nothing is checked" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withCheck tmp (pure (Right (AccessOk AccessOverHttps 1)))
+          (st, _) <- postCheck app "nope"
+          st `shouldBe` 404
+          readIORef seen `shouldReturn` []
+
+      it "a malformed id is 400" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withCheck tmp (pure (Right (AccessOk AccessOverHttps 1)))
+          (st, _) <- postCheck app "bad.id"
+          st `shouldBe` 400
+          readIORef seen `shouldReturn` []
+
+      it "a vault that is not open gets the locked-vault answer, never a result" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withCheck tmp (pure (Left VaultLocked))
+          addRepo app
+          (st, body) <- postCheck app "docs"
+          st `shouldBe` 500
+          case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> do
+              lookupK "code" o `shouldBe` Just (A.String "vault_locked")
+              lookupK "ok" o `shouldBe` Nothing
+            _ -> expectationFailure "expected a JSON object"
 
     it "GET /api/repos returns 200 + [] when the registry is empty" $
       withSystemTempDirectory "seal-repos" $ \tmp -> do

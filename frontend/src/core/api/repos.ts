@@ -1,4 +1,4 @@
-import { arr, DecodeError, nullable, obj, str, type Decoder } from '../decode'
+import { arr, DecodeError, nullable, num, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { request, type Result } from './client'
 
@@ -62,3 +62,29 @@ export const updateRepo = (ports: Ports, id: string, body: RepoBody): Promise<Re
 
 export const deleteRepo = (ports: Ports, id: string): Promise<Result<null>> =>
   request(ports, { method: 'DELETE', path: path(id) }, () => null)
+
+/**
+ * Whether Seal can read a repository with its saved sign-in. A failure
+ * carries only a cause code; the client words it, never the host.
+ */
+export type RepoCheck =
+  | { ok: true; how: 'https' | 'ssh'; latencyMs: number }
+  | { ok: false; cause: string }
+
+const repoCheck: Decoder<RepoCheck> = (v, at = '') => {
+  const o = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  if (o.ok === true) {
+    const how = o.how === 'ssh' ? 'ssh' : o.how === 'https' ? 'https' : null
+    if (how === null) throw new DecodeError(`${at}.how: unknown way`)
+    return { ok: true, how, latencyMs: num(o.latencyMs, `${at}.latencyMs`) }
+  }
+  if (o.ok === false) return { ok: false, cause: str(o.cause, `${at}.cause`) }
+  throw new DecodeError(`${at}.ok: true or false`)
+}
+
+/** GitHub gets 10 seconds; the deadline leaves room for the vault and the way there. */
+const CHECK_DEADLINE_MS = 20_000
+
+/** Check the saved sign-in against the repository. Nothing is stored. */
+export const checkRepo = (ports: Ports, id: string): Promise<Result<RepoCheck>> =>
+  request(ports, { method: 'POST', path: `${path(id)}/check`, body: {} }, repoCheck, CHECK_DEADLINE_MS)

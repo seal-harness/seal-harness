@@ -24,10 +24,12 @@
 --    @sahKill@. Exactly one identity is live at forwarding time (the
 --    security-critical scoping — design §4.6).
 --
--- 3. **PAT (fallback) uses @http.extraHeader@ in argv (memory, no file).**
---    The token lives only in the git config args (in-memory argv); it is
---    NEVER written to disk. The token-in-untrusted-memory residual is
---    documented (deploy keys preferred).
+-- 3. **PAT (fallback) passes @http.extraHeader@ in the environment (memory,
+--    no file).** The header travels in @GIT_CONFIG_PARAMETERS@ in the child's
+--    environment, never in argv, so it does not show in a process listing;
+--    the @gh@ path gets the raw token as @GH_TOKEN@. It is NEVER written to
+--    disk. The token-in-untrusted-memory residual is documented (deploy keys
+--    preferred).
 --
 -- 4. **Pinned @known_hosts@ (public data).** 'cdPinnedKnownHosts' is the
 --    compile-time-embedded GitHub host keys (tamper-resistant via
@@ -57,17 +59,22 @@ module Seal.SourceControl.Clone
   , withCloneTarget
   , cloneRepo
   , lsRemoteRepo
+  , lsRemoteTimeoutMicros
+  , cloneWithin
   , renderCloneError
   , renderPatHeader
+  , patAuthorization
   , stubCloneDeps
   ) where
 
 import Control.Exception (bracket, try)
+import System.Timeout (timeout)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base64 qualified as B64
 import Data.IORef (readIORef)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -118,6 +125,8 @@ data CloneError
     -- cleartext key never made it to the agent — fail closed.
   | CloneGitFailed Int
     -- ^ @git@ exited non-zero. Carries the exit code ONLY — NO stderr (§5.4).
+  | CloneTimedOut
+    -- ^ @git@ did not finish in time and was stopped.
   deriving stock (Eq, Show)
 
 -- | Render a 'CloneError' to the exact user-facing message used by the slash
@@ -141,6 +150,8 @@ renderCloneError = \case
     "ssh-agent error: " <> msg
   CloneGitFailed n ->
     "git failed (exit " <> T.pack (show n) <> ")"
+  CloneTimedOut ->
+    "git did not finish in time"
 
 ----------------------------------------------------------------------------
 -- ClonePlan (pure — no IO, no vault)
@@ -555,13 +566,18 @@ resolveVaultHandle deps = do
 -- 'TE.decodeUtf8Lenient' is lossless.
 renderPatHeader :: SourceRepo -> ByteString -> Text
 renderPatHeader repo tokenBytes =
+  "Authorization: " <> TE.decodeUtf8Lenient (patAuthorization repo tokenBytes)
+
+-- | The @Authorization@ header value alone (@Basic \<base64(user:token)\>@),
+-- as 'renderPatHeader' renders it. The repository access check sends exactly
+-- this value, so the check and the clone sign in the same way.
+patAuthorization :: SourceRepo -> ByteString -> ByteString
+patAuthorization repo tokenBytes =
   let userBytes = case srCredential repo of
         CredPat _            -> "x-access-token"
         CredMachineUser _ u  -> TE.encodeUtf8 u
         CredDeployKey _       -> "x-access-token"
-      basic = userBytes <> ":" <> tokenBytes
-      encoded = B64.encode basic
-  in "Authorization: Basic " <> TE.decodeUtf8Lenient encoded
+  in "Basic " <> B64.encode (userBytes <> ":" <> tokenBytes)
 
 ----------------------------------------------------------------------------
 -- Private temp file writer (random suffix + O_EXCL — §5.5)
@@ -629,13 +645,15 @@ cloneRepo deps destDir repo =
 -- | @git ls-remote@ a 'SourceRepo' (for @/repo test@). Same seam as
 -- 'cloneRepo'; on success returns the first line of stdout
 -- (@<sha>\\t<ref>@ — W5 echoes it). On non-zero exit → 'CloneGitFailed' with
--- the exit code ONLY (no stderr).
+-- the exit code ONLY (no stderr). A @git@ that has not finished after
+-- 'lsRemoteTimeoutMicros' is stopped → 'CloneTimedOut', so a host that never
+-- answers cannot hold the caller.
 lsRemoteRepo
   :: CloneDeps -> SourceRepo -> IO (Either CloneError Text)
 lsRemoteRepo deps repo =
   resolveCloneTarget deps repo >>= \case
     Left e -> pure (Left e)
-    Right target -> withCloneTarget target $ \env -> do
+    Right target -> withCloneTarget target $ \env -> cloneWithin lsRemoteTimeoutMicros $ do
       let gitArgs = ceGitConfigArgsList env
                      <> ["ls-remote", "--", T.unpack (ceUrl env)]
       (ec, out, _err) <-
@@ -648,6 +666,16 @@ lsRemoteRepo deps repo =
       let l = BS.takeWhile (/= nl) bs
       in TE.decodeUtf8Lenient l
     nl = 10  -- '\n'
+
+-- | How long @git ls-remote@ may run: 15 seconds.
+lsRemoteTimeoutMicros :: Int
+lsRemoteTimeoutMicros = 15000000
+
+-- | Run a git step for at most the given microseconds. A step still running
+-- then is interrupted ('withCreateProcess' stops its child process) and the
+-- result is 'CloneTimedOut'.
+cloneWithin :: Int -> IO (Either CloneError a) -> IO (Either CloneError a)
+cloneWithin micros act = fromMaybe (Left CloneTimedOut) <$> timeout micros act
 
 -- | Render 'ceGitConfigArgs' as a list of 'String' for the git argv. Each
 -- element is already a complete argv token (@-c@ / @http.extraHeader=...@).

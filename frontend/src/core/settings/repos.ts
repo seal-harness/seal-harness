@@ -1,10 +1,11 @@
-import type { Result } from '../api/client'
+import type { ApiError, Result } from '../api/client'
 import { getFeatures } from '../api/health'
-import { createRepo, deleteRepo, listRepos, updateRepo, type Repo, type RepoBody, type RepoSignIn } from '../api/repos'
+import { checkRepo, createRepo, deleteRepo, listRepos, updateRepo, type Repo, type RepoBody, type RepoCheck, type RepoSignIn } from '../api/repos'
 import { listSecretNames } from '../api/secrets'
 import type { Ports } from '../ports'
 import { createStore } from '../store'
 import type { Drift } from './drafts'
+import type { Tone } from './providers'
 import { createItemList } from './list'
 import { createSelection } from './selection'
 
@@ -205,6 +206,60 @@ export function signInChangeBody(r: Repo, c: SignInChange): RepoBody {
   }
 }
 
+/**
+ * Where the access check of one repository stands: running, answered (the
+ * repository can or can't be read), or not checked at all (no answer, the
+ * vault is locked).
+ */
+export type RepoCheckState =
+  | { phase: 'checking' }
+  | { phase: 'done'; result: RepoCheck }
+  | { phase: 'failed'; error: ApiError }
+
+/** The fixed sentence for each reason Seal could not read a repository. */
+const CHECK_FAILURES: Record<string, (r: Repo) => string> = {
+  'token-rejected': () => 'GitHub rejected the token. It may have expired or been revoked. Type a new token and save it.',
+  'not-found': (r) => `GitHub shows no repository ${ownerName(r)} to this token. Check the owner and name, and that the token was given access to this repository.`,
+  forbidden: () => 'The token can see this repository but not read its files. A fine-grained token needs Contents: read; a classic token needs the repo scope.',
+  'sso-required': () => 'This organization uses single sign-on. Authorize the token for the organization on GitHub, then test again.',
+  'rate-limited': () => 'GitHub is limiting requests for this token. Wait a minute, then test again.',
+  moved: () => 'GitHub says this repository has moved. Check the owner and name.',
+  'host-error': () => 'GitHub had a problem answering. Try again later.',
+  'unexpected-answer': () => 'The answer from github.com was not a Git repository. A proxy or network login page may be in the way.',
+  unreachable: () => 'Seal could not reach github.com from this machine. Check its network connection.',
+  'timed-out': () => 'GitHub did not answer within 10 seconds. Try again.',
+  'secret-missing': (r) => `The stored token ${r.vaultKey} is not in the vault. Type the token again and save it.`,
+  'key-not-accepted': () => "GitHub did not let this key read the repository. Check that the public key is added under the repository's Deploy keys.",
+  unsupported: () => "Seal can't check this address. Only https://github.com repositories can be checked.",
+}
+
+function ownerName(r: Repo): string {
+  const a = splitAddress(r.url)
+  return a ? `${a.owner}/${a.name}` : r.id
+}
+
+/** Why Seal could not read the repository, worded only from the cause code and what the page already knows. */
+export const checkFailureSentence = (cause: string, r: Repo): string =>
+  (Object.prototype.hasOwnProperty.call(CHECK_FAILURES, cause) ? CHECK_FAILURES[cause]?.(r) : undefined) ?? 'Seal could not check this repository.'
+
+/** The detail of a passed check: how long it took and how Seal signed in. */
+export const checkPassDetail = (c: Extract<RepoCheck, { ok: true }>): string =>
+  `${c.latencyMs} ms · over ${c.how === 'ssh' ? 'SSH' : 'HTTPS'}`
+
+/** The list row's short word for the last check, or null when there is none to show. */
+export function checkPill(state: RepoCheckState | undefined): { text: string; tone: Tone } | null {
+  if (!state || state.phase === 'failed') return null
+  if (state.phase === 'checking') return { text: 'Checking…', tone: 'plain' }
+  return state.result.ok ? { text: 'Can read', tone: 'ok' } : { text: "Can't read", tone: 'bad' }
+}
+
+/** Why Test access can't run for this form now, or null. It always uses what is saved. */
+export function checkBlocked(r: Repo, f: RepoForm): string | null {
+  if (f.token !== '') return 'Test access uses the saved token. Save the new token first.'
+  if (urlFor(r, f) !== r.url) return 'Test access uses the saved address. Save the change first.'
+  return null
+}
+
 const refused = (message: string): Result<never> => ({ ok: false, error: { kind: 'refused', message } })
 
 /** The Repositories page. A token passes through `create` or `save` once and is never kept. */
@@ -218,11 +273,26 @@ export function createReposPage(ports: Ports) {
   // The names of stored secrets, offered as a token instead of pasting one; read once, when asked.
   const secretNames = createStore<string[]>([])
   let secretsAsked = false
+  // The last access check of each repository, by id. Kept in the page only: nothing is stored.
+  const checks = createStore<Readonly<Record<string, RepoCheckState>>>({})
+  const setCheck = (id: string, c: RepoCheckState | null) => {
+    const rest = Object.fromEntries(Object.entries(checks.get()).filter(([k]) => k !== id))
+    checks.set(c === null ? rest : { ...rest, [id]: c })
+  }
+  /** Check the saved sign-in. A check already running for the repository is not started again. */
+  async function check(id: string): Promise<void> {
+    if (checks.get()[id]?.phase === 'checking') return
+    setCheck(id, { phase: 'checking' })
+    const r = await checkRepo(ports, id)
+    setCheck(id, r.ok ? { phase: 'done', result: r.value } : { phase: 'failed', error: r.error })
+  }
   return {
     list,
     selection,
     signInChange,
     secretNames,
+    checks,
+    check,
     /** Read the names of the stored secrets. None are offered when the vault can't be read. */
     loadSecretNames() {
       if (secretsAsked) return
@@ -253,7 +323,7 @@ export function createReposPage(ports: Ports) {
       const problem = signInChangeProblem(cur, c)
       if (problem) return refused(problem)
       const r = await updateRepo(ports, id, signInChangeBody(cur, c))
-      if (r.ok) list.put(r.value)
+      if (r.ok) { list.put(r.value); void check(id) }
       else if (r.error.kind === 'unknown') await list.reload()
       return r
     },
@@ -263,6 +333,8 @@ export function createReposPage(ports: Ports) {
       const r = await createRepo(ports, newRepoBody(f, list.get().data ?? []))
       if (r.ok || r.error.kind === 'unknown') await list.reload()
       if (r.ok) selection.choose({ kind: 'item', id: r.value.id })
+      // A token can be checked right away. A deploy key can't pass before it is added on GitHub.
+      if (r.ok && usesToken(f.signIn)) void check(r.value.id)
       return r
     },
     /** Save the form. With `base`, the version the form started from, a change made elsewhere since is refused. */
@@ -272,15 +344,18 @@ export function createReposPage(ports: Ports) {
       if (base && repoDrift(base, f, cur) === 'changed') return refused('This repository was changed elsewhere. Choose a version before saving.')
       const problem = repoChangeProblem(cur, f)
       if (problem) return refused(problem)
-      const r = await updateRepo(ports, id, repoChangeBody(cur, f))
+      const body = repoChangeBody(cur, f)
+      const r = await updateRepo(ports, id, body)
       if (r.ok) list.put(r.value)
       else if (r.error.kind === 'unknown') await list.reload()
+      // A token repository's new address or token is checked once it is saved; other saves keep the last result.
+      if (r.ok && usesToken(cur.signIn) && (body.url !== cur.url || body.token !== undefined)) void check(id)
       return r
     },
     async remove(id: string): Promise<Result<null>> {
       const r = await deleteRepo(ports, id)
       if (r.ok || r.error.kind === 'unknown') await list.reload()
-      if (r.ok) selection.choose({ kind: 'none' })
+      if (r.ok) { selection.choose({ kind: 'none' }); setCheck(id, null) }
       return r
     },
   }

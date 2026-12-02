@@ -463,7 +463,8 @@ test('repositories: add one with an access token, which is sent once and never s
   await page.getByLabel('Name in Seal').fill('e2e-tools')
   await expect(settings(page).getByRole('status')).toContainText('already set up')
   await expect(create).toBeDisabled()
-  expect(changes.filter((c) => c.startsWith('POST'))).toHaveLength(1)
+  // The repository was created once; its access check is not a change.
+  expect(changes.filter((c) => c.startsWith('POST') && !c.includes('/check'))).toHaveLength(1)
 })
 
 test('repositories: the address can change while the sign-in stays; removing says what is left behind', async ({ page }) => {
@@ -476,18 +477,19 @@ test('repositories: the address can change while the sign-in stays; removing say
   await expect(page.getByRole('radio', { name: /Deploy key/ })).toBeDisabled()
   await page.getByLabel('Owner').fill('acme-docs')
   await settings(page).getByRole('button', { name: 'Save changes' }).click()
-  await expect(settings(page).getByRole('status').first()).toHaveText(/^Saved/)
-  expect(changes).toEqual(['PUT /api/repos/e2e-docs {"url":"https://github.com/acme-docs/e2e-docs.git","vcs_kind":"github","credential":{"kind":"pat","vault_key":"seal-pat-e2e-docs"}}'])
+  await expect(settings(page).locator('.editor-actions').getByRole('status')).toHaveText(/^Saved/)
+  expect(changes.filter((c) => !c.includes('/check'))).toEqual(['PUT /api/repos/e2e-docs {"url":"https://github.com/acme-docs/e2e-docs.git","vcs_kind":"github","credential":{"kind":"pat","vault_key":"seal-pat-e2e-docs"}}'])
 
   await settings(page).getByRole('button', { name: 'Remove repository' }).click()
   const dialog = page.getByRole('dialog', { name: 'Remove e2e-docs?' })
   await expect(dialog).toContainText('stays in the vault as the secret seal-pat-e2e-docs')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
-  expect(changes).toHaveLength(1)
+  const edits = () => changes.filter((c) => !c.includes('/check'))
+  expect(edits()).toHaveLength(1)
   await settings(page).getByRole('button', { name: 'Remove repository' }).click()
   await dialog.getByRole('button', { name: 'Remove repository' }).click()
   await expect(list.getByRole('button', { name: /e2e-docs/ })).toHaveCount(0)
-  expect(changes[1]).toBe('DELETE /api/repos/e2e-docs')
+  expect(edits()[1]).toBe('DELETE /api/repos/e2e-docs')
 })
 
 test('repositories: a sign-in change asks first, is one change, and the old token goes only after the new one is stored', async ({ page }) => {
@@ -512,7 +514,7 @@ test('repositories: a sign-in change asks first, is one change, and the old toke
   await expect(dialog).toHaveCount(0)
   await expect(list.getByRole('button', { name: /e2e-swap/ })).toContainText('Bot account')
   await expect(page.getByLabel('Bot account', { exact: true })).toHaveValue('seal-bot')
-  expect(changes).toHaveLength(1)
+  expect(changes.filter((c) => !c.includes('/check'))).toHaveLength(1)
   const stored = await (await page.request.get('/api/repos/e2e-swap')).json()
   expect(stored).toMatchObject({ credential: { kind: 'machine_user', vault_key: 'seal-machine_user-e2e-swap', username: 'seal-bot' } })
   const secrets = JSON.stringify(await (await page.request.get('/api/secrets')).json())

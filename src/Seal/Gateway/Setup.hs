@@ -84,6 +84,8 @@ import Seal.Security.Vault
   ( UnlockMode (UnlockStartup), VaultConfig (..), VaultHandle (..), openVault )
 import Seal.Security.Vault.Age
   ( AgeIdentity (..), AgeRecipient (..), VaultError (..) )
+import Seal.SourceControl.AccessCheck (AccessResult)
+import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
   ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
   , StepStatus (..), deriveSetupState )
@@ -111,6 +113,10 @@ data SetupDeps = SetupDeps
   , sdListedModels    :: ListedModels
     -- ^ The model names each provider last really listed, kept in memory so
     -- every model picker can offer them.
+  , sdCheckRepo       :: SourceRepo -> IO (Either VaultError AccessResult)
+    -- ^ Whether Seal can read a repository with its saved sign-in
+    -- (@POST \/api\/repos\/:id\/check@). 'Left' when nothing could be
+    -- checked. Real wiring sends one probe on the provider TLS manager.
   }
 
 -- | Everything the handlers need from the running gateway. Built at the
@@ -151,6 +157,7 @@ stubSetupDeps = SetupDeps
       }
   , sdResolveProvider = \_ _ -> pure (Left "stub setup deps")
   , sdListedModels = noListedModels
+  , sdCheckRepo = \_ -> pure (Left VaultLocked)
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"

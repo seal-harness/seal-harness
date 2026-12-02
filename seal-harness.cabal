@@ -227,6 +227,7 @@ library
           Seal.SourceControl.AgentRegistry
           Seal.SourceControl.Clone
           Seal.SourceControl.GithubKeys
+          Seal.SourceControl.AccessCheck
          Seal.Signal.Config
          Seal.Telegram.Config
          Seal.Channels.Config
@@ -693,6 +694,7 @@ test-suite tests
         Seal.SourceControl.RegistrySpec
         Seal.SourceControl.AgentRegistrySpec
         Seal.SourceControl.CloneSpec
+        Seal.SourceControl.AccessCheckSpec
         Seal.Text.LineFileSpec
          Seal.Tools.Ssh.AgentSpec
          Seal.Tools.Exec.TypesSpec

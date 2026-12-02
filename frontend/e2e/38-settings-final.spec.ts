@@ -41,7 +41,8 @@ test('repositories: changing only the bot account keeps the stored token', async
     await dialog.getByRole('button', { name: 'Change sign-in' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(page.getByLabel('Bot account', { exact: true })).toHaveValue('new-bot')
-    expect(changes).toHaveLength(1)
+    // The new sign-in is checked afterwards; that check is not a change.
+    expect(changes.filter((c) => !c.includes('/check'))).toHaveLength(1)
     expect(changes[0]).not.toContain('token"')
     const secrets = (await (await page.request.get('/api/secrets')).json()) as unknown
     expect(JSON.stringify(secrets)).toContain('seal-machine_user-e2e-bot38')
