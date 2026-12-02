@@ -88,3 +88,29 @@ const CHECK_DEADLINE_MS = 20_000
 /** Check the saved sign-in against the repository. Nothing is stored. */
 export const checkRepo = (ports: Ports, id: string): Promise<Result<RepoCheck>> =>
   request(ports, { method: 'POST', path: `${path(id)}/check`, body: {} }, repoCheck, CHECK_DEADLINE_MS)
+
+/**
+ * A repository's branches and its default one, as GitHub lists them to the
+ * saved sign-in. A failure carries only the access check's cause code.
+ */
+export type RepoBranches =
+  | { ok: true; branches: string[]; defaultBranch: string | null; truncated: boolean }
+  | { ok: false; cause: string }
+
+const repoBranches: Decoder<RepoBranches> = (v, at = '') => {
+  const o = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  if (o.ok === true) {
+    return {
+      ok: true,
+      branches: arr(str)(o.branches, `${at}.branches`),
+      defaultBranch: nullable(str)(o.default, `${at}.default`),
+      truncated: o.truncated === true,
+    }
+  }
+  if (o.ok === false) return { ok: false, cause: str(o.cause, `${at}.cause`) }
+  throw new DecodeError(`${at}.ok: true or false`)
+}
+
+/** List the branches of a repository from Settings. Nothing is stored. */
+export const listBranches = (ports: Ports, id: string): Promise<Result<RepoBranches>> =>
+  request(ports, { method: 'GET', path: `${path(id)}/branches` }, repoBranches, CHECK_DEADLINE_MS)
