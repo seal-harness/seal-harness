@@ -86,8 +86,8 @@ export const NOTES: NoteSection[] = [
     scenes: both('WorkFirstSession'),
     items: [
       '**Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server\'s defaults, and the app says so instead of naming them.',
-      '**Repository is a text box ("No repository"), not a menu; "Attach files" added, so the bar wraps.** Any git address can be typed; the repositories from Settings and the ones used before are offered as suggestions.',
-      '**"Add Seal Harness front matter" and "Use a one-off agent file" added under the message box.** The old app offered both when a session was set up.',
+      '**Repository comes first, before the agent and model pickers; "Attach files" added, so the bar wraps.** The repository is the first choice: one that is picked brings its own agent, so the Agent picker then goes away.',
+      '**"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The old app offered both when a session was set up.',
       '**The first hint says "Agent and model come from setup unless you choose others here."** No choice is remembered for the next session.',
       '**"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.',
     ],
