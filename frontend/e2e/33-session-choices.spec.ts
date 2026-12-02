@@ -34,19 +34,21 @@ async function withAgent(page: Page, system: string, body: (id: string) => Promi
 async function startWithRepo(page: Page, text: string) {
   await message(page).fill(text)
   await page.getByLabel('Repository').fill(repo.url)
-  await expect(page.getByText('an agent, None or an agent file you choose here is kept')).toBeVisible()
+  await expect(page.getByText("runs the agent it defines in .agents/agents.md")).toBeVisible()
+  // The repository brings its agent, so there is no agent to choose with it.
+  await expect(page.getByRole('combobox', { name: 'Agent' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Start session' }).click()
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/, { timeout: 60_000 })
 }
 
-test('repository + chosen agent keeps the chosen agent', async ({ page }) => {
+test("repository after an agent was chosen: the repository's own agent is used", async ({ page }) => {
   const chosen = 'You are the agent chosen for this session.'
   await withAgent(page, chosen, async (agent) => {
     await page.goto('/?ui=new')
     await page.getByRole('combobox', { name: 'Agent' }).selectOption(agent)
     await startWithRepo(page, `prompt-has: ${chosen} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
-    await expect(promptRow(page)).toContainText(`${chosen}=yes; ${REPO_AGENT_TEXT}=no`)
-    expect((await listed(page, sessionId(page)))?.agent).toBe(agent)
+    await expect(promptRow(page)).toContainText(`${chosen}=no; ${REPO_AGENT_TEXT}=yes`)
+    expect((await listed(page, sessionId(page)))?.agent).toMatch(/agents-md$/)
   })
 })
 
@@ -60,14 +62,14 @@ test('repository + nothing chosen uses agents.md', async ({ page }) => {
   }, { asDefault: true })
 })
 
-test('repository + None runs without any agent', async ({ page }) => {
+test("repository after None was chosen: the repository's own agent is used", async ({ page }) => {
   const usual = 'You are the usual default agent.'
   await withAgent(page, usual, async () => {
     await page.goto('/?ui=new')
     await page.getByRole('combobox', { name: 'Agent' }).selectOption({ label: 'None' })
     await startWithRepo(page, `prompt-has: ${usual} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
-    await expect(promptRow(page)).toContainText(`${usual}=no; ${REPO_AGENT_TEXT}=no`)
-    expect((await listed(page, sessionId(page)))?.agent).toBeNull()
+    await expect(promptRow(page)).toContainText(`${usual}=no; ${REPO_AGENT_TEXT}=yes`)
+    expect((await listed(page, sessionId(page)))?.agent).toMatch(/agents-md$/)
   }, { asDefault: true })
 })
 
