@@ -397,11 +397,12 @@ data SessionHits = SessionHits
   , shUnreadable :: !Bool   -- ^ transcript could not be read (Designer F-9), so
                             --   the footer can say so rather than letting the
                             --   caller report "no match" as fact
-  , shOtherAuthor :: !Int   -- ^ hits that matched but the AUTHOR filter rejected
-                            --   (Designer R3-D1). The fold counts every block
-                            --   BEFORE filtering, so this is free; without it
-                            --   §6.3's from:user miss string reports a count no
-                            --   code path can produce.
+  , shOtherAuthor :: !Int   -- ^ HITS in this session that matched the query but
+                            --   the author filter rejected. Unit: hits, like
+                            --   shTotal. The opcode aggregates these into a
+                            --   SESSION count for §6.3's hint — see §6.2 step 5
+                            --   (CTO F3: the field is hits, the string says
+                            --   "session(s)"; both units are now named).
   } deriving stock (Eq, Show)
 
 -- | Directory-based, not session-id-based (gate finding: child transcripts
@@ -517,6 +518,14 @@ is not this feature's work**.
    renderBlock block, width-bounded, and a WU-3 test asserts
    snippetText b == renderBlock b for all four constructors, including the
    empty-content and [tool error] cases.
+
+   **Ownership inverted so there is no import cycle** (CTO round-4 F1).
+   `renderBlock` is private in `Seal.ISA.Ops.Session`, which ALREADY imports
+   `Seal.Session.Search` (`Session.hs:56`) — so the engine cannot import it
+   back. Therefore `Seal.Session.Search` owns and exports
+   `snippetText :: ContentBlock -> Text`, and `Session.hs` defines
+   `renderBlock = snippetText`: one line, no cycle, no new module, and `get`
+   and search stay byte-identical.
 What IS this feature's business: search must not become a NEW oracle over that
 already-present data. So the match unit is pinned to what `get` renders —
 exactly the disclosure `get` already makes, no wider.
@@ -679,12 +688,28 @@ includes archived; a child id named in `sessions` is invisible unless
    Set `sqFirstMessageHarness = True` (§5.1) when EITHER this is a child
    transcript OR `smChannel` ∈ {"agent", "cron"} — the delegation, handoff and
    cron cases all have a model-authored first message, and handoff/cron
+**Every filter gets an agent-facing property description** (Designer round-4
+F3 — six had none, and `since`/`before` reject at authorize time so a guessed
+ISO datetime is an unrecoverable error):
+
+- `since`/`before`: `YYYY-MM-DD` only, UTC day boundaries
+- `sessions`: array of exact session ids; narrows only, never widens
+- `repo`: case-insensitive SUBSTRING on the repo URL (not a glob)
+- `channel`: exact, case-insensitive; open set (`cli|web|telegram|signal|api|agent|cron`)
+- `agent`: bare or repo-qualified agent def id
+
    sessions are TOP-LEVEL so directory nesting cannot identify them
    (PM round-3 finding 1: rev 8 stated this in §3.3 but plumbed only the child
    case, so a handoff goal would still render `[user]`).
 5. Call `searchTranscriptDir` with `sqDescription` populated. The **engine**
    matches the description only under `FilterAny` (Decision 2) and sets
    `shDescOnly`; drop sessions where `shTotal == 0` and `shDescOnly == False`.
+
+   A session retained only by `shOtherAuthor > 0` is NOT a result row: it
+   contributes one to the cross-filter hint count (§6.3) and nothing else — no
+   header, no snippets — and it must survive this drop to do so. Without that
+   carve-out the hint's `<n>` is computed from sessions already discarded
+   (CTO F2 and PM finding 77 converge here).
 
    Single owner, stated plainly (Architect finding 6: §5.1 and §6.2 both
    claimed this, implying different `shTotal` values): the ENGINE owns it. The
@@ -1105,6 +1130,13 @@ Then by hand:
 |---|---|
 | ask in Telegram: find where I asked about X | DoD 1 |
 | same in Signal | DoD 1 |
+
+**Signal prerequisite** (PM round-4 finding 76; row 45 claimed §7b said this and
+it did not): Signal requires `signal-cli`, deliberately absent from the dev
+shell (`flake.nix:123`). If unavailable, the PR records Signal as **not verified
+by hand** and relies on the shared chat-loop path — both channels route through
+`handleSend` → `runSessionTurn`.
+
 | from: user over the fixture set returns only session 1 | DoD 2 |
 | take a #N from output, call get around_index=N, confirm it is the hit | DoD 3 |
 | hits: matches a manual count | DoD 4 |
@@ -1297,7 +1329,7 @@ three cited test lines are exactly as the design describes.
 |---|---|---|---|
 | 46 | **Legacy `SESSION_SEARCH archived=true` would silently search ACTIVE sessions** — `handleSearch` is shared with the shim, whose only non-query control is that boolean | BLOCKER | §6.1 mapping + WU-5 red test |
 | 47 | **`Seal.Agent.Injection`'s export list omitted `Author`, `MessageContext`, `classifyMessage`** — `Hit` was unimportable, so the plan did not compile | BLOCKER | §3.2 |
-| 48 | **`CbToolResult` carries no opcode name** (only `cbForId`), so §5.3's `<opname>: <text>` snippet was unimplementable with a bare `Set ToolCallId` | BLOCKER | §5.3 `Map ToolCallId OpName` |
+| 48 | **`CbToolResult` carries no opcode name** (only `cbForId`) | BLOCKER | §5.3 pinned the match unit to `renderBlock`, which needs no opcode name; the `Map` was then **reverted to a bare `Set`** in rev 13 (PM round-4 finding 79: this cell previously pointed at a deleted mechanism) |
 | 49 | PR-1's seam unclean; idle-wake change contradicts its "match set unchanged" criterion | NON-BLOCKING | §7 (idle-wake noted) |
 | 50 | Description matching had two owners (§5.1 vs §6.2) | NON-BLOCKING | §6.2 single owner |
 | 51 | Child metas have `smAgent`/`smDescription` = Nothing, so those filters can never match a child | NON-BLOCKING | §6.2 exemption stated |
@@ -1306,7 +1338,7 @@ three cited test lines are exactly as the design describes.
 | 54 | §5.2 overstated the blank-line hazard (`Conv.hs:48-52` says well-formed files never have interior blanks) | CONSTRAINT CORRECTION | §5.2 rationale restated |
 | 55 | `limit` silently re-read against the frozen baseline | NON-BLOCKING | §6.1 operator note |
 | 56 | `limit` "rows" vs "sessions" needs explicit record | NON-BLOCKING | §6.1 |
-| 57 | `readByteRange` short-read bug would be inherited | PRE-EXISTING | §5.2 (use `BS.hGet`) |
+| 57 | `readByteRange` short-read bug would be inherited | PRE-EXISTING | Recorded only — §5.2 does not carry the mitigation in its body (PM round-4 finding 78: this cell previously implied it did). The pre-existing bug is filed; `readConvIndexed` must read with `BS.hGet` on an explicit fd |
 | 58 | DoD 3's index requirement is unconditional; design scopes it to message hits | NON-BLOCKING | §6.3 flagged to operator |
 
 Architect verified **§5.2's index alignment, §5.3's redact-before-match ordering,
