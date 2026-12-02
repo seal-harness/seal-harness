@@ -949,7 +949,8 @@ interactions (§6.2); `toDesc` rewritten (§6.5); `orRecorded` field names kept
 
 ### CONSTRAINT CORRECTION (design unchanged)
 
-- `archived` naming reads awkwardly — the requirements pin both name and values.
+- (`archived` naming: moved to NEW REQUIREMENT above — rev 3 changed the
+  design, so it was never a "design unchanged" item.)
 - `sq*`/`hit*` prefixes look unconventional against the skill's
   `_<type>_<field>` rule but match this repo's actual convention (`sm*`, `wr*`,
   `cih*`). Recorded so nobody "fixes" them into divergence.
