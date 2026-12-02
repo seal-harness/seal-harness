@@ -512,7 +512,7 @@ writeChildMeta deps childSid = do
     , smRepoUrl = Nothing
     ,smMachine    = Nothing
     , smRepoBranch = Nothing
-    , smBranchedFrom = Nothing, smAgentChosen = False
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = now
     , smLastActive = now
     }
@@ -656,6 +656,7 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
     -- The handoff names the agent this session runs; a repository it
     -- clones must not replace it.
     , smAgentChosen = True
+    , smModelChosen = True
     , smCreatedAt = now
     , smLastActive = now
     }

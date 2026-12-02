@@ -29,7 +29,7 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
-import Control.Monad (filterM, forM, unless, void, when)
+import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Aeson (encode)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
@@ -109,7 +109,7 @@ newSessionMeta _paths provider model channel mAgent mMachine = do
     , smRepoUrl = Nothing
     , smMachine = mMachine
     , smRepoBranch = Nothing
-    , smBranchedFrom = Nothing, smAgentChosen = False
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = now, smLastActive = now }
 
 -- | Create a fresh session directory + session.json for the given selection.
@@ -531,26 +531,41 @@ parseAgentFileId content =
 -- repo's @agents-md@; a session with no bound agent ('Nothing') is also
 -- rebound. Missing @session.json@, no @.agents\/agents.md@ in the workdir,
 -- or a discovery error → no-op (fail-closed, never throws).
-autoBindRepoAgent :: WorkdirFs -> SealPaths -> SessionId -> IO ()
-autoBindRepoAgent wfs paths sid = do
+--
+-- /The model follows the agent/: when the bind happens and the person did
+-- not choose the session's model ('smModelChosen'), the session takes the
+-- provider and model the agents.md names, provided it names both and the
+-- provider is one of @usable@ (set up now). Otherwise the session keeps the
+-- model it was started on.
+autoBindRepoAgent :: [Text] -> WorkdirFs -> SealPaths -> SessionId -> IO ()
+autoBindRepoAgent usable wfs paths sid = do
   backend <- workdirAgentDefBackend wfs
   defs <- adbList backend
-  autoBindRepoAgentWith defs paths sid
+  autoBindRepoAgentWith usable defs paths sid
 
 -- | 'autoBindRepoAgent' over PRE-COMPUTED defs — the turn engine calls this
 -- with the discovery cache's scan result so no extra scan is issued.
-autoBindRepoAgentWith :: [AgentDef] -> SealPaths -> SessionId -> IO ()
-autoBindRepoAgentWith defs paths sid =
+-- @usable@ names the providers that are set up.
+autoBindRepoAgentWith :: [Text] -> [AgentDef] -> SealPaths -> SessionId -> IO ()
+autoBindRepoAgentWith usable defs paths sid =
   case agentsMdDef defs of
     Nothing      -> pure ()
-    Just agentsMdAid -> do
+    Just agentsMd -> do
       mMeta <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
       case mMeta of
         Nothing -> pure ()
         Just meta
           | smAgentChosen meta -> pure ()
           | alreadyRepoBound (smAgent meta) -> pure ()
-          | otherwise -> void (bindSessionAgent False paths sid (Just agentsMdAid))
+          | otherwise -> do
+              bound <- bindSessionAgent False paths sid (Just (adId agentsMd))
+              when (bound && not (smModelChosen meta)) $
+                case agentModel agentsMd of
+                  Nothing -> pure ()
+                  Just (prov, model) -> do
+                    mAfter <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
+                    forM_ mAfter $ \m ->
+                      saveSessionMeta paths m { smProvider = prov, smModel = model }
   where
     -- The repo default is the prefixed agents-md def (e.g.
     -- @my-repo--agents-md@). The prefix varies per repo, so match by the
@@ -558,9 +573,17 @@ autoBindRepoAgentWith defs paths sid =
     -- gateway). Returns the first match (alphabetical repo order, matching
     -- 'listWorkdirAgentDefs' determinism).
     agentsMdDef ds =
-      case [ adId d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
-        (aid:_) -> Just aid
-        []      -> Nothing
+      case [ d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
+        (d:_) -> Just d
+        []    -> Nothing
+    -- The provider and model the agent names, when it names both and the
+    -- provider is set up.
+    agentModel d =
+      let prov = T.strip (adProvider d)
+          ModelId model = adModel d
+      in if T.null prov || T.null (T.strip model) || prov `notElem` usable
+           then Nothing
+           else Just (prov, T.strip model)
     -- A def is repo-prefixed when its id text contains the @"--"@ separator
     -- ('prefixWorkdirDef' uses @"--"@ between the repo dir name and the
     -- def id). User-store ids never contain @"--"@ (they're single-segment

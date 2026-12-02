@@ -187,6 +187,7 @@ import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (Env, mkEnv)
 import Seal.Vault.Commands (VaultRuntime (..))
+import Seal.Providers.Registry (configuredProviderNames)
 import Seal.Security.Scrub (Scrubbed, scrubDetail)
 import Seal.Security.Vault (VaultHandle (..), VaultStatus (..))
 import Seal.Web.Fetch (webFetchOp, WebFetchConfig (..))
@@ -1429,7 +1430,12 @@ callDispatcher td caps sid channelLabel callOpName val = do
               freshMetaEnv <- metaCacheEnvFor td paths eSecCfg
               (freshDefs, freshSkillsList) <-
                 cachedWorkdirScan (tdExecCache td) sid wfs wsRoot freshMetaEnv
-              autoBindRepoAgentWith freshDefs paths sid
+              -- The repository's agent may name its own model; the session
+              -- takes it only when that provider is set up now.
+              vaultNow <- readIORef (vrHandleRef (tdVault td))
+              usable <- either (const (pure []))
+                (configuredProviderNames vaultNow) eCfg
+              autoBindRepoAgentWith usable freshDefs paths sid
               -- Record a preamble entry (System Prompt + Tools) now that
               -- the workdir is set up and the agent is bound. This makes
               -- the System Prompt + Tools rows appear in the frontend

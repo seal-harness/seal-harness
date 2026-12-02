@@ -39,7 +39,7 @@ mkMeta s =
     , smRepoUrl = Nothing
     ,smMachine    = Nothing
     , smRepoBranch = Nothing
-    , smBranchedFrom = Nothing, smAgentChosen = False
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = sampleTime
     , smLastActive = sampleTime
     }

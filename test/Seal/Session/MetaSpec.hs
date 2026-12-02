@@ -25,7 +25,7 @@ sampleMeta =
        , smRepoUrl = Nothing
        ,smMachine    = Nothing
        , smRepoBranch = Nothing
-       , smBranchedFrom = Nothing, smAgentChosen = False
+       , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
        , smCreatedAt = sampleTime, smLastActive = sampleTime }
 
 spec :: Spec
@@ -67,6 +67,18 @@ spec = describe "Seal.Session.Meta" $ do
   it "keeps a session recorded on local on local" $
     fmap (fmap machineNameText . smMachine) (decode (encode sampleMeta { smMachine = Just localMachineName }))
       `shouldBe` Just (Just "local")
+
+  it "reads a session written without model_chosen as one whose model nobody chose" $ do
+    let j = object
+              [ "id" .= ("20260701-120000-042" :: String)
+              , "provider" .= ("anthropic" :: String)
+              , "model" .= ("claude-opus-4-8" :: String)
+              , "created_at" .= sampleTime
+              , "last_active" .= sampleTime ]
+    fmap smModelChosen (decode (encode j)) `shouldBe` Just False
+
+  it "keeps a chosen model's mark through JSON" $
+    fmap smModelChosen (decode (encode sampleMeta { smModelChosen = True })) `shouldBe` Just True
 
   it "keeps a chosen agent's mark through JSON" $
     fmap smAgentChosen (decode (encode sampleMeta { smAgentChosen = True })) `shouldBe` Just True

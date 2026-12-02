@@ -331,7 +331,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
-              , smBranchedFrom = Nothing, smAgentChosen = False
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = now, smLastActive = now }
         saveSessionMeta paths parentMeta
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
@@ -696,7 +696,7 @@ sampleMetaWithRepo mRepo = SessionMeta
   , smRepoUrl = mRepo
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
-  , smBranchedFrom = Nothing, smAgentChosen = False
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t
   , smLastActive = t
   }

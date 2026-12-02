@@ -180,7 +180,7 @@ stubHandle = ChannelHandle
 fakeMeta :: SessionMeta
 fakeMeta =
   let sid = case mkSessionId "test" of Right s -> s; Left _ -> error "sid"
-  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False
+  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
 -- | Look up a string-keyed field in an Aeson object, for test assertions.
 -- | The @code@ of an error body.
@@ -1256,6 +1256,16 @@ spec = describe "Seal.Gateway.API" $ do
     unchosen <- postSessionNewMeta (A.object [])
     smAgentChosen unchosen `shouldBe` False
 
+  it "POST /api/sessions/new marks a provider or model named in the request as the person's choice" $ do
+    picked <- postSessionNewMeta (A.object [ "provider" .= ("ollama" :: T.Text), "model" .= ("qwen3" :: T.Text) ])
+    smModel picked `shouldBe` "qwen3"
+    smModelChosen picked `shouldBe` True
+    onlyProvider <- postSessionNewMeta (A.object [ "provider" .= ("ollama" :: T.Text) ])
+    smModelChosen onlyProvider `shouldBe` True
+    -- Without either the session runs the default model, which nobody chose.
+    unpicked <- postSessionNewMeta (A.object [ "agent" .= ("zoe" :: T.Text) ])
+    smModelChosen unpicked `shouldBe` False
+
   it "POST /api/sessions/new honors an explicit channel (chat-channel origin)" $ do
     metaTg <- postSessionNewMeta (A.object [ "channel" .= ("telegram" :: T.Text) ])
     smChannel metaTg `shouldBe` "telegram"
@@ -1811,7 +1821,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
@@ -1842,7 +1852,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       let longMsg = T.replicate 100 "x"
           convLine :: Message -> BL.ByteString
@@ -1874,7 +1884,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -1898,7 +1908,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
@@ -1939,7 +1949,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -1963,7 +1973,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       -- Two completed responses; the LAST one's occupancy (400+50) is what the
       -- status bar must show. A cumulative sum (or a per-window reduce) would
@@ -1998,7 +2008,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"r1\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
@@ -2028,7 +2038,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"r1\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
@@ -2056,7 +2066,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2594,7 +2604,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2630,7 +2640,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = (SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False)
                   { smDescription = Just "old name" }
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
@@ -2659,7 +2669,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2677,7 +2687,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2715,7 +2725,7 @@ spec = describe "Seal.Gateway.API" $ do
           mk s' = SessionMeta s' "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths (mk other)
       saveSessionMeta paths (mk sid)
       deps <- mkDepsFor paths
@@ -2821,7 +2831,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       -- Insert a tab binding this sid
@@ -2853,7 +2863,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
@@ -2879,7 +2889,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
@@ -2906,7 +2916,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
@@ -2946,7 +2956,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2965,7 +2975,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3013,7 +3023,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3032,7 +3042,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3066,7 +3076,7 @@ spec = describe "Seal.Gateway.API" $ do
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing (Just aid) (Just "one-off") Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3094,7 +3104,7 @@ spec = describe "Seal.Gateway.API" $ do
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing (Just aid) Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3120,7 +3130,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing (Just "one-off") Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3149,7 +3159,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3174,7 +3184,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3205,7 +3215,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3224,7 +3234,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3248,7 +3258,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
           fileContent = "---\nid: my-uploaded-agent\n---\nYou are a helpful agent."
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
@@ -3276,7 +3286,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
           fileContent = "You are a helpful agent with no frontmatter."
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
@@ -3302,7 +3312,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing (Just "my-uploaded-agent") Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3326,7 +3336,7 @@ spec = describe "Seal.Gateway.API" $ do
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                   Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -3369,7 +3379,7 @@ spec = describe "Seal.Gateway.API" $ do
             Right n -> n; Left e -> error ("machine fixture: " <> T.unpack e)
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing (Just builder) Nothing Nothing
                    (UTCTime (fromGregorian 2026 7 1) 0)
-                   (UTCTime (fromGregorian 2026 7 1) 0) False
+                   (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
