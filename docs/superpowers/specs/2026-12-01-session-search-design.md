@@ -933,10 +933,10 @@ Red-first, one test per behaviour:
 | description-only match: absent under `FilterUser`, present under `FilterAny` | 9 |
 | query spanning a JSON escape matches (matcher semantics) | — |
 | benchmark: p95 < 2s over 200 seeded sessions / ~50 MB (§8) | — |
+| child whose ancestor is the caller ⇒ excluded (DoD 7 child-ancestor case) | 7 |
 
 The three bold rows are the secret-oracle defence (§5.3). Rev 1's redaction
 test passed while the oracle survived, because it only checked that the snippet
-| child whose ancestor is the caller ⇒ excluded (DoD 7 child-ancestor case) | 7 |
 was redacted — never that a secret's bytes contribute **zero** hits.
 
 Property test, specified precisely (gate finding: rev 1's could pass
