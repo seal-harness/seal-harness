@@ -499,7 +499,7 @@ superlinear per block).
 ### 6.2 Scope resolution
 
 1. Enumerate metas: `listSessions` / `listArchivedSessions` / both, per
-   `archived_scope`.
+   the `archived` value (string shape; the search action's reading of it).
 2. Apply `repo`, `channel`, `agent`, `since`, `before`, `sessions` as a pure
    `SessionMeta -> Bool` filter. A malformed date is an authorize-time error,
    not a silent no-match.
@@ -514,7 +514,7 @@ reading. Rev 1 said "local zone", silently off by hours against its own output.
 set, so it cannot reach what the other filters excluded.
 
 Two interactions pinned (both would otherwise silently return nothing): an
-archived session named in `sessions` is invisible unless `archived_scope`
+archived session named in `sessions` is invisible unless `archived`
 includes archived; a child id named in `sessions` is invisible unless
 `include_children` is set.
 
@@ -630,7 +630,7 @@ minimum:
   results, thinking, and harness-injected notices — use it when the person asks
   what *they* said;
 - `include_children` defaults false and covers sub-agent transcripts;
-- `archived_scope` is `active|archived|both`;
+- `archived` is `active|archived|both`;
 - `limit` defaults 20 and caps at 50, counting sessions.
 
 The exact string is specified in WU-5 and golden-tested like the render, so the
@@ -717,7 +717,7 @@ vacuously):
 ### WU-4 — filters (§6.2)
 
 Table-driven: each of `repo`/`channel`/`agent`/`since`/`before`/`sessions`
-narrows a fixed fixture set to the expected ids; `archived_scope` three-way.
+narrows a fixed fixture set to the expected ids; `archived` three-way.
 Also includes
 `authorizeManage` validation for this WU's fields (schema parsing lives here,
 not in WU-5 — see the dependency note below), and every invalid-input case:
@@ -867,7 +867,7 @@ what prevents the false confidence the oracle finding exploited.
 | `src/Seal/Gateway/Send.hs` | idle-wake text uses `idleWakeText` |
 | `src/Seal/Transcript/ConvIndex.hs` | **add** `readConvIndexed` |
 | `src/Seal/Session/Search.hs` | rewrite as engine; **widen** the handle (§4), keep all three tiers |
-| `src/Seal/ISA/Ops/Session.hs` | schema (`from`, `archived_scope`), filters, description match, rendering, redaction, `toDesc` rewrite |
+| `src/Seal/ISA/Ops/Session.hs` | schema (`from`, `archived` string-or-boolean), filters, description match, rendering, redaction, `toDesc` rewrite |
 | `src/Seal/Core/Backends.hs` | handle type widens (no field removal) |
 | `src/Seal/Core/TurnEngine.hs` | widened handle at `:341,343`; add `sessionManageOp` to the child registry (`:1633`) |
 | `test/Seal/Agent/InjectionSpec.hs` | **new** |
@@ -896,7 +896,7 @@ bucketed per the gate protocol.
 | 4 | Child transcripts unaddressable from a `SessionId` | PM, Designer | §5.1, §6.2 step 4 |
 | 5 | Delegation goal classified as human text | Security | §3.3 |
 | 6 | `from` contradicts itself (lenient vs reject) | Designer, PM, CTO | §6.1 |
-| 7 | `archived` cannot be boolean and enum in one property | Designer, PM, CTO | §6.1 (`archived_scope`) |
+| 7 | `archived` cannot be boolean and enum in one property | Designer, PM, CTO | §6.1 (string-or-boolean, name kept) |
 | 8 | Description uncollapsed/unclamped: forged rows, unbounded reply | Security, CTO | §6.3 |
 | 9 | WU-1's regression guard is imaginary | CTO | §7 WU-1 (literal pinning, red first) |
 | 10 | `get` index space diverges from search's | CTO, PM, Designer | §9 (filed pre-existing), WU-6 pins it |
