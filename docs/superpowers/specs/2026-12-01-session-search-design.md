@@ -555,10 +555,7 @@ only over-collect.
 Hit unit: one matching content block, at most one per message index (the
 earlier block wins). This makes `hits: 3` beside three `#N` lines coherent.
 
-Snippet: the containing block's text, centred on the first match, collapsed to
-one line (`T.unwords . T.words`), truncated at `sqSnippetWidth`.
-
-Snippet text is renderBlock block, width-bounded — the same function, no
+Snippet text is renderBlock block — the same function used for matching, no
 separate table (Security round-3 finding 69). By constructor, renderBlock emits
 (Session.hs:995-1001):
 
