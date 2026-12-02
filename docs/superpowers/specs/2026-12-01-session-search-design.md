@@ -497,8 +497,10 @@ query == the fake value => `shTotal == 0`, no row.
 
 Per message, in this order (steps 1-2 are the correction above):
 
-1. Seed first: add this message's `CbToolUse` ids for the module-level
-   `secretOpcodes` (`Registry.hs:99-100`) to the accumulator, exactly as
+1. Seed first: add this message's `CbToolUse` ids to the accumulator as
+   `cbId -> cbName` — ALL of them, since the snippet renders `<opname>` for
+   every result; redaction then keys on `op ∈ secretOpcodes`
+   (`Registry.hs:99-100`), exactly as
    `redactWindowedRead` does (`Session.hs:310`). Seeding must precede redaction
    within the same message, since a message may carry a tool-use and its result
    together; redacting first would miss that case.
