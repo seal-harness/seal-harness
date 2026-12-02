@@ -59,17 +59,21 @@ module Seal.SourceControl.Clone
   , withCloneTarget
   , cloneRepo
   , lsRemoteRepo
+  , lsRemoteTimeoutMicros
+  , cloneWithin
   , renderCloneError
   , renderPatHeader
   , stubCloneDeps
   ) where
 
 import Control.Exception (bracket, try)
+import System.Timeout (timeout)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Base64 qualified as B64
 import Data.IORef (readIORef)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -120,6 +124,8 @@ data CloneError
     -- cleartext key never made it to the agent — fail closed.
   | CloneGitFailed Int
     -- ^ @git@ exited non-zero. Carries the exit code ONLY — NO stderr (§5.4).
+  | CloneTimedOut
+    -- ^ @git@ did not finish in time and was stopped.
   deriving stock (Eq, Show)
 
 -- | Render a 'CloneError' to the exact user-facing message used by the slash
@@ -143,6 +149,8 @@ renderCloneError = \case
     "ssh-agent error: " <> msg
   CloneGitFailed n ->
     "git failed (exit " <> T.pack (show n) <> ")"
+  CloneTimedOut ->
+    "git did not finish in time"
 
 ----------------------------------------------------------------------------
 -- ClonePlan (pure — no IO, no vault)
@@ -631,13 +639,15 @@ cloneRepo deps destDir repo =
 -- | @git ls-remote@ a 'SourceRepo' (for @/repo test@). Same seam as
 -- 'cloneRepo'; on success returns the first line of stdout
 -- (@<sha>\\t<ref>@ — W5 echoes it). On non-zero exit → 'CloneGitFailed' with
--- the exit code ONLY (no stderr).
+-- the exit code ONLY (no stderr). A @git@ that has not finished after
+-- 'lsRemoteTimeoutMicros' is stopped → 'CloneTimedOut', so a host that never
+-- answers cannot hold the caller.
 lsRemoteRepo
   :: CloneDeps -> SourceRepo -> IO (Either CloneError Text)
 lsRemoteRepo deps repo =
   resolveCloneTarget deps repo >>= \case
     Left e -> pure (Left e)
-    Right target -> withCloneTarget target $ \env -> do
+    Right target -> withCloneTarget target $ \env -> cloneWithin lsRemoteTimeoutMicros $ do
       let gitArgs = ceGitConfigArgsList env
                      <> ["ls-remote", "--", T.unpack (ceUrl env)]
       (ec, out, _err) <-
@@ -650,6 +660,16 @@ lsRemoteRepo deps repo =
       let l = BS.takeWhile (/= nl) bs
       in TE.decodeUtf8Lenient l
     nl = 10  -- '\n'
+
+-- | How long @git ls-remote@ may run: 15 seconds.
+lsRemoteTimeoutMicros :: Int
+lsRemoteTimeoutMicros = 15000000
+
+-- | Run a git step for at most the given microseconds. A step still running
+-- then is interrupted ('withCreateProcess' stops its child process) and the
+-- result is 'CloneTimedOut'.
+cloneWithin :: Int -> IO (Either CloneError a) -> IO (Either CloneError a)
+cloneWithin micros act = fromMaybe (Left CloneTimedOut) <$> timeout micros act
 
 -- | Render 'ceGitConfigArgs' as a list of 'String' for the git argv. Each
 -- element is already a complete argv token (@-c@ / @http.extraHeader=...@).

@@ -454,6 +454,14 @@ spec = describe "Seal.Command.Repo" $ do
       -- /repo test emits — W5 reconciles it to "git ls-remote failed".
       out `shouldNotSatisfy` ("git failed (exit" `T.isInfixOf`)
 
+    it "reports a git that did not finish in time" $ do
+      (fc, _) <- makeFakeCaps []
+      (h, _) <- mkFakeHandle [repoPat]
+      let seam = noOpSeam { rtsLsRemote = \_ -> pure (Left CloneTimedOut) }
+      runRepo h seam ["test", "myrepo"] fc
+      sent <- getSent fc
+      T.unlines sent `shouldSatisfy` ("did not finish within 15 seconds" `T.isInfixOf`)
+
     it "reports an unsupported host" $ do
       (fc, _) <- makeFakeCaps []
       (h, _) <- mkFakeHandle [repoPat]
