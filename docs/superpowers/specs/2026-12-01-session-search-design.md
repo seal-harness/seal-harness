@@ -1,9 +1,8 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 5 — gate round 2 returned NEEDS_REVISION from PM (7 findings)
-and Designer (13 findings, 7 blocking). All fixed; triage in §11. Round 3
-pending.
+**Status**: rev 6 — gate round 2 returned NEEDS_REVISION from PM (7), Designer
+(13) and CTO (13). All fixed; triage in §11. Round 3 pending.
 
 **Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
 `SessionSearchBackend`; the gate held that this contradicts the frozen
@@ -150,9 +149,19 @@ distinct string (§3.4), not `"."`.
 ### 3.3 The classifier
 
 ```haskell
-classifyMessage :: Message -> (Author, [Text])
+-- | Per-block, which is what §3.3 mandates and what Hit's single hitAuthor
+-- needs. CTO finding 3: a (Author, [Text]) pair yields ONE author per message,
+-- so a message holding both human text and a tool block could not give each
+-- block its own hitAuthor — round-1 finding 3 re-surfacing one layer down.
+data MessageContext = MessageContext
+  { mcChildFirstMessage :: !Bool  -- ^ a child transcript's delegation goal
+  }
+
+classifyMessage :: MessageContext -> Message -> [(Author, ContentBlock)]
 ```
 
+MessageContext carries the flag §3.3's delegation exception needs, which rev 4
+mentioned but never gave a home.
 Classification is **per block**, not per message (gate finding: rev 1 was per
 message, so a `User` message mixing human text with a tool block silently
 dropped the human's words — the DoD 2 failure mode in reverse):
@@ -299,6 +308,7 @@ those live in the opcode (§6) — so the engine has no knowledge of `Value` or
 module Seal.Session.Search
   ( SearchQuery (..)
   , AuthorFilter (..)
+  , Author (..)
   , Hit (..)
   , SessionHits (..)
   , defaultSearchQuery
@@ -776,11 +786,36 @@ vacuously):
   by the strongest test, not only by examples;
 - it covers the scan/window/redaction fold explicitly, with classification
   covered by WU-1's table tests.
+- **the generator includes a secret-op CbToolUse in batch N whose CbToolResult
+  lands in batch N+1, and whose bytes the query matches** — the exact case
+  §5.3's cross-batch accumulator exists for, and the one rev 4 omitted.
+
+The law, named (CTO finding 4: rev 4 said "both sides" without saying what they
+were, so any implementation satisfied whatever property got written):
+
+    searchTranscriptDir q dir  ==  referenceSearch q messages
+
+`referenceSearch` is a second, deliberately simple implementation in `test/` —
+whole-file read, no windows, no batching, no short-circuit, applying the same
+documented rules. It is NOT the engine. Without a named reference oracle the
+property is satisfiable by any implementation at all.
 
 ### WU-4 — filters (§6.2)
 
 Table-driven: each of `repo`/`channel`/`agent`/`since`/`before`/`sessions`
 narrows a fixed fixture set to the expected ids; `archived` three-way.
+**Schema parsing and `authorizeManage` validation live HERE, not in WU-5**
+(CTO finding 1: rev 4 said they moved but WU-5's body still claimed them, so
+WU-4's tests could not go through `sessionManageOp … Value` and an implementer
+could not start red). That means: the new schema fields, the `from` enum
+rejection, the date parse, and the `sessions` id parse all land in this WU.
+
+The filter itself is exported pure so WU-4 can test it directly rather than
+only through the opcode:
+
+```haskell
+matchesFilters :: [SessionId] -> SearchFilters -> SessionMeta -> Bool
+```
 Also includes
 `authorizeManage` validation for this WU's fields (schema parsing lives here,
 not in WU-5 — see the dependency note below), and every invalid-input case:
@@ -794,10 +829,10 @@ unimplementable — as it was.
 
 ### WU-5 — opcode wiring, rendering, handle widening (§4, §6)
 
-Red: schema accepts the new fields; rendered block matches §6.3 exactly
-(golden text, not `isInfixOf`); row cap honours `limit`; `orRecorded` contains
-no snippet substring; lineage still excluded (DoD 7); `authorizeManage`
-rejects an unknown `from` value.
+Red: rendered block matches §6.3 exactly (golden text, not `isInfixOf`); row
+cap honours `limit`; `orRecorded` contains no snippet substring; lineage still
+excluded (DoD 7). Schema and `authorizeManage` validation belong to WU-4, not
+here (CTO finding 1).
 
 Then widen the backend handle (§4), update its call sites, make
 `sessionSearchOp` delegate to the same `handleSearch` the consolidated opcode
@@ -822,16 +857,20 @@ cannot be red-first before the fields parse. Schema parsing and
 
 ### PR split (gate finding: rev 1 was ~16 files / 4 concerns)
 
-Two PRs. Rev 3 put the handle widening in PR-1, which the PM correctly called
-out (finding 9): the widened signature returns `Either Text [SessionHits]`, so
-preserving today's semantics through it means writing a shim that PR-2
-immediately deletes. Boundary moved:
+Three PRs (CTO finding 2: rev 4's two-PR split assigned the handle widening to
+both PR-1 and WU-5, and its widened signature returns SearchQuery/SessionHits —
+types WU-3 introduces — so PR-1 could not land independently):
 
-- **PR-1 — self-contained prerequisites**: WU-1 (`Injection` + literal pinning)
-  and WU-2 (`readConvIndexed`) only. Both are independently useful and
-  human-runnable, and neither needs throwaway code.
-- **PR-2 — the feature**: the §4 handle widening plus WU-3/4/5/6, delivering
-  DoD 1-10.
+- PR-1, self-contained prerequisites: WU-1 (Injection + literal pinning) and
+  WU-2 (readConvIndexed). Both genuinely standalone; continuationPrompt,
+  truncationNotice, skillLoadFollowUpText and readConvIndexed touch nothing in
+  Seal.Session.Search. Human-runnable alone, no throwaway code.
+- PR-2, the engine: §5's types and searchTranscriptDir, the §4 handle widening
+  and backends, plus a behaviour-preserving handleSearch shim. The rg tier
+  becoming a prefilter is declared here as an intentional change, since it
+  alters what from:any matches on rg-backed stores.
+- PR-3, the feature surface: schema + filters + render + toDesc + registry
+  lines + integration (WU-4/5/6), delivering DoD 1-10.
 
 §4's `sessionSearchOp`-delegates-to-`handleSearch` refactor and the child
 registry's `sessionManageOp` line now belong explicitly to **WU-5** (PM finding
@@ -863,6 +902,19 @@ Fixture script seeds one session per match class, so each DoD is visible:
 8. SECRET_MANAGE tool result containing a fake secret
 9. a child session with a delegation goal
 
+The fixture script is itself a deliverable (CTO finding 5: rev 4 said "a
+fixture script" with no location, no JSONL shape, and no entry in section 10,
+so the recipe was not executable):
+
+- location: test/fixtures/session-search/seed.sh, added to section 10
+- shape: conversation.jsonl, one Message per line, written via encodeConvLine so
+  the encoding cannot drift from the real writer
+- fixture 8 must also contain the paired CbToolUse with matching cbForId/cbId
+  and cbName = SECRET_MANAGE (Transcript.hs:751-759); without it the redaction
+  accumulator never seeds and a human would wrongly conclude DoD 6 passed
+- contrast fixtures for DoD 5: two repos, two channels, two agents, a dated
+  pair, one archived session, else four filters cannot be shown to narrow
+
 Then by hand:
 
 | Step | Proves |
@@ -887,7 +939,7 @@ Plus a timed run on a realistic store, reported in the PR.
 
 | Risk | Mitigation |
 |---|---|
-| **Reference scan slower than pure rg** — previously asserted, never measured | ASCII prefilter recovers the common case; batched windows bound memory. A benchmark is part of WU-3 with a stated wall-clock budget, and the human recipe reports a timed run. `ensureIndex` amplification is real: it runs per candidate session, where `rg -l` avoided it entirely |
+| **Reference scan slower than pure rg** | ASCII prefilter recovers the common case; batched windows bound memory. **Budget: p95 under 2s over 200 seeded sessions / ~50 MB** (`ensureIndex` amplification is real — it runs per candidate session, where `rg -l` avoided it). WU-3 carries a benchmark row asserting it; §7b reports a timed run against the same fixture set. Rev 4 named a budget three times without ever stating a number (CTO finding 6) |
 | **Widening the handle touches every call site** | Compiler-driven; `-Werror` catches every missed site. Confined to PR-1 |
 | **Marker literals still drift** if a new injection is added without a constructor | `InjectionSpec` is exhaustive over a closed ADT; adding an injection requires adding a constructor, which the spec forces through `injectionMarker` |
 | **`from: user` false positives** — a human typing `"[subagent …"` or `"[System: …"` at the start of a message | Accepted and narrow: the injected markers are machine-shaped prefixes a person does not type. `InIdleWake` no longer exact-matches `"."` (§3.4), so no ordinary input is swept up. The one residual case — a human deliberately reproducing an injected marker verbatim — is indistinguishable by design and costs a missed hit, never a leak |
@@ -943,8 +995,14 @@ what prevents the false confidence the oracle finding exploited.
 | `test/Seal/ISA/Ops/SessionSpec.hs` | filter + render + redaction cases |
 | `seal-harness.cabal`, `test/Main.hs` | module wiring |
 
-No change to `src/Seal/Routing/Route.hs`, `src/Seal/Command/*`, or the frontend
-— that is DoD 8.
+DoD 8 invariant, stated precisely (CTO finding 7: rev 4 said no change to
+Command/* while its own file table lists Command/Skill.hs — the same falsehood
+round 1 flagged, relocated rather than removed):
+
+No change to Route.hs, Command/Parse.hs, Command/Registry.hs, Command/Help.hs,
+any csName/csAliases, or the frontend. The single Command/Skill.hs edit is
+skillLoadFollowUpText's definition deriving from Injection — not a command
+name, so the grammar is untouched.
 
 ---
 
@@ -1002,6 +1060,29 @@ bucketed per the gate protocol.
 
 The Designer also **verified my round-1 fixes genuinely landed**: Author/tool
 rendering, child rows, and `from` validation all confirmed fixed against source.
+
+### IN SCOPE — found in round 2 by CTO (all fixed in rev 6)
+
+| # | Finding | Severity | Fixed in |
+|---|---|---|---|
+| 33 | **WU-4/WU-5 schema ownership still inverted** — WU-5's body still claimed the schema, so WU-4 could not be red-first | HIGH | §7 WU-4/WU-5 |
+| 34 | **2-PR split not a clean seam** — handle widening assigned to both PR-1 and WU-5, and its signature needs WU-3's types | HIGH | §7 three PRs |
+| 35 | **`classifyMessage :: Message -> (Author, [Text])` cannot express per-block authorship** — round-1 finding 3 resurfacing one layer down | HIGH | §3.3 `MessageContext` + list of pairs |
+| 36 | **Property test stated no law and no reference oracle** — any implementation satisfies the naive property | HIGH | §7 named `referenceSearch` |
+| 37 | **§7b's fixture script did not exist** — no location, no shape, and fixture 8 lacked the paired tool-use so DoD 6 would falsely pass | HIGH | §7b |
+| 38 | §8's benchmark budget was never quantified | MEDIUM | §8 (p95 < 2s / 200 sessions) |
+| 39 | §10 still said "no change to `Command/*`" while listing `Command/Skill.hs` | MEDIUM | §10 |
+| 40 | DoD 8 registry test needs an expensive `CoreCommandDeps` | MEDIUM | §7 WU-5 |
+| 41 | Untested: description forgery, `sessions` interactions, empty states, child-ancestor | MEDIUM | §7 red lists |
+| 42 | §5.2 still said `ConvIndexError` after §5.1 argued `Either Text` | MEDIUM | §5.2 |
+| 43 | `Author` missing from the export list | LOW | §5.1 |
+| 44 | `InCompletion` "cannot drift" overclaimed (only the prefix is pinned) | LOW | §3.2 |
+| 45 | DoD 1's Signal half is environment-blocked (`signal-cli` not in the dev shell) | MEDIUM | §7b |
+
+CTO also **verified my round-1 fixes genuinely landed**: §5.3's
+redact-before-match, the three oracle tests, `AuthorTool`/`AuthorThinking`,
+description matching, and WU-1's literal pinning — including confirming the
+three cited test lines are exactly as the design describes.
 
 ### NEW REQUIREMENT — needs operator sign-off
 
