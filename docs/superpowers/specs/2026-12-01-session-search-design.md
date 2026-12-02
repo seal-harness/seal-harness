@@ -1,8 +1,8 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 8 — gate round 2 returned NEEDS_REVISION from ALL FIVE
-(PM 7, Designer 13, CTO 13, Architect 13, Security 10). All fixed; §11.
+**Status**: rev 10 — round 3: CTO **APPROVED**; PM NEEDS_REVISION (fixed).
+Architect, Security, Designer pending. Rounds 1–2: all 5 NEEDS_REVISION, fixed.
 
 **Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
 `SessionSearchBackend`; the gate held that this contradicts the frozen
@@ -456,6 +456,7 @@ contributes zero hits rather than a redacted one.
 
 ```haskell
 go :: Int -> Map ToolCallId OpName -> [Hit] -> Int -> SessionHits
+```
 
 Scope note (operator decision, round 3). That a `SECRET_MANAGE put` secret sits
 unredacted on disk is a PRE-EXISTING transcript-hygiene bug: `redactMessages`
@@ -464,6 +465,18 @@ while `put` takes the secret as its `value` argument (`Secret.hs:141-146`,
 `178-183`) which `Loop.hs` persists in `cbInput`. It is **filed separately and
 is not this feature's work**.
 
+   **The map records EVERY tool-use id**, not only secret ones (CTO round-3
+   finding 2). Redaction *keys* on `op ∈ secretOpcodes`, but the snippet table
+   renders `<opname>: <text>` for every `CbToolResult`, so a non-secret result
+   needs its name in the map too. Recording all ids is also strictly safer: a
+   future secret opcode needs no change to the accumulator's shape.
+
+   **Match unit vs snippet form** (CTO round-3 finding 8): matching uses
+   `renderBlock`'s output, but the result snippet renders `<opname>: <text>`.
+   So a hit's snippet need not visibly contain the query — which is correct
+   (the hit is on the block, the label is provenance) but must be stated, or a
+   reviewer will read it as a bug. `renderBlock`'s form is authoritative for
+   *matching*; the snippet table is authoritative for *rendering*.
 What IS this feature's business: search must not become a NEW oracle over that
 already-present data. So the match unit is pinned to what `get` renders —
 exactly the disclosure `get` already makes, no wider.
@@ -869,9 +882,11 @@ Red-first, one test per behaviour:
 | child transcript's first message does not match under `FilterUser` | 2 |
 | description-only match: absent under `FilterUser`, present under `FilterAny` | 9 |
 | query spanning a JSON escape matches (matcher semantics) | — |
+| benchmark: p95 < 2s over 200 seeded sessions / ~50 MB (§8) | — |
 
 The three bold rows are the secret-oracle defence (§5.3). Rev 1's redaction
 test passed while the oracle survived, because it only checked that the snippet
+| child whose ancestor is the caller ⇒ excluded (DoD 7 child-ancestor case) | 7 |
 was redacted — never that a secret's bytes contribute **zero** hits.
 
 Property test, specified precisely (gate finding: rev 1's could pass
@@ -898,6 +913,7 @@ were, so any implementation satisfied whatever property got written):
 whole-file read, no windows, no batching, no short-circuit, applying the same
 documented rules. It is NOT the engine. Without a named reference oracle the
 property is satisfiable by any implementation at all.
+| benchmark: p95 < 2s over 200 seeded sessions / ~50 MB (§8's budget) | — |
 
 ### WU-4 — filters (§6.2)
 
@@ -913,6 +929,18 @@ The filter itself is exported pure so WU-4 can test it directly rather than
 only through the opcode:
 
 ```haskell
+data SearchFilters = SearchFilters
+  { sfFrom            :: !AuthorFilter
+  , sfSessions        :: ![SessionId]
+  , sfRepo            :: !(Maybe Text)
+  , sfChannel         :: !(Maybe Text)
+  , sfAgent           :: !(Maybe Text)
+  , sfSince           :: !(Maybe UTCTime)
+  , sfBefore          :: !(Maybe UTCTime)
+  , sfArchived        :: !ArchivedScope
+  , sfIncludeChildren :: !Bool
+  } deriving stock (Eq, Show)
+
 matchesFilters :: [SessionId] -> SearchFilters -> SessionMeta -> Bool
 ```
 Also includes
@@ -941,6 +969,11 @@ unassigned (PM finding 7).
 
 DoD 8 (grammar unchanged) gets a **real test**, not a diff-inspection rule: a
 test asserting the registry's command-name list is byte-identical to today's.
+
+Cost, stated (CTO round-3 finding 3): coreCommandSpecs needs a ~15-field
+CoreCommandDeps, so this test either builds one in the test helpers or asserts
+csName/csAliases only for the specs this PR touches. Choose the latter —
+cheaper, and it keeps the suite sub-second as CONTRIBUTING.md requires.
 Rev 1's rule ("the diff contains no `Command/*` change") was false on this very
 PR, because §10 changes `Command/Skill.hs`.
 
