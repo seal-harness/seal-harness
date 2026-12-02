@@ -44,7 +44,7 @@ test('browse: folders first, hidden files on request, into a folder and back by 
   await expect(page).toHaveURL(addressOf(`${dir}/sub`))
   await expect(list.getByRole('link', { name: /inner\.txt/ })).toBeVisible()
   const base = dir.split('/').pop()!
-  await list.getByRole('navigation', { name: 'Folder path' }).getByRole('button', { name: base }).click()
+  await list.getByRole('navigation', { name: 'Folder path' }).getByRole('link', { name: base }).click()
   await expect(list.getByRole('link', { name: /notes\.txt/ })).toBeVisible()
 
   // Back in the browser's history goes back into the folder.
@@ -172,7 +172,7 @@ test('a folder that is not there says so and offers the home folder', async ({ p
   await page.goto(filesUrl(join(gateway.home, 'no-such-folder')))
   const list = page.getByRole('region', { name: 'Folder' })
   await expect(list.getByRole('alert')).toContainText("This folder isn't there any more.")
-  await list.getByRole('button', { name: 'Go to your home folder' }).click()
+  await list.getByRole('link', { name: 'Go to your home folder' }).click()
   await expect(page).toHaveURL(/\/files\?ui=new$|\/files$/)
   await expect(list.getByRole('navigation', { name: 'Folder path' })).toBeVisible()
 })

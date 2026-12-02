@@ -34,9 +34,10 @@ test('a failed session is marked Failed in Active tabs live and its head says Fa
 
 test('the status page lists the checks and the top bar shows the health summary', async ({ page }) => {
   await page.goto('/?ui=new')
-  const button = page.getByRole('button', { name: /^System health: / })
-  await expect(button).toBeVisible()
-  await button.click()
+  const health = page.getByRole('link', { name: /^System health: / })
+  await expect(health).toBeVisible()
+  await expect(health).toHaveAttribute('href', '/health')
+  await health.click()
   await expect(page).toHaveURL(/\/health(\?|$)/)
   const main = page.getByRole('main', { name: 'System health' })
   for (const label of ['Access', 'Vault', 'Provider', 'Channels', 'Schedules', 'Live updates']) {

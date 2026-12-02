@@ -131,7 +131,7 @@ test('a session started on the default machine stays there when the default chan
     await page.goto(`/sessions/${id}?ui=new`)
     const replies = page.getByRole('region', { name: 'Messages' }).getByRole('article')
     await expect(replies).toHaveCount(2)
-    await replies.nth(1).getByRole('button', { name: 'Branch session from here' }).click()
+    await replies.nth(1).getByRole('link', { name: 'Branch session from here' }).click()
     await expect(page.getByText('Runs on local, like the original.')).toBeVisible()
   } finally {
     await page.request.delete(`/api/machines/${name}`)

@@ -30,7 +30,7 @@ test('a model change is a small note after the failed turn, not an empty reply, 
   const note = t.getByRole('article', { name: `Model changed to ${FAKE_MODEL} (ollama)` })
   await expect(note).toBeVisible()
   await expect(t).not.toContainText('(empty response)')
-  await expect(note.getByRole('button', { name: 'Branch session from here' })).toHaveCount(0)
+  await expect(note.getByRole('link', { name: 'Branch session from here' })).toHaveCount(0)
   // The failure keeps its message: Send again still puts it back.
   await expect(t.getByRole('button', { name: 'Send again' })).toBeVisible()
 
@@ -62,7 +62,7 @@ test('a stop with nothing running is a small note, kept after a reload, and chan
   await page.goto(`/sessions/${id}?ui=new`)
   const t = transcript(page)
   // Your message and the reply.
-  await expect(t.getByRole('button', { name: 'Branch session from here' })).toHaveCount(2)
+  await expect(t.getByRole('link', { name: 'Branch session from here' })).toHaveCount(2)
   await box(page).fill('/stop')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   const note = t.getByRole('article', { name: 'Stopped. Nothing was running.' })
@@ -70,8 +70,8 @@ test('a stop with nothing running is a small note, kept after a reload, and chan
   await page.reload()
   await expect(note).toBeVisible()
   await expect(t).not.toContainText('(empty response)')
-  await expect(note.getByRole('button', { name: 'Branch session from here' })).toHaveCount(0)
-  await expect(t.getByRole('button', { name: 'Branch session from here' })).toHaveCount(2)
+  await expect(note.getByRole('link', { name: 'Branch session from here' })).toHaveCount(0)
+  await expect(t.getByRole('link', { name: 'Branch session from here' })).toHaveCount(2)
 })
 
 test('a loaded skill is its own row, named, and opens to the skill', async ({ page }) => {
