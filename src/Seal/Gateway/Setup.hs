@@ -402,8 +402,11 @@ reopenConfigured env sec recipient identity = do
 -- error (the browser renders it next to the field); only an unknown provider
 -- (400) or a vault that is not open (500) is. @onVerified@ runs when the ping
 -- asked the provider and the key was accepted.
-handleProviderTest :: SetupEnv -> IO () -> Text -> Request -> IO Response
-handleProviderTest env onVerified rawName req = do
+-- | @onTested@ hears how a test that really called the provider went:
+-- 'Right' when the key was verified, 'Left' with the cause when it failed.
+-- A test that proved nothing (no provider asked, vault closed) is not told.
+handleProviderTest :: SetupEnv -> (Either FailureCause () -> IO ()) -> Text -> Request -> IO Response
+handleProviderTest env onTested rawName req = do
   runtime <- loadRuntimeConfig (seConfigPath env)
   let cfg = fromRight defaultRuntimeConfig runtime
       known = isJust (parseProvider rawName)
@@ -424,7 +427,9 @@ handleProviderTest env onVerified rawName req = do
           model <- testModel env rawName req
           resolved <- sdResolveProvider (seDeps env) rawName model
           case resolved of
-            Left _ -> pure (pingFailed CauseProviderUnresolved)
+            Left _ -> do
+              onTested (Left CauseProviderUnresolved)
+              pure (pingFailed CauseProviderUnresolved)
             Right provider -> do
               -- What this can prove, precisely: the credential resolves into
               -- a working provider object, and (for providers whose
@@ -449,7 +454,13 @@ handleProviderTest env onVerified rawName req = do
                 Right _ | asked -> checkSome provider
                 _ -> pure KeyProvenByList
               let verified = asked && keyCheck `elem` [KeyProvenByList, KeyAccepted]
-              when verified onVerified
+              let failure = case (listed, keyCheck) of
+                    (Left err, _) -> Just (testFailureCause err)
+                    (Right _, KeyRejected err) -> Just (testFailureCause err)
+                    _ -> Nothing
+              case failure of
+                Just cause -> onTested (Left cause)
+                Nothing -> when verified (onTested (Right ()))
               pure $ case (listed, keyCheck) of
                 (Left err, _) -> pingFailed (testFailureCause err)
                 (Right _, KeyRejected err) -> pingFailed (testFailureCause err)

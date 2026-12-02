@@ -424,8 +424,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- audited agent write changed what they show.
   setAuditLogger ((fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
     { asOnWrite = announceAudited (Just broker) })
-  -- The last real provider call's outcome, from finished turns, for the
-  -- health check. Nothing calls a provider to fill it.
+  -- The last real provider call's outcome, from finished turns and
+  -- provider tests, for the health check. Nothing calls a provider to fill it.
   providerOutcomeVar <- newTVarIO Nothing
   -- When the scheduler last ticked, for the health check.
   lastTickVar <- newTVarIO Nothing
@@ -876,6 +876,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adHealth = Just HealthDeps
             { _healthDeps_sources = healthSources
             , _healthDeps_changed = healthChanged
+            , _healthDeps_providerTested = \o -> do
+                atomically (writeTVar providerOutcomeVar (Just o))
+                healthChanged
             }
         , adPartCache = Just partCache
         , adOllamaReadiness = oprReadiness probes

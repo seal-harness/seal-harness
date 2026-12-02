@@ -57,7 +57,7 @@ import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
 import Seal.Gateway.Setup (SetupDeps (..))
-import Seal.Gateway.Health (HealthDeps (..), HealthSources (..))
+import Seal.Gateway.Health (HealthDeps (..), HealthSources (..), ProviderOutcome (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -469,6 +469,32 @@ spec = describe "Seal.Gateway.Setup API" $ do
             forM_ ["/provider", "/model", "RAW-BODY", "<html>", "HTTP"] $ \raw ->
               body `shouldNotSatisfy` contains raw
 
+    -- A test is a real call to the provider, so it tells the provider
+    -- health check what happened, just as a finished turn does.
+    it "tells the provider health check when the test passed or failed" $ do
+      let outcomes h = map (\case ProviderAnswered _ -> Nothing; ProviderFailedWith c _ -> Just c) <$> readIORef (hTested h)
+      withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
+        publishHandle h
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        outcomes h `shouldReturn` [Nothing]
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"]
+        , hcKeyCheck = KeyRejected "the endpoint rejected the API key (HTTP 401)" } $ \h -> do
+          publishHandle h
+          _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          outcomes h `shouldReturn` [Just "provider-key-rejected"]
+
+    it "tells the provider health check nothing when the test proved nothing" $ do
+      -- No provider was asked (a built-in list), or the vault was not open.
+      withHarness defaultHarness $ \h -> do
+        publishHandle h
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        _ <- runApp (hApp h) =<< postJson "/api/providers/nope/test" [] "{}"
+        length <$> readIORef (hTested h) `shouldReturn` 0
+      withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        length <$> readIORef (hTested h) `shouldReturn` 0
+
     it "answers 500 when the vault is not open" $
       withHarness defaultHarness $ \h -> do
         resp <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
@@ -523,6 +549,8 @@ data Harness = Harness
   , hPaths :: SealPaths
   , hRef   :: IORef (Maybe VaultHandle)
   , hCalls :: IORef [(Text, ModelId)]
+  , hTested :: IORef [ProviderOutcome]
+    -- ^ What the provider health check was told, newest first.
   }
 
 withHarness :: HarnessConfig -> (Harness -> IO a) -> IO a
@@ -533,20 +561,22 @@ withHarness config action =
     createDirectoryIfMissing True (dir </> "config" </> "vault")
     ref <- newIORef Nothing
     calls <- newIORef []
-    app <- harnessAppWith config paths ref calls
-    action Harness { hApp = app, hPaths = paths, hRef = ref, hCalls = calls }
+    tested <- newIORef []
+    app <- harnessAppWith config paths ref calls tested
+    action Harness { hApp = app, hPaths = paths, hRef = ref, hCalls = calls, hTested = tested }
 
 harnessApp :: HarnessConfig -> SealPaths -> IO Application
 harnessApp config paths = do
   ref <- newIORef Nothing
   calls <- newIORef []
-  harnessAppWith config paths ref calls
+  tested <- newIORef []
+  harnessAppWith config paths ref calls tested
 
 harnessAppWith
   :: HarnessConfig -> SealPaths
-  -> IORef (Maybe VaultHandle) -> IORef [(Text, ModelId)]
+  -> IORef (Maybe VaultHandle) -> IORef [(Text, ModelId)] -> IORef [ProviderOutcome]
   -> IO Application
-harnessAppWith config paths ref calls = do
+harnessAppWith config paths ref calls tested = do
   tabsH <- newTabsHandle
   reg <- newHarnessRegistry
   adb <- noneBackend
@@ -618,6 +648,7 @@ harnessAppWith config paths ref calls = do
 , adHttpManager = Nothing
 , adIconCache = Nothing
 , adHealth = Just stubHealthDeps
+    { _healthDeps_providerTested = \o -> modifyIORef' tested (o :) }
 , adPartCache = Nothing
         }
   pure (apiApp deps)
@@ -634,6 +665,7 @@ stubHealthDeps = HealthDeps
       , _healthSources_channels = pure Nothing
       }
   , _healthDeps_changed = pure ()
+  , _healthDeps_providerTested = \_ -> pure ()
   }
 
 -- | The provisioning deps the handlers see. Keygen and encryptor are seams;

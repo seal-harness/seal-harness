@@ -154,7 +154,8 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock )
 import Seal.Gateway.OpenApi (encodeOpenApi)
-import Seal.Gateway.Health (HealthDeps (..), healthJson, runHealthChecks)
+import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
+import Seal.Transcript.TurnFailure (FailureCause)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
@@ -363,7 +364,7 @@ dispatchApi deps req respond =
       for_ (adHealth deps) _healthDeps_changed
       respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
-      respond =<< handleProviderTest (setupEnv deps) (pure ()) name req
+      respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
     -- GET /api/commands -> the slash-command menu as
     -- [{"name": …, "synopsis": …}], one entry per registered CommandSpec
     -- (canonical names only — aliases are not advertised). The chat channels
@@ -4431,6 +4432,14 @@ readinessFields mReadiness name casing = case (name, mReadiness) of
   where
     countKey SnakeCaseKeys = "readiness_models"
     countKey CamelCaseKeys = "readinessModels"
+
+-- | A provider test that really called a provider tells the provider health
+-- check how it went, as a finished turn does.
+providerTested :: ApiDeps -> Either FailureCause () -> IO ()
+providerTested deps result = for_ (adHealth deps) $ \h -> do
+  now <- getCurrentTime
+  for_ (either (`providerOutcomeOf` now) (const (Just (ProviderAnswered now))) result)
+    (_healthDeps_providerTested h)
 
 -- | Handle GET /api/providers/all — returns ALL known providers with full
 -- status details for the ProvidersView CRUD page. Each provider object

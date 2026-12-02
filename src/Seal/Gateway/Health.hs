@@ -104,6 +104,8 @@ data HealthDeps = HealthDeps
   { _healthDeps_sources :: HealthSources
   , _healthDeps_changed :: IO ()
     -- ^ Sends the @health@ frame if the summary is different.
+  , _healthDeps_providerTested :: ProviderOutcome -> IO ()
+    -- ^ A provider test really called a provider: record how it went.
   }
 
 accessCheck :: Maybe (AccessMode, Int) -> Check
