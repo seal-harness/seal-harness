@@ -1,11 +1,14 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 2 — Design Review Gate round 1 running (5 reviewers).
-Rev 2 folds in six corrections found by re-reading against source before the
-gate returned: the child/sub-agent registry gap (§4), the verified call-site
-table, the `limit` ambiguity (§6.3), the idle-wake marker change (§3.4), the
-`readConvIndexed` error cases (§7), and the date-parsing specification (§6.2).
+**Status**: rev 3 — gate round 1 returned 4x NEEDS_REVISION (Architect timed
+out). All 13 blocking findings are fixed; the triage is in §11. Round 2 pending.
+
+**Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
+`SessionSearchBackend`; the gate held that this contradicts the frozen
+requirements ("the opcode keeps its existing backend selection"). Rev 3 **keeps
+and widens the handle** (§4). Every other change is a defect fix within the
+established scope.
 
 **Scope**: `SESSION_MANAGE action=search`. No new `/`-command, no frontend change.
 
@@ -65,6 +68,7 @@ each other. F3 decides §5.2. F4-F8 decide §3.
 
 ```haskell
 data Author = AuthorUser | AuthorAssistant | AuthorHarness
+            | AuthorTool | AuthorThinking
   deriving stock (Eq, Show)
 ```
 
@@ -73,14 +77,24 @@ data Author = AuthorUser | AuthorAssistant | AuthorHarness
 | `AuthorUser` | Text a human typed |
 | `AuthorAssistant` | The assistant's own prose (`CbText` on an `Assistant` message) |
 | `AuthorHarness` | A `User`-role message the harness injected |
+| `AuthorTool` | A tool call or tool result block |
+| `AuthorThinking` | A model reasoning block |
 
 `from: user` ⇒ `AuthorUser` only. `from: assistant` ⇒ `AuthorAssistant` only.
-`from: any` ⇒ all three, plus tool calls, tool results and thinking — i.e. what
-search matches today. `any` is the default, so `from: any` is a strict
-superset of current behaviour.
+`from: any` ⇒ all five — i.e. what search matches today. `any` is the default,
+so it is a superset of current behaviour once description matching is restored
+(§6.2 step 5).
+
+Gate finding (rev 3): rev 1 had only three constructors while §5.3 emitted
+tool hits under `from: any`, so every tool hit had to render `[user]` — the
+agent would report tool output as the operator's own words. `AuthorTool` and
+`AuthorThinking` are **unreachable by any `AuthorFilter`**: no `from` value
+selects them, so `[tool]`/`[thinking]` appear only under `from: any`.
+
+`AuthorHarness` is display-only (there is no `from: harness`).
 
 Thinking and tool blocks are deliberately *not* `AuthorAssistant`: they are not
-the assistant's words, and `from: assistant` should read as "what it told me".
+the assistant's words, and `from: assistant` reads as "what it told me".
 
 ### 3.2 The mechanism — one owner for the markers
 
@@ -129,12 +143,30 @@ distinct string (§3.4), not `"."`.
 classifyMessage :: Message -> (Author, [Text])
 ```
 
-- `User` + any `CbToolResult`/`CbToolUse` block → not author-classified; no
-  text hits (tool content is matched only under `from: any`).
-- `User` + `CbText t` where `isHarnessAuthored t` → `AuthorHarness`.
-- `User` + `CbText` otherwise → `AuthorUser`. (An origin is *not* required:
-  CLI turns have none, F5.)
-- `Assistant` + `CbText` → `AuthorAssistant`.
+Classification is **per block**, not per message (gate finding: rev 1 was per
+message, so a `User` message mixing human text with a tool block silently
+dropped the human's words — the DoD 2 failure mode in reverse):
+
+| Block | Author |
+|---|---|
+| `CbText t` where `isHarnessAuthored t` | `AuthorHarness` |
+| `CbText t` (otherwise) | `AuthorUser` — an origin is *not* required; CLI turns have none (F5) |
+| `CbToolUse` / `CbToolResult` | `AuthorTool` |
+| `CbThinking` | `AuthorThinking` |
+| `CbText` on an `Assistant` message | `AuthorAssistant` |
+
+**Delegation goals are the exception (rev 3, BLOCKER).** `ChildTask.ctGoal`
+(`Delegation.hs:326`) becomes the child's first user message
+(`Worker.hs:404`), and it is chosen by the **parent model**, not a person. It is
+a bare `CbText` with no marker, so the table above would classify it
+`AuthorUser` and render `[user]` — the agent telling the operator "you asked
+for this, in your own words" about its own delegation prompt.
+
+`classifyMessage` therefore takes a `Bool` — "this transcript is a child
+transcript, and this is its first message" — and returns `AuthorHarness` for
+that one message. The flag comes from the opcode, which already resolves child
+dirs (§6.2 step 4). This honours DoD 2 rather than assuming a child exemption
+the requirements never granted.
 
 ### 3.4 F4 is in scope — and the marker must change, not just be named
 
@@ -157,52 +189,73 @@ without also excluding real user input.
 
 ---
 
-## 4. Retiring the backend indirection
+## 4. Widening the backend handle (rev 3 — reversal of rev 1)
 
-`SessionSearchBackend` is replaced by a directly-called engine.
+Rev 1 proposed *deleting* `SessionSearchBackend` and all three backends. The
+gate rejected that, correctly: the frozen requirements say under Out of scope
+*"Semantic/embedding search. The opcode **keeps its existing backend
+selection**."* Deleting the selection removes a capability the baseline froze.
+**Rev 3 keeps the handle and widens it** — which is also the smaller diff.
 
-**Rationale.** The handle cannot express author, index, or count (§1), so it
-must be bypassed for every requirement — at which point it is a seam that only
-creates divergence (F2). Its semantic tier is a stub (F1). Requirements place
-semantic search out of scope, so nothing is lost.
+**Action.** `SessionSearchBackend` survives with a widened signature:
 
-**Action.** `Seal.Session.Search` is rewritten as the engine (§5). The
-`SessionSearchBackend` type, `resolveSessionSearchBackend`, the three backend
-values, `ripgrepSearch`/`tryRg`, and the `bSessionSearch` field of `Backends`
-are deleted. `sessionManageOp`/`sessionSearchOp` drop their
-`SessionSearchBackend` parameter; `buildSessionRegistry` and
-`Backends.hs:97` stop passing one.
+```haskell
+data SessionSearchBackend = SessionSearchBackend
+  { ssbSearch      :: SealPaths -> SearchQuery -> IO (Either Text [SessionHits])
+  , ssbBackendName :: Text
+  }
+```
 
-**Every call site, verified** (`bSessionSearch` has no others):
+`resolveSessionSearchBackend` keeps its shape and three tiers. What changes is
+what each tier is allowed to do:
 
-| Site | Path |
+| Tier | Rev 3 role |
 |---|---|
-| `Backends.hs:50` | the field declaration |
-| `Backends.hs:97,102` | construction from `resolveSessionSearchBackend` |
-| `TurnEngine.hs:341,343` | the top-level session registry |
-| `TurnEngine.hs:1633` | the **sub-agent child** registry |
-| `Session.hs:594,736` | the two opcode signatures |
-| `SessionSpec.hs` (~20 lines), `SearchSpec.hs` | fixtures pinning the argument |
+| `inMemory` | the **reference implementation** — authoritative semantics |
+| `ripgrep` | **candidate prefilter only**: `rg` narrows which sessions/lines are decoded; the engine then classifies, redacts and counts. ASCII-only queries (F-rg) |
+| `engram` | unchanged — still delegates to in-memory (F1); no semantic claim is made |
 
-`TurnEngine.hs:1633` is the one that matters: the child registry registers
+The engine (§5) is the single owner of *match semantics*. Candidate generation
+can only **over-collect**, never decide. That is the property F2 demanded, and
+it holds with the handle retained.
+
+**F-rg (new finding).** `rg` greps raw bytes, so a non-ASCII query matches its
+`\uXXXX` escape form in the file but not the raw bytes — the same divergence as
+F2. A prefilter is therefore used **only when the query is ASCII**; otherwise
+the tier falls through to `inMemory`. Rev 1's §8 mitigation silently assumed
+rg-as-prefilter was universally safe; it is not.
+
+**Call sites, verified** (`bSessionSearch` has no others):
+
+| Site | Path | Change |
+|---|---|---|
+| `Backends.hs:50` | field declaration | type widens |
+| `Backends.hs:97,102` | construction | unchanged |
+| `TurnEngine.hs:341,343` | top-level registry | widened handle |
+| `TurnEngine.hs:1633` | **sub-agent child** registry | unchanged |
+| `Session.hs:594,736` | two opcode signatures | widened handle |
+| `SessionSpec.hs`, `SearchSpec.hs` | fixtures | mechanical |
+
+`TurnEngine.hs:1633` still matters: the child registry registers
 `sessionSearchOp` but **not** `sessionManageOp`. So today a delegated
 sub-agent has only the legacy shim — `query` and `archived`, no filters, no
 author, no hit indices. A chat request handled inside a sub-agent would get
 none of this feature.
 
-**Correction (rev 2).** `sessionSearchOp` becomes a thin delegation to the same
+**Correction.** `sessionSearchOp` becomes a thin delegation to the same
 `handleSearch` the consolidated opcode uses (it already delegates for `get`),
 and the child registry gains `sessionManageOp`. One implementation, no path
 that can drift. This is DoD 1/5 coverage, not new scope.
 
-**Consequence to state plainly**: ripgrep's speed on very large stores is given
-up. In exchange the match set becomes identical regardless of environment, which
-is what makes the author/index/count requirements testable at all. The batched
-index read (§5.2) keeps memory bounded, which was rg's real advantage.
+**Cost, stated plainly**: the reference implementation decodes each candidate
+session's lines and runs `ensureIndex` per candidate, so a store-wide search is
+slower than pure `rg -l`. The ASCII prefilter recovers most of it for the common
+case. §7 adds a benchmark so this is measured rather than asserted — the gate
+correctly flagged that rev 1 called it a "real cost" without a number.
 
 `Seal.Session.Search` keeps `SessionMeta`-level filtering and rendering out —
-those live in the opcode (§6) — so the engine is a pure-ish scan with no
-knowledge of `Value` or `OpResult`.
+those live in the opcode (§6) — so the engine has no knowledge of `Value` or
+`OpResult`.
 
 ---
 
@@ -214,42 +267,61 @@ knowledge of `Value` or `OpResult`.
 module Seal.Session.Search
   ( SearchQuery (..)
   , AuthorFilter (..)
-  , Author (..)
   , Hit (..)
   , SessionHits (..)
   , defaultSearchQuery
-  , searchSession
+  , searchTranscriptDir
   ) where
 
 data AuthorFilter = FilterUser | FilterAssistant | FilterAny
   deriving stock (Eq, Show)
 
 data SearchQuery = SearchQuery
-  { sqText             :: Text          -- ^ already stripped; non-empty
-  , sqAuthor           :: AuthorFilter
-  , sqMaxSnippets      :: Int           -- ^ per session, default 3
-  , sqSnippetWidth     :: Int           -- ^ default 120
-  , sqRedactSecretOps  :: Set OpName    -- ^ from Registry.secretOpcodes
-  }
+  { sqText             :: !Text          -- ^ stripped; non-empty; <= 500 chars
+  , sqAuthor           :: !AuthorFilter
+  , sqMaxSnippets      :: !Int           -- ^ default 3 (Decision 3 — NOT tunable)
+  , sqSnippetWidth     :: !Int           -- ^ default 120
+  , sqRedactSecretOps  :: !(Set OpName)  -- ^ from Registry.secretOpcodes
+  , sqMatchDescription :: !(Maybe Text)  -- ^ Just desc: desc-only candidate to
+                                         --   include under FilterAny (DoD 9)
+  } deriving stock (Eq, Show)
+
+defaultSearchQuery :: Text -> Set OpName -> SearchQuery
+defaultSearchQuery t ops = SearchQuery
+  { sqText = t, sqAuthor = FilterAny, sqMaxSnippets = 3
+  , sqSnippetWidth = 120, sqRedactSecretOps = ops, sqMatchDescription = Nothing }
 
 data Hit = Hit
   { hitIndex   :: !Int      -- ^ global conversation.jsonl line index
-  , hitAuthor  :: Author
-  , hitSnippet :: Text      -- ^ redacted, width-bounded, single line
+  , hitAuthor  :: !Author   -- ^ see §3.1; AuthorTool for tool blocks
+  , hitSnippet :: !Text     -- ^ redacted, width-bounded, single line
   } deriving stock (Eq, Show)
-
--- | 'Author' is defined in §3.1 and re-exported here; 'Hit' carries it.
 
 data SessionHits = SessionHits
-  { shHits  :: [Hit]        -- ^ at most sqMaxSnippets, in transcript order
-  , shTotal :: !Int         -- ^ TRUE total, may exceed length shHits
+  { shHits  :: ![Hit]       -- ^ at most sqMaxSnippets, transcript order
+  , shTotal :: !Int         -- ^ TRUE total hit count (unit: one per matching
+                            --   block, at most one per message index)
+  , shDescOnly :: !Bool     -- ^ True when the only match was the description
   } deriving stock (Eq, Show)
 
-searchSession :: SealPaths -> SessionId -> SearchQuery -> IO SessionHits
+-- | Directory-based, not session-id-based (gate finding: child transcripts
+-- live at sessions/<parent>/agents/<child>/, unreachable from a bare
+-- SessionId). The opcode resolves the dir — mirroring sessionReadDir
+-- (Session.hs:190-198).
+searchTranscriptDir :: SearchQuery -> FilePath -> IO (Either Text SessionHits)
 ```
 
-`searchSession` takes an explicit `SessionId` (not a `SessionMeta`) so it can
-also serve child transcripts, whose meta lives in a nested dir.
+Three gate-driven changes from rev 1, each removing a defect rather than
+adding surface:
+
+1. **`Author` lives in `Seal.Agent.Injection`**, not here — it is derived from
+   the same marker knowledge (§3.2). Re-exported for convenience. Rev 1
+   exported it from neither module, so `Hit` could not have compiled.
+2. **`Either Text`, matching `readConvLinesRaw`'s sibling**, not
+   `ConvIndexError` — which cannot express "file not found" or "offset out of
+   bounds" (the failures §5.2 documents). Repo rule: default to `Either Text`.
+3. **`shDescOnly`** makes a description-only match (DoD 9) representable
+   without inventing a fake `hitIndex`.
 
 ### 5.2 Index-preserving batched read (F3)
 
@@ -271,49 +343,70 @@ path: `ensureIndex` is called first (`Search.hs:119` already does), so a large
 store is read in 500-line windows and never fully resident.
 
 Decode boundary: the `Value` is decoded once into `Message` at the engine
-boundary, not twice — `A.fromJSON` on the paired `Value`, keeping the integer
-index alongside the `Maybe Message` so an undecodable line yields *no* hit but
-does not shift its neighbours' indices. This is the same skip-malformed
-semantics as `readConvLines`, with the position preserved.
+boundary — `A.fromJSON` on the paired `Value`. An undecodable line yields no
+hit but does not shift its neighbours' indices.
 
+Index pairing must happen before BOTH the empty-line filter and the decode.
+`readConvLinesRaw` first drops blank lines with `filter (not . BS.null)`
+(`ConvIndex.hs:118`); pairing after that filter still shifts every later index
+by one. A blank line mid-transcript is legal, so this is a live bug.
 
 Batching bound: `searchBatchSize = 500`, matching the existing convention
 (`Search.hs:128`).
 
-### 5.3 The scan
+### 5.3 The scan — redact BEFORE matching
 
-`searchSession` folds over windows, carrying a secret-tool-call accumulator:
+Security correction (rev 3, BLOCKER). Rev 1 ordered the scan as
+match, then redact, then emit. That keeps the secret out of a snippet but
+leaves a membership oracle: matching ran on raw text, so `hits: 1` versus
+`hits: 0` answers "does this secret contain AKIA...?" one bit per query, and
+~40 probes recover a token. Distinct queries each get a fresh repeat-detection
+key (`canonicalKey` hashes the full input, `RepeatDetect.hs:114-117`), so
+nothing blocks the sweep, and every probe is durably recorded in
+`entries.jsonl` (`Dispatch.hs:234`). `get` has no such oracle because it is not
+query-driven.
+
+Redaction must therefore happen BEFORE matching, so a secret-bearing result
+contributes zero hits rather than a redacted one.
+
+`searchTranscriptDir` folds over windows, carrying a secret-tool-call accumulator:
 
 ```haskell
 go :: Int -> Set ToolCallId -> [Hit] -> Int -> SessionHits
 ```
 
-Per message, in order:
-1. If `from: any` and the query matches, emit hits for the matching *blocks*
-   (text, thinking, tool name, tool-result text).
-2. If `from: user`/`assistant`, emit only for a matching `CbText` whose
-   `Author` matches the filter (§3.3).
-3. Redact before emitting: a `CbToolResult` whose tool-call id is in the
-   accumulator is replaced by the redaction placeholder, so a secret never
-   reaches a snippet. The accumulator is seeded by scanning each scanned
-   message's `CbToolUse` blocks for `sqRedactSecretOps` — tool-use precedes its
-   result in transcript order, so a single forward pass suffices.
-4. `shTotal` counts every hit, including those beyond `sqMaxSnippets`.
+Per message, in this order (steps 1-2 are the correction above):
 
-Matching: case-insensitive substring via `T.toCaseFold`, matching the existing
-`inMemorySearch` semantics (`Search.hs:85`). One helper, one definition —
-`F2`'s divergence cannot recur because there is only one matcher.
+1. Redact first: replace every `CbToolResult` whose tool-call id is in the
+   accumulator with the existing `<redacted:secret>` placeholder
+   (`Transcript.hs:774`) — reused, not re-invented.
+2. Seed the accumulator from this message's `CbToolUse` blocks for
+   `sqRedactSecretOps`. Tool-use precedes its result (`Loop.hs:608-614`), and
+   the set is threaded across batches, so a use in batch N redacts a result in
+   batch N+1.
+3. Match against the redacted content only.
+4. Emit hits whose Author matches the filter, and count everything into
+   `shTotal` including hits beyond `sqMaxSnippets`.
+
+Matching: case-insensitive substring via `T.toCaseFold` (`Search.hs:85`). One
+helper, one definition — F2's divergence cannot recur, and any prefilter may
+only over-collect.
+
+Hit unit: one matching content block, at most one per message index (the
+earlier block wins). This makes `hits: 3` beside three `#N` lines coherent.
 
 Snippet: the containing block's text, centred on the first match, collapsed to
-a single line (`T.unwords . T.words`), truncated at `sqSnippetWidth`. A
-tool-result snippet renders as `"<opcode name>: <text>"` so it reads as an
-event, not as prose.
+one line (`T.unwords . T.words`), truncated at `sqSnippetWidth`.
 
-### 5.4 Secret-opcode set
+| Block | Snippet |
+|---|---|
+| `CbText` | the text |
+| `CbThinking` | `[thinking] ` + text |
+| `CbToolUse` | `[tool call: <opname>]` — arguments never rendered; they are not redacted (`Transcript.hs:770` covers results only) |
+| `CbToolResult` | `<opname>: <text>` |
 
 `sqRedactSecretOps` is threaded in from `Registry.secretOpcodes`
-(`Registry.hs:99-100`) rather than imported by the engine, keeping
-`Seal.Session.Search` free of an ISA dependency. The opcode supplies it (§6).
+(`Registry.hs:99-100`) so the engine has no ISA dependency.
 
 ---
 
@@ -325,46 +418,70 @@ event, not as prose.
 
 | Field | Type | Default | Rule |
 |---|---|---|---|
-| `from` | `user\|assistant\|any` | `any` | enum; unknown → `any` |
+| `from` | `user\|assistant\|any` | `any` | enum; **unknown rejects at authorize time** |
 | `sessions` | array of string | absent | each must parse via `mkSessionId`; `[]` ⇒ no results |
 | `repo` | string | absent | case-insensitive infix on `smRepoUrl` |
-| `channel` | string | absent | exact, case-insensitive on `smChannel` |
-| `agent` | string | absent | exact on `agentDefIdText <$> smAgent` |
-| `since` | string `YYYY-MM-DD` | absent | `smLastActive >= day start` |
-| `before` | string `YYYY-MM-DD` | absent | `smLastActive <= day end` |
-| `archived` | `active\|archived\|both` | `active` | supersedes the boolean |
+| `channel` | string | absent | exact, case-insensitive on `smChannel`; accepts any value — `new` defaults it to `api`, which must stay reachable |
+| `agent` | string | absent | matches `bareAgentDefIdText` (bare or repo-qualified, `Def/Types.hs:63`) |
+| `since` | string `YYYY-MM-DD` | absent | UTC: `smLastActive >= start of that day` |
+| `before` | string `YYYY-MM-DD` | absent | UTC: `smLastActive < start of next day` |
+| `archived_scope` | `active\|archived\|both` | `active` | **new key**, not a repurposed boolean |
 | `include_children` | boolean | `false` | **behaviour change** |
-| `limit` | integer | 20 | clamped to `[1,50]` |
+| `limit` | integer | 20 | max result **sessions** (row = header + up to 3 snippets); clamped `[1,50]` |
 
-The legacy `archived: true|false` boolean stays accepted (mapped to
-`archived`/`active`) so existing callers and tests do not break; the new enum
-takes precedence when both are present. This is a compatibility shim, not new
-surface — noted so a reviewer does not read it as scope.
+Four gate-driven corrections, each removing a defect:
 
-`query` remains required and non-empty (`Session.hs:568-574`).
+1. **`from` rejects unknown.** Rev 1 said "unknown → any" here and "rejects" in
+   WU-5 — contradictory. Reject wins: a model passing `from: "human"` would
+   otherwise receive assistant and harness text under a filter it believes is
+   human-only, which is the Constraint 3 failure mode exactly.
+2. **`archived` becomes `archived_scope`.** One JSON property cannot be both
+   boolean and a 3-valued enum, and the existing property is read by
+   `handleList` via `boolField` (`Session.hs:361`) — repurposing it would
+   silently make `action: list` with a string value return *active* sessions. A
+   new key leaves `handleList` and the legacy shim untouched. No shim needed.
+3. **`limit` counts sessions**, per the requirements' worked example ("84
+   sessions match… the 20 most recent"). Rev 1 left §6.1 and §6.3 disagreeing.
+4. **One invalid-input policy, stated once**: `limit` clamps; `from`, dates and
+   `sessions` ids reject at authorize time.
+
+`query` stays required and non-empty, and gains a **500-character cap** in
+`authorizeSearch` (a multi-MB query makes each `toCaseFold`/`isInfixOf`
+superlinear per block).
 
 ### 6.2 Scope resolution
 
 1. Enumerate metas: `listSessions` / `listArchivedSessions` / both, per
-   `archived`.
+   `archived_scope`.
 2. Apply `repo`, `channel`, `agent`, `since`, `before`, `sessions` as a pure
    `SessionMeta -> Bool` filter. A malformed date is an authorize-time error,
    not a silent no-match.
 
-Date parsing: `parseTimeM True defaultTimeLocale "%Y-%m-%d"` into a `Day`;
-the bounds are `UTCTime` values built from that day (start of day, local
-zone, for `since`; the same plus one day for `before`) — the same
-`Data.Time.Format` idiom already used throughout the repo
-(`AccessControl.hs:319`, `EnrollmentGrant.hs:322`). A
-`YYYY-MM-DD` is a *local day*: `since` compares `smLastActive >= start of that
-day`, `before` compares `<= end of that day`. Timezone is the process's local
-zone, consistent with how `smLastActive` is rendered elsewhere
-(`Session.hs:823-824`).
+Date parsing: `parseTimeM True defaultTimeLocale "%Y-%m-%d"` into a `Day`
+(`AccessControl.hs:319`, `EnrollmentGrant.hs:322`). **UTC day boundaries** —
+the rendered `last active:` timestamps are UTC (`Session.hs:824-825`), so UTC is
+the only choice that lets the agent check a date against the timestamps it is
+reading. Rev 1 said "local zone", silently off by hours against its own output.
+
+`sessions` narrows only, never widens: applied within the already-enumerated
+set, so it cannot reach what the other filters excluded.
+
+Two interactions pinned (both would otherwise silently return nothing): an
+archived session named in `sessions` is invisible unless `archived_scope`
+includes archived; a child id named in `sessions` is invisible unless
+`include_children` is set.
 
 3. Subtract the lineage (`lineage` argument, already threaded) — unchanged.
 4. Child sessions are enumerated only when `include_children` is true, and they
-   are additionally lineage-filtered.
-5. For each surviving session, `searchSession`; drop sessions with `shTotal == 0`.
+   are additionally lineage-filtered. Their dir comes from
+   `resolveChildSessionPath` / `agentSessionDir` (`Paths.hs:351-361`), and their
+   row keeps `[child of <parent>]` (`Session.hs:843-844`) — rev 1 dropped it,
+   making child rows indistinguishable from top-level ones.
+5. Description match first, **under `FilterAny` only** (Decision 2: a
+   description is metadata, not a message). If it matches and no message does,
+   keep the session with `shDescOnly = True`. Then `searchTranscriptDir`; drop
+   sessions where `shTotal == 0` and `shDescOnly == False`. Rev 1 had no
+   description path at all, which silently broke DoD 9.
 6. Sort by `smLastActive` descending; total = count after step 5.
 
 ### 6.3 Rendering
@@ -376,33 +493,63 @@ zone, consistent with how `smLastActive` is rendered elsewhere
   …
 ```
 
-Row cap: `limit` sessions (default 20, max 50) — this is the `searchResultCap`
-replacement; the constant is deleted. Footer when cut:
-`(showing N of M sessions — narrow by repo, date, or author)`.
+Row cap: `limit` sessions (default 20, max 50); `searchResultCap` is replaced.
+Footer when cut: `(showing N of M sessions — narrow by repo, date, or author)`.
+Per-session snippets are fixed at 3 (Decision 3) and are **not** caller-tunable.
 
-**`limit` counts sessions, and the requirements are ambiguous here.** The field
-table labels it "max result rows"; the worked example says *"84 sessions match.
-Here are the 20 most recent"* — a session count. The two disagree, so this
-design takes the example as authoritative (it is the behaviour the operator
-described, and it is what makes the "narrow it" advice meaningful). Recorded
-explicitly rather than silently chosen. Per-session snippet count is fixed at
-`sqMaxSnippets = 3` and is not caller-tunable, matching Decision 3.
+**Every row header is clamped and collapsed.** `smDescription` is unbounded and
+model-settable (`handleNew` writes it verbatim, `Session.hs:335-347`), so an
+unclamped description can forge `hits:`/`#N [user]` lines in a later search's
+output, and blow the reply budget. Reuse `capHeader` (`Session.hs:532,932`)
+with a search-specific budget, and collapse with `T.unwords . T.words` first.
+`get` already does exactly this (`getRenderHeaderBytes`); rev 1 omitted it.
 
-Empty, matching the requirements' examples exactly:
+**Total reply budget**: `searchRenderBudgetBytes = 32768` (32 KiB), chosen to
+stay inside one or two chat chunks (`defaultTelegramChunkLimit = 3900`). The
+budget is enforced across rows; when hit, the footer says
+`[output truncated — narrow the search]`. Rev 1 had only a row cap and no byte
+budget, while `get` has one (`getRenderBudgetBytes`, 96 KiB) — the asymmetry is
+what let a 50-row reply reach ~28 KB.
 
-| Case | Rendered |
+**Author tags** — a truthful signal about what actually matched:
+
+| Tag | Meaning |
 |---|---|
-| `from: any` / `assistant` | `(no sessions found)` — unchanged, so the existing test (`SessionSpec.hs:512`) still holds |
-| `from: user` | `No sessions match "<query>" in your own messages.` |
+| `[user]` | `AuthorUser` — human-typed |
+| `[assistant]` | `AuthorAssistant` — the assistant's prose |
+| `[tool]` | tool call or tool result (reachable only under `from: any`) |
+| `[thinking]` | reasoning block (only under `from: any`) |
+| `[harness]` | harness-injected notice (only under `from: any`) |
 
-The `from: user` wording is taken verbatim from the requirements' worked
-example, because it does real work: it tells the person the query *was* run and
-that the author filter is why nothing came back, rather than implying the
-store is empty.
+Rev 1 had only three tags, so a tool hit had to be rendered `[user]` — telling
+the agent "you said this" about tool output.
 
-`[user]` is used for `AuthorUser`, `[assistant]` for `AuthorAssistant`,
-`[harness]` for `AuthorHarness`, giving the agent a truthful signal about what
-it matched.
+**Description-only rows** (DoD 9) render without an index, since there is none:
+
+```
+<sid> | <provider>/<model> | <desc> | last active: <when>
+  hits: 0 (description matched)
+  #— [description] <desc>
+```
+
+DoD 3's "every row carries an index" is scoped to *message* hits; a
+description is metadata and has no message position. Stated rather than left
+for the implementer to guess.
+
+**Empty states are distinguishable** (gate finding: rev 1 rendered four
+different causes identically, so the agent retried the same call — and
+`RepeatDetect` then blocked the 4th with "no new information expected"):
+
+| Cause | Rendered |
+|---|---|
+| query matched nothing, `from: user` | `No sessions match "<query>" in your own messages.` (verbatim from the requirements) |
+| query matched nothing, other filters | `(no sessions found for "<query>" — <filter echo>)` |
+| `sessions: []` | `(sessions: [] selected no sessions)` |
+| named session not found | `(session <id> was not found)` |
+| filters excluded everything | `(no sessions matched the filters — <filter echo>)` |
+
+The filter echo lists only the filters actually applied, so the agent can see
+*why* nothing came back and adjust rather than repeat.
 
 ### 6.4 `orRecorded`
 
@@ -410,6 +557,27 @@ Secret-free by construction (`Session.hs:9-12`): `query`, `from`, the filter
 echo, `session_count`, `match_total`, `session_ids`. **No snippets, no
 indices' content** — indices are integers and are not secret, but snippets are
 transcript content and belong in `orParts` only.
+
+Keep `match_count`/`match_total` as today rather than renaming to
+`session_count` (gate finding: rev 1 renamed silently). `orRecorded` is not
+model-visible — it feeds `Dispatch`'s frontend rendering only — so anything the
+agent needs for its *next* argument must be in `orParts`, not here.
+
+### 6.5 The `toDesc` rewrite (gate finding: rev 1 left it unspecified)
+
+For an agent-only interface, `toDesc` **is** the UX. The current text ends
+"Search renders at most 20 result rows", which becomes false. It must state, at
+minimum:
+
+- `from: user` = text a human typed, excluding assistant prose, tool calls and
+  results, thinking, and harness-injected notices — use it when the person asks
+  what *they* said;
+- `include_children` defaults false and covers sub-agent transcripts;
+- `archived_scope` is `active|archived|both`;
+- `limit` defaults 20 and caps at 50, counting sessions.
+
+The exact string is specified in WU-5 and golden-tested like the render, so the
+model's tool description cannot drift from the behaviour.
 
 ---
 
@@ -425,11 +593,21 @@ five constructors; `isHarnessAuthored` true for each marker, false for ordinary
 prose including a message that merely *contains* `"[System:"` mid-string.
 QuickCheck: `classifyInjected (injectionMarker i) == Just i` for every `i`.
 
+**The regression guard must be a literal, written red first (gate finding:
+rev 1's claimed guard was imaginary).** `ContextTruncationSpec:78,86` asserts
+`truncationNotice \`T.isInfixOf\` t` against the *imported constant*, so it
+passes whatever the constant becomes — it guards nothing. `LoopSpec:2626-2632`
+asserts `erMeta internal=true`, not prompt text. Only `SkillSpec:176` pins a
+real literal.
+
+So WU-1's first failing test asserts each of the five marker literals
+**verbatim**, before the constants are redefined; then `ContextTruncationSpec`
+is changed to assert the literal. Without this a refactor could silently
+rewrite model-facing prompt text under a green suite.
+
 Then: define the module; redefine `continuationPrompt`,
 `truncationNotice`, `skillLoadFollowUpText`, `completionMessage`'s header, and
-`Send.hs:499` in terms of it. Existing specs (`LoopSpec.hs:2631`,
-`ContextTruncationSpec`, `SkillSpec`) must stay green — they pin the exact
-text, so they are the regression guard that the constants did not change.
+`Send.hs:504` in terms of it.
 
 ### WU-2 — `readConvIndexed` (F3)
 
@@ -453,13 +631,31 @@ Red-first, one test per behaviour:
 | a human message of exactly `"."` DOES match under `FilterUser` (the §3.4 regression) | 2 |
 | three user occurrences ⇒ `shTotal == 3`, `length shHits == 3` | 4 |
 | seven occurrences, `sqMaxSnippets = 3` ⇒ `shTotal == 7`, 3 hits | 4 |
+| one message with two matching blocks ⇒ **one** hit (hit-unit rule) | 4 |
 | `hitIndex` for a known line equals its true line number | 3 |
 | secret-op tool result ⇒ snippet is `<redacted:secret>` | 6 |
-| query spanning a JSON escape matches (F2 regression) | — |
+| **query matching only secret-result bytes ⇒ `shTotal == 0`, no row** | 6 |
+| **prefix sweep: no single-char extension changes `shTotal`** | 6 |
+| tool-call **arguments never appear** in any snippet | 6 |
+| child transcript's first message does not match under `FilterUser` | 2 |
+| description-only match: absent under `FilterUser`, present under `FilterAny` | 9 |
+| query spanning a JSON escape matches (matcher semantics) | — |
 
-Property: `shTotal == length` of hits found by an independent naive whole-file
-scan, for bounded random transcripts. This is the non-vacuous property — it
-compares two implementations, not the engine to itself.
+The three bold rows are the secret-oracle defence (§5.3). Rev 1's redaction
+test passed while the oracle survived, because it only checked that the snippet
+was redacted — never that a secret's bytes contribute **zero** hits.
+
+Property test, specified precisely (gate finding: rev 1's could pass
+vacuously):
+
+- the generator produces **more than `searchBatchSize` lines**, so the window
+  seam is exercised; **at least one malformed line**; **at least one
+  multi-block message**;
+- "hit" is the §5.3 unit on both sides, so the comparison is meaningful;
+- the property runs under **each** `AuthorFilter`, so the classifier is covered
+  by the strongest test, not only by examples;
+- it covers the scan/window/redaction fold explicitly, with classification
+  covered by WU-1's table tests.
 
 ### WU-4 — filters (§6.2)
 
@@ -475,16 +671,75 @@ Red: schema accepts the new fields; rendered block matches §6.3 exactly
 no snippet substring; lineage still excluded (DoD 7); `authorizeManage`
 rejects an unknown `from` value.
 
-Then delete the backend handle and update `BuildSessionRegistry` call sites.
-DoD 8 (grammar unchanged) is guarded by the existing `RouteSpec`/`HelpSpec`
-being untouched — no test is *added* for "we did not add a command"; instead the
-diff contains no `Route.hs`/`Command/*` change, which review can verify.
+Then widen the backend handle (§4) and update its call sites.
+
+DoD 8 (grammar unchanged) gets a **real test**, not a diff-inspection rule: a
+test asserting the registry's command-name list is byte-identical to today's.
+Rev 1's rule ("the diff contains no `Command/*` change") was false on this very
+PR, because §10 changes `Command/Skill.hs`.
+
+### WU ordering and dependencies (gate finding: rev 1 stated none)
+
+WU-1 (Injection) and WU-2 (ConvIndex) feed WU-3 (engine). WU-3 feeds both
+WU-4 (filters + schema) and WU-5 (render + orRecorded); both feed WU-6
+(integration).
+
+Rev 1 sequenced WU-4 (filters) before WU-5 (schema), which cannot work: filters
+cannot be red-first before the fields parse. Schema parsing and
+`authorizeManage` validation move into WU-4.
+
+### PR split (gate finding: rev 1 was ~16 files / 4 concerns)
+
+Two PRs, split at the refactor seam:
+
+- **PR-1 — prerequisites**: WU-1 (`Injection` + literal pinning) and WU-2
+  (`readConvIndexed`) plus the §4 handle widening, ported so today's match set
+  is *unchanged*. Acceptance: existing specs pass with mechanical edits only,
+  and the ASCII prefilter is exercised. Independently human-runnable.
+- **PR-2 — the feature**: WU-3/4/5/6, delivering DoD 1-10.
 
 ### WU-6 — integration
 
 End-to-end through `sessionManageOp`: seed two sessions, one matching only in
 assistant text and one in user text; `from: user` returns only the second
-(covers DoD 1+2 together at the opcode boundary).
+(DoD 1+2 at the opcode boundary). Plus the search to `get` round trip on a
+transcript with a malformed line (DoD 3, which WU-3 alone cannot prove).
+
+## 7b. How a human verifies this (required by CONTRIBUTING.md)
+
+Rev 1 had no manual recipe, so DoD 1, 2, 6, 9 and 10 were unverifiable by a
+person. The repo rule is explicit: a diff that compiles and a suite that goes
+green is exactly what a plausibly-wrong change also produces.
+
+Fixture script seeds one session per match class, so each DoD is visible:
+
+1. human text containing the query
+2. assistant text containing it, no human text
+3. tool-result text containing it
+4. subagent-completion notice containing it
+5. continuation prompt containing it
+6. idle-wake message
+7. description-only match
+8. SECRET_MANAGE tool result containing a fake secret
+9. a child session with a delegation goal
+
+Then by hand:
+
+| Step | Proves |
+|---|---|
+| ask in Telegram: find where I asked about X | DoD 1 |
+| same in Signal | DoD 1 |
+| from: user over the fixture set returns only session 1 | DoD 2 |
+| take a #N from output, call get around_index=N, confirm it is the hit | DoD 3 |
+| hits: matches a manual count | DoD 4 |
+| each filter narrows visibly | DoD 5 |
+| session 8 snippet shows the placeholder AND searching the fake secret returns zero hits | DoD 6 |
+| search from inside a session does not list it | DoD 7 |
+| /help unchanged | DoD 8 |
+| session 7 present under from: any, absent under from: user | DoD 9 |
+| session 9 absent unless include_children | DoD 10 |
+
+Plus a timed run on a realistic store, reported in the PR.
 
 ---
 
@@ -492,8 +747,8 @@ assistant text and one in user text; `from: user` returns only the second
 
 | Risk | Mitigation |
 |---|---|
-| **Removing rg slows search on large stores.** Real cost | Batched 500-line windows; index-only reads. If it proves too slow, a `from: any`-only fast path could reintroduce rg *behind* the same engine — the engine's match semantics stay authoritative |
-| **Retiring the handle is a wide edit** (Backends, TurnEngine, two ops, specs) | Compiler-driven; `-Werror` catches every missed call site. WU-5 is one commit |
+| **Reference scan slower than pure rg** — previously asserted, never measured | ASCII prefilter recovers the common case; batched windows bound memory. A benchmark is part of WU-3 with a stated wall-clock budget, and the human recipe reports a timed run. `ensureIndex` amplification is real: it runs per candidate session, where `rg -l` avoided it entirely |
+| **Widening the handle touches every call site** | Compiler-driven; `-Werror` catches every missed site. Confined to PR-1 |
 | **Marker literals still drift** if a new injection is added without a constructor | `InjectionSpec` is exhaustive over a closed ADT; adding an injection requires adding a constructor, which the spec forces through `injectionMarker` |
 | **`from: user` false positives** — a human typing `"[subagent …"` or `"[System: …"` at the start of a message | Accepted and narrow: the injected markers are machine-shaped prefixes a person does not type. `InIdleWake` no longer exact-matches `"."` (§3.4), so no ordinary input is swept up. The one residual case — a human deliberately reproducing an injected marker verbatim — is indistinguishable by design and costs a missed hit, never a leak |
 | **RepeatDetect blocks the 4th identical search** | Distinct narrowing queries are distinct canonical keys, so iteration is unaffected. Add a test: four *distinct* searches in one session all dispatch (`RepeatDetect` uses `canonicalKey`, `RepeatDetect.hs:113`) |
@@ -507,9 +762,23 @@ assistant text and one in user text; `from: user` returns only the second
   requirements, still open).
 - `allow_from` is parsed but not enforced on chat channels.
 - Command rate limiting is absent for every command.
+- **`get`'s index space diverges on malformed transcripts**: it renders `#N`
+  from `offset + relIdx` over the decode-compacted list (`Session.hs:986`),
+  while `readConvLines` drops undecodable lines (`ConvIndex.hs:88-93`). Search
+  will be correct; `get` is not. File an issue. WU-6 pins the behaviour so the
+  limitation is recorded rather than discovered as a bug report.
+- **`BIN_EXEC`/`gh` results are not in `secretOpcodes`** — a command echoing an
+  injected token is redacted by neither `get` nor search. This is a *result*
+  leak, wider than the argument leak above.
+- **Child-session search today matches only the first user message**
+  (`Session.hs:832-838`), so it is nearly useless independent of this work.
+  `include_children` supersedes it; the pre-existing path is not fixed here.
 
 Nothing in this design worsens any of them. Search snippets gain redaction
-(Constraint 1), which is a net improvement.
+(Constraint 1) — parity with `get`, not absolute secrecy: `redactMessages`
+covers tool *results* only, so a model echoing a secret into its own prose is
+not redacted on either path. Stating this as parity, not as "no secrets", is
+what prevents the false confidence the oracle finding exploited.
 
 ---
 
@@ -524,10 +793,10 @@ Nothing in this design worsens any of them. Search snippets gain redaction
 | `src/Seal/Command/Skill.hs` | `skillLoadFollowUpText` derives from `Injection` |
 | `src/Seal/Gateway/Send.hs` | idle-wake text uses `idleWakeText` |
 | `src/Seal/Transcript/ConvIndex.hs` | **add** `readConvIndexed` |
-| `src/Seal/Session/Search.hs` | **rewrite** as the engine; delete backends |
-| `src/Seal/ISA/Ops/Session.hs` | schema, filters, rendering, redaction |
-| `src/Seal/Core/Backends.hs` | drop `bSessionSearch` |
-| `src/Seal/Core/TurnEngine.hs` | drop the backend argument at `:341,343,1633`; add `sessionManageOp` to the child registry |
+| `src/Seal/Session/Search.hs` | rewrite as engine; **widen** the handle (§4), keep all three tiers |
+| `src/Seal/ISA/Ops/Session.hs` | schema (`from`, `archived_scope`), filters, description match, rendering, redaction, `toDesc` rewrite |
+| `src/Seal/Core/Backends.hs` | handle type widens (no field removal) |
+| `src/Seal/Core/TurnEngine.hs` | widened handle at `:341,343`; add `sessionManageOp` to the child registry (`:1633`) |
 | `test/Seal/Agent/InjectionSpec.hs` | **new** |
 | `test/Seal/Session/SearchSpec.hs` | rewrite to the engine API; child-registry coverage |
 | `test/Seal/Transcript/ConvIndexSpec.hs` | add `readConvIndexed` cases |
@@ -536,3 +805,63 @@ Nothing in this design worsens any of them. Search snippets gain redaction
 
 No change to `src/Seal/Routing/Route.hs`, `src/Seal/Command/*`, or the frontend
 — that is DoD 8.
+
+---
+
+## 11. Gate round 1 — triage of every finding
+
+Four reviewers returned NEEDS_REVISION; the Architect timed out. Findings are
+bucketed per the gate protocol.
+
+### IN SCOPE — blocking (all fixed in rev 3)
+
+| # | Finding | Found by | Fixed in |
+|---|---|---|---|
+| 1 | Description matching silently deleted (DoD 9) | PM, Designer, Security, CTO | §6.2 step 5, `shDescOnly` |
+| 2 | Secret membership oracle — redacted on emit, matched on raw text | Security | §5.3 (redact before match) |
+| 3 | `Author` cannot represent tool hits | Designer, CTO | §3.1 (+`AuthorTool`, `AuthorThinking`) |
+| 4 | Child transcripts unaddressable from a `SessionId` | PM, Designer | §5.1, §6.2 step 4 |
+| 5 | Delegation goal classified as human text | Security | §3.3 |
+| 6 | `from` contradicts itself (lenient vs reject) | Designer, PM, CTO | §6.1 |
+| 7 | `archived` cannot be boolean and enum in one property | Designer, PM, CTO | §6.1 (`archived_scope`) |
+| 8 | Description uncollapsed/unclamped: forged rows, unbounded reply | Security, CTO | §6.3 |
+| 9 | WU-1's regression guard is imaginary | CTO | §7 WU-1 (literal pinning, red first) |
+| 10 | `get` index space diverges from search's | CTO, PM, Designer | §9 (filed pre-existing), WU-6 pins it |
+| 11 | Property test vacuous; hit unit undefined | CTO, PM | §5.3, §7 |
+| 12 | No manual verification recipe | CTO | §7b |
+| 13 | Plan not executable: `Author` homeless, WU-4 before its schema, WU-5 too large, not one PR | CTO | §5.1, §7 deps, §7 split |
+
+### IN SCOPE — non-blocking (fixed opportunistically)
+
+`readConvIndexed` pairing must precede the empty-line filter too (§5.2); `sqText`
+capped at 500 (§6.1); `Either Text` rather than `ConvIndexError` (§5.1); `sq*`
+and `hit*` strictness (§5.1); UTC not local day boundaries (§6.2); `agent`
+matches bare or qualified ids (§6.1); `sessions` narrowing and its two
+interactions (§6.2); `toDesc` rewritten (§6.5); `orRecorded` field names kept
+(§6.4); duplicate index rows forbidden (§5.3); search gets its own row renderer
+(§6.3); test citation corrected (§7).
+
+### CONSTRAINT CORRECTION (design unchanged)
+
+- `archived` naming reads awkwardly — the requirements pin both name and values.
+- `sq*`/`hit*` prefixes look unconventional against the skill's
+  `_<type>_<field>` rule but match this repo's actual convention (`sm*`, `wr*`,
+  `cih*`). Recorded so nobody "fixes" them into divergence.
+- `since`/`before` inclusive-of-day is correct per "on/after", "on/before".
+- The accumulator does carry tool-call ids across batch boundaries.
+- `sessions` cannot widen the read surface.
+- `ensureIndex` under `~/.seal/state` is ordinary session data, not the
+  protected `~/.seal/{security.toml,keys,vault}` set.
+- Constraint 1 is parity with `get`, not absolute secrecy.
+
+### PRE-EXISTING (filed, not fixed here)
+
+`get`'s malformed-line index divergence; `BIN_EXEC`/`gh` results absent from
+`secretOpcodes`; child-session search matching only the first user message;
+uncapped `query` (now capped only because the schema is being rewritten).
+
+### NEW REQUIREMENT (declined by default)
+
+Recording whether the agent actually uses `from: user`, and whether a hit is
+followed by `get around_index`. It changes no user-facing behaviour this feature
+defines. Reported for the operator, not implemented.
