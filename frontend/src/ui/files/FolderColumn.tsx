@@ -3,10 +3,10 @@ import { visibleEntries, type BrowserState, type FilesBrowser } from '../../core
 import { formatClock, formatFileSize, formatFileTime } from '../../core/files/format'
 import { collapseCrumbs, crumbs } from '../../core/files/paths'
 import type { Problem } from '../../core/files/problem'
+import { appLink } from '../kit/AppLink'
 import { ChevronRight, WarnTriangle } from '../kit/icons'
 import { navigate } from '../shell/router'
 import { CopyIcon, DownloadIcon, FileIcon, FolderIcon, LinkIcon } from './icons'
-import { filesLink } from './link'
 import { useCopy } from './useCopy'
 
 const PAD = { padding: '12px 16px', margin: 0 } as const
@@ -35,7 +35,7 @@ function EntryRow({ e, folder, shown, onDownload, downloading }: {
   const saves = !e.isDir && onDownload !== undefined
   return (
     <div className="files-row">
-      <a className={`lrow${shown ? ' is-active' : ''}`} style={saves ? { ...ROW, paddingRight: 52 } : ROW} aria-current={shown ? 'true' : undefined} {...filesLink(path)}>
+      <a className={`lrow${shown ? ' is-active' : ''}`} style={saves ? { ...ROW, paddingRight: 52 } : ROW} aria-current={shown ? 'true' : undefined} {...appLink({ page: 'files', path })}>
         {body}
       </a>
       {saves ? (

@@ -1,8 +1,8 @@
 import { treeNodes, type FolderTree as Tree, type TreeNode } from '../../core/files/tree'
 import { useStore } from '../bind/core'
+import { appLink } from '../kit/AppLink'
 import { ChevronRight } from '../kit/icons'
 import { FileIcon, FolderIcon, LinkIcon } from './icons'
-import { filesLink } from './link'
 
 const NOTE = { margin: 0, padding: '4px 12px' } as const
 const indent = (depth: number) => ({ paddingLeft: 8 + depth * 14 })
@@ -24,7 +24,7 @@ function Node({ node, depth, tree, onOpen }: { node: TreeNode; depth: number; tr
         <a className={`files-tree-row${node.selected ? ' is-active' : ''}`} style={indent(depth)}
           aria-expanded={node.kind === 'folder' ? node.expanded : undefined} aria-current={node.selected ? 'true' : undefined}
           title={node.path}
-          {...filesLink(node.path, () => { if (node.kind === 'folder') tree.toggle(node.path); onOpen(node.path) })}>
+          {...appLink({ page: 'files', path: node.path }, () => { if (node.kind === 'folder') tree.toggle(node.path); onOpen(node.path) })}>
           {body}
         </a>
       )}
