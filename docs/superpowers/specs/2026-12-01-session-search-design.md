@@ -275,7 +275,12 @@ selection**."* Deleting the selection removes a capability the baseline froze.
 
 ```haskell
 data SessionSearchBackend = SessionSearchBackend
-  { ssbSearch      :: SealPaths -> SearchQuery -> IO (Either Text [SessionHits])
+  { ssbSearch      :: SealPaths -> [SessionMeta] -> SearchQuery
+                   -> IO (Either Text [(SessionId, SessionHits)])
+    -- ^ Takes the candidate metas (already filtered by §6.2 steps 1-2) and
+    -- returns hits PAIRED WITH their session id. Architect round-3 finding 1:
+    -- a bare [SessionHits] drops the identity §6.3's row header needs, and the
+    -- opcode cannot zip positionally because a prefilter may drop sessions.
   , ssbBackendName :: Text
   }
 ```
@@ -469,7 +474,7 @@ contributes zero hits rather than a redacted one.
 `searchTranscriptDir` folds over windows, carrying a secret-tool-call accumulator:
 
 ```haskell
-go :: Int -> Map ToolCallId OpName -> [Hit] -> Int -> SessionHits
+go :: Int -> Set ToolCallId -> [Hit] -> Int -> SessionHits
 ```
 
 Scope note (operator decision, round 3). That a `SECRET_MANAGE put` secret sits
@@ -479,7 +484,15 @@ while `put` takes the secret as its `value` argument (`Secret.hs:141-146`,
 `178-183`) which `Loop.hs` persists in `cbInput`. It is **filed separately and
 is not this feature's work**.
 
-   **The map records EVERY tool-use id**, not only secret ones (CTO round-3
+   **REGRESSION FIX (Architect round-3 finding 2): the accumulator is a bare
+   `Set ToolCallId` again.** Rev 10 raised it to a `Map ToolCallId OpName` to
+   render `<opname>:` in a snippet table — but rev 11's Security-69 resolution
+   deleted that table and pinned snippets to `renderBlock`, which emits
+   `[tool result] <text>` and never the opcode name. The map now has no
+   consumer, so the `Set` suffices; step 1's "since the snippet renders
+   `<opname>`" clause cited a rule that no longer exists.
+
+   (Superseded note, kept for the history:) **The map records EVERY tool-use id**, not only secret ones (CTO round-3
    finding 2). Redaction *keys* on `op ∈ secretOpcodes`, but the snippet table
    renders `<opname>: <text>` for every `CbToolResult`, so a non-secret result
    needs its name in the map too. Recording all ids is also strictly safer: a
@@ -518,10 +531,8 @@ query == the fake value => `shTotal == 0`, no row.
 
 Per message, in this order (steps 1-2 are the correction above):
 
-1. Seed first: add this message's `CbToolUse` ids to the accumulator as
-   `cbId -> cbName` — ALL of them, since the snippet renders `<opname>` for
-   every result; redaction then keys on `op ∈ secretOpcodes`
-   (`Registry.hs:99-100`), exactly as
+1. Seed first: add this message's `CbToolUse` ids whose `cbName ∈ secretOpcodes`
+   (`Registry.hs:99-100`) to the accumulator, exactly as
    `redactWindowedRead` does (`Session.hs:310`). Seeding must precede redaction
    within the same message, since a message may carry a tool-use and its result
    together; redacting first would miss that case.
@@ -616,21 +627,18 @@ Four gate-driven corrections, each removing a defect:
    unchanged, and only the search action interprets either shape. Honours the
    requirements and the legacy caller at once, at the cost of a wider schema.
 **`limit` is an intentional re-reading, flagged for the operator** (Architect
+round-2 finding 11): the option table says "max result **rows** (default 20,
+max 50)" while the worked example says "84 sessions match… the 20 most recent".
+Each row now renders a header plus up to 3 snippets, so "row" and "session" are
+no longer synonyms. The design follows the **example**, and this note records
+the divergence rather than resolving it silently.
+
 **`channel` does not enumerate — recorded for the operator** (PM round-3
 finding 6): the frozen table lists `cli|web|telegram|signal`, but the field
 accepts any value, because `new` defaults `smChannel` to `api`, delegation and
 handoff use `agent`, and cron uses `cron`. An enum would make those sessions
-permanently unreachable. Treated consistently with the `limit` note below.
+permanently unreachable. Treated consistently with the `limit` note above.
 
-**`limit` is an intentional re-reading, flagged for the operator** (Architect
-finding 11): the requirements' option table says "max result **rows** (default
-20, max 50)", while its worked example says "84 sessions match… the 20 most
-recent". Since each row now renders a header plus up to 3 snippets, "row" and
-"session" are no longer synonyms. The design follows the **example**; this note
-records the divergence rather than resolving it silently.
-
-3. **`limit` counts sessions**, per the requirements' worked example ("84
-   sessions match… the 20 most recent"). Rev 1 left §6.1 and §6.3 disagreeing.
 4. **One invalid-input policy, stated once**: `limit` clamps; `from`, dates and
    `sessions` ids reject at authorize time.
 
@@ -646,8 +654,11 @@ superlinear per block).
    `SessionMeta -> Bool` filter. A malformed date is an authorize-time error,
    not a silent no-match.
 
-Date parsing: `parseTimeM True defaultTimeLocale "%Y-%m-%d"` into a `Day`
-(`AccessControl.hs:319`, `EnrollmentGrant.hs:322`). **UTC day boundaries** —
+Date parsing: `parseTimeM True defaultTimeLocale "%Y-%m-%d"` into a `Day`.
+**No `src/` precedent exists** (the sites rev 9 cited parse full ISO datetimes
+into `UTCTime`, not date-only `Day`s — Architect round-3 finding 3), so this
+choice stands on the requirement text ("on/after", "on/before") alone.
+**UTC day boundaries** —
 the rendered `last active:` timestamps are UTC (`Session.hs:824-825`), so UTC is
 the only choice that lets the agent check a date against the timestamps it is
 reading. Rev 1 said "local zone", silently off by hours against its own output.
@@ -993,6 +1004,8 @@ unassigned (PM finding 7).
 
 DoD 8 (grammar unchanged) gets a **real test**, not a diff-inspection rule: a
 test asserting the registry's command-name list is byte-identical to today's.
+
+| legacy shim: `SESSION_SEARCH archived=true` still returns ARCHIVED sessions | — |
 
 Cost, stated (CTO round-3 finding 3): coreCommandSpecs needs a ~15-field
 CoreCommandDeps, so this test either builds one in the test helpers or asserts
