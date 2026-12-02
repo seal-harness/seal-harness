@@ -3,7 +3,8 @@
  *
  *   const t = openFolderTree(ports)
  *   t.start()                  lists `/` and every open folder below it
- *   t.follow('/srv/app/a.md')  opens the folders above an address, never one closed by hand
+ *   t.reveal('/srv/app')       opens a folder and every one above it, once, as the page opens on it
+ *   revealRow(t.get())         the row that reveal ends on, once the folders on the way are listed
  *   t.toggle('/srv')           opens or closes a folder; opening lists it the first time
  *   t.retry('/srv')            lists a folder that failed again
  *   t.refresh()                forgets every listing and lists the open folders again
@@ -12,7 +13,9 @@
  * Only folders reached through real folders are ever listed: the tree is
  * walked from `/` through the listings, so a link (never a folder here) is
  * not followed, and a hidden folder isn't listed while hidden names aren't
- * shown. Open and closed folders are kept for this tab.
+ * shown. Open folders are kept for this tab. Only `reveal` and `toggle`
+ * change which folders are open: the tree does not follow the address
+ * after the page opened on it.
  */
 
 import { listFolder, type FileEntry } from '../api/files'
@@ -28,8 +31,8 @@ export type TreeState = {
   failed: readonly string[]
   /** Open folders. */
   expanded: readonly string[]
-  /** Folders closed by hand: following an address never opens them again. */
-  collapsed: readonly string[]
+  /** The folder a reveal is bringing into view, until the row it ends on is shown. */
+  revealing: string | null
   showHidden: boolean
 }
 
@@ -48,7 +51,9 @@ export type TreeNode = {
 
 export type FolderTree = Store<TreeState> & {
   start(): void
-  follow(path: string | undefined): void
+  reveal(path: string): void
+  /** The row a reveal ended on is in view. */
+  revealDone(): void
   toggle(path: string): void
   retry(path: string): void
   refresh(): void
@@ -63,12 +68,11 @@ const join = (folder: string, name: string) => (folder === '/' ? `/${name}` : `$
 const isTidy = (p: unknown): p is string =>
   typeof p === 'string' && p.startsWith('/') && normalise(p) === p && !p.split('/').includes('..')
 
-function remembered(raw: string | null): { expanded: string[]; collapsed: string[] } {
+function remembered(raw: string | null): { expanded: string[] } {
   let v: unknown
   try { v = raw === null ? null : JSON.parse(raw) } catch { v = null }
-  const o = (typeof v === 'object' && v !== null ? v : {}) as { expanded?: unknown; collapsed?: unknown }
-  const list = (x: unknown) => (Array.isArray(x) ? [...new Set(x.filter(isTidy))] : [])
-  return { expanded: list(o.expanded), collapsed: list(o.collapsed) }
+  const o = (typeof v === 'object' && v !== null ? v : {}) as { expanded?: unknown }
+  return { expanded: Array.isArray(o.expanded) ? [...new Set(o.expanded.filter(isTidy))] : [] }
 }
 
 /** Every folder above `path`, from `/` down to its parent. */
@@ -99,17 +103,37 @@ export function treeNodes(state: TreeState, opts: { showHidden: boolean; selecte
   return nodes('/')
 }
 
+/**
+ * The row a reveal ends on: the folder, or the last folder shown on the way
+ * (one hidden, not there, not a folder, or that couldn't be listed stops it). Undefined while a folder on the way is
+ * still being listed; null when nothing is being revealed or no row is.
+ */
+export function revealRow(state: TreeState): string | null | undefined {
+  if (state.revealing === null) return null
+  const open = new Set(state.expanded)
+  let row: string | null = null
+  for (const p of [...above(state.revealing).slice(1), state.revealing]) {
+    const up = parent(p)
+    const entries = state.listings[up]
+    if (!entries) return state.failed.includes(up) || (up !== '/' && !open.has(up)) ? row : undefined
+    const name = p.slice(up === '/' ? 1 : up.length + 1)
+    if (!folders(entries, state.showHidden).some((e) => e.name === name)) return row
+    row = p
+  }
+  return row
+}
+
 export function openFolderTree(ports: Ports): FolderTree {
   const kept = (() => { try { return remembered(ports.tabStore.get(TREE_KEY)) } catch { return remembered(null) } })()
-  const store = createStore<TreeState>({ listings: {}, failed: [], ...kept, showHidden: ports.tabStore.get('seal.files.showHidden') === 'true' })
+  const store = createStore<TreeState>({ listings: {}, failed: [], ...kept, revealing: null, showHidden: ports.tabStore.get('seal.files.showHidden') === 'true' })
   const patch = (p: Partial<TreeState>) => store.update((s) => ({ ...s, ...p }))
   const asking = new Set<string>()
   // Moves on with every refresh; answers from before it are dropped.
   let round = 0
 
   const keep = () => {
-    const { expanded, collapsed } = store.get()
-    try { ports.tabStore.set(TREE_KEY, JSON.stringify({ expanded, collapsed })) } catch { /* kept for this page only */ }
+    const { expanded } = store.get()
+    try { ports.tabStore.set(TREE_KEY, JSON.stringify({ expanded })) } catch { /* kept for this page only */ }
   }
 
   const list = (path: string) => {
@@ -149,27 +173,23 @@ export function openFolderTree(ports: Ports): FolderTree {
     get: store.get,
     subscribe: store.subscribe,
     start: ensure,
-    follow(path) {
-      if (path === undefined) return
+    reveal(path) {
       const target = normalise(path)
-      if (target === '/' || !isTidy(target)) return
+      if (!isTidy(target)) return
       const s = store.get()
-      const closed = new Set(s.collapsed)
-      const add = above(target).filter((p) => p !== '/' && !closed.has(p) && !s.expanded.includes(p))
-      if (add.length === 0) return
-      patch({ expanded: [...s.expanded, ...add] })
+      const add = [...above(target), target].filter((p) => p !== '/' && !s.expanded.includes(p))
+      patch({ expanded: [...s.expanded, ...add], revealing: target === '/' ? null : target })
       keep()
       ensure()
     },
+    revealDone() {
+      if (store.get().revealing !== null) patch({ revealing: null })
+    },
     toggle(path) {
       const s = store.get()
-      const opening = !s.expanded.includes(path)
-      patch({
-        expanded: opening ? [...s.expanded, path] : s.expanded.filter((p) => p !== path),
-        collapsed: opening ? s.collapsed.filter((p) => p !== path) : [...s.collapsed.filter((p) => p !== path), path],
-      })
+      patch({ expanded: s.expanded.includes(path) ? s.expanded.filter((p) => p !== path) : [...s.expanded, path] })
       keep()
-      if (opening) ensure()
+      ensure()
     },
     retry(path) {
       patch({ failed: store.get().failed.filter((p) => p !== path) })

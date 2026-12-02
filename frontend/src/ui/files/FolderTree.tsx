@@ -1,4 +1,5 @@
-import { treeNodes, type FolderTree as Tree, type TreeNode } from '../../core/files/tree'
+import { useEffect, useRef } from 'react'
+import { revealRow, treeNodes, type FolderTree as Tree, type TreeNode } from '../../core/files/tree'
 import { useStore } from '../bind/core'
 import { appLink } from '../kit/AppLink'
 import { ChevronRight } from '../kit/icons'
@@ -35,20 +36,34 @@ function Node({ node, depth, tree, onOpen }: { node: TreeNode; depth: number; tr
   )
 }
 
-/** The folder tree from `/`, folders only: they open and close in place, and every row leads to its place. */
-export function FolderTree({ tree, showHidden, selected, onOpen, onClose }: {
+/**
+ * The folder tree from `/`, folders only: they open and close in place, and
+ * every row leads to its place. The row a reveal ends on is scrolled into
+ * view once, when the tree is `visible`.
+ */
+export function FolderTree({ tree, showHidden, selected, visible = true, onOpen, onClose }: {
   tree: Tree
   showHidden: boolean
   selected: string | null
+  visible?: boolean
   onOpen: (path: string) => void
   /** On a narrow window: back to the folder list. */
   onClose?: () => void
 }) {
   const state = useStore(tree)
+  const nav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!visible || state.revealing === null) return
+    const row = revealRow(state)
+    if (row === undefined) return
+    const el = row === null ? undefined : [...nav.current?.querySelectorAll<HTMLElement>('a.files-tree-row') ?? []].find((a) => a.title === row)
+    el?.scrollIntoView?.({ block: 'center' })
+    tree.revealDone()
+  }, [state, visible, tree])
   const nodes = treeNodes(state, { showHidden, selected })
   const rootFailed = state.failed.includes('/')
   return (
-    <nav className="list files-tree" aria-label="Folder tree">
+    <nav ref={nav} className="list files-tree" aria-label="Folder tree">
       <div className="list-head">
         <h2 className="t-head">Folders</h2>
         {onClose ? <button type="button" className="btn btn-sm push" onClick={onClose}>Back to the list</button> : null}

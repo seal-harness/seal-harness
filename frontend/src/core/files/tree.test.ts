@@ -1,7 +1,7 @@
 import type { FileEntry } from '../api/files'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { createFakePorts } from '../connection/fakePorts'
-import { openFolderTree, treeNodes, type TreeNode } from './tree'
+import { openFolderTree, revealRow, treeNodes, type TreeNode } from './tree'
 
 const dir = (name: string): FileEntry => ({ name, isDir: true, isSymlink: false, size: null, mtime: null })
 const file = (name: string): FileEntry => ({ name, isDir: false, isSymlink: false, size: 1, mtime: null })
@@ -65,30 +65,71 @@ it('lists no files and no links; a folder is a leaf once it is listed and holds 
   await flush()
   expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  -user', '    .src', '.srv'])
   // A folder whose only folder is hidden is a leaf while hidden names aren't shown.
-  expect(lines(treeNodes({ ...t.get(), listings: { ...t.get().listings, '/srv': [dir('.cache'), file('x')] } }, { showHidden: false, selected: null })).at(-1)).toBe('.srv')
+  expect(lines(treeNodes({ ...t.get(), listings: { ...t.get().listings, '/srv': [dir('.cache'), file('x')] } }, { showHidden: false, selected: null })).slice(-1)).toEqual(['.srv'])
   expect(lines(treeNodes({ ...t.get(), listings: { ...t.get().listings, '/srv': [dir('.cache'), file('x')] } }, { showHidden: true, selected: null })).slice(-2)).toEqual(['-srv', '  +.cache'])
 })
 
-it('opens the folders above the address, but never one the person closed; the address itself is marked', async () => {
+it('reveal opens a folder and every one above it, also one closed by hand before, and keeps the other open folders', async () => {
   const f = host()
   const t = openFolderTree(f.ports)
   t.start()
-  t.follow('/home/user/src/main.ts')
+  t.toggle('/srv')
+  t.reveal('/home/user/src')
   await flush()
   await flush()
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: '/home/user/src/main.ts' }))).toEqual([
-    '-home', '  -user', '    .src', '+srv',
-  ])
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: '/home/user/src' }))).toEqual(['-home', '  -user', '    .src *', '.srv'])
+  // Closed by hand: it stays closed whatever else happens in the page.
   t.toggle('/home/user')
-  t.follow('/home/user/a.md')
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  +user', '+srv'])
-  // Opening it again by hand clears that; closing one above keeps it closed however the address moves.
-  t.toggle('/home/user')
-  t.toggle('/home')
-  t.follow('/home/user/src/main.ts')
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))[0]).toBe('+home')
-  t.toggle('/home')
-  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null })).slice(0, 2)).toEqual(['-home', '  -user'])
+  expect(lines(treeNodes(t.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  +user', '.srv'])
+  // The page opened again on that folder: the address wins, and the folders above it open.
+  const again = openFolderTree(f.ports)
+  again.start()
+  again.reveal('/home/user/src')
+  await flush()
+  await flush()
+  expect(lines(treeNodes(again.get(), { showHidden: false, selected: null }))).toEqual(['-home', '  -user', '    .src', '.srv'])
+})
+
+it('the row a reveal ends on: the folder, or the last one shown on the way; unknown until the folders on the way are listed', async () => {
+  const f = host()
+  const t = openFolderTree(f.ports)
+  t.start()
+  t.reveal('/home/user/src')
+  expect(revealRow(t.get())).toBeUndefined()
+  await flush()
+  await flush()
+  await flush()
+  expect(revealRow(t.get())).toBe('/home/user/src')
+  t.revealDone()
+  expect(t.get().revealing).toBeNull()
+  expect(revealRow(t.get())).toBeNull()
+
+  t.reveal('/home/user')
+  await flush()
+  expect(revealRow(t.get())).toBe('/home/user')
+  // A hidden folder while hidden names aren't shown: the last folder shown.
+  t.reveal('/home/user/.ssh')
+  await flush()
+  expect(revealRow(t.get())).toBe('/home/user')
+  // Through a folder that isn't there: the last one that is.
+  t.reveal('/srv/gone')
+  await flush()
+  await flush()
+  expect(revealRow(t.get())).toBe('/srv')
+})
+
+it('nothing but the person changes which folders are open: a later address opens nothing', async () => {
+  const f = host()
+  const t = openFolderTree(f.ports)
+  t.start()
+  t.reveal('/home/user')
+  await flush()
+  const open = t.get().expanded
+  expect(open).toEqual(['/home', '/home/user'])
+  t.refresh()
+  t.setShowHidden(true)
+  await flush()
+  expect(t.get().expanded).toEqual(open)
 })
 
 it('lists a folder the first time it is opened, and only folders reached through real folders; a link is never listed', async () => {
@@ -104,8 +145,8 @@ it('lists a folder the first time it is opened, and only folders reached through
   t.toggle('/srv')
   await flush()
   expect(asked(f).filter((p) => p === '/srv')).toHaveLength(1)
-  // An address through a link opens what lies above the link, and lists nothing beyond it.
-  t.follow('/home/user/current/deep/x')
+  // A folder through a link opens what lies above the link, and lists nothing beyond it.
+  t.reveal('/home/user/current/deep')
   await flush()
   await flush()
   expect(asked(f)).not.toContain('/home/user/current')
@@ -116,7 +157,7 @@ it('a hidden folder above the address is not listed while hidden files are not s
   const f = host()
   const t = openFolderTree(f.ports)
   t.start()
-  t.follow('/home/user/.ssh/config')
+  t.reveal('/home/user/.ssh')
   await flush()
   await flush()
   await flush()
@@ -146,12 +187,12 @@ it('a folder that fails to list says so and can be tried again; Refresh lists ev
   expect(asked(f).slice(before).sort()).toEqual(['/', '/srv'])
 })
 
-it('remembers open and closed folders for this tab, and ignores a damaged record', async () => {
+it('remembers open folders for this tab, those a reveal opened too, and ignores a damaged record', async () => {
   const f = host()
   const t = openFolderTree(f.ports)
   t.start()
   t.toggle('/home')
-  t.follow('/home/user/src/main.ts')
+  t.reveal('/home/user/src')
   t.toggle('/home/user/src')
   await flush()
   const again = openFolderTree(f.ports)
@@ -163,7 +204,6 @@ it('remembers open and closed folders for this tab, and ignores a damaged record
   f.ports.tabStore.set('seal.files.tree', '{"expanded":[1,"../x","/ok"],"collapsed":"nope"}')
   const damaged = openFolderTree(f.ports)
   expect(damaged.get().expanded).toEqual(['/ok'])
-  expect(damaged.get().collapsed).toEqual([])
   f.ports.tabStore.set('seal.files.tree', 'not json')
   expect(openFolderTree(f.ports).get().expanded).toEqual([])
 })

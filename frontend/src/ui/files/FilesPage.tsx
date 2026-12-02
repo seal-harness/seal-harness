@@ -31,13 +31,22 @@ export function FilesPage({ path }: { path?: string }) {
   const [treeOpen, setTreeOpen] = useState(false)
   useEffect(() => browser.go(path), [browser, path])
   useEffect(() => tree.start(), [tree])
-  useEffect(() => tree.follow(path), [tree, path])
   // Leaving the page stops a download; nothing half-fetched is saved.
   useEffect(() => () => download.cancel(), [download])
   const state = useStore(browser)
   const d = useStore(download)
   const { folder, file } = state
   useEffect(() => tree.setShowHidden(state.showHidden), [tree, state.showHidden])
+  // The tree opens down to the folder the page opened on (a file's own folder,
+  // the home folder once it is known), once; after that only the person opens
+  // and closes folders in it.
+  const revealed = useRef(false)
+  const opened = folder.phase === 'ready' ? folder.path : folder.phase === 'failed' ? folder.path ?? undefined : undefined
+  useEffect(() => {
+    if (revealed.current || opened === undefined) return
+    revealed.current = true
+    tree.reveal(opened)
+  }, [tree, opened])
   // The tree holds folders only: a file's own folder is the one marked.
   const selected = folder.path ?? (path === undefined ? null : normalise(path))
   const refresh = () => { browser.refresh(); tree.refresh() }
@@ -53,7 +62,7 @@ export function FilesPage({ path }: { path?: string }) {
     <main className="main files" aria-label="Files">
       <div className="files-body">
         <div className={`steps is-${step}`}>
-          <FolderTree tree={tree} showHidden={state.showHidden} selected={selected}
+          <FolderTree tree={tree} showHidden={state.showHidden} selected={selected} visible={!slim || step === 'tree'}
             onOpen={(p) => { setTreeOpen(false); if (p !== path) navigate({ page: 'files', path: p }) }}
             onClose={slim ? () => setTreeOpen(false) : undefined} />
           <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined}

@@ -195,45 +195,69 @@ test('a folder like .ssh is refused by address, worded, also after a reload; its
   for (const p of paths) expect(p).toBe('/files')
 })
 
-test('the folder tree: folders above the address are open, a folder opens and closes in place, and both are kept after a reload', async ({ page, gateway }) => {
+test('the folder tree: opened on a file it is open down to that file\'s folder, folders only; the list changes nothing in it; it opens and closes by hand', async ({ page, gateway }) => {
   const dir = await fixture(gateway.home)
-  await openFolder(page, dir)
+  await mkdir(join(dir, 'sub', 'deeper'))
+  await writeFile(join(dir, 'sub', 'deeper', 'deep.txt'), 'deep\n')
+  await mkdir(join(dir, 'other', 'inside'), { recursive: true })
+  await page.goto(filesUrl(`${dir}/sub/deeper/deep.txt`))
+  await expect(page.getByRole('region', { name: 'File deep.txt' })).toBeVisible({ timeout: 15_000 })
+  const list = page.getByRole('region', { name: 'Folder' })
   const tree = page.getByRole('navigation', { name: 'Folder tree' })
   // The rows are found by their path: the tree lists all of /tmp, and finding one of thousands of
   // rows by its accessible name takes the browser long enough to run out the time on a busy machine.
   const row = (path: string) => tree.locator(`a.files-tree-row[title="${path}"]`)
-  const home = row(gateway.home)
-  const mine = row(dir)
+  const deeper = row(`${dir}/sub/deeper`)
   // Each folder down from / is listed after the one above it, through big folders like /tmp.
-  await expect(home).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
-  await expect(mine).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 })
-  await expect(mine).toHaveAccessibleName(dir.split('/').pop()!)
+  for (const p of [gateway.home, dir, `${dir}/sub`]) await expect(row(p)).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
+  await expect(deeper).toHaveAttribute('aria-current', 'true', { timeout: 30_000 })
+  await expect(deeper).toHaveAccessibleName('deeper')
+  await expect(deeper).toBeInViewport()
+  // Folders only: deeper holds only a file, so it has nothing to open; no file of the fixture is in the tree.
+  await expect(deeper).not.toHaveAttribute('aria-expanded')
+  await expect(tree.locator(`a.files-tree-row[title^="${dir}/"]`)).toHaveCount(3)
 
-  await mine.click()
-  await expect(mine).toHaveAttribute('aria-expanded', 'true')
+  // Going elsewhere by the breadcrumb and the list opens and closes nothing in the tree.
+  const opened = () => tree.locator('a.files-tree-row[aria-expanded="true"]').evaluateAll((els) => els.map((e) => e.getAttribute('title')))
+  const before = await opened()
+  await list.getByRole('navigation', { name: 'Folder path' }).getByRole('link', { name: dir.split('/').pop()! }).click()
+  await expect(list.getByRole('link', { name: /notes\.txt/ })).toBeVisible()
+  await expect(row(dir)).toHaveAttribute('aria-current', 'true')
+  await list.getByRole('link', { name: /notes\.txt/ }).click()
+  await expect(page.getByRole('region', { name: 'File notes.txt' })).toBeVisible()
+  // Into a folder below one that is closed in the tree: it stays closed.
+  await list.getByRole('link', { name: /^other/ }).click()
+  await list.getByRole('link', { name: /^inside/ }).click()
+  await expect(page).toHaveURL(addressOf(`${dir}/other/inside`))
+  await expect(list.getByText('This folder is empty.')).toBeVisible()
+  await expect(row(`${dir}/other`)).toHaveAttribute('aria-expanded', 'false')
+  expect(await opened()).toEqual(before)
+
+  // Closed by hand, sub stays closed while the list goes into it.
   const sub = row(`${dir}/sub`)
-  // Folders only: the files beside sub are not in the tree.
-  await expect(sub).toBeVisible()
-  await expect(tree.locator(`a.files-tree-row[title^="${dir}/"]`)).toHaveCount(1)
-  // sub isn't listed yet, so it may hold folders; once listed it holds none, and has nothing to open.
-  await expect(sub).toHaveAttribute('aria-expanded', 'false')
   await sub.click()
   await expect(page).toHaveURL(addressOf(`${dir}/sub`))
-  await expect(sub).not.toHaveAttribute('aria-expanded')
-  await expect(row(`${dir}/sub/inner.txt`)).toHaveCount(0)
+  await expect(sub).toHaveAttribute('aria-expanded', 'false')
+  await expect(deeper).toHaveCount(0)
+  await list.getByRole('link', { name: /^deeper/ }).click()
+  await expect(page).toHaveURL(addressOf(`${dir}/sub/deeper`))
+  await expect(list.getByRole('link', { name: /deep\.txt/ })).toBeVisible()
+  await expect(sub).toHaveAttribute('aria-expanded', 'false')
   // Hidden names stay hidden in the tree too until Show hidden is on.
   await expect(row(`${dir}/.hidden`)).toHaveCount(0)
 
-  // Closed by hand: stays closed, also after a reload.
-  await home.click()
-  await expect(home).toHaveAttribute('aria-expanded', 'false')
-  await expect(mine).toHaveCount(0)
-  await page.reload()
-  await expect(home).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 })
-  // Opened again, the folders below come back as they were.
-  await home.click()
-  await expect(mine).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
-  await expect(sub).toBeVisible({ timeout: 15_000 })
+  // Opened again on an address, the tree opens down to it, even through a folder closed by hand;
+  // the other folders are open or closed as they were left.
+  await row(gateway.home).click()
+  await expect(row(gateway.home)).toHaveAttribute('aria-expanded', 'false')
+  await expect(row(dir)).toHaveCount(0)
+  await page.goto(filesUrl(`${dir}/sub/deeper`))
+  await expect(deeper).toHaveAttribute('aria-current', 'true', { timeout: 30_000 })
+  await expect(sub).toHaveAttribute('aria-expanded', 'true')
+  await page.goto(filesUrl(gateway.home))
+  await expect(row(gateway.home)).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
+  await expect(row(dir)).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
+  await expect(sub).toHaveAttribute('aria-expanded', 'true', { timeout: 15_000 })
 })
 
 test('on a narrow window the folder tree opens from Folders and leads back to the list', async ({ page, gateway }) => {
