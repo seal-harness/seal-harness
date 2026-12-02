@@ -168,6 +168,22 @@ that one message. The flag comes from the opcode, which already resolves child
 dirs (§6.2 step 4). This honours DoD 2 rather than assuming a child exemption
 the requirements never granted.
 
+Completeness: every User-role construction site, classified (gate finding:
+rev 1 asserted DoD 2 without enumerating them, so "we covered them all" was
+unfalsifiable):
+
+| Site | What it writes | Classified as |
+|---|---|---|
+| `Loop.hs:205` | the inbound text | `AuthorUser`, or `AuthorHarness` if it matches a marker |
+| `Loop.hs:514` | continuation prompt | `AuthorHarness` (`InContinuation`) |
+| `Loop.hs:591,614` | tool results | `AuthorTool`, never `AuthorUser` |
+| `ContextTruncation.hs:162` | truncation notice | `AuthorHarness` (`InTruncationNotice`), request-only so unreachable here (F6) |
+| `Transcript.hs:864` | completion notice | `AuthorHarness` (`InCompletion`) |
+| `Worker.hs:404` via `Delegation.hs:326` | delegation goal | `AuthorHarness` (child first message, the exception above) |
+| `Provider.hs:62` | a ping probe | never persisted to a transcript, so nothing to classify |
+
+That table is the argument for DoD 2; `InjectionSpec` pins one row per marker.
+
 ### 3.4 F4 is in scope — and the marker must change, not just be named
 
 The idle wake-up writes `"."` (`Send.hs:504`). As a harness message wearing
