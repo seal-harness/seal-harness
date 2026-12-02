@@ -1090,6 +1090,7 @@ what prevents the false confidence the oracle finding exploited.
 | `test/Seal/Session/SearchSpec.hs` | rewrite to the engine API; child-registry coverage |
 | `test/Seal/Transcript/ConvIndexSpec.hs` | add `readConvIndexed` cases |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | filter + render + redaction cases |
+| `test/fixtures/session-search/seed.sh` | **new** — the §7b fixture script (required for human verification) |
 | `seal-harness.cabal`, `test/Main.hs` | module wiring |
 
 DoD 8 invariant, stated precisely (CTO finding 7: rev 4 said no change to
