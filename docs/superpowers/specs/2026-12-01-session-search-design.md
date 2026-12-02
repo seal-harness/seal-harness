@@ -683,9 +683,17 @@ vacuously):
 ### WU-4 — filters (§6.2)
 
 Table-driven: each of `repo`/`channel`/`agent`/`since`/`before`/`sessions`
-narrows a fixed fixture set to the expected ids; `archived` three-way;
-`include_children` false excludes a seeded child. Invalid date ⇒
-`Left`/error result (DoD 5).
+narrows a fixed fixture set to the expected ids; `archived_scope` three-way.
+Also includes
+`authorizeManage` validation for this WU's fields (schema parsing lives here,
+not in WU-5 — see the dependency note below), and every invalid-input case:
+bad date, unknown `from`, malformed `sessions` id ⇒ error result, not silent
+no-match (DoD 5).
+
+`include_children` is tested **both ways**: `false` excludes a seeded child,
+and `true` returns it as a locatable row carrying `[child of <parent>]`. Rev 1
+tested only the negative, which would pass even if the positive path were
+unimplementable — as it was.
 
 ### WU-5 — opcode wiring, rendering, retirement (§4, §6)
 
