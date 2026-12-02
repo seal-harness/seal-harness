@@ -1,8 +1,8 @@
 # Agent-usable session search — Design
 
 **Requirements**: `docs/superpowers/requirements/2026-12-01-session-search-agent-usable-requirements.md` (approved 2026-12-01)
-**Status**: rev 7 — gate round 2 returned NEEDS_REVISION from PM (7), Designer
-(13), CTO (13) and Architect (13). All fixed; triage in §11.
+**Status**: rev 8 — gate round 2 returned NEEDS_REVISION from ALL FIVE
+(PM 7, Designer 13, CTO 13, Architect 13, Security 10). All fixed; §11.
 
 **Rev 3 changed the plan in one material way**: rev 1/2 proposed deleting
 `SessionSearchBackend`; the gate held that this contradicts the frozen
@@ -188,6 +188,23 @@ for this, in your own words" about its own delegation prompt.
 transcript, and this is its first message" — and returns `AuthorHarness` for
 that one message. The flag comes from the opcode, which already resolves child
 dirs (§6.2 step 4). This honours DoD 2 rather than assuming a child exemption
+BLOCKER (Security findings 4 and 5): "is a child transcript" is the WRONG
+predicate. Two more model-authored first messages are created as TOP-LEVEL
+sessions, so directory nesting cannot identify them:
+
+- AGENT_START action=handoff: the parent model supplies `goal`, the session is
+  created top-level (`smParent = Nothing`) with `smChannel = "agent"`
+  (Agent.hs:930-946; Worker.hs:579-608), so it appears in `listSessions` and is
+  NOT in the caller's lineage. A later search would report the parent model's
+  wording as `[user]` — the identical defect round 1 called a blocker.
+- CRON_MANAGE action=create: the model supplies `prompt`; the fire path runs it
+  as turn text on a session with `smChannel = "cron"` (Cron.hs:60-61,93;
+  Serve.hs:467), written as a User message with no origin.
+
+So the exemption keys on the CREATING CHANNEL, not on directory nesting:
+`smChannel` in {"agent"} => the first message is harness-authored. Cron is
+recorded explicitly: an operator-typed prompt IS human text per Decision 1, a
+model-created one is not, so it gets its own fixture case rather than silence.
 the requirements never granted.
 
 Completeness: every User-role construction site, classified (gate finding:
@@ -329,9 +346,10 @@ data SearchQuery = SearchQuery
   , sqDescription      :: !(Maybe Text)  -- ^ the session description; the ENGINE
                                          --   decides whether it matches (FilterAny
                                          --   only), not the opcode (PM finding 5)
-  , sqFirstMessageHarness :: !Bool       -- ^ True for a child transcript: its
-                                         --   first message is a delegation goal,
-                                         --   model-authored (PM finding 1)
+  , sqFirstMessageHarness :: !Bool       -- ^ True when this transcript's first
+                                         --   message was authored by a MODEL:
+                                         --   child delegation goal, handoff goal,
+                                         --   or cron prompt (§3.3; Security f4/f5)
   } deriving stock (Eq, Show)
 
 defaultSearchQuery :: Text -> SearchQuery
@@ -434,6 +452,21 @@ contributes zero hits rather than a redacted one.
 ```haskell
 go :: Int -> Map ToolCallId OpName -> [Hit] -> Int -> SessionHits
 
+BLOCKER (Security round 2, finding 1): the match unit must be pinned to what
+`get` renders, because the secret of a `SECRET_MANAGE put` is a tool-call
+ARGUMENT — `authorizePut` requires `value` (Secret.hs:141-146) and `handlePut`
+reads `valueField` (Secret.hs:178-183) — and `Loop.hs` persists the model's
+cbinInput verbatim in the CbToolUse block. `redactMessages` redacts RESULTS
+only (`redactBlock _ other = other`, Transcript.hs:770), so that plaintext is on
+disk unredacted.
+
+Therefore: **the match unit is exactly the text `get` renders** — `renderBlock`
+(Session.hs:997-1004). `CbToolUse` matches on `<opname>` only; `cbInput` is
+NEVER a match surface. Without this, `from: any` searching a guessed secret
+returns `hits: 1` and the oracle round 1 closed via results reopens via
+arguments. Pinned by a WU-3 test: a `SECRET_MANAGE put value=<fake>` fixture,
+query == the fake value => `shTotal == 0`, no row.
+
 -- Architect finding 3: a CbToolResult carries NO opcode name, only cbForId
 -- (Class.hs:72), so rendering "<opname>: <text>" for a result snippet needs an
 -- id->name lookup. Seeding step 1 records cbId -> cbName; redaction keys on the
@@ -463,6 +496,13 @@ Per message, in this order (steps 1-2 are the correction above):
 
 The accumulator is threaded through the batch fold, so a tool-use in batch N
 redacts its result in batch N+1.
+
+Security finding 2: step 1 must seed the UNION of this message's ids with the
+prior accumulator BEFORE step 2 redacts this message. Rev 6 seeded after
+redacting, so a secret tool-use and its result in the SAME message escaped
+redaction entirely. `redactMessages` gets this right — it builds its id set from
+the whole conversation first (Transcript.hs:746-749) — and the fold must match
+that semantics, not merely approximate it.
 
 Matching: case-insensitive substring via `T.toCaseFold` (`Search.hs:85`). One
 helper, one definition — F2's divergence cannot recur, and any prefilter may
@@ -1154,6 +1194,26 @@ three cited test lines are exactly as the design describes.
 Architect verified **§5.2's index alignment, §5.3's redact-before-match ordering,
 §5.1's directory-based API, and §3.3's delegation-goal exception are all
 correct** — and checked ~40 citations, finding 4 wrong and 36 right.
+
+### IN SCOPE — found in round 2 by Security (all fixed in rev 8)
+
+| # | Finding | Severity | Fixed in |
+|---|---|---|---|
+| 59 | **THE SECRET IS A TOOL-CALL ARGUMENT** — `SECRET_MANAGE put value=…` persists plaintext in `cbInput`, and `redactMessages` redacts results only. `from: any` searching a guessed secret reopened the oracle round 1 closed. | BLOCKER | §5.3 match unit pinned to `renderBlock` output; `cbInput` never matched |
+| 60 | Seed-after-redact let a tool-use and its result in the SAME message escape redaction | BLOCKER | §5.3 union-before-redact |
+| 61 | `classifyMessage`'s flag still had no `SearchQuery` field in the revision reviewed | BLOCKER | `sqFirstMessageHarness` (already present) |
+| 62 | **Handoff goals are model-authored but create TOP-LEVEL sessions** (`smParent = Nothing`, `smChannel = "agent"`), so "is a child dir" is the wrong predicate | BLOCKER | §3.3 keys on creating channel |
+| 63 | Cron prompts are model-authored on `smChannel = "cron"` | MEDIUM | §3.3 recorded explicitly |
+| 64 | `shTotal` can count `<redacted:secret>` placeholder matches, leaking *that* a secret op ran | LOW | §5.3 (exclude the placeholder from matching) |
+| 65 | DoD 6's manual assertion can't distinguish "redacted" from "contained the placeholder" | MEDIUM | §7b (prefix sweep is the proof) |
+| 66 | `archived` vs the legacy shim: a caller asking archived-only would get ACTIVE sessions | LOW-MED | §6.1 (same as Architect f1) |
+| 67 | Row forgery: same-line `| hits: 99` injection is not prevented | LOW | §6.3 (collapse load-bearing test) |
+| 68 | rg prefilter sees `cbInput`; only safe if the engine's decision excludes arguments | MEDIUM | §4 + WU-3 over-collect test |
+
+Security **confirmed safe**: description matching is not a new leak
+(`smDescription` is already disclosed in every row header), and
+`~/.seal/{security.toml,keys,vault}` is untouched — the only write is
+`state/sessions/<sid>/conversation.idx`.
 
 ### NEW REQUIREMENT — needs operator sign-off
 
