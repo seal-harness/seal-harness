@@ -207,8 +207,12 @@ So the exemption keys on the CREATING CHANNEL, not on directory nesting.
 - `smChannel` ∈ {"agent", "cron"} — the handoff and cron cases, which are
   TOP-LEVEL sessions that `listSessions` enumerates.
 
-Cron is recorded explicitly: an operator-typed prompt IS human text per Decision 1, a
-model-created one is not, so it gets its own fixture case rather than silence.
+Cron is classified **blanket-harness** (Security round-3 finding 72): `CronJob`
+records no creator (`Cron/Types.hs:174-193`), so an operator-typed and a
+model-created prompt cannot be told apart. The blanket rule is fail-safe (a
+missed hit, never a leak) and is the stated rule — the earlier sentence
+promising operator-typed cron prompts stay human text was unimplementable and
+is deleted.
 
 This honours DoD 2 rather than assuming a child exemption the requirements never granted.
 
@@ -216,6 +220,9 @@ Completeness: every User-role construction site, classified (gate finding:
 rev 1 asserted DoD 2 without enumerating them, so "we covered them all" was
 unfalsifiable):
 
+Pinned target (Security round-3 finding 73): the flag applies to the **first
+`User`-role message** of the transcript, not line 0 — otherwise a child whose
+goal is not at index 0 fails open and renders `[user]`.
 | Site | What it writes | Classified as |
 |---|---|---|
 | `Loop.hs:205` | the inbound text | `AuthorUser`, or `AuthorHarness` if it matches a marker |
@@ -229,6 +236,13 @@ unfalsifiable):
 That table is the argument for DoD 2; `InjectionSpec` pins one row per marker.
 
 ### 3.4 F4 is in scope — and the marker must change, not just be named
+
+**Capability note** (Security round-3 finding 71): adding `sessionManageOp` to
+the child registry also makes `action=new` reachable by a sub-agent whose def
+allow-lists SESSION_MANAGE, since `authorizeManage` returns `Right ()` for
+`SessNew` (`Session.hs:577-586`). That is a real widening. Either register a
+search-only narrowed opcode in the child registry (search/get/list, not `new`),
+or state the grant deliberately — not silently, as rev 9 did.
 
 The idle wake-up writes `"."` (`Send.hs:504`). As a harness message wearing
 user clothing it must be excluded from `from: user` (Constraint 3). But
@@ -471,12 +485,19 @@ is not this feature's work**.
    needs its name in the map too. Recording all ids is also strictly safer: a
    future secret opcode needs no change to the accumulator's shape.
 
-   **Match unit vs snippet form** (CTO round-3 finding 8): matching uses
-   `renderBlock`'s output, but the result snippet renders `<opname>: <text>`.
-   So a hit's snippet need not visibly contain the query — which is correct
-   (the hit is on the block, the label is provenance) but must be stated, or a
-   reviewer will read it as a bug. `renderBlock`'s form is authoritative for
-   *matching*; the snippet table is authoritative for *rendering*.
+   **One function, both uses** (Security round-3 finding 69, BLOCKER). Rev 10
+   said the match unit was "exactly what get renders" while the snippet table
+   specified <opname>: <text> for a tool result — but renderBlock emits
+   "[tool result] " / "[tool error] " / a bare label (Session.hs:999-1001). Two
+   different strings meant an implementer could not tell what to match, and the
+   <opname>: reading discloses an opcode name at a position get never renders
+   one — violating the operator's in-scope criterion verbatim.
+
+   Resolution: renderBlock is the single source for BOTH matching and snippet
+   text. There is no separate snippet table. A hit's snippet is
+   renderBlock block, width-bounded, and a WU-3 test asserts
+   snippetText b == renderBlock b for all four constructors, including the
+   empty-content and [tool error] cases.
 What IS this feature's business: search must not become a NEW oracle over that
 already-present data. So the match unit is pinned to what `get` renders —
 exactly the disclosure `get` already makes, no wider.
@@ -537,12 +558,16 @@ earlier block wins). This makes `hits: 3` beside three `#N` lines coherent.
 Snippet: the containing block's text, centred on the first match, collapsed to
 one line (`T.unwords . T.words`), truncated at `sqSnippetWidth`.
 
-| Block | Snippet |
+Snippet text is renderBlock block, width-bounded — the same function, no
+separate table (Security round-3 finding 69). By constructor, renderBlock emits
+(Session.hs:995-1001):
+
+| Block | renderBlock output |
 |---|---|
-| `CbText` | the text |
-| `CbThinking` | `[thinking] ` + text |
-| `CbToolUse` | `[tool call: <opname>]` — arguments never rendered; they are not redacted (`Transcript.hs:770` covers results only) |
-| `CbToolResult` | `<opname>: <text>` |
+| CbText t | t |
+| CbThinking t | [thinking] + t |
+| CbToolUse{cbName} | [tool call: <opname>] — cbInput never referenced, so arguments are structurally excluded |
+| CbToolResult{...} | [tool result] / [tool error] + content, or the bare label when empty |
 
 The secret-op set is the module-level `Registry.secretOpcodes`
 (`Registry.hs:99-100`), imported directly — not threaded through
@@ -1062,7 +1087,7 @@ Then by hand:
 | take a #N from output, call get around_index=N, confirm it is the hit | DoD 3 |
 | hits: matches a manual count | DoD 4 |
 | each filter narrows visibly | DoD 5 |
-| session 8 snippet shows the placeholder AND searching the fake secret returns zero hits | DoD 6 |
+| **searching the fake secret, whole and every 4-char prefix, returns zero hits** — the primary proof (Security round-3 finding 74: the old "shows the placeholder" row cannot distinguish redaction from placeholder content) | DoD 6 |
 | search from inside a session does not list it | DoD 7 |
 | /help unchanged | DoD 8 |
 | session 7 present under from: any, absent under from: user | DoD 9 |
@@ -1117,7 +1142,15 @@ options, so the human has no such control in chat):
   (`Session.hs:832-838`), so it is nearly useless independent of this work.
   `include_children` supersedes it; the pre-existing path is not fixed here.
 
-Nothing in this design worsens any of them. Search snippets gain redaction
+**One case IS worsened, and saying otherwise would be false** (Security round-3
+finding 70). A secret a model echoed into its own prose (`CbText`) or into a
+session description is already on disk, and `get` is not query-driven — but
+search is. So search turns that text into a store-wide membership oracle
+(~40 prefix probes; distinct `canonicalKey`s bypass `RepeatDetect`). Fixing it
+needs value-based redaction, which the frozen baseline excludes. Disclosed here
+rather than denied; Constraint 1 is parity with `get`, not absolute secrecy.
+
+Search snippets gain redaction
 (Constraint 1) — parity with `get`, not absolute secrecy: `redactMessages`
 covers tool *results* only, so a model echoing a secret into its own prose is
 not redacted on either path. Stating this as parity, not as "no secrets", is
