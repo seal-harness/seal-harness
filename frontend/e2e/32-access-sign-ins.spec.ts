@@ -65,4 +65,6 @@ test('while access control is off, a passkey offers no sign-out and the status p
   await expect(access).toContainText('Off')
   await expect(access).toContainText('Access control is off')
   await expect(access).not.toContainText('Working')
+  // A health frame can make the page ask again as the test ends.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
