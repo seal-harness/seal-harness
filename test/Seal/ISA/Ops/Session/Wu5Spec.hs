@@ -110,6 +110,35 @@ wu5Spec = describe "WU-5 rendering, orRecorded, toDesc, legacy shim" $ do
                (object ["action" .= ("search" :: Text), "query" .= ("needle" :: Text)])
         shouldContainT t "#1 [tool] [tool result] the needle in a tool result"
 
+  describe "orRecorded does not echo raw filter input (§6.4)" $ do
+    it "does not persist a secret passed as a repo filter value" $ do
+      -- orRecorded is durable (entries.jsonl). The filter ECHO is built
+      -- from caller-supplied values, so echoing them verbatim would write a
+      -- model-supplied string -- which can be a secret -- into the audit
+      -- log forever. The echo is therefore built from a whitelist.
+      withSystemTempDirectory "seal-wu5" $ \tmp -> do
+        let paths = mkPaths tmp
+            fake = "AKIAZZZFAKE1234567" :: Text
+        rec <- wu5SearchRecorded paths [callerSessionId]
+                 (object [ "action" .= ("search" :: Text)
+                         , "query" .= ("fixtureneedle" :: Text)
+                         , "repo" .= fake ])
+        shouldNotContainT rec fake
+
+    it "still records the non-free-text filters, so the log stays diagnosable" $ do
+      -- The RENDERED echo (orParts) does carry `repo=acme`; that is the
+      -- model-facing diagnostic. The RECORDED envelope carries only the
+      -- enum/boolean filters, because a repo value is free text.
+      withSystemTempDirectory "seal-wu5" $ \tmp -> do
+        let paths = mkPaths tmp
+        rec <- wu5SearchRecorded paths [callerSessionId]
+                 (object [ "action" .= ("search" :: Text)
+                         , "query" .= ("fixtureneedle" :: Text)
+                         , "from" .= ("user" :: Text)
+                         , "include_children" .= True ])
+        shouldContainT rec "from=user"
+        shouldContainT rec "include_children=true"
+
   describe "description-only rows (DoD 9)" $ do
     it "renders without an index and without hits:" $ do
       withSystemTempDirectory "seal-wu5" $ \tmp -> do

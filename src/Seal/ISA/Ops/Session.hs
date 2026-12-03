@@ -470,7 +470,13 @@ handleSearch searchBackend paths lineage v =
                 recorded = object
                   [ "query" .= ssiQuery si
                   , "from" .= renderAuthorFilter (ssiFrom si)
-                  , "filters" .= renderFilterEcho si
+                  -- orRecorded is DURABLE (entries.jsonl). The filter echo
+                  -- is built from caller-supplied values, so echoing them
+                  -- verbatim would write a model-supplied string -- which
+                  -- can be a secret -- into the audit log forever. Only the
+                  -- WHITELISTED keys are recorded, and their values are the
+                  -- schema enum/boolean literals rather than raw input.
+                  , "filters" .= renderRecordedFilters si
                   , "match_count" .= length shown
                   , "match_total" .= (length found + length descOnly)
                   , "session_ids" .= fmap (sessionIdText . smId . fst) shown
@@ -678,6 +684,23 @@ renderEmptyState si otherAuthor _unreadable _candidateCount _enumeratedCount
     echoSuffix
       | T.null echo = ""
       | otherwise = " — " <> echo
+
+-- | The @orRecorded@ filter summary.
+--
+-- Deliberately NOT the rendered echo. That echo is for the model and lives
+-- in @orParts@; this is durable metadata, so it carries only the keys whose
+-- values are NOT caller-supplied free text (an enum or a boolean). @repo@,
+-- @channel@, @agent@ and @sessions@ are excluded: a repo filter value can be
+-- anything the caller typed, including a secret, and a durable copy would
+-- outlive the conversation.
+renderRecordedFilters :: SessionSearchInput -> Text
+renderRecordedFilters si =
+  let pairs =
+        [ ("from", renderAuthorFilter (ssiFrom si))
+        , ("archived", renderArchived (ssiArchived si))
+        , ("include_children", if ssiIncludeChildren si then "true" else "false")
+        ]
+  in T.intercalate ", " [ k <> "=" <> v | (k, v) <- pairs ]
 
 -- | The filter echo: @k=v@ pairs in a pinned order, defaults omitted, at
 -- most four then @+n more@. The keys are the REAL schema property names —
