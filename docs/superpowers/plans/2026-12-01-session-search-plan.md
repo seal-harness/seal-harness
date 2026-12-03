@@ -25,6 +25,47 @@ each other.
 
 ---
 
+## Execution status (what actually shipped)
+
+All six work units are implemented and committed on
+`session-search/agent-usable-requirements`:
+
+| WU | Commit | `make check` |
+|---|---|---|
+| WU-1 + WU-2 (existing) | `50d0591`, `0e35589` | green |
+| WU-3 — engine | `27cb724` | green (5385 examples) |
+| WU-4 — schema + filters | `752eaf8` | green (5422 examples) |
+| WU-5 — render + wiring | `9a0a73d` | green (5443 examples) |
+| WU-6 — integration + fixtures | `b24bf42` | green (5449 examples) |
+| security follow-up (WU-5) | `4ffd56c` | green (5451 examples) |
+
+PRs: #385 (PR-1) ← #386 (PR-2) ← #387 (PR-3), all draft.
+
+### Defects found during execution and fixed, with red tests first
+
+| Defect | Where | Fixed |
+|---|---|---|
+| `classifyMessage` discarded its `MessageContext`, so `mcFirstMessageHarness` never fired and every model-authored delegation prompt classified as human text | **already-shipped WU-1 code** | `27cb724` |
+| `shOtherAuthor` counted rejected *blocks* instead of the one-hit-per-message unit | WU-3 | `27cb724` |
+| A never-written transcript reported `shUnreadable = True` | WU-3 | `27cb724` |
+| The rg tier dropped description-only candidates (descriptions live in `session.json`, invisible to `rg`) | WU-3 | `27cb724` |
+| A wrong-typed `sessions`/`from`/`since` silently widened the search instead of rejecting | WU-4 | `752eaf8` |
+| The handle resolved a CHILD transcript from `sessions/<sid>`, which does not exist | WU-5 | `9a0a73d` |
+| `lineageExcluded` ignored children, so a child that WAS the caller reported "no sessions found" | WU-5 | `9a0a73d` |
+| The row cap did not count description rows, so `limit` could be exceeded | WU-5 | `9a0a73d` |
+| `orRecorded` echoed raw caller filter text, persisting a model-supplied secret to `entries.jsonl` | WU-5 | `4ffd56c` |
+| No lineage empty state (design §6.3's sixth state) | WU-5 | `9a0a73d` |
+
+### DoD rows that remain MANUAL (not asserted in-suite)
+
+- **WU-3 DoD 20** — the p95 < 2s benchmark. The repo has no benchmark stanza;
+  design §8 already proposes a measured manual run. **Not measured.**
+- **Design §7b's by-hand recipe** — Telegram was not exercised, and
+  `signal-cli` is absent from the dev shell so Signal is **not verified by
+  hand**. The fixture script exists and is verified to seed valid JSON.
+
+---
+
 ## Work unit decomposition
 
 Dependency graph (from design §7):
