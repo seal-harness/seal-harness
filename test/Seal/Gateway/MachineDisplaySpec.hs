@@ -26,6 +26,7 @@ import Test.Hspec
 import Seal.Config.Machines (MachineName, machineNameText, mkMachineName)
 import Seal.Core.Types (mkSessionId)
 import Seal.Gateway.SessionJson (sessionInfoJson)
+import Seal.Gateway.Transcript (SessionEntryFacts (..))
 import Seal.Session.Meta (SessionMeta (..))
 
 spec :: Spec
@@ -34,19 +35,19 @@ spec = describe "WU-11 machine display surfaces" $ do
   describe "sessionInfoJson (T-STR-12)" $ do
 
     it "emits the recorded machine" $
-      machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta (Just alpha)))
+      machineField (sessionInfoJson Nothing Nothing noFacts (meta (Just alpha)))
         `shouldBe` Just (machineNameText alpha)
 
     it "never emits null — a legacy session reports a machine, not a blank" $ do
       -- Design §5.6: "resolved name (never null on upgrade)". A blank column for
       -- every pre-feature session would make the sidebar look broken, and a JSON
       -- null would force every consumer to branch.
-      case machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta Nothing)) of
+      case machineField (sessionInfoJson Nothing Nothing noFacts (meta Nothing)) of
         Nothing -> expectationFailure "machine field absent"
         Just t  -> T.null t `shouldBe` False
 
     it "agrees with the raw record, so the two surfaces cannot drift" $
-      machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta (Just alpha)))
+      machineField (sessionInfoJson Nothing Nothing noFacts (meta (Just alpha)))
         `shouldBe` (machineNameText <$> smMachine (meta (Just alpha)))
 
     it "an unrecorded session uses the resolved fallback, not a hardcoded local" $ do
@@ -54,13 +55,13 @@ spec = describe "WU-11 machine display surfaces" $ do
       -- the sidebar showed `local`. The fallback must be the machine the
       -- session actually resolves to (the registry default), supplied by the
       -- caller that can read machines.toml.
-      machineField (sessionInfoJson (Just alpha) Nothing Nothing Nothing (meta Nothing))
+      machineField (sessionInfoJson (Just alpha) Nothing noFacts (meta Nothing))
         `shouldBe` Just (machineNameText alpha)
 
     it "an unrecorded session reports `local` only when no fallback is known" $ do
       -- A caller with no registry (e.g. this unit test) has no better answer;
       -- `local` is the documented legacy value rather than a blank.
-      machineField (sessionInfoJson Nothing Nothing Nothing Nothing (meta Nothing))
+      machineField (sessionInfoJson Nothing Nothing noFacts (meta Nothing))
         `shouldBe` Just "local"
 
 -- ---------------------------------------------------------------------------
@@ -89,8 +90,19 @@ meta mM = SessionMeta
   , smRepoUrl         = Nothing
   , smMachine         = mM
   , smRepoBranch      = Nothing
+  , smBranchedFrom    = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt       = sampleTime
   , smLastActive      = sampleTime
+  }
+
+-- | A session with no entries yet.
+noFacts :: SessionEntryFacts
+noFacts = SessionEntryFacts
+  { sefLastUserMessageAt = Nothing
+  , sefTokensUsed = Nothing
+  , sefLastEntryAt = Nothing
+  , sefNewestEntry = Nothing
+  , sefTokensTotal = Nothing
   }
 
 -- | A fixed timestamp: the display assertions do not depend on time.

@@ -38,7 +38,7 @@ import Test.Hspec
 import Toml qualified
 
 import Seal.Config.File
-  ( AgentConfig (..), DelegationFileConfig (..), EmbeddingConfig (..), StreamTimeoutFileConfig (..)
+  ( AgentConfig (..), AttachmentsFileConfig (..), DelegationFileConfig (..), EmbeddingConfig (..), StreamTimeoutFileConfig (..)
   , ProviderConfig (..), RetrievalConfig (..), RuntimeConfig (..)
   , SkillsConfig (..), ToolTimeoutFileConfig (..), WebConfig (..)
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
@@ -151,7 +151,7 @@ spec = describe "Seal.Config.Templates" $ do
     it "commented-out tables carry a copy-pasteable header" $ do
       -- tomlKeyPaths omits table nodes, so a key name in prose would satisfy
       -- the two tests above while leaving no block to copy.
-      forM_ ["# [providers.<label>]", "# [signal]", "# [telegram]", "# [workdir]"]
+      forM_ ["# [providers.<label>]", "# [signal]", "# [telegram]", "# [workdir]", "# [attachments]"]
         $ \header -> (header `T.isInfixOf` configTomlTemplate) `shouldBe` True
       forM_ [ "# [untrusted_execution]", "# [access_control]" ]
         $ \header -> (header `T.isInfixOf` securityTomlTemplate) `shouldBe` True
@@ -341,6 +341,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcTelegram        = Just (TelegramConfig (Just "sample-token") (Just 3900)
                                (AllowOnly (Set.singleton "12345")))
   , rcChannels        = Map.empty
+  , rcAttachments     = Just (AttachmentsFileConfig (Just 200) (Just 20) (Just 10))
   , rcDebugSessionTranscript = Just True
   , rcDebugModelResponses    = Just True
   , rcMaxModelRetries        = Just 3

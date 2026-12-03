@@ -1,0 +1,234 @@
+import type { ProviderCard, SetupState } from '../api/setup'
+import { createFakePorts } from '../connection/fakePorts'
+import type { HttpRequest, HttpResponse } from '../ports'
+import { createSetupFlow, unknownSteps, vaultFieldError } from './flow'
+
+const card = (p: Partial<ProviderCard>): ProviderCard => ({
+  id: 'anthropic', label: 'anthropic', configured: false, isDefault: false, default_model: null,
+  requires_base_url: false, requires_name: false, readiness: null, readiness_models: null, ...p,
+})
+
+const state = (vault: 'ready' | 'pending', provider: 'ready' | 'pending', providers: ProviderCard[] = [card({})]): SetupState => ({
+  required_complete: vault === 'ready' && provider === 'ready',
+  steps: [
+    { id: 'vault', required: true, status: vault, code: vault === 'ready' ? 'vault_open' : 'no_vault', detail: null, actions: vault === 'ready' ? [] : ['create'] },
+    { id: 'provider', required: true, status: provider, code: '', detail: null, actions: ['configure'] },
+  ],
+  providers,
+})
+
+function setup(route: (req: HttpRequest) => HttpResponse | null) {
+  const fake = createFakePorts()
+  const seen: string[] = []
+  fake.ports.http = (req) => {
+    seen.push(`${req.method} ${req.path}`)
+    const res = route(req)
+    return res ? Promise.resolve(res) : new Promise(() => {})
+  }
+  return { flow: createSetupFlow(fake.ports), seen }
+}
+
+it('goes straight to the app when setup was already complete, and to the first open step otherwise', async () => {
+  const done = setup(() => ({ status: 200, body: state('ready', 'ready') }))
+  await done.flow.reload()
+  expect(done.flow.get().open).toBe(true)
+
+  const half = setup(() => ({ status: 200, body: state('ready', 'pending') }))
+  await half.flow.reload()
+  expect(half.flow.get()).toMatchObject({ open: false, page: 'provider' })
+})
+
+it('two clicks on Create vault send one request, and a made vault moves on to the provider', async () => {
+  const held = setup((req) => (req.path === '/api/setup' ? { status: 200, body: state('pending', 'pending') } : null))
+  await held.flow.reload()
+  void held.flow.createVault({ backend: 'local' })
+  void held.flow.createVault({ backend: 'local' })
+  expect(held.flow.get().vaultBusy).toBe(true)
+  expect(held.seen.filter((s) => s === 'POST /api/setup/vault')).toHaveLength(1)
+
+  let made = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state(made ? 'ready' : 'pending', 'pending') }
+    made = true
+    return { status: 201, body: { recipient: 'age1x', key_type: 'local' } }
+  })
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('vault')
+  await t.flow.createVault({ backend: 'local' })
+  expect(t.flow.get()).toMatchObject({ page: 'provider', vaultBusy: false, vaultFailure: null })
+})
+
+it('names each vault failure by its code only; a sentence without a code keeps the general card', async () => {
+  const failWith = async (body: Record<string, string>, status = 422, reopen = false) => {
+    const t = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('pending', 'pending') } : { status, body })
+    await t.flow.reload()
+    await (reopen ? t.flow.reopenVault() : t.flow.createVault({ backend: 'local' }))
+    return t.flow.get().vaultFailure
+  }
+  expect(await failWith({ error: 'a required key-generation tool is not installed', code: 'age_missing' })).toMatchObject({ kind: 'needs-tool', code: 'age_missing', status: 422 })
+  expect(await failWith({ error: 'x', code: 'needs_terminal', hint: 'age-plugin-yubikey --generate' })).toMatchObject({ kind: 'needs-terminal' })
+  expect(await failWith({ error: 'x', code: 'key_no_answer' })).toMatchObject({ kind: 'no-answer' })
+  expect(await failWith({ error: 'x', code: 'vault_unreadable' }, 500)).toMatchObject({ kind: 'cannot-open' })
+  expect(await failWith({ error: 'x', code: 'key_check_failed' }, 422, true)).toMatchObject({ kind: 'cannot-open' })
+  expect(await failWith({ error: 'x', code: 'key_check_failed' })).toMatchObject({ kind: 'other' })
+  expect(await failWith({ error: 'a required key-generation tool is not installed' })).toMatchObject({ kind: 'other' })
+  expect(await failWith({ error: 'another vault setup is already running', hint: 'wait a few seconds and retry', code: 'setup_in_progress' }, 409))
+    .toMatchObject({ kind: 'other', message: 'another vault setup is already running', hint: 'wait a few seconds and retry' })
+})
+
+it('a local Ollama that is not running cannot be chosen', async () => {
+  const t = setup(() => ({ status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true, readiness: 'not-running' }), card({})]) }))
+  await t.flow.reload()
+  t.flow.selectProvider('ollama')
+  t.flow.toConnect()
+  expect(t.flow.get().page).toBe('provider')
+  t.flow.selectProvider('anthropic')
+  t.flow.toConnect()
+  expect(t.flow.get().page).toBe('connect')
+})
+
+it('saves the key, makes the provider the default, then tests; a failed test is not shown as connected', async () => {
+  const bodies: unknown[] = []
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending') }
+    bodies.push(req.body)
+    if (req.path === '/api/providers/anthropic/test') return { status: 200, body: { ok: false, cause: 'provider-key-rejected', error: 'HTTP 401: re-enter it with /provider add' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({ apiKey: 'sk-secret' })
+  expect(t.seen.filter((s) => s !== 'GET /api/setup')).toEqual([
+    'POST /api/providers', 'PUT /api/providers/default', 'POST /api/providers/anthropic/test',
+  ])
+  expect(bodies[0]).toEqual({ name: 'anthropic', api_key: 'sk-secret' })
+  expect(t.flow.get().connect).toEqual({ phase: 'test-failed', saved: true, cause: 'provider-key-rejected', at: 0 })
+  expect(JSON.stringify(t.flow.get().connect)).not.toMatch(/HTTP|\/provider/)
+})
+
+it('a refused save stops before the test and says the key was not saved', async () => {
+  const t = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('ready', 'pending') }
+    : { status: 500, body: { error: 'vault not configured' } })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({ apiKey: 'sk' })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', saved: false })
+  expect(t.seen).not.toContain('POST /api/providers/anthropic/test')
+})
+
+it('a key refused because the vault is closed can reopen the vault, then the key can be saved again', async () => {
+  let open = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending') }
+    if (req.path === '/api/setup/vault/reopen') { open = true; return { status: 200, body: { opened: true } } }
+    if (req.path === '/api/providers' && !open) return { status: 500, body: { error: 'vault not configured', code: 'vault_not_open', state: 'locked' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({ apiKey: 'sk' })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', error: { code: 'vault_not_open' } })
+  await t.flow.reopenForKey()
+  expect(t.flow.get()).toMatchObject({ page: 'connect', connect: { phase: 'idle' }, vaultFailure: null })
+})
+
+it('checking again on the last page tests the provider again', async () => {
+  let answer: Record<string, unknown> = { ok: true, models: 3 }
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: answer }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({})
+  await t.flow.finish()
+  expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
+  answer = { ok: false, cause: 'provider-unreachable' }
+  await t.flow.recheck()
+  expect(t.flow.get()).toMatchObject({ page: 'done', connect: { phase: 'test-failed', cause: 'provider-unreachable' } })
+  expect(t.seen.filter((s) => s.endsWith('/test'))).toHaveLength(2)
+})
+
+it('a passed test says whether the provider was really asked, with its time', async () => {
+  let answer: Record<string, unknown> = { ok: true, models: 38, verified: true, latencyMs: 212, modelNames: ['gpt-oss:120b', 'qwen3-coder:480b'] }
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ configured: true, isDefault: true })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: answer }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({})
+  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212, modelNames: ['gpt-oss:120b', 'qwen3-coder:480b'] })
+  answer = { ok: true, models: 1, modelNames: ['not-asked'] }
+  await t.flow.test()
+  expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 1, verified: false, latencyMs: null, modelNames: [] })
+})
+
+it('a model the provider listed can be made the default, and the step then shows it', async () => {
+  let chosen: unknown = null
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'ollama-cloud', configured: true, isDefault: true, default_model: chosen as string | null })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: true, models: 2, verified: true, latencyMs: 5, modelNames: ['a', 'b'] } }
+    if (req.method === 'PUT' && req.path === '/api/providers/ollama-cloud') {
+      chosen = (req.body as { default_model: string }).default_model
+      return { status: 200, body: { name: 'ollama-cloud', defaultModel: chosen } }
+    }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('ollama-cloud')
+  t.flow.toConnect()
+  await t.flow.connect({})
+  const r = await t.flow.chooseModel('b')
+  expect(r.ok).toBe(true)
+  expect(chosen).toBe('b')
+  expect(t.flow.get().data?.providers[0]?.default_model).toBe('b')
+})
+
+it('Ollama at another address: the connect step can be opened anyway, and a typed address is saved before the test', async () => {
+  const bodies: Array<{ path: string; body: unknown }> = []
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true, readiness: 'not-running' })]) }
+    bodies.push({ path: `${req.method} ${req.path}`, body: req.body })
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: true, models: 1 } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('ollama')
+  t.flow.toConnect(true)
+  expect(t.flow.get().page).toBe('connect')
+  await t.flow.connect({ baseUrl: ' http://gpu-box:11434 ' })
+  expect(bodies[0]).toEqual({ path: 'POST /api/providers', body: { name: 'ollama', base_url: 'http://gpu-box:11434' } })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
+})
+
+it('a configured provider with no new key or address is not saved again', async () => {
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: true, models: 1 } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({ baseUrl: '  ' })
+  expect(t.seen).not.toContain('POST /api/providers')
+})
+
+it('a required step this app has no page for is reported until the server says it is ready', () => {
+  const data = state('ready', 'ready')
+  expect(unknownSteps(data)).toEqual([])
+  const extra = { id: 'channels', required: true, status: 'pending' as const, code: 'x', detail: null, actions: [] }
+  expect(unknownSteps({ ...data, steps: [...data.steps, extra] }).map((s) => s.id)).toEqual(['channels'])
+  expect(unknownSteps({ ...data, steps: [...data.steps, { ...extra, status: 'ready' as const }] })).toEqual([])
+  expect(unknownSteps({ ...data, steps: [...data.steps, { ...extra, required: false }] })).toEqual([])
+})
+
+it('a refused own key names the field it belongs to', () => {
+  const f = (message: string) => ({ kind: 'other' as const, code: 'invalid_input', at: 0, message, request: 'POST /api/setup/vault' })
+  expect(vaultFieldError(f('recipient: must start with age1'))).toEqual({ field: 'recipient', message: 'must start with age1' })
+  expect(vaultFieldError(f('identity_path: must be absolute'))).toEqual({ field: 'identity_path', message: 'must be absolute' })
+  expect(vaultFieldError(f('another vault setup is already running'))).toBeNull()
+  expect(vaultFieldError(null)).toBeNull()
+})

@@ -447,9 +447,10 @@ describe('FilesView', () => {
       setLocation(target)
       registerImageTarget(target)
       render(<FilesView />)
-      await waitFor(() => expect(screen.getByTestId('media-image')).toBeTruthy())
+      // A busy machine can need more than the default second to render.
+      await waitFor(() => expect(screen.getByTestId('media-image')).toBeTruthy(), { timeout: 5000 })
       fireEvent.error(screen.getByTestId('media-image'))
-      await waitFor(() => expect(screen.getByTestId('media-error')).toBeTruthy())
+      await waitFor(() => expect(screen.getByTestId('media-error')).toBeTruthy(), { timeout: 5000 })
       expect(screen.queryByTestId('media-image')).toBeNull()
     })
 

@@ -1,0 +1,63 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import type { StepsRow as Steps } from '../../core/transcript/steps'
+import { AuditContext, ForkContext, type Audit } from './RowTools'
+import { RawJsonDialog } from './RawJsonDialog'
+import { StepsRow } from './StepsRow'
+
+const steps: Steps = {
+  kind: 'steps', key: 'steps-1-t1', sessionId: 's1', entry: '2', at: '', streaming: false, failed: 0, ms: null,
+  steps: [{ key: '1-t1', name: 'WRITE_FILE', input: 'a.txt', full: '{\n  "path": "a.txt",\n  "content": "line one\\nline two"\n}', anchor: 'tc-t1', entry: '1', result: 'ok', parts: [{ text: 'ok', more: null }], done: true, failed: false }],
+}
+
+function withAudit(ui: React.ReactNode) {
+  const said: string[] = []
+  const audit: Audit = {
+    copyLink: (a) => { said.push(`link ${a}`); return Promise.resolve(true) },
+    showRaw: (e, t) => { said.push(`raw ${e} ${t}`) },
+  }
+  render(<AuditContext.Provider value={audit}>{ui}</AuditContext.Provider>)
+  return said
+}
+
+it("a step shows its whole input when asked, and offers a link to it and its entry as recorded", async () => {
+  const said = withAudit(<StepsRow row={steps} />)
+  fireEvent.click(screen.getByRole('button', { name: /1 step/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show input' }))
+  expect(screen.getByLabelText('Input of WRITE_FILE')).toHaveTextContent('"content": "line one\\nline two"')
+  fireEvent.click(screen.getByRole('button', { name: 'Copy link to this step' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show the recorded JSON of this step' }))
+  expect(await screen.findByText('Link copied')).toBeInTheDocument()
+  expect(said).toEqual(['link tc-t1', 'raw 1 Step WRITE_FILE'])
+})
+
+it('a link to a step opens its row with the input and result shown', () => {
+  render(<StepsRow row={steps} target="1-t1" />)
+  expect(screen.getByLabelText('Input of WRITE_FILE')).toBeInTheDocument()
+  expect(screen.getByLabelText('Result of WRITE_FILE')).toHaveTextContent('ok')
+})
+
+it('the recorded JSON shows as a tree with JSON in strings opened, or as text, and Escape closes it', () => {
+  let closed = 0
+  render(<RawJsonDialog title="Message from You" text={'{"payload":"{\\"model\\":\\"llama3.2\\"}","n":1}'} onClose={() => { closed++ }} />)
+  const tree = screen.getByLabelText('Formatted JSON')
+  expect(tree).toHaveTextContent('"model": "llama3.2"')
+  fireEvent.click(screen.getByRole('tab', { name: 'Raw' }))
+  expect(screen.getByRole('tabpanel')).toHaveTextContent('"model": "llama3.2"')
+  fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
+  expect(closed).toBe(1)
+})
+
+it('every step offers "Branch session from here" with the branch icon, a link to the fork draft at its point', () => {
+  window.history.replaceState(null, '', '/sessions/s1')
+  const two: Steps = { ...steps, steps: [{ ...steps.steps[0]!, forkAt: 3 }, { ...steps.steps[0]!, key: '1-t2', name: 'SHELL', anchor: 'tc-t2', failed: true, forkAt: 5 }] }
+  render(<ForkContext.Provider value={(at) => ({ page: 'fork', id: 's1', at })}><StepsRow row={two} /></ForkContext.Provider>)
+  fireEvent.click(screen.getByRole('button', { name: /2 steps/ }))
+  const links = screen.getAllByRole('link', { name: 'Branch session from here' })
+  expect(links).toHaveLength(2)
+  for (const b of links) expect(b.querySelector('svg[data-icon="branch"]')).not.toBeNull()
+  expect(links[1]).toHaveAttribute('href', '/sessions/s1/fork/5')
+  expect(fireEvent.click(links[1]!, { ctrlKey: true })).toBe(true)
+  expect(window.location.pathname).toBe('/sessions/s1')
+  fireEvent.click(links[1]!)
+  expect(window.location.pathname).toBe('/sessions/s1/fork/5')
+})

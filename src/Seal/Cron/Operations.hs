@@ -6,6 +6,7 @@
 module Seal.Cron.Operations
   ( createJob
   , updateJob
+  , updateJobWhen
   , setJobEnabled
   , deleteJob
   , dedupSlug
@@ -125,9 +126,44 @@ updateJob store jid upd = do
     Nothing -> pure (Left ("cron job not found: " <> cronJobIdText jid))
     Just job -> updateJobValidated store job upd
 
+-- | Like 'updateJob', but the change is made on the job as it is stored now,
+-- under the store's lock, and only when @current@ holds for it. A change Seal
+-- made in between (after a run) is therefore seen. 'Right (Left job)': not
+-- changed, because @current@ didn't hold; @job@ is the job as stored.
+updateJobWhen
+  :: CronStore
+  -> CronJobId
+  -> (CronJob -> Bool)
+  -> CronUpdate
+  -> IO (Either Text (Either CronJob CronJob))
+updateJobWhen store jid current upd = do
+  eApply <- validateUpdate upd
+  case eApply of
+    Left e -> pure (Left e)
+    Right apply -> do
+      now <- getCurrentTime
+      found <- csModify store jid (\j -> if current j then apply now j else j)
+      pure $ case found of
+        Nothing -> Left ("cron job not found: " <> cronJobIdText jid)
+        Just j
+          | current j -> Right (Right (apply now j))
+          | otherwise -> Right (Left j)
+
 -- | Internal: validate all supplied fields and persist the update.
 updateJobValidated :: CronStore -> CronJob -> CronUpdate -> IO (Either Text CronJob)
-updateJobValidated store job upd
+updateJobValidated store job upd = do
+  eApply <- validateUpdate upd
+  case eApply of
+    Left e -> pure (Left e)
+    Right apply -> do
+      now <- getCurrentTime
+      let updatedJob = apply now job
+      csSave store updatedJob
+      pure (Right updatedJob)
+
+-- | Validate all supplied fields; on success, the change to make to a job.
+validateUpdate :: CronUpdate -> IO (Either Text (UTCTime -> CronJob -> CronJob))
+validateUpdate upd
   -- Validate name
   | Just name <- cuName upd
   , T.null name || T.length name > 100 =
@@ -158,12 +194,8 @@ updateJobValidated store job upd
             Right mValidAid ->
               case validateProvider (cuProvider upd) of
                 Left e -> pure (Left e)
-                Right mValidProv -> do
-                  now <- getCurrentTime
-                  let updatedJob =
-                        applyUpdate job upd mTz mValidAid mValidProv now
-                  csSave store updatedJob
-                  pure (Right updatedJob)
+                Right mValidProv ->
+                  pure (Right (\now job -> applyUpdate job upd mTz mValidAid mValidProv now))
 
 -- | Merge a validated 'CronUpdate' into an existing job. Pure, so the
 -- three-way "leave alone / clear / set" rule is readable in one place.

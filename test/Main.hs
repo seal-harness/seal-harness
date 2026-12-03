@@ -9,12 +9,14 @@ import Test.Hspec.Core.Runner (Config (..), defaultConfig, hspecWith)
 import qualified Seal.Core.ChannelKindSpec
 import qualified Seal.Core.MessageSourceSpec
 import qualified Seal.Core.AllowListSpec
+import qualified Seal.Core.GroupNameSpec
 import qualified Seal.Core.TypesSpec
 import qualified Seal.Core.PagingSpec
 import qualified Seal.Core.SystemPromptSpec
 import qualified Seal.Gateway.ConfigSpec
 import qualified Seal.Gateway.EmbeddedSpec
 import qualified Seal.Gateway.ProviderIconSpec
+import qualified Seal.Gateway.ApiErrorSpec
 import qualified Seal.Gateway.ApiRouteSpec
 import qualified Seal.Gateway.AccessControlSpec
 import qualified Seal.Gateway.OriginGuardSpec
@@ -26,6 +28,9 @@ import qualified Seal.Gateway.AgentIntegrationSpec
 import qualified Seal.Gateway.ApiSpec
 import qualified Seal.Gateway.ApiFilesSpec
 import qualified Seal.Gateway.MediaTypeSpec
+import qualified Seal.Gateway.AttachmentsSpec
+import qualified Seal.Gateway.AttachmentSettingsSpec
+import qualified Seal.AttachmentSpec
 import qualified Seal.Gateway.BroadcastSpec
 import qualified Seal.Gateway.EntryCursorSpec
 import qualified Seal.Gateway.OpenApiSpec
@@ -36,6 +41,7 @@ import qualified Seal.Gateway.StreamBrokerSpec
 import qualified Seal.Gateway.StreamSpec
 import qualified Seal.Gateway.StreamHealthSpec
 import qualified Seal.Gateway.TranscriptSpec
+import qualified Seal.Util.AppendLogSpec
 import qualified Seal.Util.StrictIOSpec
 import qualified Seal.AppMainSpec
 import qualified Seal.Session.BranchSpec
@@ -53,6 +59,7 @@ import qualified Seal.Text.LineFileSpec
 import qualified Seal.Tools.Exec.TypesSpec
 import qualified Seal.Tools.Exec.UntrustedSpec
 import qualified Seal.Tools.Exec.UntrustedIORemoteSpec
+import qualified Seal.Tools.Exec.UntrustedIOUploadSpec
 import qualified Seal.Tools.Exec.LocalSpec
 import qualified Seal.Tools.Exec.HardenedBuildSpec
 import qualified Seal.Tools.Exec.ExecErrorMappingSpec
@@ -87,6 +94,7 @@ import qualified Seal.Security.SecretsSpec
 import qualified Seal.Security.Vault.AgeSpec
 import qualified Seal.Security.VaultSpec
 import qualified Seal.Security.PolicySpec
+import qualified Seal.Security.ScrubSpec
 import qualified Seal.Security.CommandSpec
 import qualified Seal.Security.EnrollmentGrantSpec
 import qualified Seal.Security.DaemonLockSpec
@@ -152,6 +160,10 @@ import qualified Seal.Transcript.ConvSpec
 import qualified Seal.Transcript.ConvIndexSpec
 import qualified Seal.Transcript.EntriesSpec
 import qualified Seal.Transcript.OriginSpec
+import qualified Seal.Transcript.ToolPairingSpec
+import qualified Seal.Transcript.InFlightSpec
+import qualified Seal.Transcript.OpenQuestionSpec
+import qualified Seal.Transcript.LastTurnSpec
 import qualified Seal.Transcript.TurnFailureSpec
 import qualified Seal.Transcript.ReconstructSpec
 import qualified Seal.Handles.AskReplySpec
@@ -182,6 +194,9 @@ import qualified Seal.Cron.StoreSpec
 import qualified Seal.Cron.OperationsSpec
 import qualified Seal.ISA.Ops.CronSpec
 import qualified Seal.Cron.SchedulerSpec
+import qualified Seal.Gateway.HealthSpec
+import qualified Seal.Gateway.ToolResultPreviewSpec
+import qualified Seal.VersionSpec
 import qualified Seal.Skills.BackendSpec
 import qualified Seal.Skills.BackendNoDirectFsFailSpec
 import qualified Seal.Skills.PromptSpec
@@ -206,6 +221,8 @@ import qualified Seal.SourceControl.RegistrySpec
 import qualified Seal.SourceControl.AgentRegistrySpec
 import qualified Seal.TestHelpers.SshAgentGuardSpec
 import qualified Seal.SourceControl.CloneSpec
+import qualified Seal.SourceControl.AccessCheckSpec
+import qualified Seal.SourceControl.RefAdvertSpec
 import qualified Seal.Phase6aSpec
 import qualified Seal.Phase6bSpec
 import qualified Seal.Phase7aSpec
@@ -218,6 +235,7 @@ import qualified Seal.Providers.Anthropic.OAuthSpec
 import qualified Seal.Providers.ClassSpec
 import qualified Seal.Channels.ConfigSpec
 import qualified Seal.Providers.OpenRouterSpec
+import qualified Seal.Providers.OpenAIStreamSpec
 import qualified Seal.Providers.OllamaSpec
 import qualified Seal.Providers.OllamaCopySpec
 import qualified Seal.Providers.OllamaReadinessSpec
@@ -226,6 +244,7 @@ import qualified Seal.Command.ServeWiringSpec
 import qualified Seal.Providers.ContextWindowSpec
 import qualified Seal.Providers.RegistrySpec
 import qualified Seal.Agent.LoopSpec
+import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
 import qualified Seal.Agent.ContextTruncationSpec
 import qualified Seal.ISA.DispatchSpec
@@ -261,12 +280,14 @@ specs = do
   Seal.Core.ChannelKindSpec.spec
   Seal.Core.MessageSourceSpec.spec
   Seal.Core.AllowListSpec.spec
+  Seal.Core.GroupNameSpec.spec
   Seal.Core.TypesSpec.spec
   Seal.Core.PagingSpec.spec
   Seal.Core.SystemPromptSpec.spec
   Seal.Gateway.ConfigSpec.spec
   Seal.Gateway.EmbeddedSpec.spec
   Seal.Gateway.ProviderIconSpec.spec
+  Seal.Gateway.ApiErrorSpec.spec
   Seal.Gateway.ApiRouteSpec.spec
   Seal.Gateway.AccessControlSpec.spec
   Seal.Gateway.OriginGuardSpec.spec
@@ -276,6 +297,9 @@ specs = do
   Seal.Gateway.ApiSpec.spec
   Seal.Gateway.ApiFilesSpec.spec
   Seal.Gateway.MediaTypeSpec.spec
+  Seal.Gateway.AttachmentsSpec.spec
+  Seal.Gateway.AttachmentSettingsSpec.spec
+  Seal.AttachmentSpec.spec
   Seal.Gateway.ApiIntegrationSpec.spec
   Seal.Gateway.AgentIntegrationSpec.spec
   Seal.Gateway.BroadcastSpec.spec
@@ -289,6 +313,7 @@ specs = do
   Seal.Gateway.StreamHealthSpec.spec
   Seal.Gateway.TranscriptSpec.spec
   Seal.Gateway.OpenApiSpec.spec
+  Seal.Util.AppendLogSpec.spec
   Seal.Util.StrictIOSpec.spec
   Seal.AppMainSpec.spec
   Seal.Session.BranchSpec.spec
@@ -306,6 +331,7 @@ specs = do
   Seal.Tools.Exec.TypesSpec.spec
   Seal.Tools.Exec.UntrustedSpec.spec
   Seal.Tools.Exec.UntrustedIORemoteSpec.spec
+  Seal.Tools.Exec.UntrustedIOUploadSpec.spec
   Seal.Tools.Exec.LocalSpec.spec
   Seal.Tools.Exec.HardenedBuildSpec.spec
   Seal.Tools.Exec.ExecErrorMappingSpec.spec
@@ -340,6 +366,7 @@ specs = do
   Seal.Security.Vault.AgeSpec.spec
   Seal.Security.VaultSpec.spec
   Seal.Security.PolicySpec.spec
+  Seal.Security.ScrubSpec.spec
   Seal.Security.CommandSpec.spec
   Seal.Security.EnrollmentGrantSpec.spec
   Seal.Security.DaemonLockSpec.spec
@@ -405,6 +432,10 @@ specs = do
   Seal.Transcript.ConvIndexSpec.spec
   Seal.Transcript.EntriesSpec.spec
   Seal.Transcript.OriginSpec.spec
+  Seal.Transcript.ToolPairingSpec.spec
+  Seal.Transcript.InFlightSpec.spec
+  Seal.Transcript.OpenQuestionSpec.spec
+  Seal.Transcript.LastTurnSpec.spec
   Seal.Transcript.TurnFailureSpec.spec
   Seal.Transcript.ReconstructSpec.spec
   Seal.Handles.AskReplySpec.spec
@@ -435,6 +466,9 @@ specs = do
   Seal.Cron.OperationsSpec.spec
   Seal.ISA.Ops.CronSpec.spec
   Seal.Cron.SchedulerSpec.spec
+  Seal.Gateway.HealthSpec.spec
+  Seal.Gateway.ToolResultPreviewSpec.spec
+  Seal.VersionSpec.spec
   Seal.Skills.BackendSpec.spec
   Seal.Skills.PromptSpec.spec
   Seal.Agent.Def.TypesSpec.spec
@@ -459,6 +493,8 @@ specs = do
   Seal.SourceControl.AgentRegistrySpec.spec
   Seal.TestHelpers.SshAgentGuardSpec.spec
   Seal.SourceControl.CloneSpec.spec
+  Seal.SourceControl.AccessCheckSpec.spec
+  Seal.SourceControl.RefAdvertSpec.spec
   Seal.Phase6aSpec.spec
   Seal.Phase6bSpec.spec
   Seal.Phase7aSpec.spec
@@ -477,8 +513,10 @@ specs = do
   Seal.Providers.OllamaReadinessProbeSpec.spec
   Seal.Command.ServeWiringSpec.spec
   Seal.Providers.OpenRouterSpec.spec
+  Seal.Providers.OpenAIStreamSpec.spec
   Seal.Providers.RegistrySpec.spec
   Seal.Agent.LoopSpec.spec
+  Seal.Agent.ImagesSpec.spec
   Seal.Agent.StreamTimeoutSpec.spec
   Seal.Agent.ContextTruncationSpec.spec
   Seal.ISA.DispatchSpec.spec

@@ -1,0 +1,278 @@
+import type { ApiError, Result } from '../api/client'
+import { saveProvider, setDefaultProvider, testProvider, updateProvider, type NewProvider } from '../api/providers'
+import { createVault, getSetup, reopenVault, type ProviderCard, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
+import type { Ports } from '../ports'
+import { createStore, type Store } from '../store'
+
+export type SetupPage = 'vault' | 'provider' | 'connect' | 'done'
+
+/**
+ * Why the vault wasn't made or opened. A cause with its own screen is told
+ * only by the code the server sent; anything else keeps the general card
+ * with the server's fixed sentence.
+ */
+export type VaultFailure = {
+  kind: 'needs-tool' | 'cannot-open' | 'needs-terminal' | 'no-answer' | 'other' | 'unknown'
+  code: string | null
+  /** When it failed, in ms. */
+  at: number
+  message: string
+  hint?: string
+  status?: number
+  request: string
+}
+
+export type ConnectState =
+  | { phase: 'idle' }
+  | { phase: 'saving' }
+  | { phase: 'testing'; saved: boolean }
+  /**
+   * The test passed; `verified` when Seal really asked the provider, which `latencyMs` then times
+   * and `modelNames` lists (empty otherwise).
+   */
+  | { phase: 'connected'; saved: boolean; models: number | null; verified: boolean; latencyMs: number | null; modelNames: string[] }
+  /** The test ran and did not pass; `cause` is its code. */
+  | { phase: 'test-failed'; saved: boolean; cause: string; at: number }
+  /** A request failed; `stage` says which, so nothing is claimed beyond it. */
+  | { phase: 'failed'; saved: boolean; stage: 'save' | 'default' | 'test'; error: ApiError; at: number }
+
+export type SetupFlowState = {
+  load: 'loading' | 'ready' | 'failed'
+  data: SetupState | null
+  error: ApiError | null
+  /** null until the first answer. */
+  page: SetupPage | null
+  /** Setup was already complete when the app opened, or the person chose to go on. */
+  open: boolean
+  vaultBusy: boolean
+  vaultFailure: VaultFailure | null
+  provider: string | null
+  connect: ConnectState
+  /** Why going on without a working provider did not work: the chosen one could not be made the default. */
+  skipFailure: ApiError | null
+}
+
+export const REOPEN_REQUEST = 'POST /api/setup/vault/reopen'
+
+export function vaultFailure(error: ApiError, request: string, at: number): VaultFailure {
+  const base = {
+    code: error.code ?? null, at, message: error.message, request,
+    ...(error.hint ? { hint: error.hint } : {}), ...(error.status ? { status: error.status } : {}),
+  }
+  if (error.kind === 'unknown') return { kind: 'unknown', ...base }
+  switch (error.code) {
+    case 'age_missing': return { kind: 'needs-tool', ...base }
+    case 'needs_terminal': return { kind: 'needs-terminal', ...base }
+    case 'key_no_answer': return { kind: 'no-answer', ...base }
+    case 'vault_unreadable': return { kind: 'cannot-open', ...base }
+    // On reopen the recorded key is the one that can't open the vault; on create it is a new key that failed its test.
+    case 'key_check_failed': return { kind: request === REOPEN_REQUEST ? 'cannot-open' : 'other', ...base }
+    default: return { kind: 'other', ...base }
+  }
+}
+
+/**
+ * When Seal refused one field of "My own key", which one and why: its
+ * message then starts with the field's name (`recipient:`, `identity_path:`).
+ */
+export function vaultFieldError(f: VaultFailure | null): { field: 'recipient' | 'identity_path'; message: string } | null {
+  const m = f?.message.match(/^(recipient|identity_path):\s*(.*)$/s)
+  if (!m) return null
+  return { field: m[1] as 'recipient' | 'identity_path', message: m[2] || 'This value was refused.' }
+}
+
+/** A key save refused because no vault is open: the vault is `locked` (reopening helps) or `missing`. */
+export function vaultClosed(state: ConnectState): 'locked' | 'missing' | null {
+  if (state.phase !== 'failed' || state.stage !== 'save') return null
+  if (state.error.code === 'vault_locked') return 'locked'
+  if (state.error.code !== 'vault_not_open') return null
+  return state.error.state === 'missing' ? 'missing' : 'locked'
+}
+
+const KNOWN_STEPS = ['vault', 'provider']
+
+/**
+ * Required steps a newer server reports that this app has no page for and
+ * that are not ready. They are finished in the terminal (`seal tui`).
+ */
+export const unknownSteps = (data: SetupState): SetupStep[] =>
+  data.steps.filter((s) => s.required && s.status !== 'ready' && !KNOWN_STEPS.includes(s.id))
+
+export const stepOf = (data: SetupState | null, id: string): SetupStep | undefined => data?.steps.find((s) => s.id === id)
+
+/** Ollama states that mean it can't be used right now. Unknown or not-yet-checked never block. */
+export function providerBlocked(card: ProviderCard | undefined): boolean {
+  return card?.readiness === 'not-installed' || card?.readiness === 'not-running' || card?.readiness === 'no-models'
+}
+
+/** Local Ollama needs no key; everything else not yet set up does. */
+export const needsKey = (card: ProviderCard): boolean => !card.configured && card.id !== 'ollama'
+
+export type ConnectInput = { apiKey?: string; name?: string; baseUrl?: string }
+
+export type SetupFlow = Store<SetupFlowState> & {
+  reload(): Promise<void>
+  createVault(spec: VaultSpec): Promise<void>
+  reopenVault(): Promise<void>
+  selectProvider(id: string): void
+  /** Go on to connect. A provider that isn't ready blocks this unless `anyway` (to give Ollama another address). */
+  toConnect(anyway?: boolean): void
+  back(): void
+  /** Save (when needed), make it the default, then test. The key is only passed through. */
+  connect(input: ConnectInput): Promise<void>
+  test(): Promise<void>
+  /** Make a model the provider listed its default model. */
+  chooseModel(model: string): Promise<Result<unknown>>
+  /** Reopen the vault after a key save it refused; the key is typed again. */
+  reopenForKey(): Promise<void>
+  toVault(): void
+  /** Back to the key from the last page. */
+  toKey(): void
+  finish(): Promise<void>
+  /** The last page's Check again: read setup and test the provider again. */
+  recheck(): Promise<void>
+  enter(): void
+  /**
+   * Go on without a working provider: the chosen one becomes the default, so
+   * the server counts setup as done and a reload goes straight in.
+   */
+  skip(): Promise<void>
+}
+
+function firstPage(data: SetupState): SetupPage {
+  return stepOf(data, 'vault')?.status === 'ready' ? 'provider' : 'vault'
+}
+
+function preselect(data: SetupState): string | null {
+  const cards = data.providers
+  return (cards.find((c) => c.isDefault) ?? cards.find((c) => c.configured && !providerBlocked(c)) ?? cards[0])?.id ?? null
+}
+
+export function createSetupFlow(ports: Ports): SetupFlow {
+  const store = createStore<SetupFlowState>({
+    load: 'loading', data: null, error: null, page: null, open: false,
+    vaultBusy: false, vaultFailure: null, provider: null, connect: { phase: 'idle' }, skipFailure: null,
+  })
+  const patch = (p: Partial<SetupFlowState>) => store.update((s) => ({ ...s, ...p }))
+  let latest = 0
+  /** The name the selected provider is saved under (an OpenAI-compatible one is named by the person). */
+  let savedName: string | null = null
+
+  const reload = async () => {
+    const mine = ++latest
+    patch({ load: 'loading' })
+    const r = await getSetup(ports)
+    if (mine !== latest) return
+    if (!r.ok) { patch({ load: 'failed', error: r.error }); return }
+    const s = store.get()
+    const data = r.value
+    if (s.page === null) {
+      // Already set up when the app opened: go straight in.
+      patch({ load: 'ready', data, error: null, page: firstPage(data), open: data.required_complete, provider: preselect(data) })
+      return
+    }
+    const page = s.page === 'vault' && stepOf(data, 'vault')?.status === 'ready' ? 'provider' : s.page
+    patch({ load: 'ready', data, error: null, page, provider: s.provider ?? preselect(data) })
+  }
+
+  const runVault = async (request: string, call: () => Promise<Result<unknown>>) => {
+    if (store.get().vaultBusy) return
+    patch({ vaultBusy: true, vaultFailure: null })
+    const r = await call()
+    if (!r.ok) { patch({ vaultBusy: false, vaultFailure: vaultFailure(r.error, request, ports.clock.now()) }); return }
+    await reload()
+    patch({ vaultBusy: false })
+  }
+
+  const card = () => store.get().data?.providers.find((c) => c.id === store.get().provider)
+
+  const test = async () => {
+    const name = savedName ?? store.get().provider
+    if (!name) return
+    const saved = 'saved' in store.get().connect ? (store.get().connect as { saved: boolean }).saved : false
+    patch({ connect: { phase: 'testing', saved } })
+    const r = await testProvider(ports, name)
+    const at = ports.clock.now()
+    patch({
+      connect: !r.ok ? { phase: 'failed', saved, stage: 'test', error: r.error, at }
+        : r.value.ok ? { phase: 'connected', saved, models: r.value.models, verified: r.value.verified, latencyMs: r.value.verified ? r.value.latencyMs : null, modelNames: r.value.verified ? r.value.modelNames : [] }
+        : { phase: 'test-failed', saved, cause: r.value.cause ?? 'unknown', at },
+    })
+    void reload()
+  }
+
+  return {
+    get: store.get,
+    subscribe: store.subscribe,
+    reload,
+    createVault: (spec) => runVault('POST /api/setup/vault', () => createVault(ports, spec)),
+    reopenVault: () => runVault(REOPEN_REQUEST, () => reopenVault(ports)),
+    async reopenForKey() {
+      await runVault(REOPEN_REQUEST, () => reopenVault(ports))
+      patch(store.get().vaultFailure ? { page: 'vault' } : { page: 'connect', connect: { phase: 'idle' } })
+    },
+    toVault: () => patch({ page: 'vault', vaultFailure: null }),
+    toKey: () => patch({ page: 'connect' }),
+    selectProvider: (id) => patch({ provider: id, skipFailure: null }),
+    toConnect(anyway = false) {
+      if (!anyway && providerBlocked(card())) return
+      savedName = null
+      patch({ page: 'connect', connect: { phase: 'idle' } })
+    },
+    back: () => patch({ page: 'provider', connect: { phase: 'idle' } }),
+    async connect(input) {
+      const c = card()
+      const phase = store.get().connect.phase
+      if (!c || phase === 'saving' || phase === 'testing') return
+      const name = c.requires_name ? (input.name ?? '').trim() : c.id
+      let saved = c.configured
+      if (!c.configured || input.apiKey || input.baseUrl?.trim()) {
+        patch({ connect: { phase: 'saving' } })
+        const p: NewProvider = { name }
+        if (c.requires_name) p.type = 'openai-compatible'
+        if (input.apiKey) p.api_key = input.apiKey
+        if (input.baseUrl?.trim()) p.base_url = input.baseUrl.trim()
+        const r = await saveProvider(ports, p)
+        if (!r.ok) {
+          patch({ connect: { phase: 'failed', saved: false, stage: 'save', error: r.error, at: ports.clock.now() } })
+          // A refused save may mean the vault closed; the steps then say so.
+          void reload()
+          return
+        }
+        saved = true
+      }
+      savedName = name
+      const d = await setDefaultProvider(ports, name)
+      if (!d.ok) { patch({ connect: { phase: 'failed', saved, stage: 'default', error: d.error, at: ports.clock.now() } }); return }
+      patch({ connect: { phase: 'testing', saved } })
+      await test()
+    },
+    test,
+    /** Make one of the listed models the provider's default model, then read the step again. */
+    async chooseModel(model: string): Promise<Result<unknown>> {
+      const name = savedName ?? store.get().provider
+      if (!name) return { ok: false, error: { kind: 'refused', message: 'No provider is chosen.' } }
+      const r = await updateProvider(ports, name, { default_model: model })
+      if (r.ok) await reload()
+      return r
+    },
+    async finish() {
+      patch({ page: 'done' })
+      await reload()
+    },
+    async recheck() {
+      if (store.get().connect.phase === 'testing') return
+      await reload()
+      if (savedName ?? store.get().provider) await test()
+    },
+    enter: () => patch({ open: true }),
+    async skip() {
+      const name = store.get().provider
+      if (name) {
+        const d = await setDefaultProvider(ports, name)
+        if (!d.ok) { patch({ skipFailure: d.error }); return }
+      }
+      patch({ open: true, skipFailure: null })
+    },
+  }
+}

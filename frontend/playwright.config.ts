@@ -1,32 +1,46 @@
 import { defineConfig, devices } from '@playwright/test'
 
 /**
- * Playwright config for the Phase 7b capstone E2E.
+ * Playwright config for the app tests against the real `seal serve` gateway.
  *
- * The `seal serve` Haskell gateway (which serves the built SPA + the REST
- * API + the WS stream) needs the Nix dev shell + a `cabal run` build, so we
- * can't use Playwright's built-in `webServer` (it has no notion of nix).
- * Instead `globalSetup` spawns `nix develop --command cabal run seal -- serve`
- * as a child process and waits for `/api/health` to go 200; `globalTeardown`
- * kills the process tree.
+ * Every worker starts a gateway of its own (e2e/fixtures.ts) on port
+ * SEAL_E2E_PORT + 1 + its slot, with its own home, its own scripted Ollama
+ * and OpenAI mock, and sets it up once; so tests run fully parallel and
+ * none depends on another having run first. globalSetup only makes sure
+ * there is a built app and one gateway binary (SEAL_BIN, or built once).
+ * SEAL_E2E_WORKERS sets the number of workers (4 by default).
  */
+const CI = !!process.env.CI
+
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: false, // one seal-serve instance per run
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 0 : 0,
-  workers: 1, // serialize; the shared server can't handle concurrent runs
-  reporter: process.env.CI ? 'line' : 'list',
+  fullyParallel: true,
+  workers: Number(process.env.SEAL_E2E_WORKERS ?? 4),
+  forbidOnly: CI,
+  // In CI one retry, only to record a trace of the failure; a test that
+  // passes on the retry still fails the run.
+  retries: CI ? 1 : 0,
+  failOnFlakyTests: CI,
+  // In CI an HTML report too, uploaded when a test fails.
+  reporter: CI ? [['line'], ['html', { open: 'never' }]] : 'list',
   globalSetup: './e2e/global-setup.ts',
-  globalTeardown: './e2e/global-teardown.ts',
   use: {
-    baseURL: process.env.SEAL_E2E_BASE_URL ?? 'http://127.0.0.1:18080',
     headless: true,
-    trace: 'on-first-retry',
+    trace: 'retain-on-failure',
   },
+  // The spec that waits for a schedule's run and for Ollama to be asked
+  // again spends most of its two minutes waiting on a gateway of its own.
+  // It is a project of its own, listed first, so a worker starts it at once
+  // and the rest run beside it instead of after it.
   projects: [
     {
+      name: 'waits',
+      testMatch: /34-live-without-reloading\.spec\.ts/,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
       name: 'chromium',
+      testIgnore: /34-live-without-reloading\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
   ],

@@ -20,9 +20,12 @@ module Seal.Gateway.AccessControl
   ( AccessControlHandle
   , NewAccess (..)
   , AuthDecision (..)
+  , RequestCaller (..)
   , GrantBanner (..)
   , newAccessControlHandle
   , accessControlAuthorize
+  , accessControlCaller
+  , callerIsPerson
   , accessControlMiddleware
   , accessControlStatusJson
   , accessControlMode
@@ -116,6 +119,9 @@ data Session = Session
     -- ^ Sliding, refreshed on every authenticated request.
   , sesCreatedAt  :: !UTCTime
     -- ^ Fixed absolute cap, so a continuously used stolen cookie still dies.
+  , sesCredential :: !Text
+    -- ^ The passkey this browser signed in (or registered) with. Removing that
+    -- passkey ends the session.
   }
 
 data AccessControlState = AccessControlState
@@ -176,6 +182,29 @@ data AuthDecision
   | AuthSetupRequired
     -- ^ @unconfigured@: 403, only the setup screen is served.
   deriving stock (Eq, Show)
+
+-- | Who sent a request, as far as how it was authenticated shows. Nothing
+-- the request says about itself (a body field, a header other than the
+-- credential) can change it.
+data RequestCaller
+  = CallerSignedIn
+    -- ^ A browser session cookie earned by signing in with a passkey.
+  | CallerLocalOpen
+    -- ^ Access control is off, so the local app needs no sign-in.
+  | CallerService
+    -- ^ Seal's own per-boot service token: chat channels and other
+    -- in-process callers, never a person.
+  | CallerUnknown
+    -- ^ None of these.
+  deriving stock (Eq, Show)
+
+-- | Is the caller a person at a browser?
+callerIsPerson :: RequestCaller -> Bool
+callerIsPerson = \case
+  CallerSignedIn -> True
+  CallerLocalOpen -> True
+  CallerService -> False
+  CallerUnknown -> False
 
 -- Constants ------------------------------------------------------------------
 
@@ -314,6 +343,21 @@ accessControlAuthorize h req = do
             | sessionValid now st (sessionKeyFromRequest req) -> AuthAllow
             | otherwise -> AuthUnauthorized
 
+-- | Who sent the request ('RequestCaller'). The service token is checked
+-- first, so a request carrying it is never a person, whatever else it
+-- carries. In @passkey@ mode only the session cookie counts: a session token
+-- sent as a bearer token is not a browser.
+accessControlCaller :: AccessControlHandle -> Request -> IO RequestCaller
+accessControlCaller h req = do
+  now <- getCurrentTime
+  st <- withMVar (achState h) pure
+  pure $ if hasServiceToken st req then CallerService else case acsMode st of
+    AccessOpen -> CallerLocalOpen
+    AccessUnconfigured -> CallerUnknown
+    AccessPasskey
+      | sessionValid now st (tokenKey <$> cookieValue cookieName req) -> CallerSignedIn
+      | otherwise -> CallerUnknown
+
 unconfiguredAllow :: [[Text]]
 unconfiguredAllow =
   [ ["api", "auth", "status"]
@@ -448,15 +492,17 @@ sessionValid now st mKey = case mKey >>= (`Map.lookup` acsSessions st) of
   Just ses -> now < sesIdleExpiry ses
     && now < addUTCTime (fromIntegral sessionAbsoluteSeconds) (sesCreatedAt ses)
 
--- | Mint a session and return the raw token (the caller sets the cookie).
-mintSession :: AccessControlHandle -> IO Text
-mintSession h = do
+-- | Mint a session for the passkey that was just used, and return the raw
+-- token (the caller sets the cookie).
+mintSession :: AccessControlHandle -> Text -> IO Text
+mintSession h credentialId = do
   raw <- generateToken 32
   now <- getCurrentTime
   modifyMVar_ (achState h) $ \st ->
     pure st { acsSessions = Map.insert (tokenKey raw) Session
                        { sesIdleExpiry = addUTCTime (fromIntegral sessionIdleSeconds) now
                        , sesCreatedAt = now
+                       , sesCredential = credentialId
                        }
                        (Map.filter (stillLive now) (acsSessions st))
             }
@@ -1013,7 +1059,7 @@ persistRegistration h authority isAdd result now = do
           when (acsMode st /= AccessPasskey) $
             auditEvent h (emptyAuditFields Audit.ModeEnabled) { afOrigin = acsOrigin st }
           auditEvent h (emptyAuditFields Audit.GrantConsumed) { afOrigin = acsOrigin st }
-          token <- mintSession h
+          token <- mintSession h rawId
           cookie <- sessionCookie h token
           pure (Right ( object
             [ "ok" .= True
@@ -1082,7 +1128,7 @@ loginVerify h req = do
                                     Left err -> pure (Left (AuthErr status500 "write_failed" err))
                                     Right () -> do
                                       resetBackoff h
-                                      token <- mintSession h
+                                      token <- mintSession h claimedId
                                       cookie <- sessionCookie h token
                                       pure (Right ( object
                                         ["ok" .= True, "credential" .= claimedId]
@@ -1408,8 +1454,14 @@ deleteCredential h cid = do
   case written of
     Left err -> pure (Left (AuthErr status409 "last_credential" err))
     Right () -> do
+      -- Every browser signed in with the removed passkey is signed out with
+      -- it, and any step-up grant those sessions held goes too.
       modifyMVar_ (achState h) $ \s ->
-        pure s { acsCredentials = Map.delete cid (acsCredentials s) }
+        let (ended, kept) = Map.partition ((== cid) . sesCredential) (acsSessions s)
+        in pure s { acsCredentials = Map.delete cid (acsCredentials s)
+                  , acsSessions = kept
+                  , acsSessionGrants = acsSessionGrants s `Map.difference` ended
+                  }
       auditEvent h (emptyAuditFields Audit.CredentialRemoved)
         { afCredentialId = Just cid
         , afRpId = rpId

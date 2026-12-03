@@ -1,0 +1,353 @@
+/**
+ * The rows a session page lists: the messages (who wrote each one, when,
+ * and its text), the questions answered and approvals decided, and the
+ * tools used between messages, as steps. Built on the transcript renderer;
+ * a row object stays the same while what it shows is unchanged, so React
+ * redraws only what changed.
+ */
+
+import { compactCount } from '../sessions/model'
+import { attachmentUrl } from '../api/attachments'
+import type { WireEntry } from '../wire/entry'
+import { answerRow, approvalOf, type DecisionRow } from './decisions'
+import { rendererFor, type Message } from './rows'
+import { forkPoint, stepOf, stepsRow, type Step, type StepsRow } from './steps'
+import { callsOf, oneLine, resultsOf, type Call, type Result } from './tools'
+
+export type { DecisionRow } from './decisions'
+export type { Step, StepsRow } from './steps'
+
+/** A file attached to a message, with where to show it from and where to save it from. */
+export type RowAttachment = {
+  key: string
+  kind: 'image' | 'file'
+  name: string
+  mediaType: string
+  size: number | null
+  view: string
+  download: string
+}
+
+/** The fixed sentence for a turn that failed because of what the message carried. */
+export const IMAGES_NOT_SUPPORTED = 'This model does not accept images.'
+
+export type MessageRow = {
+  kind: 'message'
+  /** Stable while the message is the same message. */
+  key: string
+  /** The entry it was made from; null for the reply being written. */
+  entry: string | null
+  from: 'you' | 'agent' | 'seal'
+  /** Who wrote it; null on a reply from the session's agent. */
+  sender: string | null
+  /** ISO time; empty when unknown. */
+  at: string
+  model: string | null
+  tokens: number | null
+  /** The reply's tokens in and out, when the reply said; left out otherwise. */
+  split?: { in: number; out: number }
+  /** Markdown. */
+  text: string
+  /** What the model thought before it replied, one text per block; left out when there is none. */
+  thinking?: string[]
+  /** Files the person attached; left out when there are none. */
+  attachments?: RowAttachment[]
+  /** The reply was stopped before it was finished; left out otherwise. */
+  stopped?: true
+  /** The row says a turn failed; left out otherwise. */
+  failed?: true
+  /** A short note from Seal (e.g. the model was changed), shown small; left out otherwise. */
+  note?: true
+  /**
+   * How many conversation lines a fork made at this message copies: up to
+   * and including it. Left out where a fork can't start (a note from Seal,
+   * the reply being written, an entry that does not say).
+   */
+  forkAt?: number
+  streaming: boolean
+}
+
+/**
+ * What the session's model was sent before the first message: the system
+ * prompt, or the tools it could use. Shown closed, with a one-line summary.
+ */
+export type PreambleRow = {
+  kind: 'preamble'
+  key: string
+  entry: string
+  at: string
+  streaming: false
+  /** "System prompt" or "Tools". */
+  title: string
+  /** One line: the prompt's first line, or "3 tools: a, b, c". */
+  summary: string
+  /** All of it: the prompt, or the tools as sent, as JSON. */
+  body: string
+  /** The body is code (JSON) rather than prose. */
+  mono: boolean
+  /** On a loaded skill: how many conversation lines a fork made here copies. */
+  forkAt?: number
+}
+
+/** Any row of the transcript. */
+export type TranscriptRow = MessageRow | DecisionRow | StepsRow | PreambleRow
+
+/** What one entry adds, in order: rows, tool uses and tool results. */
+type Piece = { row: MessageRow | DecisionRow | PreambleRow } | { call: Call } | { result: Result }
+
+// What an entry adds is kept per entry object, with the messages it was
+// made from: they change only when the entry or its place does (the first
+// request carries the system prompt and tools rows).
+const piecesOf = new WeakMap<WireEntry, { from: readonly Message[]; pieces: Piece[] }>()
+
+/** The failure's cause word, straight from the entry. */
+function failureCause(e: WireEntry): string | null {
+  const f = typeof e.payload === 'object' ? (e.payload.failure as { cause?: unknown } | undefined) : undefined
+  return typeof f?.cause === 'string' ? f.cause : null
+}
+
+function textOf(m: Message, e: WireEntry): string {
+  if (m.kind === 'turn-failure' && failureCause(e) === 'images-not-supported') return `\u26a0 Turn failed. ${IMAGES_NOT_SUPPORTED}`
+  return m.blocks.flatMap((b) => (b.text ? [b.text] : [])).join('\n\n')
+}
+
+function attachmentsOf(m: Message, sessionId: string): RowAttachment[] {
+  return m.blocks.flatMap((b) => {
+    const a = b.attachment
+    if (!a) return []
+    return [{
+      key: b.id ?? a.attachmentId, kind: a.kind, name: a.name, mediaType: a.mediaType, size: a.size,
+      view: attachmentUrl(sessionId, a.attachmentId), download: attachmentUrl(sessionId, a.attachmentId, true),
+    }]
+  })
+}
+
+function splitOf(e: WireEntry): { in: number; out: number } | null {
+  const p = e.payload
+  if (typeof p !== 'object') return null
+  const u = p.usage as { input_tokens?: unknown; output_tokens?: unknown } | undefined
+  if (typeof u !== 'object' || u === null) return null
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  return { in: n(u.input_tokens), out: n(u.output_tokens) }
+}
+
+/** What setting up the session's repository did: e.g. "Cloned into repo", and from where. */
+function repoText(call: { input: unknown; result?: string }): string {
+  const url = (call.input as { url?: unknown } | null)?.url
+  const from = typeof url === 'string' && url.trim() ? ` from \`${url.trim()}\`` : ''
+  return `${call.result || 'Repository set up'}${from}`
+}
+
+/** "1 tool: a", "3 tools: a, b, c". */
+function toolsSummary(names: readonly string[]): string {
+  return `${names.length} ${names.length === 1 ? 'tool' : 'tools'}: ${names.join(', ')}`
+}
+
+function preambleRow(m: Message, e: WireEntry): PreambleRow | null {
+  const base = { kind: 'preamble' as const, key: m.id, entry: e.id, at: e.timestamp, streaming: false as const }
+  for (const b of m.blocks) {
+    if (b.collapsedText !== undefined) {
+      const first = b.collapsedText.split('\n').find((l) => l.trim()) ?? ''
+      return { ...base, title: 'System prompt', summary: oneLine(first), body: b.collapsedText, mono: false }
+    }
+    if (b.toolDefs) return { ...base, title: 'Tools', summary: toolsSummary(b.toolDefs.names), body: b.toolDefs.json, mono: true }
+  }
+  return null
+}
+
+/** A loaded skill: "Skill demo-skill", its description, and its text. */
+function skillRow(m: Message, e: WireEntry, call: { input: unknown; result?: string }): PreambleRow {
+  const p = typeof e.payload === 'object' ? e.payload : {}
+  const result = (p.result ?? {}) as { id?: unknown; description?: unknown }
+  const inputId = (call.input as { id?: unknown } | null)?.id
+  const id = typeof result.id === 'string' && result.id ? result.id : typeof inputId === 'string' ? inputId : ''
+  const body = call.result ?? ''
+  const description = typeof result.description === 'string' ? result.description.trim() : ''
+  const summary = description || oneLine(body.split('\n').find((l) => l.trim()) ?? '')
+  return { kind: 'preamble', key: m.id, entry: e.id, at: e.timestamp, streaming: false, title: id ? `Skill ${id}` : 'Skill', summary, body, mono: false, ...forkOf(e) }
+}
+
+/** Where a fork at an entry starts: after it, when the entry says. */
+const forkOf = (e: WireEntry): { forkAt?: number } => (e.convLen !== null ? { forkAt: e.convLen } : {})
+
+function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | PreambleRow | null {
+  if (m.id === `${e.id}-sys` || m.id === `${e.id}-tools`) return preambleRow(m, e)
+  const text = textOf(m, e)
+  const at = e.timestamp
+  if (m.id === `${e.id}-user`) {
+    const attachments = attachmentsOf(m, sessionId)
+    if (!text && attachments.length === 0) return null
+    const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
+    return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}), ...forkOf(e) }
+  }
+  // A loaded skill is its own row: its name, and the skill itself in a part that opens.
+  const skill = m.id === `${e.id}-skillload` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
+  if (skill) return skillRow(m, e, skill)
+  // A note about a command (a model change, a stop) is small and not a reply: no fork starts there.
+  if (m.kind === 'note') return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: 'Seal', at, model: null, tokens: null, text, note: true, streaming: false }
+  // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
+  const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
+  if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false, ...forkOf(e) }
+  const thinking = m.blocks.flatMap((b) => (b.thinkingText ? [b.thinkingText] : []))
+  if (!text && thinking.length === 0) return null
+  if (m.id === e.id || m.id === `${e.id}-asst`) {
+    const stopped = e.direction === 'response' && e.outcome === 'stopped'
+    const split = splitOf(e)
+    return {
+      kind: 'message', key: m.id, entry: e.id, from: 'agent', sender: e.harness, at, model: e.model, tokens: split && split.in + split.out, text, streaming: false,
+      ...(thinking.length ? { thinking } : {}), ...(split ? { split } : {}), ...(stopped ? { stopped: true as const } : {}), ...forkOf(e),
+    }
+  }
+  const failed = m.kind === 'turn-failure'
+  return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text, streaming: false, ...(failed ? { failed: true as const, ...forkOf(e) } : {}) }
+}
+
+function piecesFor(e: WireEntry, messages: readonly Message[], sessionId: string): Piece[] {
+  const approval = approvalOf(e)
+  if (approval) return [{ row: approval }]
+  const rows = messages.flatMap((m) => toRow(m, e, sessionId) ?? []).map((row) => ({ row }))
+  // A request's tool results come before its text; a response's tool uses after its text.
+  if (e.direction === 'request') return [...resultsOf(e).map((result) => ({ result })), ...rows]
+  return [...rows, ...callsOf(e).map((call) => ({ call }))]
+}
+
+// Rows made from tool uses are kept by what they were made from, so an
+// unchanged row stays the same object.
+const stepCache = new WeakMap<Call, { result: Result | undefined; step: Step }>()
+const stepsCache = new WeakMap<Call, StepsRow>()
+const answerCache = new WeakMap<Result, { call: Call | undefined; row: DecisionRow }>()
+
+function cachedStep(call: Call, result: Result | undefined): Step {
+  const had = stepCache.get(call)
+  if (had && had.result === result) return had.step
+  const step = stepOf(call, result)
+  stepCache.set(call, { result, step })
+  return step
+}
+
+function cachedAnswer(call: Call | undefined, result: Result): DecisionRow {
+  const had = answerCache.get(result)
+  if (had && had.call === call) return had.row
+  const row = answerRow(call, result, call ? `${call.entry}-ask-${call.id}` : `${result.entry}-ask-${result.id}`)
+  answerCache.set(result, { call, row })
+  return row
+}
+
+const ASK = 'ASK_HUMAN'
+const SHOW = 'SHOW_HUMAN'
+const shownCache = new WeakMap<Call, { result: Result | undefined; row: MessageRow | null }>()
+
+/** What the agent showed the person, as one of its messages; null when the call carries no message. */
+function shownRow(call: Call, result: Result | undefined): MessageRow | null {
+  const had = shownCache.get(call)
+  if (had && had.result === result) return had.row
+  const text = (call.input as { message?: unknown } | null)?.message
+  const row: MessageRow | null = typeof text === 'string' && text.trim()
+    ? { kind: 'message', key: `${call.entry}-show-${call.id}`, entry: call.entry, from: 'agent', sender: null, at: call.at, model: null, tokens: null, text, streaming: false, ...forkPoint(call, result) }
+    : null
+  shownCache.set(call, { result, row })
+  return row
+}
+
+/**
+ * The rows for a session's entries, oldest first. `view` names the renderer
+ * when the entries are another view of the session, e.g. a fork's copy, so
+ * the session's own view is left as it is.
+ */
+export function messageRows(sessionId: string, entries: readonly WireEntry[], view = sessionId): TranscriptRow[] {
+  if (entries.some((e) => !piecesOf.has(e))) {
+    const renderer = rendererFor(view)
+    renderer.update([...entries], sessionId)
+    for (const e of entries) {
+      const from = renderer.messagesFor(e.id)
+      if (piecesOf.get(e)?.from !== from) piecesOf.set(e, { from, pieces: piecesFor(e, from, sessionId) })
+    }
+  }
+  // Each result belongs to the newest tool use before it with its id (ids repeat across responses).
+  const latest = new Map<string, Call>()
+  const resultOf = new Map<Call, Result>()
+  const callOf = new Map<Result, Call>()
+  for (const e of entries) {
+    for (const p of piecesOf.get(e)?.pieces ?? []) {
+      if ('call' in p) latest.set(p.call.id, p.call)
+      else if ('result' in p) {
+        const call = latest.get(p.result.id)
+        if (call && !resultOf.has(call)) {
+          resultOf.set(call, p.result)
+          callOf.set(p.result, call)
+        }
+      }
+    }
+  }
+  const order = new Map(entries.map((e, i) => [e.id, i]))
+  const rows: TranscriptRow[] = []
+  let group: Call[] = []
+  const flush = () => {
+    if (group.length === 0) return
+    const results = group.map((c) => resultOf.get(c))
+    const steps = group.map((c, i) => cachedStep(c, results[i]))
+    const newest = [...group.map((c) => c.entry), ...results.flatMap((r) => (r ? [r.entry] : []))]
+      .reduce((a, b) => ((order.get(b) ?? -1) > (order.get(a) ?? -1) ? b : a))
+    const had = stepsCache.get(group[0]!)
+    const same = had && had.entry === newest && had.steps.length === steps.length && had.steps.every((s, i) => s === steps[i])
+    const row = same ? had : stepsRow(sessionId, group, steps, results, newest)
+    stepsCache.set(group[0]!, row)
+    rows.push(row)
+    group = []
+  }
+  for (const e of entries) {
+    for (const p of piecesOf.get(e)?.pieces ?? []) {
+      if ('row' in p) {
+        flush()
+        rows.push(p.row)
+      } else if ('call' in p) {
+        const shown = p.call.name === SHOW ? shownRow(p.call, resultOf.get(p.call)) : null
+        if (shown) {
+          flush()
+          rows.push(shown)
+        } else if (p.call.name !== ASK) group.push(p.call)
+      } else {
+        const call = callOf.get(p.result)
+        if (call?.name === ASK) {
+          flush()
+          rows.push(cachedAnswer(call, p.result))
+        }
+      }
+    }
+  }
+  flush()
+  return rows
+}
+
+/** "30 tokens", "18.4k tokens". */
+export function tokensText(n: number): string {
+  return `${compactCount(n)} tokens`
+}
+
+/** "18.4k tokens (18k in, 400 out)": the total, and how it splits when known. */
+export function tokensSplitText(total: number, split?: { in: number; out: number }): string {
+  if (!split) return tokensText(total)
+  const short = (n: number) => tokensText(n).replace(/ tokens$/, '')
+  return `${tokensText(total)} (${short(split.in)} in, ${short(split.out)} out)`
+}
+
+/** The local time of day, "14:02"; empty when the time is unknown. */
+export function clockTime(iso: string): string {
+  const d = new Date(iso)
+  if (!iso || Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/**
+ * When a message was written: the time of day for today, "14:02"; the date
+ * too for an earlier day, "2026-11-30 14:02"; empty when unknown.
+ */
+export function messageTime(iso: string, now: Date = new Date()): string {
+  const time = clockTime(iso)
+  if (!time) return ''
+  const d = new Date(iso)
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) return time
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
+}

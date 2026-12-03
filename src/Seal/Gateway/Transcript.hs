@@ -38,7 +38,7 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Debug.Trace (trace)
@@ -51,6 +51,8 @@ import System.Directory (doesFileExist)
 import System.Posix.Process (getProcessID)
 import System.Process (readProcess)
 
+import Katip (Severity (DebugS), ls)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   (SealPaths, sessionConversationPath, sessionConversationIndexPath
   , sessionEntriesPath, sessionTranscriptPath)
@@ -258,7 +260,7 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
             idxResult <- ensureIndex convPath idxPath
             tIdx1 <- getCurrentTime
             rssIdx1 <- vmRSS
-            putStrLn $ "[transcript] ensureIndex " <> show idxResult
+            globalLogIO DebugS $ ls $ "[transcript] ensureIndex " <> show idxResult
                      <> " (" <> show (ms tIdx0 tIdx1 :: Integer) <> "ms) rss=" <> T.unpack rssIdx0 <> " -> " <> T.unpack rssIdx1
             -- Trailing conv entries: read lines [maxConvLen..totalLines) via index
             totalLines <- convLineCount idxPath
@@ -309,21 +311,21 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
               then do
                 let readStart = maxConvLen + trailingStart
                     readEnd = maxConvLen + min trailingCount (trailingStart + trailingLimit)
-                putStrLn $ "[transcript] trailing-read readStart=" <> show readStart <> " readEnd=" <> show readEnd <> " (convLines " <> show readStart <> ".." <> show (readEnd - 1) <> ")"
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read readStart=" <> show readStart <> " readEnd=" <> show readEnd <> " (convLines " <> show readStart <> ".." <> show (readEnd - 1) <> ")"
                 eTrailingVals <- readConvLinesRaw convPath idxPath readStart readEnd
                 let trailingVals = case eTrailingVals of
                       Right vs -> vs
                       Left err -> trace ("[transcript] trailing-read ERROR: " <> T.unpack err) []
-                putStrLn $ "[transcript] trailing-read got " <> show (length trailingVals) <> " values"
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read got " <> show (length trailingVals) <> " values"
                 pure (trailingConvEntries model fallbackTs (maxConvLen + trailingStart) trailingVals)
               else do
-                putStrLn $ "[transcript] trailing-read SKIPPED trailingCount=" <> show trailingCount <> " trailingLimit=" <> show trailingLimit
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read SKIPPED trailingCount=" <> show trailingCount <> " trailingLimit=" <> show trailingLimit
                 pure []
             let frontend = reconFrontend <> trailing
             rssRecon1 <- vmRSS
             tRc1 <- getCurrentTime
             tEnd <- getCurrentTime
-            putStrLn $ "[transcript] conv+entries sid=" <> show sid
+            globalLogIO DebugS $ ls $ "[transcript] conv+entries sid=" <> show sid
                      <> " evs=" <> show (length evs)
                      <> " totalLines=" <> show totalLines
                      <> " maxConvLen=" <> show maxConvLen
@@ -628,6 +630,18 @@ cbToFrontend blk =
          , "content"     .= toolResultPartsToFrontend (KeyMap.lookup (k "parts") bo)
          , "is_error"    .= fromMaybe False (lookupB "isError" bo)
          ]
+       -- An attachment shows as its kind (@image@ or @file@) with what the
+       -- app needs to show or fetch it; never its bytes.
+       Just "CbAttachment" -> case KeyMap.lookup (k "attachment") bo of
+         Just (A.Object ao) -> object
+           [ "type"         .= fromMaybe "file" (lookupT "kind" ao)
+           , "attachmentId" .= fromMaybe "" (lookupT "attachmentId" ao)
+           , "name"         .= fromMaybe "" (lookupT "name" ao)
+           , "mediaType"    .= fromMaybe "" (lookupT "mediaType" ao)
+           , "path"         .= fromMaybe "" (lookupT "path" ao)
+           , "size"         .= fromMaybe A.Null (KeyMap.lookup (k "size") ao)
+           ]
+         _ -> fallback
        _ -> fallback
   where
      fallback = object ["type" .= ("text" :: Text), "text" .= TE.decodeUtf8 (BL.toStrict (A.encode blk))]
@@ -700,6 +714,16 @@ isUserSurfacingOp o =
         _               -> False
     _ -> False
 
+-- | Predicate: does a harness payload carry a command note — a @\/model
+-- use@ change (@modelChange@) or a @\/stop@ (@stopNote@), as a non-null
+-- object?
+isCommandNote :: KeyMap.KeyMap Value -> Bool
+isCommandNote o = any isObjectAt ["modelChange", "stopNote"]
+  where
+    isObjectAt key = case KeyMap.lookup (Key.fromText key) o of
+      Just (Object _) -> True
+      _               -> False
+
 -- | Predicate: does a harness payload's @input.action@ equal @"load"@?
 -- Used to distinguish the user-surfacing skill-load action of
 -- @SKILL_MANAGE@ from its other actions (write/list/delete).
@@ -734,6 +758,8 @@ reconEntryToFrontend idx te =
         -- @harness@, because gate 3 hardcodes @harness@ to null below.
         not (KeyMap.member (Key.fromText "failure") o),
         not (KeyMap.member (Key.fromText "approval") o),
+        -- A @\/model use@ or @\/stop@ note always surfaces as its own small row.
+        not (isCommandNote o),
         not (isUserSurfacingOp o) -> Nothing
     payloadVal -> Just $
       let dirStr = case teDirection te of
@@ -762,6 +788,13 @@ reconEntryToFrontend idx te =
           mInternal = case Map.lookup "internal" (teMeta te) of
             Just (A.Bool b) -> Just b
             _               -> Nothing
+          -- The model call a response came from, and its turn: the same
+          -- ids the live stream's frames carried, so a client replaces
+          -- its preview with this entry; and how a response ended.
+          -- Absent on older entries.
+          metaText key = case Map.lookup key (teMeta te) of
+            Just (A.String t) -> Just t
+            _                 -> Nothing
       in object
          [ "id"        .= entryId
          , "timestamp" .= T.pack (showIso (teTimestamp te))
@@ -793,6 +826,9 @@ reconEntryToFrontend idx te =
          , "channel"   .= mChannel
          , "userId"    .= mUserId
         , "internal"  .= mInternal
+         , "responseId" .= metaText "responseId"
+         , "turnId"    .= metaText "turnId"
+         , "outcome"   .= metaText "outcome"
          -- The `raw` field carries the full rewritten payload with tool
          -- input_schemas preserved, so the frontend's "View raw JSON"
          -- modal shows the verbatim schemas the LLM was sent. The legacy
@@ -869,6 +905,8 @@ rewritePayload preserveSchemas val dir =
                -- this the entry survives the filter and arrives with an
                -- empty payload -- the row renders, but blank.
                <> passthrough (k "failure")
+               <> passthrough (k "modelChange")
+               <> passthrough (k "stopNote")
                <> passthrough (k "op")
                -- Harness/opcode-invocation entries (EKHarness) carry the
                -- opcode's input + result under these keys (see
@@ -1042,6 +1080,16 @@ data SessionEntryFacts = SessionEntryFacts
     -- ^ Context occupancy of the most recent completed response:
     -- @input + output@ of the last 'EKResponse' that reported non-zero usage.
     -- 'Nothing' when no response ever reported usage.
+  , sefLastEntryAt       :: Maybe UTCTime
+    -- ^ Time of the newest entry of any kind: when the session last did
+    -- something.
+  , sefNewestEntry       :: Maybe (Text, UTCTime)
+    -- ^ The newest message entry, by the id the transcript gives it and its
+    -- time: a request, a response or a turn failure. Tool steps don't count,
+    -- since most of them are not shown.
+  , sefTokensTotal       :: Maybe Int
+    -- ^ The session's total: @input + output@ summed over every response
+    -- that reported usage. 'Nothing' when none did.
   } deriving stock (Eq, Show)
 
 -- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
@@ -1059,14 +1107,41 @@ sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure (SessionEntryFacts Nothing Nothing)
+    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
       let es = parseEntryRecordsLazy raw
       pure SessionEntryFacts
         { sefLastUserMessageAt = lastRequestTs es
         , sefTokensUsed        = lastNonZeroUsageTokens es
+        , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
+        , sefNewestEntry       = newestMessageEntry es
+        , sefTokensTotal       = totalUsageTokens es
         }
+
+-- | @input + output@ summed over every response that reported usage;
+-- 'Nothing' when the sum is zero (no response reported a measurement).
+totalUsageTokens :: [EntryRecord] -> Maybe Int
+totalUsageTokens es =
+  let total = sum [ uIn + uOut | e <- es, erKind e == EKResponse, Just (Usage uIn uOut) <- [erUsage e] ]
+  in if total > 0 then Just total else Nothing
+
+-- | The id and time of the newest request, response or turn-failure entry.
+-- An entry with an empty id is named by its position, as
+-- 'reconEntryToFrontend' names it.
+newestMessageEntry :: [EntryRecord] -> Maybe (Text, UTCTime)
+newestMessageEntry es =
+  listToMaybe
+    [ (if T.null (erId e) then T.pack (show i) else erId e, erTimestamp e)
+    | (i, e) <- reverse (zip [0 :: Int ..] es)
+    , isMessage e
+    ]
+  where
+    isMessage e = case erKind e of
+      EKRequest -> True
+      EKResponse -> True
+      EKHarness -> Map.member "failure" (erMeta e)
+      EKCompaction -> False
 
 -- | Walk the entry list and return @input + output@ for the most recent
 -- 'EKResponse' whose usage was non-zero.

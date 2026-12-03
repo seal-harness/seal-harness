@@ -81,7 +81,7 @@ import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
 import Seal.Agent.Def.Types (agentDefIdText)
 import Seal.Routing.Route qualified
 import Seal.Session.ExecCache (newSessionExecCache)
-import Seal.Session.Lock (newReplyRegistry, newSessionLocks)
+import Seal.Session.Lock (SessionLocks, newReplyRegistry)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.Security.Policy (AutonomyLevel (..))
@@ -160,11 +160,10 @@ runCliTui
   :: SealPaths -> VaultRuntime -> RepoRegistryHandle -> AgentRegistryHandle -> ProviderRuntime -> SessionRuntime
   -> Registry -> PreprocessChain -> Backends -> TabsHandle -> AutonomyLevel
   -> AskReplyStore -> SealLogger -> HarnessRegistry -> TmuxRunner
-  -> SessionAbortRegistry -> SessionRepeatRegistry -> IO ()
-runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy askReply logger harnessReg tmuxRunner abortReg repeatReg = do
+  -> SessionAbortRegistry -> SessionRepeatRegistry -> SessionLocks -> IO ()
+runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy askReply logger harnessReg tmuxRunner abortReg repeatReg locks = do
   approvals <- newApprovalCache
   replies <- newReplyRegistry
-  locks <- newSessionLocks
   execCache <- newSessionExecCache
   active0 <- readIORef (srActive sr)
   eSecCfg <- loadSecurityConfig (securityFilePath paths)
@@ -307,6 +306,8 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdMkWorkerStubDepth = 2
               , tdOnIdleCompletion = Nothing
               , tdOnTurnEnd = Nothing
+              , tdOnTurnFailure = Nothing
+              , tdOnProviderAnswered = Nothing
               }
             bgAdapter = TurnAdapter
               { taCaps          = bgCaps
@@ -319,6 +320,8 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , taPostTurn      = \_ _ -> pure ()
               , taStartWiring   = \sessionBackends sid appEnv' eCfg' opCeiling m ->
                   TurnEngine.buildStartWiring td sessionBackends sid appEnv' eCfg' opCeiling (smChannel m)
+              , taAcceptedStops = Nothing
+              , taOnTurnStart = pure ()
               }
         void (forkIOLogged (tdLogger td) "bg" (do
           outcome <- runSessionTurn td bgAdapter meta Nothing prompt
@@ -365,6 +368,8 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdMkWorkerStubDepth = 2
               , tdOnIdleCompletion = Nothing
               , tdOnTurnEnd = Nothing
+              , tdOnTurnFailure = Nothing
+              , tdOnProviderAnswered = Nothing
               }
         TurnEngine.callDispatcher td caps sid "cli" callOpName val
       plainHandler t = do
@@ -398,6 +403,8 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdMkWorkerStubDepth = 2
               , tdOnIdleCompletion = Nothing
               , tdOnTurnEnd = Nothing
+              , tdOnTurnFailure = Nothing
+              , tdOnProviderAnswered = Nothing
               }
             adapter = TurnAdapter
               { taCaps          = caps
@@ -410,6 +417,8 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , taPostTurn      = \_ _ -> pure ()
               , taStartWiring   = \sessionBackends sid appEnv' eCfg' opCeiling _meta ->
                   TurnEngine.buildStartWiring td sessionBackends sid appEnv' eCfg' opCeiling "cli"
+              , taAcceptedStops = Nothing
+              , taOnTurnStart = pure ()
               }
         outcome <- runSessionTurn td adapter meta Nothing t
         -- Requirement 5: the failure reads the same here as in the web

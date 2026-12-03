@@ -24,6 +24,7 @@ modelContextWindow m
   | "llama3.1"       `T.isPrefixOf` m = 128000
   | "llama3"         `T.isPrefixOf` m = 8192
   | "glm-5"          `T.isPrefixOf` m = 1048576
+  | "deepseek-v4"    `T.isPrefixOf` m = 1000000
   | otherwise                          = 0
 
 -- | The max output tokens for a model id, by prefix match. 0 if unknown.

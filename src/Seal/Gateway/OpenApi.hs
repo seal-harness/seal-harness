@@ -92,6 +92,7 @@ openApiMeta = \case
   RouteSessionsList -> api (match "sessions" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionsArchived -> api (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionTranscript -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteSessionToolResult -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ match "tool-result" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionSend -> api (match "sessions" ./ capture oaSessionId ./ match "send" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSessionStop -> api (match "sessions" ./ capture oaSessionId ./ match "stop" ./ end) qend bodyless (resp (one ffBody)) M.post
   RouteSessionSetupRepo -> api (match "sessions" ./ capture oaSessionId ./ match "setup-repo" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
@@ -101,6 +102,7 @@ openApiMeta = \case
   RouteSessionPrompt -> api (match "sessions" ./ capture oaSessionId ./ match "prompt" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionAgent -> api (match "sessions" ./ capture oaSessionId ./ match "agent" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionQuestions -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteSessionState -> api (match "sessions" ./ capture oaSessionId ./ match "state" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionAnswer -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ capture oaAskId ./ match "answer" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSessionAskCancel -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ capture oaAskId ./ match "cancel" ./ end) qend bodyless (resp (one ffBody)) M.post
   RouteSessionNew -> api (match "sessions" ./ match "new" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
@@ -126,6 +128,8 @@ openApiMeta = \case
   RouteRepoDelete -> api (match "repos" ./ capture oaRepoId ./ end) qend bodyless (resp (one ffBody)) M.delete
   RouteRepoDeployKey -> api (match "repos" ./ capture oaRepoId ./ match "deploy-key" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteRepoDeployKeyGenerate -> api (match "repos" ./ capture oaRepoId ./ match "deploy-key" ./ match "generate" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteRepoCheck -> api (match "repos" ./ capture oaRepoId ./ match "check" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteRepoBranches -> api (match "repos" ./ capture oaRepoId ./ match "branches" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteProvidersList -> api (match "providers" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteProviderModels -> api (match "providers" ./ capture oaText ./ match "models" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteProviderModelContext -> api (match "providers" ./ capture oaText ./ match "models" ./ capture oaText ./ match "context" ./ end) qend bodyless (resp (one ffBody)) M.get
@@ -159,6 +163,8 @@ openApiMeta = \case
   RouteCronGet -> api (match "cron" ./ capture oaCronJobId ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteCronUpdate -> api (match "cron" ./ capture oaCronJobId ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteCronDelete -> api (match "cron" ./ capture oaCronJobId ./ end) qend bodyless (resp (one ffBody)) M.delete
+  RouteVersion -> api (match "version" ./ end) qend bodyless (resp (one ffBody)) M.get
+  RouteHealthChecks -> api (match "health" ./ match "checks" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteMachineGet -> api (match "machines" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteMachineCreate -> api (match "machines" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteMachineDefault -> api (match "machines" ./ match "default" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put

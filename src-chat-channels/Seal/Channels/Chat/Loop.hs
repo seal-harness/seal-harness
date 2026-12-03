@@ -27,6 +27,7 @@ module Seal.Channels.Chat.Loop
   , bgOwnsSession
     -- * Pure helpers (for testing)
   , extractEntryText
+  , extractTurnText
   , extractActivityKind
   , extractDirection
   , extractActivityStatus
@@ -1269,6 +1270,7 @@ handleEntryUpdate
 handleEntryUpdate cfg chan ss val = do
   let streamCfg = cccStreamCfg cfg
       text = extractEntryText val
+      turnText = extractTurnText val
   unless (T.null text) $ do
     -- Post-finalize guard (issue #198 follow-up): a late
     -- entry-update can arrive AFTER the turn's recorded entry
@@ -1286,9 +1288,8 @@ handleEntryUpdate cfg chan ss val = do
       when (ccProgressStyle chan == PsSeparateMessages) $
         writeIORef (ssAccumulated ss) text
       -- Single-edited-bubble style: one message per turn, edited in place.
-      -- The frame text is the whole turn so far (the gateway's accumulator
-      -- is turn-scoped), so it is the sole body; tool lines are spliced into
-      -- it at their recorded offsets.
+      -- The frame's turn text is the whole turn so far, so it is the sole
+      -- body; tool lines are spliced into it at their recorded offsets.
       -- Live-edit only an existing progress bubble. Creating one here would
       -- put the answer text in a bubble that is then edited rather than
       -- sent, which does not notify - and a plain answer must notify. A
@@ -1303,7 +1304,7 @@ handleEntryUpdate cfg chan ss val = do
           open <- editGateOpen cfg chan ss
           when open $ do
             edited <- updateBubble cfg chan ss
-              (spliceContent ss (Just (if T.null text then "" else addCursor (cccStreamCfg cfg) text)))
+              (spliceContent ss (Just (if T.null turnText then "" else addCursor (cccStreamCfg cfg) turnText)))
             -- This branch only runs when a bubble exists, so it is always an
             -- edit, never a create.
             when edited (markBubbleEdited cfg ss)
@@ -2334,6 +2335,15 @@ formatQuestionWithOptions = formatAsk-- ----------------------------------------
 -- | Extract the accumulated text from an @entry-update@ or @entry@ event's
 -- @entry@ payload. The payload is a JSON object with a @payload@ field
 -- containing the message content.
+-- | The whole turn's text from a streaming @entry-update@ frame
+-- (@turnText@). Frames without it (older gateways) carry the turn's text as
+-- their content, so that is the fallback.
+extractTurnText :: Value -> Text
+extractTurnText val =
+  case val of
+    A.Object o | Just (A.String t) <- KeyMap.lookup (Key.fromText "turnText") o -> t
+    _ -> extractEntryText val
+
 extractEntryText :: Value -> Text
 extractEntryText val =
   case val of

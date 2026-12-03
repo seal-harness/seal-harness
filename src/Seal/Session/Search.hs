@@ -26,10 +26,11 @@ module Seal.Session.Search
   , ripgrepSessionSearchBackend
   , engramSessionSearchBackend
   , resolveSessionSearchBackend
+  , firstMatchingText
   ) where
 
 import Data.ByteString qualified as BS
-import Data.Foldable (for_)
+import Data.Foldable (find, for_)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -49,6 +50,7 @@ import Seal.Config.Paths
 import Seal.Core.Types (OpName (..), SessionId, mkSessionId)
 import Seal.Memory.Embedding (EmbeddingBackend (..))
 import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..), ToolResultPart (..))
+import Seal.Attachment (AttachmentRef (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (listArchivedSessions, listSessions)
 import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvLines)
@@ -105,11 +107,29 @@ searchSessionFull paths qLower meta = do
 
 -- | Read a session's conversation and find the first content block
 -- that contains the query (case-insensitive). Returns a truncated snippet
--- of the matching text. Uses the conversation index to read in batches
--- (avoid OOM on multi-GB sessions). The ripgrep backend is the primary
--- search path for large sessions; this is the in-memory fallback.
+-- of the matching text.
 fullTranscriptSnippet :: SealPaths -> SessionId -> Text -> IO (Maybe Text)
-fullTranscriptSnippet paths sid qLower = do
+fullTranscriptSnippet paths sid qLower =
+  scanTranscript paths sid (firstMatchSnippet qLower)
+
+-- | The whole first piece of a session's transcript (a message's text, a
+-- thinking block, a tool call or result, rendered as in the search) that
+-- contains the query, case-insensitively; 'Nothing' when none does or the
+-- query is blank. Unlike the search snippet it is not shortened, so a
+-- caller can cut its own excerpt around the match.
+firstMatchingText :: SealPaths -> SessionId -> Text -> IO (Maybe Text)
+firstMatchingText paths sid query
+  | T.null qLower = pure Nothing
+  | otherwise = scanTranscript paths sid (find (T.isInfixOf qLower . T.toCaseFold))
+  where
+    qLower = T.toCaseFold (T.strip query)
+
+-- | Scan a session's conversation for the first batch where @pick@ finds
+-- something. Uses the conversation index to read in batches (avoid OOM on
+-- multi-GB sessions). The ripgrep backend is the primary search path for
+-- large sessions; this is the in-memory fallback.
+scanTranscript :: SealPaths -> SessionId -> ([Text] -> Maybe Text) -> IO (Maybe Text)
+scanTranscript paths sid pick = do
   let convPath = sessionConversationPath paths sid
       idxPath  = sessionConversationIndexPath paths sid
   exists <- doesFileExist convPath
@@ -118,20 +138,20 @@ fullTranscriptSnippet paths sid qLower = do
     else do
       _ <- ensureIndex convPath idxPath
       totalLines <- convLineCount idxPath
-      searchBatch convPath idxPath qLower 0 totalLines
+      searchBatch convPath idxPath pick 0 totalLines
 
 -- | Search conversation lines in batches of 500, returning the first match.
-searchBatch :: FilePath -> FilePath -> Text -> Int -> Int -> IO (Maybe Text)
-searchBatch convPath idxPath qLower start total
+searchBatch :: FilePath -> FilePath -> ([Text] -> Maybe Text) -> Int -> Int -> IO (Maybe Text)
+searchBatch convPath idxPath pick start total
   | start >= total = pure Nothing
   | otherwise = do
       let end = min (start + 500) total
       eMsgs <- readConvLines convPath idxPath start end
       let msgs = case eMsgs of Right ms -> ms; Left _ -> []
           rendered = concatMap renderMsgForSearch msgs
-      case firstMatchSnippet qLower rendered of
+      case pick rendered of
         Just snip -> pure (Just snip)
-        Nothing   -> searchBatch convPath idxPath qLower end total
+        Nothing   -> searchBatch convPath idxPath pick end total
 
 -- | Render a message into searchable text blocks (role label + each
 -- content block rendered as text).
@@ -143,6 +163,7 @@ renderMsgForSearch msg =
       blockText (CbText t)          = [t]
       blockText (CbThinking t)      = ["[thinking] " <> t]
       blockText (CbToolUse{cbName = OpName n}) = ["[tool call: " <> n <> "]"]
+      blockText (CbAttachment{cbAttachment = ref}) = ["[attachment] " <> _attachmentRef_name ref]
       blockText (CbToolResult{cbParts = parts, cbIsError = isErr}) =
         let label = if isErr then "[tool error]" else "[tool result]"
             content = T.intercalate "\n" [t | TrpText t <- parts]

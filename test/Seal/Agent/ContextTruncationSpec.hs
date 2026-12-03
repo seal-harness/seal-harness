@@ -9,6 +9,7 @@ import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 
 import Seal.Agent.ContextTruncation
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), ImageSize (..), mkUploadName)
 import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Providers.Class
 
@@ -28,32 +29,66 @@ spec = do
 
     describe "estimateTokenCount" $ do
       it "returns >= 0 for empty messages and no system prompt" $
-        estimateTokenCount Nothing [] [] `shouldSatisfy` (>= 0)
+        estimateTokenCount ImageCostUnknown Nothing [] [] `shouldSatisfy` (>= 0)
 
       it "returns >= 0 for empty messages with empty system" $
-        estimateTokenCount (Just "") [] [] `shouldSatisfy` (>= 0)
+        estimateTokenCount ImageCostUnknown (Just "") [] [] `shouldSatisfy` (>= 0)
 
       it "estimates tokens for system prompt only (chars/4)" $ do
         let sys = T.replicate 400 "x"  -- 400 chars → ~100 tokens
-        estimateTokenCount (Just sys) [] [] `shouldSatisfy` (> 80)
+        estimateTokenCount ImageCostUnknown (Just sys) [] [] `shouldSatisfy` (> 80)
 
       it "estimates tokens for messages" $ do
         let msgs = [mkTextMsg User (T.replicate 400 "a")]  -- 400 chars → ~100 tokens
-        estimateTokenCount Nothing msgs [] `shouldSatisfy` (> 80)
+        estimateTokenCount ImageCostUnknown Nothing msgs [] `shouldSatisfy` (> 80)
 
       it "estimates tokens for tool definitions" $ do
         let tools = [ToolDefinition (OpName "SOME_OP") (T.replicate 400 "d") (object [])]
-        estimateTokenCount Nothing [] tools `shouldSatisfy` (> 80)
+        estimateTokenCount ImageCostUnknown Nothing [] tools `shouldSatisfy` (> 80)
 
       it "scales with message count" $ do
         let small = [mkTextMsg User "hello"]
             large = replicate 100 (mkTextMsg User "hello")
-            s = estimateTokenCount Nothing small []
-            l = estimateTokenCount Nothing large []
+            s = estimateTokenCount ImageCostUnknown Nothing small []
+            l = estimateTokenCount ImageCostUnknown Nothing large []
         l `shouldSatisfy` (> s)
 
       prop "always returns non-negative" $ \(NonEmptyText t) ->
-        estimateTokenCount (Just t) [mkTextMsg User t] [] >= 0
+        estimateTokenCount ImageCostUnknown (Just t) [mkTextMsg User t] [] >= 0
+
+    describe "imageTokenEstimate" $ do
+      it "keeps the old fixed cost for an image of unknown size" $
+        imageTokenEstimate ImageCostAnthropic Nothing `shouldBe` legacyImageTokens
+      it "counts an Anthropic image by its pixels, capped" $ do
+        imageTokenEstimate ImageCostAnthropic (Just (ImageSize 200 200)) `shouldBe` 54
+        imageTokenEstimate ImageCostAnthropic (Just (ImageSize 1000 1000)) `shouldBe` 1334
+        imageTokenEstimate ImageCostAnthropic (Just (ImageSize 4000 3000)) `shouldBe` 1600
+      it "counts an OpenAI image by 512-pixel tiles after scaling" $ do
+        imageTokenEstimate ImageCostOpenAI (Just (ImageSize 1024 1024)) `shouldBe` 765
+        imageTokenEstimate ImageCostOpenAI (Just (ImageSize 2048 4096)) `shouldBe` 1105
+        imageTokenEstimate ImageCostOpenAI (Just (ImageSize 100 100)) `shouldBe` 255
+      it "takes the larger estimate for an unknown model" $
+        imageTokenEstimate ImageCostUnknown (Just (ImageSize 1000 1000)) `shouldBe` 1334
+      prop "is positive and never above the larger known estimate" $ \(Positive w) (Positive h) ->
+        let sz = Just (ImageSize (min 8000 w) (min 8000 h))
+            u = imageTokenEstimate ImageCostUnknown sz
+        in u > 0 && u >= imageTokenEstimate ImageCostAnthropic sz && u >= imageTokenEstimate ImageCostOpenAI sz
+
+    describe "imageCostModelFor" $
+      it "picks the cost model from the provider and model" $ do
+        imageCostModelFor "anthropic" "claude-opus-4-8" `shouldBe` ImageCostAnthropic
+        imageCostModelFor "openrouter" "anthropic/claude-sonnet-4" `shouldBe` ImageCostAnthropic
+        imageCostModelFor "openrouter" "openai/gpt-4o" `shouldBe` ImageCostOpenAI
+        imageCostModelFor "openrouter" "openai/o4-mini" `shouldBe` ImageCostOpenAI
+        imageCostModelFor "ollama" "llava" `shouldBe` ImageCostUnknown
+
+    describe "estimateTokenCount with images" $
+      it "counts a sized image by its estimate and an old one at the fixed cost" $ do
+        let ref = AttachmentRef "att_1" "cat.png"
+              (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc"
+            withImage px = [Message User [CbAttachment (ref px) (ImageData (Just "PNG"))]]
+        estimateTokenCount ImageCostAnthropic Nothing (withImage (Just (ImageSize 200 200))) [] `shouldBe` 54
+        estimateTokenCount ImageCostAnthropic Nothing (withImage Nothing) [] `shouldBe` legacyImageTokens
 
     describe "truncateMessages" $ do
       it "returns messages unchanged when under budget" $ do
@@ -65,7 +100,7 @@ spec = do
         let msgs = [ mkTextMsg User "old message that is quite long indeed"
                    , mkTextMsg User "new message"
                    ]
-            budget = estimateTokenCount Nothing [mkTextMsg User "new message"] []
+            budget = estimateTokenCount ImageCostUnknown Nothing [mkTextMsg User "new message"] []
             result = truncateMessages defaultTruncationConfig budget msgs
         -- The newest message should be preserved
         result `shouldSatisfy` any (\m -> "new message" `T.isInfixOf` msgContentText m)
@@ -173,9 +208,9 @@ spec = do
 
       prop "result fits within budget or is minimum viable" $ \(NonEmptyText t) ->
         let msgs = replicate 5 (mkTextMsg User t)
-            budget = max 1 (estimateTokenCount Nothing [mkTextMsg User t] [])
+            budget = max 1 (estimateTokenCount ImageCostUnknown Nothing [mkTextMsg User t] [])
             result = truncateMessages defaultTruncationConfig budget msgs
-            resultTokens = estimateTokenCount Nothing result []
+            resultTokens = estimateTokenCount ImageCostUnknown Nothing result []
             -- The truncation notice is a constant overhead (always 1 extra
             -- message when truncation occurs). The minimum result is
             -- notice + minKeep content messages.

@@ -131,6 +131,23 @@ spec = describe "Seal.Setup.State" $ do
       map pcRequiresName (ssProviders state)
         `shouldBe` [False, False, False, False, False, True]
 
+    it "names each vault state by one code" $ do
+      working <- makeFakeVault []
+      locked <- makeLockedVault
+      let codeOf inputs = stCode . vaultStep <$> deriveSetupState inputs
+      codeOf (emptySetupInputs fakePaths) `shouldReturn` "no_vault"
+      codeOf (workingVault working) `shouldReturn` "vault_open"
+      codeOf (emptySetupInputs fakePaths) { siVaultFileExists = True }
+        `shouldReturn` "vault_file_without_key"
+      codeOf (workingVault working) { siIdentityReadable = Just False }
+        `shouldReturn` "key_file_unreadable"
+      codeOf (withUnlock "startup" (workingVault locked)) `shouldReturn` "vault_locked"
+      codeOf configuredOnDisk { siHandle = Nothing } `shouldReturn` "vault_not_open"
+      codeOf configuredOnDisk { siHandle = Nothing, siVaultFileExists = False }
+        `shouldReturn` "vault_unfinished"
+      codeOf (emptySetupInputs fakePaths) { siSecurityProblem = Just "line 3" }
+        `shouldReturn` "settings_unreadable"
+
   describe "provider step" $ do
 
     it "provider: default + credential is ready" $ do
@@ -187,6 +204,22 @@ spec = describe "Seal.Setup.State" $ do
       (pcReadiness =<< Map.lookup "ollama" byId) `shouldBe` Just RdNotRunning
       (pcReadiness =<< Map.lookup "anthropic" byId) `shouldBe` Nothing
 
+    it "providerCards name the model a new session would use and the configured address" $ do
+      -- Positional: the card and the config share field names. Default model,
+      -- address, frequent models.
+      let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing
+          anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing
+      state <- deriveSetupState
+        (emptySetupInputs fakePaths)
+          { siRuntime = defaultRuntimeConfig
+              { rcProviders = Map.fromList [("ollama", ollamaCfg), ("anthropic", anthropicCfg)] }
+          , siConfiguredProviders = pure [] }
+      let byId = Map.fromList [(pcId c, c) | c <- ssProviders state]
+      (pcModel <$> Map.lookup "anthropic" byId) `shouldBe` Just "claude-haiku-4-5"
+      (pcModel <$> Map.lookup "ollama" byId) `shouldBe` Just "llama3.2"
+      (pcAddress =<< Map.lookup "ollama" byId) `shouldBe` Just "http://gpu-box:11434"
+      (pcAddress =<< Map.lookup "anthropic" byId) `shouldBe` Nothing
+
     it "provider: default without credential is pending, naming the provider" $ do
       state <- deriveSetupState
         (emptySetupInputs fakePaths)
@@ -195,6 +228,20 @@ spec = describe "Seal.Setup.State" $ do
       stStatus (providerStep state) `shouldBe` StepPending
       fromMaybe "" (stDetail (providerStep state))
         `shouldSatisfy` T.isInfixOf "anthropic"
+
+    it "names each provider state by one code" $ do
+      let codeOf inputs = stCode . providerStep <$> deriveSetupState inputs
+      codeOf (emptySetupInputs fakePaths) `shouldReturn` "no_provider"
+      codeOf (emptySetupInputs fakePaths) { siConfiguredProviders = pure [OpenRouterProvider] }
+        `shouldReturn` "provider_not_chosen"
+      codeOf (emptySetupInputs fakePaths)
+          { siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" }
+          , siConfiguredProviders = pure [] }
+        `shouldReturn` "provider_needs_key"
+      codeOf (emptySetupInputs fakePaths)
+          { siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" }
+          , siConfiguredProviders = pure [AnthropicProvider] }
+        `shouldReturn` "provider_ready"
 
     it "provider: a configured provider with no default is pending" $ do
       state <- deriveSetupState

@@ -7,6 +7,10 @@
 -- so they can be tested independently.
 module Seal.Agent.ContextTruncation
   ( estimateTokenCount
+  , ImageCostModel (..)
+  , imageCostModelFor
+  , imageTokenEstimate
+  , legacyImageTokens
   , truncateMessages
   , aggressiveTruncate
   , TruncationConfig (..)
@@ -20,6 +24,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
 
+import Seal.Attachment (AttachmentRef (..), ImageSize (..))
 import Seal.Providers.Class
 
 -- | Configuration for the truncation strategy.
@@ -31,6 +36,8 @@ data TruncationConfig = TruncationConfig
     -- ^ The minimum number of messages to keep, even if they exceed the
     -- budget. Prevents pathological cases where even the last few messages
     -- are too large. Default: 2.
+  , tcImageCost :: ImageCostModel
+    -- ^ How the model in use counts an image. Default: 'ImageCostUnknown'.
   }
 
 -- | Default truncation config: keep 20 recent messages, minimum 2.
@@ -38,7 +45,63 @@ defaultTruncationConfig :: TruncationConfig
 defaultTruncationConfig = TruncationConfig
   { tcKeepRecent = 20
   , tcMinKeep = 2
+  , tcImageCost = ImageCostUnknown
   }
+
+-- | How a provider's model counts an attached image in its context.
+data ImageCostModel
+  = ImageCostAnthropic
+  | ImageCostOpenAI
+  | ImageCostUnknown
+    -- ^ the larger of the two estimates, so trimming does not undercount
+  deriving stock (Eq, Show)
+
+-- | The cost model for a provider label and model id. Claude models (also
+-- through a router, e.g. @anthropic/claude-...@) count like Anthropic; GPT
+-- and o-series models like OpenAI; anything else is unknown.
+imageCostModelFor :: Text -> Text -> ImageCostModel
+imageCostModelFor provider model
+  | T.toLower provider == "anthropic" || "claude" `T.isInfixOf` m = ImageCostAnthropic
+  | "openai/" `T.isPrefixOf` m || "gpt-" `T.isInfixOf` m
+    || any (`T.isPrefixOf` bare) ["o1", "o3", "o4"] = ImageCostOpenAI
+  | otherwise = ImageCostUnknown
+  where
+    m = T.toLower model
+    bare = T.takeWhileEnd (/= '/') m
+
+-- | The fixed cost counted for an image whose size is not known (a
+-- reference recorded before sizes were kept).
+legacyImageTokens :: Int
+legacyImageTokens = 1600
+
+-- | Estimated tokens for one image. These are estimates from each
+-- provider's published sizing rules as understood here, not exact counts:
+--
+-- * Anthropic: the image is scaled down to at most 1568 px on its long side,
+--   then costs about width × height / 750 tokens, capped near 1600.
+-- * OpenAI (high detail): fit within 2048 × 2048, scale the short side down
+--   to 768 px, then 170 tokens per 512 px tile plus 85.
+-- * Unknown: the larger of the two.
+imageTokenEstimate :: ImageCostModel -> Maybe ImageSize -> Int
+imageTokenEstimate _ Nothing = legacyImageTokens
+imageTokenEstimate costModel (Just (ImageSize w0 h0)) = case costModel of
+  ImageCostAnthropic -> anthropic
+  ImageCostOpenAI -> openai
+  ImageCostUnknown -> max anthropic openai
+  where
+    w = max 1 w0
+    h = max 1 h0
+    scaled :: Double -> (Double, Double) -> (Double, Double)
+    scaled f (a, b) = if f < 1 then (a * f, b * f) else (a, b)
+    dims = (fromIntegral w, fromIntegral h) :: (Double, Double)
+    anthropic =
+      let (aw, ah) = scaled (1568 / uncurry max dims) dims
+      in max 1 (min legacyImageTokens (ceiling (aw * ah / 750)))
+    openai =
+      let fitted = scaled (2048 / uncurry max dims) dims
+          (ow, oh) = scaled (768 / uncurry min fitted) fitted
+          tiles = (ceiling (ow / 512) :: Int) * ceiling (oh / 512)
+      in 85 + 170 * tiles
 
 -- | The number of messages to keep in aggressive truncation mode (used
 -- for prompt-too-long error recovery).
@@ -56,9 +119,10 @@ truncationNotice =
 
 -- | Estimate the token count for a completion request's components: system
 -- prompt + tool definitions + messages. Uses the chars/4 approximation
--- (the standard rough estimate; a proper tokenizer is out of scope for MVP).
-estimateTokenCount :: Maybe Text -> [Message] -> [ToolDefinition] -> Int
-estimateTokenCount mSystem msgs tools =
+-- (the standard rough estimate; a proper tokenizer is out of scope for MVP);
+-- images count by 'imageTokenEstimate'.
+estimateTokenCount :: ImageCostModel -> Maybe Text -> [Message] -> [ToolDefinition] -> Int
+estimateTokenCount imageCost mSystem msgs tools =
   systemTokens + toolTokens + messageTokens
   where
     systemTokens = maybe 0 textTokens mSystem
@@ -83,6 +147,10 @@ estimateTokenCount mSystem msgs tools =
       in if charLen == 0 then 0 else max 1 (fromIntegral charLen `div` 4)
     blockTokens' (CbToolResult _ parts _) =
       sum (map partTokens' parts)
+    -- An image costs by its size; a file is only its note.
+    blockTokens' (CbAttachment ref d) = case attachmentPart ref d of
+      PartImage _ _ -> imageTokenEstimate imageCost (_attachmentRef_pixels ref)
+      PartText t -> textTokens t
     partTokens' (TrpText t) = textTokens t
 
 -- | Truncate the message list to fit within the given token budget (for
@@ -97,7 +165,7 @@ truncateMessages cfg budget msgs
   | currentTokens <= budget = msgs
   | otherwise = truncated
   where
-    currentTokens = estimateTokenCount Nothing msgs []
+    currentTokens = estimateTokenCount (tcImageCost cfg) Nothing msgs []
     -- Take the last tcKeepRecent messages, but ensure we don't split a
     -- tool-use/tool-result pair. If the first kept message is a tool-result
     -- (User with CbToolResult), include the preceding message too.
@@ -105,10 +173,10 @@ truncateMessages cfg budget msgs
     rawKept = takeEnd keepN msgs
     kept = alignToolPair (dropEnd keepN msgs) rawKept
     -- Check if the kept messages fit; if not, progressively drop from front
-    keptTokens = estimateTokenCount Nothing kept []
+    keptTokens = estimateTokenCount (tcImageCost cfg) Nothing kept []
     finalKept = if keptTokens <= budget
                   then kept
-                  else shrinkToFit budget (tcMinKeep cfg) kept
+                  else shrinkToFit (tcImageCost cfg) budget (tcMinKeep cfg) kept
     -- Insert the truncation notice before the kept messages
     truncated = truncationNoticeMsg : finalKept
 
@@ -138,12 +206,12 @@ alignToolPair dropped kept =
 
 -- | Shrink the message list from the front until it fits within the budget,
 -- but never below minKeep messages.
-shrinkToFit :: Int -> Int -> [Message] -> [Message]
-shrinkToFit budget minKeep = go
+shrinkToFit :: ImageCostModel -> Int -> Int -> [Message] -> [Message]
+shrinkToFit imageCost budget minKeep = go
   where
     go ms
       | length ms <= minKeep = ms
-      | estimateTokenCount Nothing ms [] <= budget = ms
+      | estimateTokenCount imageCost Nothing ms [] <= budget = ms
       | otherwise = go (dropOne ms)
 
 -- | Drop one message from the front. If the dropped message was a tool-use

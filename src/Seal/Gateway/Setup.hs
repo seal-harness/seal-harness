@@ -58,6 +58,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import GHC.Clock (getMonotonicTimeNSec)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, hContentType, status200, status201, status400
   , status409, status413, status415, status422, status500 )
@@ -67,27 +68,34 @@ import System.FilePath (takeDirectory)
 
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
+import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
-import Seal.Providers.Class (SomeProvider)
+import Seal.Providers.Class
+  ( KeyCheck (..), Provider (checkKey, modelListAsksProvider), SomeProvider (..) )
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..), readinessWire)
 import Seal.Providers.Registry
   ( KnownProvider, customProviderNames, listSome, parseProvider
   , resolveDefaultModelForName )
+import Seal.Providers.ListedModels (ListedModels (..), capListed, noListedModels)
 import Seal.Security.Vault
   ( UnlockMode (UnlockStartup), VaultConfig (..), VaultHandle (..), openVault )
 import Seal.Security.Vault.Age
   ( AgeIdentity (..), AgeRecipient (..), VaultError (..) )
+import Seal.SourceControl.AccessCheck (AccessResult, BranchesResult)
+import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
   ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
   , StepStatus (..), deriveSetupState )
 import Seal.Vault.Backend (parseUnlockMode)
 import Seal.Vault.Provision
   ( ProvisionDeps (..), ProvisionError (..), ProvisionOutcome (..)
-  , SetupEncryptor (..), SetupKeygen (..), parseVaultSpec, provisionVault
+  , SetupEncryptor (..), SetupKeygen (..), VaultSpec (..), parseVaultSpec, provisionVault
   , renderProvisionError, withSetupLock )
+import Seal.Transcript.TurnFailure
+  ( FailureCause (..), causeWire, classifyProviderError, headlineFor )
 
 -- | The setup endpoints' injected dependencies.
 --
@@ -102,6 +110,17 @@ data SetupDeps = SetupDeps
     -- ^ Re-reads @config.toml@ and the vault handle on every call, so a
     -- provider saved during setup (including a new ollama base URL or a named
     -- OpenAI-compatible instance) is what "Test connection" actually pings.
+  , sdListedModels    :: ListedModels
+    -- ^ The model names each provider last really listed, kept in memory so
+    -- every model picker can offer them.
+  , sdCheckRepo       :: SourceRepo -> IO (Either VaultError AccessResult)
+    -- ^ Whether Seal can read a repository with its saved sign-in
+    -- (@POST \/api\/repos\/:id\/check@). 'Left' when nothing could be
+    -- checked. Real wiring sends one probe on the provider TLS manager.
+  , sdRepoBranches    :: SourceRepo -> IO (Either VaultError BranchesResult)
+    -- ^ The branches of a repository and its default one
+    -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
+    -- when nothing could be sent.
   }
 
 -- | Everything the handlers need from the running gateway. Built at the
@@ -141,6 +160,9 @@ stubSetupDeps = SetupDeps
       , pdLockPath = "/nonexistent/seal-stub-setup.lock"
       }
   , sdResolveProvider = \_ _ -> pure (Left "stub setup deps")
+  , sdListedModels = noListedModels
+  , sdCheckRepo = \_ -> pure (Left VaultLocked)
+  , sdRepoBranches = \_ -> pure (Left VaultLocked)
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"
@@ -191,6 +213,7 @@ setupStateJson state = object
       [ "id" .= stId step
       , "required" .= stRequired step
       , "status" .= statusText (stStatus step)
+      , "code" .= stCode step
       , "detail" .= stDetail step
       , "actions" .= stActions step
       ]
@@ -203,6 +226,8 @@ setupStateJson state = object
       , "isDefault" .= pcIsDefault card
       , "default_model" .= pcDefaultModel card
       , "models" .= pcModels card
+      , "model" .= pcModel card
+      , "base_url" .= pcAddress card
       ]
       -- These two keys are OMITTED, not nulled, for a card with no readiness
       -- (every non-Ollama provider). `(.=)` on a `Maybe` emits an explicit
@@ -251,12 +276,12 @@ handleVaultCreate env req
           Right value -> do
             parsed <- parseVaultSpec value
             case parsed of
-              Left err -> pure (provisionErrorResponse err)
+              Left err -> pure (provisionErrorResponse Nothing err)
               Right spec -> do
                 outcome <- provisionVault
                   (sePaths env) (seHandleRef env) (sdProvision (seDeps env)) spec
                 pure $ case outcome of
-                  Left err -> provisionErrorResponse err
+                  Left err -> provisionErrorResponse (Just spec) err
                   Right done -> setupJsonNoStore status201 (object
                     [ "recipient" .= poRecipient done
                     , "key_type" .= poKeyType done
@@ -264,11 +289,37 @@ handleVaultCreate env req
 
 -- | The status mapping the design fixes (§9.2). 409 for "someone else already
 -- holds this state", 422 for "your environment cannot do this", 500 for "we
--- could not write it".
-provisionErrorResponse :: ProvisionError -> Response
-provisionErrorResponse err =
+-- could not write it". The code names the cause, so the page can word it.
+-- The request's backend, when known, tells a hardware key that did not
+-- answer from a key that failed its test.
+provisionErrorResponse :: Maybe VaultSpec -> ProvisionError -> Response
+provisionErrorResponse spec err =
   let (reason, mHint) = renderProvisionError err
-  in setupErr (statusForProvisionError err) reason mHint
+      st = statusForProvisionError err
+  in setupErrCode st (provisionErrorCode spec err st) reason mHint
+
+provisionErrorCode :: Maybe VaultSpec -> ProvisionError -> Status -> ApiErrorCode
+provisionErrorCode spec err st = case err of
+  ProvisionAlreadyExists       -> ErrVaultExists
+  ProvisionInProgress          -> ErrSetupInProgress
+  -- The hardware-key tool is a different program from the one the
+  -- "install age" advice names.
+  ProvisionKeygenMissing _
+    | hardwareKey              -> codeForStatus st
+    | otherwise                -> ErrAgeMissing
+  ProvisionNeedsTty _          -> ErrNeedsTerminal
+  ProvisionRoundTripFailed _
+    | hardwareKey              -> ErrKeyNoAnswer
+    | otherwise                -> ErrKeyCheckFailed
+  ProvisionVaultUnreadable     -> ErrVaultUnreadable
+  ProvisionConfigWriteFailed _ -> ErrConfigWriteFailed
+  ProvisionInvalidInput _      -> codeForStatus st
+  ProvisionKeygenFailed _      -> codeForStatus st
+  ProvisionVaultInitFailed     -> codeForStatus st
+  where
+    hardwareKey = case spec of
+      Just VaultSpecYubiKey {} -> True
+      _ -> False
 
 statusForProvisionError :: ProvisionError -> Status
 statusForProvisionError err = case err of
@@ -298,7 +349,7 @@ handleVaultReopen :: SetupEnv -> IO Response
 handleVaultReopen env = do
   let lockPath = pdLockPath (sdProvision (seDeps env))
   result <- withSetupLock lockPath (reopenAction env)
-  pure (either provisionErrorResponse id result)
+  pure (either (provisionErrorResponse Nothing) id result)
 
 reopenAction :: SetupEnv -> IO (Either ProvisionError Response)
 reopenAction env = do
@@ -331,7 +382,7 @@ reopenConfigured env sec recipient identity = do
       encryptor <- seMk (pdEncryptor (sdProvision (seDeps env)))
         (AgeRecipient recipient) (AgeIdentity identity)
       case encryptor of
-        Left _ -> pure (Right (setupErr status422
+        Left _ -> pure (Right (setupErrCode status422 ErrKeyCheckFailed
           "the recorded vault key cannot be loaded"
           (Just "restore the identity file named in ~/.seal/security.toml, or re-run /vault setup in `seal tui`")))
         Right enc -> do
@@ -342,7 +393,7 @@ reopenConfigured env sec recipient identity = do
           when (mode == UnlockStartup) (void (vhUnlock handle))
           listResult <- vhList handle
           case listResult of
-            Left _ -> pure (Right (setupErr status422
+            Left _ -> pure (Right (setupErrCode status422 ErrVaultUnreadable
               "the vault file cannot be opened with the recorded key"
               (Just "if it holds no secrets yet: mv ~/.seal/config/vault/vault.age \
                     \~/.seal/config/vault/vault.age.bak, then Re-check; otherwise \
@@ -361,9 +412,13 @@ reopenConfigured env sec recipient identity = do
 
 -- | Ping the provider's *stored* configuration. A failed ping is not an HTTP
 -- error (the browser renders it next to the field); only an unknown provider
--- (400) or a vault that is not open (500) is.
-handleProviderTest :: SetupEnv -> Text -> Request -> IO Response
-handleProviderTest env rawName req = do
+-- (400) or a vault that is not open (500) is. @onVerified@ runs when the ping
+-- asked the provider and the key was accepted.
+-- | @onTested@ hears how a test that really called the provider went:
+-- 'Right' when the key was verified, 'Left' with the cause when it failed.
+-- A test that proved nothing (no provider asked, vault closed) is not told.
+handleProviderTest :: SetupEnv -> (Either FailureCause () -> IO ()) -> Text -> Request -> IO Response
+handleProviderTest env onTested rawName req = do
   runtime <- loadRuntimeConfig (seConfigPath env)
   let cfg = fromRight defaultRuntimeConfig runtime
       known = isJust (parseProvider rawName)
@@ -384,7 +439,9 @@ handleProviderTest env rawName req = do
           model <- testModel env rawName req
           resolved <- sdResolveProvider (seDeps env) rawName model
           case resolved of
-            Left err -> pure (pingFailed err)
+            Left _ -> do
+              onTested (Left CauseProviderUnresolved)
+              pure (pingFailed CauseProviderUnresolved)
             Right provider -> do
               -- What this can prove, precisely: the credential resolves into
               -- a working provider object, and (for providers whose
@@ -393,22 +450,74 @@ handleProviderTest env rawName req = do
               -- It is not a completion round-trip: that would spend tokens and
               -- take seconds on every click. The copy says "credentials
               -- resolved" rather than "reachable" for that reason.
+              started <- getMonotonicTimeNSec
               listed <- listSome provider
-              pure $ case listed of
-                Left err -> pingFailed err
-                Right models -> setupJson status200 (object
+              ended <- getMonotonicTimeNSec
+              let asked = asksProvider provider
+                  latencyMs = (ended - started) `div` 1000000
+              -- Remember only a real listing; never the key or the body.
+              case listed of
+                Right models | asked -> lmRemember (sdListedModels (seDeps env)) rawName models
+                _ -> pure ()
+              -- Some providers list their models to anyone, so for them a
+              -- passing list says nothing about the key: one more call that
+              -- needs the key (and spends no tokens) decides.
+              keyCheck <- case listed of
+                Right _ | asked -> checkSome provider
+                _ -> pure KeyProvenByList
+              let verified = asked && keyCheck `elem` [KeyProvenByList, KeyAccepted]
+              let failure = case (listed, keyCheck) of
+                    (Left err, _) -> Just (testFailureCause err)
+                    (Right _, KeyRejected err) -> Just (testFailureCause err)
+                    _ -> Nothing
+              case failure of
+                Just cause -> onTested (Left cause)
+                Nothing -> when verified (onTested (Right ()))
+              pure $ case (listed, keyCheck) of
+                (Left err, _) -> pingFailed (testFailureCause err)
+                (Right _, KeyRejected err) -> pingFailed (testFailureCause err)
+                -- "verified" only when the provider was asked and the key
+                -- was really checked; a built-in list proves nothing.
+                (Right models, _) -> setupJson status200 (object (
                   [ "ok" .= True
                   , "detail" .= ("credentials resolved" :: Text)
                   , "models" .= length models
-                  ])
+                  , "verified" .= verified
+                  ] <> [ "latencyMs" .= latencyMs | verified ]
+                    -- Names only from a real listing, in the provider's
+                    -- order; a built-in list says nothing worth offering.
+                    <> [ "modelNames" .= capListed models | asked ]))
+
+checkSome :: SomeProvider -> IO KeyCheck
+checkSome (SomeProvider p) = checkKey p
+
+asksProvider :: SomeProvider -> Bool
+asksProvider (SomeProvider p) = modelListAsksProvider p
 
 -- | A failed ping is not an HTTP error: the wizard renders it inline next to
--- the field (design §9.4).
-pingFailed :: Text -> Response
-pingFailed err = setupJson status200 (object
+-- the field (design §9.4). It carries a cause code and that cause's fixed
+-- headline, never the provider's own text: that text can hold a response body
+-- (stack traces, HTML) and advice worded for the terminal.
+pingFailed :: FailureCause -> Response
+pingFailed cause = setupJson status200 (object
   [ "ok" .= False
-  , "error" .= err
+  , "cause" .= causeWire cause
+  , "error" .= headlineFor cause
   ])
+
+-- | The cause of a failed model-list read. A list that came back but could
+-- not be read is an unusable answer; the rest is sorted as a turn's provider
+-- error is.
+testFailureCause :: Text -> FailureCause
+testFailureCause err
+  | any (`T.isInfixOf` err) unusable = CauseUnusableResponse
+  | otherwise = classifyProviderError err
+  where
+    unusable =
+      [ "could not read the model list"
+      , "returned no model list"
+      , "model list has entries without an id"
+      ]
 
 -- | The model the ping uses: the request's @model@ when given, else what a new
 -- session would use (global default, then the provider's configured default,
@@ -480,12 +589,16 @@ setupJsonNoStore :: Status -> Value -> Response
 setupJsonNoStore st =
   responseLBS st [jsonHeader, noStoreHeader, noSniffHeader] . A.encode
 
--- | The shared error envelope: @{"error": …, "hint": …?}@. The hint is a
--- copy-pasteable next step (a command, a path to repair); it never carries key
--- material or an identity file's contents.
+-- | The shared error envelope: @{"error": …, "code": …, "hint": …?}@. The
+-- hint is a copy-pasteable next step (a command, a path to repair); it never
+-- carries key material or an identity file's contents.
 setupErr :: Status -> Text -> Maybe Text -> Response
-setupErr st err mHint = setupJson st $ object $
-  ["error" .= err] <> maybe [] (\h -> ["hint" .= h]) mHint
+setupErr st = setupErrCode st (codeForStatus st)
+
+-- | 'setupErr' with a code of its own instead of the one its status gives.
+setupErrCode :: Status -> ApiErrorCode -> Text -> Maybe Text -> Response
+setupErrCode st code err mHint = setupJson st $ object $
+  ["error" .= err, "code" .= code] <> maybe [] (\h -> ["hint" .= h]) mHint
 
 jsonHeader :: Header
 jsonHeader = (mkHN "Content-Type", "application/json")

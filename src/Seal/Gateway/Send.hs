@@ -12,10 +12,17 @@ module Seal.Gateway.Send
   ( SendDeps (..)
   , SendOutcome (..)
   , sendOutcomeJson
+  , sendOutcomeJsonForTurn
   , handleSend
+  , handleSendTurn
+  , handleSendTurnWithAttachments
+  , parseSendAttachments
+  , newTurnId
   , mkSendMessageSource
   , mkWebMessageSource
   , parseSendBody
+  , SendMode (..)
+  , parseSendMode
   , plainTurn
   , plainTurnWithCaps
   , handleSetupRepo
@@ -26,20 +33,24 @@ module Seal.Gateway.Send
   , handleAnswerTextDelivery
   , parseAnswerBody
   , handleAskCancel
+  , cancelSessionQuestions
   , webCallDispatcher
   , mkWebTurnDeps
   , mkWebTurnDepsFor
   , mkHostKeyAdoptionWeb
   , parseTrustReply
+  , hostKeyConfirmWeb
   , webAskCaps
+  , webTurnCaps
   , SessionWakeMutex
   , newSessionWakeMutex
   ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar, tryTakeMVar, putMVar)
 import Control.Concurrent.STM (TVar, newTVarIO, readTVar, readTVarIO, writeTVar, atomically)
-import Control.Exception (finally)
+import Control.Exception (finally, onException)
 import Control.Monad (unless, void, when)
+import Data.Foldable (for_, toList)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -48,14 +59,14 @@ import Data.ByteString.Lazy qualified as BL
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Foldable (for_)
 import System.Timeout (timeout)
 import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
+import Network.HTTP.Types (mkStatus, statusCode)
 
 import Seal.Agent.Def.Types (AgentDef)
 import Seal.Agent.Runtime.Delegation (ChildProviderInfo)
@@ -71,25 +82,26 @@ import Seal.Command.Skill (skillCommandSpec)
 import Seal.Command.Model (modelCommandSpecForSession, mkModelTranscriptWriter)
 import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
 import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
-import Seal.Config.Paths (SealPaths, sessionLogPath)
+import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
 import Seal.Core.TurnEngine
-  (TurnDeps (..), TurnAdapter (..),
-   TurnOutcome (..), runSessionTurn, sessionSkillBackend, shouldAutoTab)
+  (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
+   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.ChannelKind (channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
-  ( AskId, ApprovalCache, AskOutcome (..), ApprovalScope (..), AskReply (..)
-  , AskReplyStore, AskKind (..), QuestionOption (..), askGate
-  , askHumanWithOptions, askIdText, cancelAsk, deliverAnswer, parseAskId
-  , deliverNextAnswerResolvedId, approvalScopeText, gateDeliveryWord
-  , lookupAskKind, sentinelCancelled, sentinelTimedOut, parseApprovalScope )
+  ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..), QuestionOption (..)
+  , AskReply (..), AskReplyStore
+  , askGate, askHumanWithOptions, askIdText, cancelAsk, deliverAnswer
+  , gateDeliveryWord, lookupAskKind, parseAskId, sentinelCancelled, sentinelTimedOut
+  , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope
+  , cancelSessionAsks, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Handles.Transcript (pendingCompletionCount)
 import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
-import Seal.Tabs (TabsHandle, ensureTabForSession, snapshotTabs)
+import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessArchived, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput)
 import Seal.ISA.Opcode (OpResult (..))
@@ -99,9 +111,20 @@ import Seal.Providers.Class
 import Seal.Harness.Registry (HarnessRegistry)
 import Seal.Harness.Tmux (TmuxRunner)
 import Seal.Routing.Route (ParseError (..), RoutingDecision (..), route)
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastToolCall)
+import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
+import Seal.Attachment (AttachmentLimits (..), AttachmentRef)
+import Seal.Gateway.Attachments
+  ( AttachmentError (..), AttachmentStore, attachmentErrorJson, attachmentErrorStatus
+  , loadAttachmentLimits, takeAttachments )
+import Seal.Gateway.Broadcast
+  ( broadcastListsSnapshot, broadcastNeedsYou, broadcastToolCall, broadcastTurnEnded, broadcastTurnPhase
+  , broadcastTurnStarting, broadcastTurnsStopping )
+import Seal.Gateway.StreamBroker
+  ( StreamBroker, BrokerEvent (..), LiveReply (..), TurnEnd (..), TurnPhase (..), broadcast
+  , clearLiveReply, setLiveReply )
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
+import Seal.Gateway.Transcript (firstUserMessageSnippetFast)
 import Seal.Config.Machines (machineNameText)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
@@ -113,7 +136,7 @@ import Seal.Session.Lock
   ( ReplyRegistry, replyFanout, replyFanoutMessage
   , SessionLocks, sessionTurnInFlight )
 import Seal.Session.Log (appendSessionLog)
-import Seal.Tools.Exec.Abort (SessionAbortRegistry)
+import Seal.Tools.Exec.Abort (SessionAbortRegistry, lookupOrCreateAbortFlag, stopCount)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry)
 import Seal.Tools.Exec.HostKeyAdoption
   ( HostKeyAdoption, defaultHostKeyPaths, isSelfKeyBlob, probeHostKey, queryPinnedHost )
@@ -227,6 +250,9 @@ data SendDeps = SendDeps
     -- API integration tests inject a recording fake so the composed ssh
     -- argv — the fully-rendered remote command — is observable without a
     -- live SSH host.
+  , sdAttachments :: AttachmentStore
+    -- ^ Files and images uploaded to a session and not yet sent
+    -- ('Seal.Gateway.Attachments').
   , sdHostKeyAdoption :: Maybe (SessionId -> IO HostKeyAdoption)
     -- ^ Optional TOFU host-key adoption capability (mirrors
     -- 'TurnDeps.tdHostKeyAdoption'). 'Nothing' in tests / when no
@@ -264,6 +290,11 @@ data SendDeps = SendDeps
     -- ^ When True, the wake-up hook is wired into 'TurnDeps'. When False
     -- (tests with scripted providers), the wake-up is disabled so
     -- synthetic turns don't consume scripted responses.
+  , sdOnTurnFailure :: Maybe (TurnFailureNotice -> IO ())
+    -- ^ Told about every reported turn failure ('tdOnTurnFailure'). The
+    -- gateway updates the provider's health from it; 'Nothing' in tests.
+  , sdOnProviderAnswered :: Maybe (IO ())
+    -- ^ Told after each completed model answer ('tdOnProviderAnswered').
   }
 
 -- | Replace the @call@, @skill@, @stop@, and @model@ specs in a registry with
@@ -314,6 +345,8 @@ mkWebTurnDeps deps = TurnDeps
   , tdMkWorkerStubDepth = sdMkWorkerStubDepth deps
   , tdOnIdleCompletion = if sdEnableIdleWake deps then Just (wakeIdleSession deps) else Nothing
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
+  , tdOnTurnFailure = sdOnTurnFailure deps
+  , tdOnProviderAnswered = sdOnProviderAnswered deps
   }
 
 -- | Like 'mkWebTurnDeps' but resolves the per-session adoption handle. Tests
@@ -336,25 +369,52 @@ mkHostKeyAdoptionWeb st broker store sid =
     , hkcNotify    = notify
     })
   where
-    opts = [ QuestionOption "Trust this key" "Trust this key"
-           , QuestionOption "Reject" "Reject" ]
-    confirm _ prompt = do
-      r <- timeout (120 * 1000000)
-             (askHumanWithOptions store sid prompt opts (\qid ->
-                for_ broker $ \b -> broadcast b (BeAsk sid (object
-                  [ "id" .= askIdText qid, "question" .= prompt
-                  , "options" .= opts ]))))
-      pure $ case r of
-        Nothing -> HKA.ConfirmTimedOut
-        Just (Left AoTimedOut) -> HKA.ConfirmTimedOut
-        Just (Left _) -> HKA.Rejected
-        Just (Right t) -> if parseTrustReply t then HKA.Confirmed else HKA.Rejected
+    confirm _ = hostKeyConfirmWeb broker store sid
     notify _ name =
       for_ broker $ \b -> broadcast b (BeEntryRecorded sid (object
         [ "id" .= ("adoption-" <> machineNameText name)
         , "role" .= ("assistant" :: Text)
         , "content" .= ("pinned host key for machine \"" <> machineNameText name <> "\".")
         ]))
+
+-- | Ask whether to trust a machine's host key, the way any other question
+-- is asked: the browser gets the same ask frame and needs-you count, Stop
+-- cancels it (a rejection), and no answer within two minutes times out.
+hostKeyConfirmWeb :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Text -> IO HKA.ConfirmOutcome
+hostKeyConfirmWeb broker store sid prompt = do
+  r <- timeout (120 * 1000000)
+         (askHumanWithOptions store sid prompt opts (announceAsk broker store sid prompt opts AkAskHuman)
+            `finally` reportSessionAsks broker store sid)
+  pure $ case r of
+    Nothing -> HKA.ConfirmTimedOut
+    Just (Left AoTimedOut) -> HKA.ConfirmTimedOut
+    Just (Left _) -> HKA.Rejected
+    Just (Right t) -> if parseTrustReply t then HKA.Confirmed else HKA.Rejected
+  where
+    opts = [ QuestionOption "Trust this key" "Trust this key"
+           , QuestionOption "Reject" "Reject" ]
+
+-- | Tell every browser a question or approval is open, then how many the
+-- session now waits on.
+announceAsk :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Text -> [QuestionOption] -> AskKind -> AskId -> IO ()
+announceAsk mBroker store sid q opts kind qid = for_ mBroker $ \broker -> do
+  broadcast broker (BeAsk sid (object
+    [ "id" .= askIdText qid
+    , "question" .= q
+    , "options" .= opts
+    , "kind" .= kind
+    ]))
+  reportSessionAsks mBroker store sid
+
+-- | Every browser learns how many questions and approvals the session waits
+-- on: when one opens, and once it is closed in any way (answered, cancelled,
+-- timed out).
+reportSessionAsks :: Maybe StreamBroker -> AskReplyStore -> SessionId -> IO ()
+reportSessionAsks mBroker store sid = do
+  open <- pendingForSession store sid
+  broadcastNeedsYou mBroker sid
+    (length [ () | p <- open, pqiKind p == AkAskHuman ])
+    (length [ () | p <- open, pqiKind p == AkGate ])
 
 parseTrustReply :: Text -> Bool
 parseTrustReply t =
@@ -560,6 +620,8 @@ mkWebTurnAdapter deps td caps = TurnAdapter
   , taPostTurn      = \_ _ -> pure ()
   , taStartWiring   = \sessionBackends sid appEnv eCfg operatorCeiling _meta ->
       TurnEngine.buildStartWiring td sessionBackends sid appEnv eCfg operatorCeiling "web"
+  , taAcceptedStops = Nothing
+  , taOnTurnStart   = pure ()
   }
 
 -- | The outcome of a send request. The HTTP layer ('Seal.Gateway.API') turns
@@ -578,6 +640,8 @@ data SendOutcome
     -- a number, otherwise their text) so the wire @response@ can confirm it
     -- to a chat channel.
   | SendError Int Text  -- ^ HTTP status code + message (400/404/500)
+  | SendAttachmentError AttachmentError
+    -- ^ the message's attachments were refused; no turn was started
   deriving stock (Eq, Show)
 
 -- | Encode a 'SendOutcome' as the JSON the frontend's @SendResult@ parses.
@@ -598,7 +662,20 @@ sendOutcomeJson = \case
     -- turn was started (nothing more will arrive on the stream), and the
     -- @response@ line is a ready-made chat-channel confirmation.
     (200, object [ "kind" .= ("answer" :: Text), "response" .= ("✓ " <> a) ])
-  SendError c m  -> (c, object [ "error" .= m ])
+  SendError c m  -> (c, apiErrorJson (codeForStatus (mkStatus c "")) m)
+  SendAttachmentError e ->
+    (statusCode (attachmentErrorStatus e), attachmentErrorJson e)
+
+-- | 'sendOutcomeJson' for a send whose turn got the given id: a started
+-- turn's reply also carries its @turnId@.
+sendOutcomeJsonForTurn :: Text -> SendOutcome -> (Int, Value)
+sendOutcomeJsonForTurn tid outcome = case (outcome, sendOutcomeJson outcome) of
+  (SendAssistant, (c, A.Object o)) -> (c, A.Object (KeyMap.insert (Key.fromText "turnId") (A.String tid) o))
+  (_, r) -> r
+
+-- | Mint the id of a turn the gateway accepts.
+newTurnId :: IO Text
+newTurnId = ("t_" <>) . harnessIdToText <$> newHarnessId
 
 -- | Reconstruct the inbound 'MessageSource' from the optional provenance
 -- fields of a POST /send body. Every leaf is re-validated by the smart
@@ -655,6 +732,35 @@ parseSendBody body =
     messageText (Just (A.String t)) = t
     messageText _                   = ""
 
+-- | The attachment ids of a POST /send body: @attachments@, an array of
+-- strings. Missing means none; anything else is refused.
+parseSendAttachments :: BL.ByteString -> Either Text [Text]
+parseSendAttachments body = case A.decode body :: Maybe Value of
+  Just (A.Object o) -> case KeyMap.lookup (Key.fromText "attachments") o of
+    Nothing -> Right []
+    Just A.Null -> Right []
+    Just (A.Array xs) -> traverse asId (toList xs)
+    Just _ -> Left "attachments must be a list of attachment ids"
+  _ -> Right []
+  where
+    asId (A.String t) = Right t
+    asId _ = Left "attachments must be a list of attachment ids"
+
+-- | Whether a plain message may answer the session's open question.
+data SendMode
+  = SendAnswersQuestion
+    -- ^ An open ordinary question takes the text first (the default).
+  | SendQueued
+    -- ^ The text is never offered to a question; it always starts a turn.
+  deriving stock (Eq, Show)
+
+-- | Read the optional @mode@ of a POST /send body: @"queue"@ is
+-- 'SendQueued'; anything else, or none, is the default.
+parseSendMode :: BL.ByteString -> SendMode
+parseSendMode body = case A.decode body :: Maybe Value of
+  Just (A.Object o) | KeyMap.lookup (Key.fromText "mode") o == Just (A.String "queue") -> SendQueued
+  _ -> SendAnswersQuestion
+
 -- | Handle POST /api/sessions/:id/send. Loads the session meta by id, routes
 -- the text, runs the turn, and returns the 'SendOutcome'. A missing session
 -- -> 404; an unknown provider / vault error -> 400; an internal failure ->
@@ -675,9 +781,35 @@ parseSendBody body =
 -- a @\/bg@ session (@channel="bg"@) stays headless.
 handleSend :: SendDeps -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
 handleSend deps sid mSrc rawText = do
+  tid <- newTurnId
+  handleSendTurn deps tid SendAnswersQuestion sid mSrc rawText
+
+-- | 'handleSend' with the id a started turn gets, and whether the text may
+-- answer an open question.
+handleSendTurn :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> IO SendOutcome
+handleSendTurn deps tid mode sid mSrc rawText =
+  handleSendTurnWithAttachments deps tid mode sid mSrc rawText []
+
+-- | 'handleSendTurn' for a message that names uploaded attachments by id.
+-- Attachments go only with a plain message, and such a message always
+-- starts a turn: it is never taken as the answer to an open question. The
+-- attachments are checked and marked sent together (each belongs to this
+-- session and is sent once) before the turn starts.
+handleSendTurnWithAttachments
+  :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> [Text]
+  -> IO SendOutcome
+handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
   mMeta <- loadSessionMeta (sdPaths deps) sid
   case mMeta of
     Nothing -> pure (SendError 404 "session not found")
+    Just meta | not (null attachmentIds) -> case route rawText of
+      Right (Plain t) -> do
+        limits <- loadAttachmentLimits (configFilePath (sdPaths deps))
+        taken <- takeAttachments (sdAttachments deps) (_attachmentLimits_maxFilesPerMessage limits) (smId meta) attachmentIds
+        case taken of
+          Left e -> pure (SendAttachmentError e)
+          Right refs -> startPlainTurnWith deps tid meta mSrc t refs
+      _ -> pure (SendAttachmentError (AttBadRequest "attachments can only be sent with a plain message"))
     Just meta -> case route rawText of
       Left (ParseError e) -> pure (SendSlash e Nothing)
       Right (Plain t) -> do
@@ -691,14 +823,16 @@ handleSend deps sid mSrc rawText = do
         -- question for this session first, and start a turn only if there is
         -- none. A numbered reply ("2") resolves to that option's label, which
         -- is how a medium without inline keyboards answers a multi-choice ask.
-        mAnswered <- deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+        mAnswered <- case mode of
+          SendQueued -> pure Nothing
+          SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
         case mAnswered of
           Just (qid, answer, True) -> do
             broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"
             pure (SendAnswer answer)
           -- No pending question (or it was resolved concurrently, in which
           -- case nothing was delivered): route the text as a normal turn.
-          _ -> startPlainTurn deps meta mSrc t
+          _ -> startPlainTurn deps tid meta mSrc t
       Right (SlashCommand cmdName) -> do
         -- W5: no srActive swap bracket. The per-request call/skill
         -- dispatcher closes over the request's explicit sid (see
@@ -716,7 +850,7 @@ handleSend deps sid mSrc rawText = do
             -- A /bg session is headless: never auto-tab it either.
             unless (isTabCommand cmdName) $
               when (shouldAutoTab meta) $
-                ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
+                ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps
             pure r
       Right (NewSession _args) -> do
@@ -725,7 +859,7 @@ handleSend deps sid mSrc rawText = do
           SendError _ _ -> pure r
           _            -> do
             when (shouldAutoTab meta) $
-              ensureTabForSession (sdTabsHandle deps) KindProvider (smId meta)
+              ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps
             pure r
       Right (TabCommand _)   -> pure (SendSlash "(tab commands are not supported over the web send endpoint)" Nothing)
@@ -744,12 +878,29 @@ handleSend deps sid mSrc rawText = do
 --
 -- Split out of 'handleSend' so the ask-answer branch (which starts NO turn)
 -- stays readable.
-startPlainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO SendOutcome
-startPlainTurn deps meta mSrc t = do
+startPlainTurn :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Text -> IO SendOutcome
+startPlainTurn deps tid meta mSrc t = startPlainTurnWith deps tid meta mSrc t []
+
+-- | 'startPlainTurn' with the message's attachments.
+startPlainTurnWith :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Text -> [AttachmentRef] -> IO SendOutcome
+startPlainTurnWith deps tid meta mSrc t attachments = do
   let sid' = smId meta
+      endTurn = broadcastTurnEnded (sdBroker deps) sid' tid
+  -- Read the stop count now, before the turn waits for the session: a Stop
+  -- sent from here on ends this message instead of being lost.
+  abortFlag <- lookupOrCreateAbortFlag (sdAbortReg deps) sid'
+  stops <- stopCount abortFlag
+  broadcastTurnStarting (sdBroker deps) sid' tid
   void (forkIOLogged (sdLogger deps) "plainTurn" (do
-    er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn" $
-      plainTurn deps meta mSrc t
+    er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn"
+            (plainTurnAccepted deps tid meta mSrc (Just stops) t attachments)
+          `onException` endTurn TurnFailed
+    -- A turn that returns normally after a Stop reached it was stopped.
+    stopsNow <- stopCount abortFlag
+    endTurn $ case er of
+      Right (Right ()) | stopsNow > stops -> TurnStopped
+                       | otherwise -> TurnCompleted
+      _ -> TurnFailed
     -- Report the outcome to whoever spawned this session (no-op unless someone
     -- registered interest, e.g. the cron scheduler). The thrown-turn case is
     -- reported as a failure rather than silently dropped: a turn that never
@@ -762,7 +913,7 @@ startPlainTurn deps meta mSrc t = do
       Right (Right ()) -> do
         sdTurnComplete deps sid' (Right ())
         when (shouldAutoTab meta) $
-          ensureTabForSession (sdTabsHandle deps) KindProvider sid'
+          ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider sid'
         triggerBroadcast deps
     ))
   pure SendAssistant
@@ -824,10 +975,26 @@ loadSessionMeta = readSessionMeta
 -- send on a channel-origin tab also delivers the reply to the channel.
 plainTurn :: SendDeps -> SessionMeta -> Maybe MessageSource -> Text -> IO (Either Text ())
 plainTurn deps meta mSrc t = do
+  tid <- newTurnId
+  plainTurnAccepted deps tid meta mSrc Nothing t []
+
+-- | 'plainTurn' for the turn with the given id, accepted when the session's
+-- stop count was the given value ('startPlainTurn').
+plainTurnAccepted :: SendDeps -> Text -> SessionMeta -> Maybe MessageSource -> Maybe Int -> Text -> [AttachmentRef] -> IO (Either Text ())
+plainTurnAccepted deps tid meta mSrc mStops t attachments = do
   td <- mkWebTurnDepsFor deps (smId meta)
-  caps <- webAskCaps (sdBroker deps) (sdAskReply deps) (smId meta)
-  let adapter = mkWebTurnAdapter deps td caps
-  outcome <- runSessionTurn td adapter meta mSrc t
+  caps <- webTurnCaps (sdBroker deps) (sdAskReply deps) (smId meta) (Just tid)
+  -- The lists name a session by its first message, and pages reload them
+  -- when the turn starts running, which can be before the message is
+  -- recorded: so the first message sends the lists once it is on disk.
+  untitled <- isNothing <$> firstUserMessageSnippetFast (sdPaths deps) (smId meta)
+  let base = mkWebTurnAdapter deps td caps
+      adapter = base
+        { taAcceptedStops = mStops
+        , taOnTurnStart = broadcastTurnPhase (sdBroker deps) (smId meta) tid TurnRunning
+        , taOnUserMessage = if untitled then const (Just (triggerBroadcast deps)) else taOnUserMessage base
+        }
+  outcome <- runSessionTurnWithAttachments td adapter meta mSrc t attachments
   pure (case toError outcome of
           Just err -> Left err
           Nothing  -> Right ())
@@ -863,9 +1030,10 @@ runSlash deps meta mSrc fullLine = do
         (skillCommandSpec sessionSkills perRequestCallDispatcher)
         (callCommandSpec perRequestCallDispatcher)
         (stopCommandSpecForSession (sdAbortReg deps) (bRunRecords (sdBackends deps)) sid
-           (mkStopTranscriptWriter (sdPaths deps) (sdBroker deps)))
+           (\s -> broadcastTurnsStopping (sdBroker deps) s >> cancelSessionQuestions deps s)
+           (mkStopTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
         (modelCommandSpecForSession (sdProvider deps) (sdPaths deps) (pure sid)
-           (mkModelTranscriptWriter (sdPaths deps) (sdBroker deps)))
+           (mkModelTranscriptWriter (sdPaths deps) (sdLocks deps) (sdBroker deps)))
   -- Snapshot the active-session ref BEFORE the action runs. The web
   -- gateway is multi-session: @srActive@ is a process-global ref that
   -- points at whatever session the last @\/new@ (or session creation)
@@ -950,7 +1118,10 @@ webCallDispatcher deps td sid callOpName val = do
 -- | Build the web 'ChannelCaps' for a per-turn 'AskReplyStore'. 'ccSend'
 -- accumulates streaming text deltas and broadcasts an @entry-update@ WS event
 -- so the web frontend sees the response grow live (token-by-token) instead of
--- appearing only after the full LLM stream completes. 'ccPrompt' drives the
+-- appearing only after the full LLM stream completes. The frame's content is
+-- the current response's text only ('ccResponseStart' starts it afresh); the
+-- whole turn's text rides along as @turnText@ for the chat channels' single
+-- bubble. 'ccPrompt' drives the
 -- full ask/reply primitive: it mints a pending question (carrying the opcode
 -- metadata when provided), broadcasts a 'BeAsk' event so the frontend renders
 -- it, and blocks on the store until the human answers via POST
@@ -961,8 +1132,25 @@ webCallDispatcher deps td sid callOpName val = do
 -- fail-closed.
 webAskCaps
   :: Maybe StreamBroker -> AskReplyStore -> SessionId -> IO ChannelCaps
-webAskCaps mBroker store sid = do
+webAskCaps mBroker store sid = webTurnCaps mBroker store sid Nothing
+
+-- | The reply the web stream is previewing: its id (made when the model
+-- call starts), how many frames it has had, and its text so far.
+data LiveResponse = LiveResponse
+  { _liveResponse_id :: !(Maybe Text)
+  , _liveResponse_rev :: !Int
+  , _liveResponse_text :: !Text
+  }
+
+-- | 'webAskCaps' for the turn with the given id: each preview frame and
+-- each saved reply also name the turn. Each model call gets a response
+-- id; its frames carry the id and an update number ('rev') that starts at
+-- 1, and the loop saves the same id on the reply's transcript entry.
+webTurnCaps
+  :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Maybe Text -> IO ChannelCaps
+webTurnCaps mBroker store sid mTurnId = do
   accRef <- newIORef ("" :: Text)
+  respRef <- newIORef LiveResponse { _liveResponse_id = Nothing, _liveResponse_rev = 0, _liveResponse_text = "" }
   lastEditRef <- newIORef (Nothing :: Maybe UTCTime)
   lastLenRef <- newIORef (0 :: Int)
   let caps = def
@@ -970,6 +1158,7 @@ webAskCaps mBroker store sid = do
             Nothing -> pure ()
             Just broker -> do
               acc <- atomicModifyIORef' accRef (\a -> (a <> delta, a <> delta))
+              _ <- atomicModifyIORef' respRef (\r -> (r { _liveResponse_text = _liveResponse_text r <> delta }, ()))
               -- Rate-limit the broadcast (issue #198, part 2): gate on
               -- shouldEdit (1500ms interval / 80-codepoint threshold) so
               -- rapid deltas coalesce instead of one BeEntryUpdate per
@@ -994,24 +1183,32 @@ webAskCaps mBroker store sid = do
               lastLen <- readIORef lastLenRef
               let newLen = T.length acc - lastLen
               when (shouldEdit streamUpdateConfig now mLast newLen) $ do
-                broadcast broker (BeEntryUpdate sid (streamingEntryJson acc))
+                live <- atomicModifyIORef' respRef (\r ->
+                  let r' = r { _liveResponse_rev = _liveResponse_rev r + 1 } in (r', r'))
+                -- A turn's reply is also kept for the session state route;
+                -- the turn's end clears it.
+                for_ ((,) <$> _liveResponse_id live <*> mTurnId) $ \(rid, tid) ->
+                  setLiveReply broker sid LiveReply
+                    { _liveReply_responseId = rid, _liveReply_turnId = Just tid
+                    , _liveReply_rev = _liveResponse_rev live, _liveReply_text = _liveResponse_text live }
+                broadcast broker (BeEntryUpdate sid (streamingEntryJson
+                  (_liveResponse_text live) acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
                 writeIORef lastEditRef (Just now)
                 writeIORef lastLenRef (T.length acc)
+        , ccResponseStart = do
+            rid <- ("r_" <>) . harnessIdToText <$> newHarnessId
+            writeIORef respRef LiveResponse { _liveResponse_id = Just rid, _liveResponse_rev = 0, _liveResponse_text = "" }
+            for_ mBroker (`clearLiveReply` sid)
+            pure (Map.fromList (("responseId", A.String rid) : [ ("turnId", A.String t) | Just t <- [mTurnId] ]))
         , ccPrompt = \(AskPrompt q opts kind) -> do
-            let notify qid = case mBroker of
-                  Nothing -> pure ()
-                  Just broker ->
-                    broadcast broker (BeAsk sid (object
-                      [ "id" .= askIdText qid
-                      , "question" .= q
-                      , "options" .= opts
-                      , "kind" .= kind
-                      ]))
-            outcome <- case kind of
+            let notify = announceAsk mBroker store sid q opts kind
+                reportNeedsYou = reportSessionAsks mBroker store sid
+            outcome <- (case kind of
               AkGate -> askGate store sid q Nothing notify
               AkAskHuman -> do
                 r <- askHumanWithOptions store sid q opts notify
-                pure (fmap (AskReply ScopeOnce) r)
+                pure (fmap (AskReply ScopeOnce) r))
+              `finally` reportNeedsYou
             pure $ case (kind, outcome) of
               (_, Right ar) -> arText ar
               -- A cancelled or timed-out gate: the sentinel text the loop
@@ -1047,9 +1244,15 @@ streamUpdateConfig = StreamProgressConfig
 -- recorded to the transcript), the frontend evicts the streaming placeholder
 -- and inserts the real entry. The payload mirrors a response entry's shape so
 -- the frontend's 'transcriptToMessages' renders it as an assistant message.
-streamingEntryJson :: Text -> Value
-streamingEntryJson text = object
+-- @turnText@ carries every reply of the turn so far; @responseId@,
+-- @turnId@ and @rev@ say which reply this is and how new the frame is.
+streamingEntryJson :: Text -> Text -> Maybe Text -> Maybe Text -> Int -> Value
+streamingEntryJson text turnText mResponseId mTurnId rev = object
   [ "id"        .= ("streaming" :: Text)
+  , "turnText"  .= turnText
+  , "responseId" .= mResponseId
+  , "turnId"    .= mTurnId
+  , "rev"       .= rev
   , "timestamp" .= ("" :: Text)
   , "direction" .= ("response" :: Text)
   , "payload"   .= object
@@ -1062,6 +1265,14 @@ streamingEntryJson text = object
   , "internal"  .= (Nothing :: Maybe Bool)
   , "raw"       .= ("" :: Text)
   ]
+
+-- | Close every open question of a session as cancelled and tell
+-- subscribers, so a turn waiting on one ends. Used by Stop.
+cancelSessionQuestions :: SendDeps -> SessionId -> IO ()
+cancelSessionQuestions deps sid = do
+  open <- pendingForSession (sdAskReply deps) sid
+  cancelSessionAsks (sdAskReply deps) sid
+  for_ open $ \q -> broadcastAskResolved (sdBroker deps) sid (pqiId q) "cancelled"
 
 -- | Notify the broker that a pending question was resolved (answered or
 -- cancelled) so the frontend dismisses it. 'Nothing' broker (tests) is a
