@@ -18,7 +18,9 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
+import Data.Either (isRight)
 import Data.Maybe (fromJust, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -33,15 +35,15 @@ import Network.Wai
   , queryString, setRequestBodyChunks )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory
-  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable
-  , removeDirectoryRecursive )
+  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, emptyPermissions, findExecutable
+  , listDirectory, removeDirectoryRecursive, setOwnerReadable, setOwnerWritable, setPermissions )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
-import Seal.Agent.Def.Backend (AgentDefBackend, noneBackend, adbUpdate)
-import Seal.Agent.Def.Types (AgentDef (..), AgentDefId, mkAgentDefId)
+import Seal.Agent.Def.Backend (AgentDefBackend, noneBackend, adbRead, adbUpdate)
+import Seal.Agent.Def.Types (AgentDef (..), AgentDefId, agentDefIdText, mkAgentDefId)
 import Seal.Channel.Cli (Backends (..), newBackends)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Spec
@@ -53,8 +55,8 @@ import Seal.Telegram.Config (TelegramConfig (..), defaultTelegramConfig)
 import Seal.Command.Skill (skillCommandSpec)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerModels, saveRuntimeConfig)
 import Seal.Config.Paths
-  ( SealPaths (..), sessionConversationPath, sessionDir, sessionMetaPath
-  , sessionWorkdir, sshAgentsDir )
+  ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
+  , sessionWorkdir, sshAgentsDir, vaultFilePath )
 import Seal.Config.Machines (machineNameText, mkMachineName)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -62,19 +64,25 @@ import Seal.Core.Types
   ( ModelId (..), SessionId, mkSystemSessionId, mkSessionId, sessionIdText
   , ToolCallId (..), OpName (..) )
 import Seal.Gateway.API
-import Seal.Gateway.Setup (stubSetupDeps)
+import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
+import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), SendOutcome (..), sendOutcomeJson, webCallDispatcher, mkWebTurnDeps, newSessionWakeMutex)
-import Seal.Gateway.Stream (StreamHealth (..))
-import Seal.Gateway.StreamBroker (newStreamBroker, setThinking)
+import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures)
+import Seal.Gateway.StreamBroker (addLiveTurn, newStreamBroker, setFailedSessions, setNeedsYou, setThinking, subscribe)
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..), changedFrameType)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
+import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Core.TurnEngine (buildSessionRegistry)
+import Seal.ISA.Registry (registryToolDefs)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
 import Seal.Ingest (emptyChain)
 import Seal.Providers.Class
   ( ContentBlock (..), Message, pattern Message, Role (..), ToolResultPart (..)
-  , SomeProvider (..), Provider (..), CompletionResponse (..), StopReason (..), Usage (..) )
+  , SomeProvider (..), Provider (..), CompletionResponse (..), StopReason (..), Usage (..), ToolDefinition (..) )
 import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..))
 import Seal.Providers.Registry (KnownProvider (..), knownProviders)
@@ -84,12 +92,16 @@ import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.Session.Workdir (SessionExec (..))
 import Seal.Session.ExecCache (newSessionExecCache)
 import Seal.SourceControl.Clone (stubCloneDeps)
+import Seal.SourceControl.AccessCheck (AccessCause (..), AccessHow (..), AccessResult (..), BranchesResult (..), accessHeadline)
+import Seal.SourceControl.RefAdvert (RefAdvert (..))
+import Seal.Tools.Args (mkBranchName)
 import Seal.Tools.Exec.Types (RemotePath, mkRemotePath)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Exec.WorkdirFs (StubEntry (..), mkInMemWorkdirFs)
-import Seal.Security.Vault (VaultHandle (vhGet))
-import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVaultRuntime)
+import Seal.Security.Vault (VaultHandle (..))
+import Seal.Security.Vault.Age (VaultError (..))
+import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
   ( SessionRuntime (..), listSessions, newSession, saveSessionMeta )
@@ -100,16 +112,17 @@ import Seal.Session.Lock (newSessionLocks, newReplyRegistry, replySubscribe)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, newSessionAbortRegistry)
 import Seal.Tools.Exec.FileExplorer (mkFailClosedFileExplorer)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry, newSessionRepeatRegistry)
-import Seal.Skills.Backend qualified as Skill (noneBackend, sbCreate)
+import Seal.Skills.Backend qualified as Skill (markdownSkillBackend, noneBackend, sbCreate)
 import Seal.Skills.Types (Skill (..), mkSkillId)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..), mkRepoRegistryHandle)
+import Seal.SourceControl.Repo (SourceRepo (..))
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHandle)
 import Seal.Handles.Tab (TabKind (KindAi, KindHarness, KindProvider))
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Harness.Id (newHarnessId)
 import Seal.Command.Tab (noTabCloseNotifier)
-import Seal.Tabs (newTabsHandle, insertTabH)
-import Seal.Tabs.Types (TabRef (BoundSession, BoundHarness))
+import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
+import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession, BoundHarness))
 import Seal.Util.StrictIO (decodeFileStrict)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
@@ -172,9 +185,22 @@ stubHandle = ChannelHandle
 fakeMeta :: SessionMeta
 fakeMeta =
   let sid = case mkSessionId "test" of Right s -> s; Left _ -> error "sid"
-  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
 -- | Look up a string-keyed field in an Aeson object, for test assertions.
+-- | The @code@ of an error body.
+bodyCode :: BL.ByteString -> Maybe T.Text
+bodyCode = bodyField "code"
+
+-- | The @error@ message of an error body.
+bodyError :: BL.ByteString -> Maybe T.Text
+bodyError = bodyField "error"
+
+bodyField :: T.Text -> BL.ByteString -> Maybe T.Text
+bodyField k body = case A.decode body of
+  Just (A.Object o) | Just (A.String t) <- lookupK k o -> Just t
+  _ -> Nothing
+
 lookupK :: T.Text -> KeyMap.KeyMap A.Value -> Maybe A.Value
 lookupK key = KeyMap.lookup (Key.fromText key)
 
@@ -350,6 +376,8 @@ mkDepsFor paths = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
     }
@@ -456,6 +484,15 @@ healthField key mv = case mv of
 -- every caller (200 + a non-empty @session_id@ + no tab inserted — the
 -- handler must not touch TabsHandle, headless or not) and hands the decoded
 -- meta back so a test can assert on the persisted channel label.
+-- | A bare session made through POST /api/sessions/new on @app@.
+postSessionNewIn :: Application -> A.Value -> IO SessionId
+postSessionNewIn app body = do
+  (status, respBody) <- runAppBody app =<< testPost ["api", "sessions", "new"] (A.encode body)
+  status `shouldBe` 200
+  case A.decode respBody of
+    Just (A.Object o) | Just (A.String t) <- lookupK "session_id" o, Right sid <- mkSessionId t -> pure sid
+    _ -> fail ("no session_id in " <> show respBody)
+
 postSessionNewMeta :: A.Value -> IO SessionMeta
 postSessionNewMeta body = withSystemTempDirectory "seal-api-new-session" $ \d -> do
   createDirectoryIfMissing True (d </> "sessions")
@@ -575,6 +612,8 @@ mkProviderTestDeps tmp cfgRoot vr = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig   = defaultSecurityConfig
     , adMkSessionExec    = Nothing
     }
@@ -625,11 +664,261 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 
+-- | The deps with a fresh broker, and a reader of the areas it announced
+-- as changed, in order.
+withChangeCapture :: ApiDeps -> IO (ApiDeps, IO [ChangedArea])
+withChangeCapture deps = do
+  broker <- newStreamBroker 10
+  ref <- newIORef []
+  let sid = case mkSessionId "changes" of Right s -> s; Left _ -> error "sid"
+  _ <- subscribe broker sid (\case BeChanged a -> modifyIORef' ref (a :); _ -> pure ()) (pure ())
+  pure (deps { adBroker = Just broker }, reverse <$> readIORef ref)
+
+-- | Saves announce their settings area to open pages; refused ones announce nothing.
+changedSpec :: Spec
+changedSpec = describe "changed broadcasts" $ do
+  it "providers: a create, an update, the default and a delete each announce providers; a refused create does not" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      (deps, seen) <- withChangeCapture =<< mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      refused <- testPost ["api", "providers"] (A.encode (A.object [ "name" .= ("no-such-provider" :: T.Text) ]))
+      (refusedStatus, _) <- runAppBody app refused
+      refusedStatus `shouldSatisfy` (>= 400)
+      seen `shouldReturn` []
+      create <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("local-vllm" :: T.Text)
+          , "type" .= ("openai-compatible" :: T.Text)
+          , "api_key" .= ("sk-local" :: T.Text)
+          , "base_url" .= ("http://localhost:8000/v1" :: T.Text)
+          ]))
+      (createStatus, _) <- runAppBody app create
+      createStatus `shouldBe` 201
+      update <- testPut ["api", "providers", "local-vllm"] (A.encode (A.object [ "default_model" .= ("my-model" :: T.Text) ]))
+      (updateStatus, _) <- runAppBody app update
+      updateStatus `shouldBe` 200
+      dflt <- testPut ["api", "providers", "default"] (A.encode (A.object [ "provider" .= ("local-vllm" :: T.Text) ]))
+      (defaultStatus, _) <- runAppBody app dflt
+      defaultStatus `shouldBe` 200
+      del <- testDelete ["api", "providers", "local-vllm"]
+      (deleteStatus, _) <- runAppBody app del
+      deleteStatus `shouldSatisfy` (\c -> c >= 200 && c < 300)
+      seen `shouldReturn` replicate 4 ChangedProviders
+
+  it "secrets: a store, an update and a delete each announce secrets with no name in the frame; a refused store does not" $ do
+    vault <- makeFakeVaultRuntime []
+    (deps, seen) <- withChangeCapture =<< mkProviderTestDeps "/tmp/seal-changed-secrets" "/tmp/seal-changed-secrets" vault
+    let app = apiApp deps
+    refused <- testPost ["api", "secrets"] (A.encode (A.object [ "name" .= ("" :: T.Text), "value" .= ("v" :: T.Text) ]))
+    runAppStatus app refused `shouldReturn` 400
+    seen `shouldReturn` []
+    store <- testPost ["api", "secrets"] (A.encode (A.object [ "name" .= ("API_KEY" :: T.Text), "value" .= ("s3cret" :: T.Text) ]))
+    runAppStatus app store `shouldReturn` 201
+    update <- testPut ["api", "secrets", "API_KEY"] (A.encode (A.object [ "value" .= ("n3w" :: T.Text) ]))
+    runAppStatus app update `shouldReturn` 200
+    runAppStatus app (testRequest methodDelete ["api", "secrets", "API_KEY"]) `shouldReturn` 204
+    seen `shouldReturn` replicate 3 ChangedSecrets
+    changedFrameType ChangedSecrets `shouldBe` "secrets-changed"
+
+  it "channels: a create, an update and a delete each announce channels; an update of an unknown channel does not" $
+    withSystemTempDirectory "seal-chan" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      (deps, seen) <- withChangeCapture =<< mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      refused <- testPut ["api", "channels", "nope"] (A.encode (A.object [ "label" .= ("x" :: T.Text) ]))
+      runAppStatus app refused `shouldReturn` 404
+      seen `shouldReturn` []
+      create <- testPost ["api", "channels"]
+        (A.encode (A.object [ "id" .= ("sig1" :: T.Text), "kind" .= ("signal" :: T.Text), "account" .= ("+15555550123" :: T.Text) ]))
+      runAppStatus app create `shouldReturn` 201
+      update <- testPut ["api", "channels", "sig1"] (A.encode (A.object [ "label" .= ("Sig One" :: T.Text) ]))
+      runAppStatus app update `shouldReturn` 200
+      runAppStatus app (testRequest methodDelete ["api", "channels", "sig1"]) `shouldReturn` 204
+      seen `shouldReturn` replicate 3 ChangedChannels
+
+  it "schedules: a create, an update and a delete each announce schedules; a refused create does not" $
+    withSystemTempDirectory "seal-cron-changed" $ \tmp -> do
+      let paths = fakePaths { spState = tmp </> "state", spConfig = tmp </> "config" }
+      createDirectoryIfMissing True (spState paths </> "sessions")
+      createDirectoryIfMissing True (spConfig paths)
+      base <- mkDepsFor paths
+      store <- memoryCronStore
+      (deps, seen) <- withChangeCapture (base { adCronStore = store })
+      let app = apiApp deps
+      refused <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("not a schedule" :: T.Text), "prompt" .= ("x" :: T.Text) ]))
+      refusedStatus <- runAppStatus app refused
+      refusedStatus `shouldSatisfy` (>= 400)
+      seen `shouldReturn` []
+      create <- testPost ["api", "cron"] (A.encode (A.object [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
+      (createStatus, body) <- runAppBody app create
+      createStatus `shouldBe` 201
+      jid <- case A.decode body :: Maybe A.Value of
+        Just (A.Object o) | Just (A.String i) <- lookupK "id" o -> pure i
+        _ -> expectationFailure "expected a cron job with an id" >> pure ""
+      update <- testPut ["api", "cron", jid] (A.encode (A.object [ "prompt" .= ("summarize again" :: T.Text) ]))
+      runAppStatus app update `shouldReturn` 200
+      deleteStatus <- runAppStatus app (testRequest methodDelete ["api", "cron", jid])
+      deleteStatus `shouldSatisfy` (\c -> c >= 200 && c < 300)
+      seen `shouldReturn` replicate 3 ChangedSchedules
+
+-- | The body of a JSON object reply, or an empty object.
+replyObject :: BL.ByteString -> KeyMap.KeyMap A.Value
+replyObject b = case A.decode b of
+  Just (A.Object o) -> o
+  _ -> KeyMap.empty
+
+-- | A text field of a JSON object.
+textAt :: T.Text -> KeyMap.KeyMap A.Value -> Maybe T.Text
+textAt k o = case lookupK k o of
+  Just (A.String t) -> Just t
+  _ -> Nothing
+
+-- | The @details@ object of an error reply.
+detailsOf :: BL.ByteString -> KeyMap.KeyMap A.Value
+detailsOf b = case lookupK "details" (replyObject b) of
+  Just (A.Object o) -> o
+  _ -> KeyMap.empty
+
+-- | A save that names the version it read is refused when the item was
+-- changed since; without one it is saved as before.
+staleSaveSpec :: Spec
+staleSaveSpec = describe "stale saves" $ do
+  let withApp body = withSystemTempDirectory "seal-stale" $ \tmp -> do
+        deps <- mkDepsFor fakePaths { spState = tmp }
+        body (apiApp deps)
+      createWriter app = do
+        req <- testPost ["api", "skills"] (A.encode (A.object
+          [ "id" .= ("writer" :: T.Text), "description" .= ("first" :: T.Text), "body" .= ("b" :: T.Text) ]))
+        (st, b) <- runAppBody app req
+        st `shouldBe` 201
+        pure (replyObject b)
+      putWriter app fields = do
+        req <- testPut ["api", "skills", "writer"] (A.encode (A.object fields))
+        runAppBody app req
+
+  it "lists versions among the server's features" $
+    gatewayFeatures `shouldContain` ["versions"]
+
+  it "a skill saved with the version it read is saved, with a new version" $ withApp $ \app -> do
+    created <- createWriter app
+    let v1 = textAt "version" created
+    v1 `shouldSatisfy` isJust
+    (st, b) <- putWriter app [ "description" .= ("second" :: T.Text), "if_version" .= v1 ]
+    st `shouldBe` 200
+    textAt "description" (replyObject b) `shouldBe` Just "second"
+    textAt "version" (replyObject b) `shouldSatisfy` (\v -> isJust v && v /= v1)
+
+  it "a skill saved with an older version is refused with the current skill, and stays as it is" $ withApp $ \app -> do
+    created <- createWriter app
+    let v1 = textAt "version" created
+    (st2, theirs) <- putWriter app [ "description" .= ("theirs" :: T.Text), "body" .= ("b" :: T.Text) ]
+    st2 `shouldBe` 200
+    (st, b) <- putWriter app [ "description" .= ("mine" :: T.Text), "body" .= ("b" :: T.Text), "if_version" .= v1 ]
+    st `shouldBe` 409
+    bodyCode b `shouldBe` Just "stale_version"
+    textAt "description" (detailsOf b) `shouldBe` Just "theirs"
+    textAt "version" (detailsOf b) `shouldBe` textAt "version" (replyObject theirs)
+    (_, now) <- runAppBody app (testRequest methodGet ["api", "skills", "writer"])
+    textAt "description" (replyObject now) `shouldBe` Just "theirs"
+
+  describe "schedules" $ do
+    let withSchedule body = withSystemTempDirectory "seal-stale-cron" $ \tmp -> do
+          base <- mkDepsFor fakePaths { spState = tmp }
+          store <- memoryCronStore
+          let app = apiApp base { adCronStore = store }
+          req <- testPost ["api", "cron"] (A.encode (A.object
+            [ "name" .= ("Daily" :: T.Text), "schedule" .= ("0 9 * * *" :: T.Text), "prompt" .= ("summarize" :: T.Text) ]))
+          (st, b) <- runAppBody app req
+          st `shouldBe` 201
+          let created = replyObject b
+          jid <- maybe (expectationFailure "expected an id" >> pure "") pure (textAt "id" created)
+          body app store jid created
+        putJob app jid fields = do
+          req <- testPut ["api", "cron", jid] (A.encode (A.object fields))
+          runAppBody app req
+
+    it "a schedule's list row and its own read carry the same version" $
+      withSchedule $ \app _ jid created -> do
+        (_, one) <- runAppBody app (testRequest methodGet ["api", "cron", jid])
+        (_, listed) <- runAppBody app (testRequest methodGet ["api", "cron"])
+        let rows = case A.decode listed of
+              Just [A.Object o] -> o
+              _ -> KeyMap.empty
+        textAt "version" created `shouldSatisfy` isJust
+        textAt "version" (replyObject one) `shouldBe` textAt "version" created
+        textAt "version" rows `shouldBe` textAt "version" created
+
+    it "a schedule saved with the version it read is saved" $
+      withSchedule $ \app _ jid created -> do
+        (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
+        st `shouldBe` 200
+        textAt "prompt" (replyObject b) `shouldBe` Just "mine"
+
+    it "a run recorded by the scheduler after the read leaves the save current" $
+      withSchedule $ \app store jid created -> do
+        let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
+            fired = UTCTime (fromGregorian 2026 7 1) 0
+        _ <- csModify store cid (\j -> j { cjLastFire = Just fired, cjRunCount = cjRunCount j + 1, cjConsecutiveFailures = 1, cjUpdatedAt = fired })
+        (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
+        st `shouldBe` 200
+        textAt "prompt" (replyObject b) `shouldBe` Just "mine"
+        lookupK "run_count" (replyObject b) `shouldBe` Just (A.Number 1)
+
+    it "the scheduler switching the schedule off after the read makes the save stale" $
+      withSchedule $ \app store jid created -> do
+        let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
+        _ <- csModify store cid (\j -> j { cjEnabled = not (cjEnabled j) })
+        (st, b) <- putJob app jid [ "prompt" .= ("mine" :: T.Text), "if_version" .= textAt "version" created ]
+        st `shouldBe` 409
+        bodyCode b `shouldBe` Just "stale_version"
+        textAt "prompt" (detailsOf b) `shouldBe` Just "summarize"
+        fmap cjPrompt <$> csRead store cid `shouldReturn` Just "summarize"
+
+    it "a schedule saved without a version is saved as before" $
+      withSchedule $ \app store jid _ -> do
+        let cid = case mkCronJobId jid of Right c -> c; Left _ -> error "cron id"
+        _ <- csModify store cid (\j -> j { cjRunCount = cjRunCount j + 1 })
+        (st, _) <- putJob app jid [ "prompt" .= ("mine" :: T.Text) ]
+        st `shouldBe` 200
+        fmap cjPrompt <$> csRead store cid `shouldReturn` Just "mine"
+
+
+-- | The tools an agent can be given: the names the model is offered, from
+-- the registry every session builds.
+toolsSpec :: Spec
+toolsSpec = describe "the tools list" $ do
+  it "is listed among the server's features as tools" $
+    gatewayFeatures `shouldContain` ["tools"]
+
+  it "GET /api/tools answers the names of the session registry's tools, in its order" $ do
+    let unused :: String -> a
+        unused what = error ("not needed for tool names: " <> what)
+        registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
+          (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
+          (unused "handoff") (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+        offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
+    deps <- mkDepsFor fakePaths
+    (st, b) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "tools"])
+    st `shouldBe` 200
+    A.decode b `shouldBe` Just (map (\n -> A.object [ "name" .= n ]) offered)
+    offered `shouldContain` ["SHELL_EXEC"]
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
+  changedSpec
+  staleSaveSpec
+  toolsSpec
   -- Shared temp dir for all mkApp-based tests. POST /api/tabs/new with
   -- kind=provider calls newSession, which writes session.json under
   -- spState/sessions/. With spState="" that resolves to ./sessions/ in the
@@ -836,6 +1125,93 @@ spec = describe "Seal.Gateway.API" $ do
     meta <- readSessionMeta pathsB childSid
     smRepoUrl meta `shouldBe` Nothing
 
+  it "a fork through POST /api/tabs/new leaves no folder when no tab is free, and links back when one is" $ do
+    dir <- withSystemTempDirectory "seal-api-tab-fork" $ \d -> do
+      createDirectoryIfMissing True (d </> "sessions")
+      pure d
+    let pathsF = fakePaths { spState = dir }
+    deps <- mkDepsFor pathsF
+    let appF = apiApp deps
+    parent <- postSessionNewIn appF (A.object [])
+    BS.writeFile (sessionConversationPath pathsF parent) (userConvLine "one")
+    replicateM_ 36 $ do
+      hid <- newHarnessId
+      void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
+    threadDelay 20000
+    let forkReq = testPost ["api", "tabs", "new"]
+          (A.encode (A.object
+            [ "kind" .= ("provider" :: T.Text), "provider" .= ("anthropic" :: T.Text), "model" .= ("claude-sonnet-4" :: T.Text)
+            , "branch_from" .= sessionIdText parent, "branch_conv_len" .= (1 :: Int) ]))
+    full <- runAppStatus appF =<< forkReq
+    full `shouldBe` 400
+    listDirectory (dir </> "sessions") `shouldReturn` [T.unpack (sessionIdText parent)]
+    -- The same state with tabs free: the fork is made and links back.
+    appFree <- apiApp <$> mkDepsFor pathsF
+    (status, body) <- runAppBody appFree =<< forkReq
+    status `shouldBe` 200
+    child <- case A.decode body of
+      Just (A.Object o) | Just (A.String t) <- lookupK "session_id" o, Right c <- mkSessionId t -> pure c
+      _ -> fail ("no session_id in " <> show body)
+    smBranchedFrom <$> readSessionMeta pathsF child `shouldReturn` Just parent
+
+  it "POST /api/sessions/new with branch fields forks without a tab, even with all 36 tabs in use" $ do
+    dir <- withSystemTempDirectory "seal-api-fork" $ \d -> do
+      createDirectoryIfMissing True (d </> "sessions")
+      pure d
+    let pathsF = fakePaths { spState = dir }
+    deps <- mkDepsFor pathsF
+    replicateM_ 36 $ do
+      hid <- newHarnessId
+      void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
+    let appF = apiApp deps
+    parent <- postSessionNewIn appF (A.object [])
+    BS.writeFile (sessionConversationPath pathsF parent)
+      (BS.concat [ userConvLine "one", userConvLine "two", userConvLine "three" ])
+    -- Session ids are minted to the millisecond.
+    threadDelay 20000
+    (status, body) <- runAppBody appF =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (2 :: Int) ]))
+    status `shouldBe` 200
+    child <- case A.decode body of
+      Just (A.Object o) | Just (A.String t) <- lookupK "session_id" o, Right c <- mkSessionId t -> pure c
+      _ -> fail ("no session_id in " <> show body)
+    BS.readFile (sessionConversationPath pathsF child)
+      `shouldReturn` BS.concat [ userConvLine "one", userConvLine "two" ]
+    BS.readFile (sessionConversationPath pathsF parent)
+      `shouldReturn` BS.concat [ userConvLine "one", userConvLine "two", userConvLine "three" ]
+    (_, listBody) <- runAppBody appF (testRequest methodGet ["api", "sessions"])
+    let infos = fromMaybe [] (A.decode listBody :: Maybe [A.Object])
+        childInfo = [ o | o <- infos, lookupK "id" o == Just (A.String (sessionIdText child)) ]
+    map (lookupK "branchedFrom") childInfo `shouldBe` [Just (A.String (sessionIdText parent))]
+
+  it "a fork that fails partway leaves no folder behind" $ do
+    dir <- withSystemTempDirectory "seal-api-fork-fail" $ \d -> do
+      createDirectoryIfMissing True (d </> "sessions")
+      pure d
+    let pathsF = fakePaths { spState = dir }
+    appF <- apiApp <$> mkDepsFor pathsF
+    parent <- postSessionNewIn appF (A.object [])
+    BS.writeFile (sessionConversationPath pathsF parent) (userConvLine "one")
+    -- The conversation is copied, then reading the entries fails.
+    let entries = sessionEntriesPath pathsF parent
+    BS.writeFile entries "{}\n"
+    setPermissions entries emptyPermissions
+    threadDelay 20000
+    status <- runAppStatus appF =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (1 :: Int) ]))
+    setPermissions entries (setOwnerReadable True (setOwnerWritable True emptyPermissions))
+    status `shouldBe` 500
+    listDirectory (dir </> "sessions") `shouldReturn` [T.unpack (sessionIdText parent)]
+
+  it "POST /api/sessions/new refuses a fork of an unknown session, or one without a length" $ do
+    app <- mkApp
+    unknown <- runAppStatus app =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= ("20260101-000000-000" :: T.Text), "branch_conv_len" .= (1 :: Int) ]))
+    unknown `shouldBe` 404
+    noLen <- runAppStatus app =<< testPost ["api", "sessions", "new"]
+      (A.encode (A.object [ "branch_from" .= ("20260101-000000-000" :: T.Text) ]))
+    noLen `shouldBe` 400
+
   it "POST /api/tabs/new with kind=shell returns 501" $ do
     app <- mkApp
     req <- testPost ["api", "tabs", "new"]
@@ -876,6 +1252,24 @@ spec = describe "Seal.Gateway.API" $ do
     metaExplicit <- postSessionNewMeta (A.object [ "headless" .= False ])
     smChannel metaExplicit `shouldBe` "web"
 
+
+  it "POST /api/sessions/new marks an agent named in the request as the person's choice" $ do
+    chosen <- postSessionNewMeta (A.object [ "agent" .= ("zoe" :: T.Text) ])
+    (agentDefIdText <$> smAgent chosen) `shouldBe` Just "zoe"
+    smAgentChosen chosen `shouldBe` True
+    -- Without one the session gets the default, which nobody chose.
+    unchosen <- postSessionNewMeta (A.object [])
+    smAgentChosen unchosen `shouldBe` False
+
+  it "POST /api/sessions/new marks a provider or model named in the request as the person's choice" $ do
+    picked <- postSessionNewMeta (A.object [ "provider" .= ("ollama" :: T.Text), "model" .= ("qwen3" :: T.Text) ])
+    smModel picked `shouldBe` "qwen3"
+    smModelChosen picked `shouldBe` True
+    onlyProvider <- postSessionNewMeta (A.object [ "provider" .= ("ollama" :: T.Text) ])
+    smModelChosen onlyProvider `shouldBe` True
+    -- Without either the session runs the default model, which nobody chose.
+    unpicked <- postSessionNewMeta (A.object [ "agent" .= ("zoe" :: T.Text) ])
+    smModelChosen unpicked `shouldBe` False
 
   it "POST /api/sessions/new honors an explicit channel (chat-channel origin)" $ do
     metaTg <- postSessionNewMeta (A.object [ "channel" .= ("telegram" :: T.Text) ])
@@ -1020,10 +1414,34 @@ spec = describe "Seal.Gateway.API" $ do
                          , "machine" .= ("tokyo" :: T.Text) ])
         m `shouldBe` Just "tokyo"
 
-    it "POST /api/sessions/new records nothing when machine is omitted" $
+    it "a fork through POST /api/sessions/new stays on the parent's machine" $
+      withMachineSessionEnv $ \deps paths -> do
+        let app = apiApp deps
+        parent <- postSessionNewIn app (A.object [ "machine" .= ("tokyo" :: T.Text) ])
+        BS.writeFile (sessionConversationPath paths parent) (userConvLine "one")
+        -- Session ids are minted to the millisecond.
+        threadDelay 20000
+        m <- machineOfNewSession deps paths
+               (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (1 :: Int) ])
+        m `shouldBe` Just "tokyo"
+
+    it "the server lists machines among its features" $
+      gatewayFeatures `shouldContain` ["machines"]
+
+    it "POST /api/sessions/new records the default machine when machine is omitted" $
+      -- A session runs where it started: a later change of the default
+      -- must not move it.
       withMachineSessionEnv $ \deps paths -> do
         m <- machineOfNewSession deps paths (A.object [ "channel" .= ("telegram" :: T.Text) ])
-        m `shouldBe` Nothing
+        m `shouldBe` Just "arrakis"
+
+    it "POST /api/sessions/new records local when no default is set and local is allowed" $
+      withSystemTempDirectory "seal-machine-local" $ \tmp -> do
+        createDirectoryIfMissing True (tmp </> "sessions")
+        let paths = fakePaths { spState = tmp, spHome = tmp, spConfig = tmp }
+        deps <- mkDepsFor paths
+        m <- machineOfNewSession deps paths (A.object [])
+        m `shouldBe` Just "local"
 
     it "POST /api/sessions/new rejects an unknown machine with 400 and mints nothing" $
       withMachineSessionEnv $ \deps paths -> do
@@ -1406,8 +1824,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
@@ -1436,8 +1855,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       let longMsg = T.replicate 100 "x"
           convLine :: Message -> BL.ByteString
@@ -1467,8 +1887,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -1490,8 +1911,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
@@ -1530,8 +1952,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -1553,8 +1976,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       -- Two completed responses; the LAST one's occupancy (400+50) is what the
       -- status bar must show. A cumulative sum (or a per-window reduce) would
@@ -1576,6 +2000,66 @@ spec = describe "Seal.Gateway.API" $ do
             (A.Object m : _) -> m
             _ -> error "first session not an object"
       lookupK "tokensUsed" o `shouldBe` Just (A.Number 450)
+      -- tokensTotal is the whole session's sum: (100+20) + (400+50).
+      lookupK "tokensTotal" o `shouldBe` Just (A.Number 570)
+
+  it "GET /api/sessions reports lastActive as the newest entry's time, not the creation time" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-042"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
+      saveSessionMeta paths meta
+      BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
+        [ "{\"id\":\"r1\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
+        , "{\"id\":\"a1\",\"ts\":\"2026-07-01T12:00:01.234Z\",\"kind\":\"response\",\"convLen\":2}"
+        , "{\"id\":\"h1\",\"ts\":\"2026-07-02T08:30:00.000Z\",\"kind\":\"harness\",\"convLen\":0}"
+        ]
+      deps <- mkDepsFor paths
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "sessions"])
+      status `shouldBe` 200
+      let o = case A.decode body :: Maybe [A.Value] of
+            Just (A.Object m : _) -> m
+            other -> error ("unexpected sessions body: " ++ show other)
+          expected = UTCTime (fromGregorian 2026 7 2) (8 * 3600 + 30 * 60)
+          asTime v = case A.fromJSON v of
+            A.Success t -> Just (t :: UTCTime)
+            A.Error _ -> Nothing
+      (lookupK "lastActive" o >>= asTime) `shouldBe` Just expected
+      (lookupK "createdAt" o >>= asTime) `shouldBe` Just (UTCTime (fromGregorian 2026 7 1) 0)
+
+  it "GET /api/lists gives each session its newest entry's id and time" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-042"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
+      saveSessionMeta paths meta
+      BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
+        [ "{\"id\":\"r1\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
+        , "{\"id\":\"a1\",\"ts\":\"2026-07-01T12:00:01.234Z\",\"kind\":\"response\",\"convLen\":2}"
+        , "{\"id\":\"h1\",\"ts\":\"2026-07-01T12:00:02.000Z\",\"kind\":\"harness\",\"convLen\":0}"
+        ]
+      deps <- mkDepsFor paths
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      let o = case A.decode body :: Maybe A.Value of
+            Just (A.Object top) -> case lookupK "recentSessions" top of
+              Just (A.Array xs) | [A.Object m] <- foldr (:) [] xs -> m
+              other -> error ("unexpected recentSessions: " ++ show other)
+            other -> error ("unexpected lists body: " ++ show other)
+      lookupK "lastEntryId" o `shouldBe` Just (A.String "a1")
+      lookupK "lastEntryAt" o `shouldBe` Just (A.String "2026-07-01T12:00:01.234Z")
 
   it "GET /api/sessions returns null tokensUsed when no response reported usage" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
@@ -1585,8 +2069,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -1599,6 +2084,7 @@ spec = describe "Seal.Gateway.API" $ do
             (A.Object m : _) -> m
             _ -> error "first session not an object"
       lookupK "tokensUsed" o `shouldBe` Just A.Null
+      lookupK "tokensTotal" o `shouldBe` Just A.Null
 
   it "GET /api/sessions/archived returns 200 with [] when none archived" $ do
     app <- mkApp
@@ -1794,6 +2280,50 @@ spec = describe "Seal.Gateway.API" $ do
               lookupK "text" po `shouldBe` Just (A.String "module Main where")
             _ -> error ("content part is not an object: " ++ show p0)
         other -> error ("content is not an array: " ++ show other)
+
+  it "GET /api/sessions/<sid>/transcript?preview_bytes shortens a long tool result and says where it is" $
+    withBigToolResult $ \app sidTxt big -> do
+      let partOf body = case A.decode body :: Maybe [A.Value] of
+            Just xs -> listToMaybe (drop 2 xs) >>= toolResultPart
+            Nothing -> Nothing
+      (_, full) <- runAppBody app (testRequest methodGet ["api", "sessions", sidTxt, "transcript"])
+      (partOf full >>= lookupK "text") `shouldBe` Just (A.String big)
+      (status, body) <- runAppBody app
+        (testRequestWithQuery ["api", "sessions", sidTxt, "transcript"] [("preview_bytes", Just "16")])
+      status `shouldBe` 200
+      let short = partOf body
+      (short >>= lookupK "text") `shouldBe` Just (A.String (T.take 16 big))
+      (short >>= lookupK "truncated") `shouldBe` Just (A.Bool True)
+      (short >>= lookupK "totalBytes") `shouldBe` Just (A.toJSON (T.length big))
+      (short >>= lookupK "ref") `shouldBe` Just (A.object ["entryId" .= ("2" :: T.Text), "block" .= (0 :: Int), "part" .= (0 :: Int)])
+
+  it "GET /api/sessions/<sid>/transcript/tool-result gives slices that join to the whole result" $
+    withBigToolResult $ \app sidTxt big -> do
+      let ask offset = runAppBody app (testRequestWithQuery ["api", "sessions", sidTxt, "transcript", "tool-result"]
+            [("entry", Just "2"), ("block", Just "0"), ("part", Just "0"), ("offset", Just (BC.pack (show offset))), ("limit", Just "300")])
+          collect :: Int -> Int -> IO [T.Text]
+          collect n offset
+            | n > 10 = error "did not end"
+            | otherwise = do
+                (status, body) <- ask offset
+                status `shouldBe` 200
+                case A.decode body of
+                  Just (A.Object o) -> do
+                    lookupK "offset" o `shouldBe` Just (A.toJSON offset)
+                    lookupK "totalBytes" o `shouldBe` Just (A.toJSON (T.length big))
+                    let text = case lookupK "text" o of Just (A.String t) -> t; _ -> error "no text"
+                    case lookupK "nextOffset" o of
+                      Just (A.Number next) -> (text :) <$> collect (n + 1) (round next)
+                      _ -> pure [text]
+                  _ -> error ("not an object: " <> show body)
+      slices <- collect 0 16
+      map T.length slices `shouldBe` [300, 300, 300, 84]
+      T.concat (T.take 16 big : slices) `shouldBe` big
+      (past, _) <- ask (1001 :: Int)
+      past `shouldBe` 400
+      (other, _) <- runAppBody app (testRequestWithQuery ["api", "sessions", sidTxt, "transcript", "tool-result"]
+        [("entry", Just "1"), ("block", Just "0"), ("part", Just "0"), ("offset", Just "0")])
+      other `shouldBe` 404
 
   it "GET /api/sessions/<sid>/transcript pulls per-entry timestamps from entries.jsonl" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
@@ -2077,8 +2607,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2112,8 +2643,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = (SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0))
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False)
                   { smDescription = Just "old name" }
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
@@ -2140,8 +2672,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2157,8 +2690,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2185,6 +2719,29 @@ spec = describe "Seal.Gateway.API" $ do
         Just [A.Object o] -> lookupK "id" o `shouldBe` Just (A.String sidTxt)
         Just xs          -> error ("expected exactly 1 archived session, got " ++ show (length xs))
         Nothing          -> error "could not decode archived body"
+
+  it "PUT /api/sessions/<sid>/archived true closes that session's own tab" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-053"
+          otherTxt = "20260701-120000-054"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          other = case mkSessionId otherTxt of Right s -> s; Left _ -> error "sid"
+          mk s' = SessionMeta s' "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
+      saveSessionMeta paths (mk other)
+      saveSessionMeta paths (mk sid)
+      deps <- mkDepsFor paths
+      _ <- insertTabH (adTabsHandle deps) (BoundSession other) KindAi Nothing
+      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
+      req <- testPut ["api", "sessions", sidTxt, "archived"]
+        (A.encode (A.object [ "archived" .= True ]))
+      status <- runAppStatus (apiApp deps) req
+      status `shouldBe` 200
+      tl <- snapshotTabs (adTabsHandle deps)
+      map tRef (tlTabs tl) `shouldBe` [BoundSession other]
 
   it "GET /api/lists returns 200 with the partitioned shape (empty)" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
@@ -2229,6 +2786,65 @@ spec = describe "Seal.Gateway.API" $ do
             other -> error ("unexpected thinkingSessionIds: " ++ show other)
         other -> error ("unexpected lists body: " ++ show other)
 
+  it "GET /api/lists lists a session as working while its turn waits for a person" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      broker <- newStreamBroker 64
+      let sidA = case mkSessionId "20260701-120000-aaa" of Right s -> s; Left _ -> error "sidA"
+      _ <- addLiveTurn broker sidA "turn-1"
+      setThinking broker sidA False
+      setNeedsYou broker sidA 1 0
+      let app = apiApp deps { adBroker = Just broker }
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          lookupK "workingSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
+          -- The thinking set keeps its meaning for the chat channels.
+          lookupK "thinkingSessionIds" o `shouldBe` Just (A.Array mempty)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists lists the sessions waiting for a person" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      broker <- newStreamBroker 64
+      let sidA = case mkSessionId "20260701-120000-aaa" of Right s -> s; Left _ -> error "sidA"
+          sidB = case mkSessionId "20260701-120000-bbb" of Right s -> s; Left _ -> error "sidB"
+      setNeedsYou broker sidA 1 0
+      setNeedsYou broker sidB 0 0
+      let app = apiApp deps { adBroker = Just broker }
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          lookupK "needsYouSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/version reports this build's version, commit and system" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      deps <- mkDepsFor fakePaths { spState = stateDir }
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "version"])
+      status `shouldBe` 200
+      A.decode body `shouldBe` Just (A.object
+        [ "version" A..= sealVersion, "commit" A..= sealCommit, "system" A..= sealSystem ])
+
+  it "GET /api/lists lists the sessions with an unresolved problem" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      broker <- newStreamBroker 64
+      let sidA = case mkSessionId "20260701-120000-aaa" of Right s -> s; Left _ -> error "sidA"
+      setFailedSessions broker (Set.singleton sidA)
+      let app = apiApp deps { adBroker = Just broker }
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          lookupK "failedSessionIds" o `shouldBe` Just (A.toJSON ["20260701-120000-aaa" :: T.Text])
+        other -> error ("unexpected lists body: " ++ show other)
+
   it "GET /api/lists partitions: a session with a tab appears in tabSessions, not recentSessions" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -2237,8 +2853,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       -- Insert a tab binding this sid
@@ -2268,8 +2885,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
@@ -2285,7 +2903,7 @@ spec = describe "Seal.Gateway.API" $ do
           lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
         other -> error ("unexpected lists body: " ++ show other)
 
-  it "GET /api/lists partitions: an archived+tab-bound session appears in tabSessions (tab wins)" $
+  it "GET /api/lists partitions: an archived+tab-bound session appears in archivedSessions (the flag wins)" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
           sidTxt = "20260701-120000-063"
@@ -2293,8 +2911,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
@@ -2304,11 +2923,11 @@ spec = describe "Seal.Gateway.API" $ do
       status `shouldBe` 200
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> do
-          case lookupK "tabSessions" o of
+          case lookupK "archivedSessions" o of
             Just (A.Array xs) -> length xs `shouldBe` 1
-            other -> error ("unexpected tabSessions: " ++ show other)
-          -- NOT in archivedSessions (the tab wins)
-          lookupK "archivedSessions" o `shouldBe` Just (A.Array mempty)
+            other -> error ("unexpected archivedSessions: " ++ show other)
+          -- NOT in tabSessions (an archived session stays archived)
+          lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
         other -> error ("unexpected lists body: " ++ show other)
 
   it "PUT /api/sessions/<sid>/archived with archived:false unarchives (removes marker, returns to /sessions)" $
@@ -2319,8 +2938,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
@@ -2358,8 +2978,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2376,8 +2997,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2385,6 +3007,28 @@ spec = describe "Seal.Gateway.API" $ do
         (A.encode (A.object [ "prompt" .= ("" :: T.Text) ]))
       status <- runAppStatus app req
       status `shouldBe` 200
+
+  it "GET /api/sessions reports the agent file a session uses, and nothing once it is removed" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      createDirectoryIfMissing True (stateDir </> "sessions")
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      sid <- postSessionNewIn app (A.object [])
+      let sidTxt = sessionIdText sid
+          agentFileOf = do
+            (_, body) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+            case A.decode body :: Maybe [A.Value] of
+              Just rows -> pure [ lookupK "agentFile" o | A.Object o <- rows, lookupK "id" o == Just (A.String sidTxt) ]
+              Nothing   -> fail ("expected a session list, got: " <> show body)
+      agentFileOf `shouldReturn` [Just A.Null]
+      put1 <- testPut ["api", "sessions", sidTxt, "prompt"]
+        (A.encode (A.object [ "prompt" .= ("You review." :: T.Text), "name" .= ("review.md" :: T.Text) ]))
+      runAppStatus app put1 `shouldReturn` 200
+      agentFileOf `shouldReturn` [Just (A.String "review.md")]
+      put2 <- testPut ["api", "sessions", sidTxt, "prompt"] (A.encode (A.object [ "prompt" .= ("" :: T.Text) ]))
+      runAppStatus app put2 `shouldReturn` 200
+      agentFileOf `shouldReturn` [Just A.Null]
 
   it "PUT /api/sessions/<sid>/prompt returns 404 when the session is missing" $ do
     app <- mkApp
@@ -2401,8 +3045,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2419,8 +3064,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2452,8 +3098,9 @@ spec = describe "Seal.Gateway.API" $ do
       createDirectoryIfMissing True sdir
       let aid = case mkAgentDefId "dev" of Right x -> x; Left _ -> error "aid"
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing (Just aid) (Just "one-off") Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2479,8 +3126,9 @@ spec = describe "Seal.Gateway.API" $ do
       createDirectoryIfMissing True sdir
       let aid = case mkAgentDefId "dev" of Right x -> x; Left _ -> error "aid"
           meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing (Just aid) Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2504,8 +3152,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing (Just "one-off") Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2532,8 +3181,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2556,8 +3206,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2586,8 +3237,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2604,8 +3256,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2627,8 +3280,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
           fileContent = "---\nid: my-uploaded-agent\n---\nYou are a helpful agent."
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
@@ -2654,8 +3308,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
           fileContent = "You are a helpful agent with no frontmatter."
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
@@ -2679,8 +3334,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing (Just "my-uploaded-agent") Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2702,8 +3358,9 @@ spec = describe "Seal.Gateway.API" $ do
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
       let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
                   (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2744,9 +3401,9 @@ spec = describe "Seal.Gateway.API" $ do
         ]
       let builder = case mkMachineName "builder" of
             Right n -> n; Left e -> error ("machine fixture: " <> T.unpack e)
-          meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing (Just builder) Nothing
+          meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing (Just builder) Nothing Nothing
                    (UTCTime (fromGregorian 2026 7 1) 0)
-                   (UTCTime (fromGregorian 2026 7 1) 0)
+                   (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -2815,6 +3472,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                  }
@@ -2902,6 +3561,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -2979,6 +3640,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -3008,6 +3671,55 @@ spec = describe "Seal.Gateway.API" $ do
       (A.encode (A.object [ "agent" .= ("bad id!" :: T.Text) ]))
     status <- runAppStatus app req
     status `shouldBe` 400
+
+  it "renaming the default agent moves the default to the new id" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, cfgPath) <- defaultAgentApp tmp ["zoe"]
+      put0 <- testPut ["api", "agents", "default"] (A.encode (A.object [ "agent" .= ("zoe" :: T.Text) ]))
+      runAppStatus app put0 >>= (`shouldBe` 200)
+      req <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "new_id" .= ("zara" :: T.Text) ]))
+      runAppStatus app req >>= (`shouldBe` 200)
+      fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right (Just "zara")
+
+  it "renaming an agent onto another agent's id is refused and keeps both" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, _) <- defaultAgentApp tmp ["zoe", "max"]
+      req <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "new_id" .= ("max" :: T.Text), "name" .= ("Zoe" :: T.Text) ]))
+      runAppStatus app req >>= (`shouldBe` 409)
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "agents"])
+      let ids = case A.decode body :: Maybe [A.Value] of
+            Just xs -> [ i | A.Object o <- xs, Just (A.String i) <- [lookupK "id" o] ]
+            Nothing -> []
+      ids `shouldBe` ["max", "zoe"]
+      (_, maxBody) <- runAppBody app (testRequest methodGet ["api", "agents", "max"])
+      case A.decode maxBody :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "displayName" o `shouldBe` Just (A.String "max")
+        _ -> expectationFailure "expected max"
+
+  it "an agent or skill group that isn't a plain name is refused" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, _) <- defaultAgentApp tmp ["zoe"]
+      forM_ ["../up", "a/b", ".hidden", "..", "/abs", "a\\b", "a.b"] $ \g -> do
+        post <- testPost ["api", "agents"] (A.encode (A.object [ "id" .= ("new1" :: T.Text), "group" .= (g :: T.Text) ]))
+        runAppStatus app post >>= (`shouldBe` 400)
+        put <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "group" .= (g :: T.Text) ]))
+        runAppStatus app put >>= (`shouldBe` 400)
+        skill <- testPost ["api", "skills"] (A.encode (A.object [ "id" .= ("s1" :: T.Text), "group" .= (g :: T.Text), "description" .= ("d" :: T.Text), "body" .= ("b" :: T.Text) ]))
+        runAppStatus app skill >>= (`shouldBe` 400)
+      ok <- testPut ["api", "agents", "zoe"] (A.encode (A.object [ "group" .= ("core-1" :: T.Text) ]))
+      runAppStatus app ok >>= (`shouldBe` 200)
+
+  it "deleting the default agent clears the default" $
+    withSystemTempDirectory "seal-default" $ \tmp -> do
+      (app, cfgPath) <- defaultAgentApp tmp ["zoe", "max"]
+      put0 <- testPut ["api", "agents", "default"] (A.encode (A.object [ "agent" .= ("zoe" :: T.Text) ]))
+      runAppStatus app put0 >>= (`shouldBe` 200)
+      delOther <- testDelete ["api", "agents", "max"]
+      runAppStatus app delOther >>= (`shouldBe` 204)
+      fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right (Just "zoe")
+      del <- testDelete ["api", "agents", "zoe"]
+      runAppStatus app del >>= (`shouldBe` 204)
+      fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right Nothing
 
   -- ── Agent CRUD ───────────────────────────────────────────────────────
   -- GET /api/agents now returns the full def (provider/model/system/tools)
@@ -3057,6 +3769,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3160,6 +3874,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3181,6 +3897,39 @@ spec = describe "Seal.Gateway.API" $ do
           Just (A.String t) -> t `shouldSatisfy` ("2026-01-01" `T.isInfixOf`)
           _ -> expectationFailure "expected created_at string"
       _ -> expectationFailure "expected JSON object for PUT"
+
+  it "PUT /api/agents/:id keeps the agent's spawn setting" $ do
+    deps <- mkDepsFor fakePaths
+    let t0 = UTCTime (fromGregorian 2026 1 1) 0
+        aid = case mkAgentDefId "eddy" of Right x -> x; Left _ -> error "aid"
+        seed = AgentDef aid "Eddy" "ollama" (ModelId "llama3.2") Nothing AllowAll Nothing Nothing Nothing (Just False) t0 t0 (mkSystemSessionId "manual")
+    adbUpdate (adAgentDefs deps) seed
+    req <- testPut ["api", "agents", "eddy"]
+      (A.encode (A.object [ "description" .= ("a new description" :: T.Text) ]))
+    runAppStatus (apiApp deps) req `shouldReturn` 200
+    fmap adAllowSpawn <$> adbRead (adAgentDefs deps) aid `shouldReturn` Just (Just False)
+
+  it "PUT /api/skills/:id moving a skill to another group leaves one file" $
+    withSystemTempDirectory "seal-skill-move" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          skillsDir = cfgRoot </> "skills"
+          t0 = UTCTime (fromGregorian 2026 1 1) 0
+          sid = case mkSkillId "x" of Right i -> i; Left _ -> error "sid"
+      ensureConfigRepo cfgRoot
+      skills <- Skill.markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
+      Skill.sbCreate skills (Skill sid "d" "b" (Just "A") t0 t0 (mkSystemSessionId "manual"))
+      deps0 <- mkDepsFor fakePaths
+      let deps = deps0 { adSkills = skills }
+      req <- testPut ["api", "skills", "user/A/x"]
+        (A.encode (A.object [ "group" .= ("B" :: T.Text), "description" .= ("d" :: T.Text) ]))
+      runAppStatus (apiApp deps) req `shouldReturn` 200
+      doesFileExist (skillsDir </> "A" </> "x.md") `shouldReturn` False
+      doesFileExist (skillsDir </> "B" </> "x.md") `shouldReturn` True
+      -- A rename that keeps the same file must not delete it.
+      req2 <- testPut ["api", "skills", "user/B/x"]
+        (A.encode (A.object [ "new_id" .= ("B/x" :: T.Text), "description" .= ("d" :: T.Text) ]))
+      runAppStatus (apiApp deps) req2 `shouldReturn` 200
+      doesFileExist (skillsDir </> "B" </> "x.md") `shouldReturn` True
 
   it "PUT /api/agents/:id on a missing def returns 404" $ do
     app <- mkApp
@@ -3228,6 +3977,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3295,6 +4046,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3343,6 +4096,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3443,6 +4198,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3509,6 +4266,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3574,6 +4333,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3633,6 +4394,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
           }
@@ -3701,9 +4464,149 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
+
+    describe "POST /api/repos/:id/check" $ do
+      let addRepo app = do
+            req <- testPost ["api", "repos"]
+              (A.encode (A.object
+                [ "id" .= ("docs" :: T.Text)
+                , "url" .= ("https://github.com/acme/docs.git" :: T.Text)
+                , "vcs_kind" .= ("github" :: T.Text)
+                , "credential" .= A.object [ "kind" .= ("pat" :: T.Text), "vault_key" .= ("seal-pat-docs" :: T.Text) ]
+                ]))
+            (st, _) <- runAppBody app req
+            st `shouldBe` 201
+          withCheck tmp answer = do
+            deps <- mkRepoApp tmp
+            seen <- newIORef []
+            let check r = modifyIORef' seen (r :) >> answer
+            pure (apiApp deps { adSetup = stubSetupDeps { sdCheckRepo = check } }, seen)
+          postCheck app rid = runAppBody app =<< testPost ["api", "repos", rid, "check"] ""
+          keysOf body = case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> Just (sort (map Key.toText (KeyMap.keys o)))
+            _ -> Nothing
+
+      it "a pass is 200 {ok, how, latencyMs} and checks the stored repository" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withCheck tmp (pure (Right (AccessOk AccessOverHttps 42)))
+          addRepo app
+          (st, body) <- postCheck app "docs"
+          st `shouldBe` 200
+          A.decode body `shouldBe` Just (A.object [ "ok" .= True, "how" .= ("https" :: T.Text), "latencyMs" .= (42 :: Int) ])
+          checked <- readIORef seen
+          map srUrl checked `shouldBe` ["https://github.com/acme/docs.git"]
+
+      it "a failure is 200 {ok:false, cause, error} with nothing else" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withCheck tmp (pure (Right (AccessFailed AccessTokenRejected)))
+          addRepo app
+          (st, body) <- postCheck app "docs"
+          st `shouldBe` 200
+          keysOf body `shouldBe` Just ["cause", "error", "ok"]
+          A.decode body `shouldBe` Just (A.object
+            [ "ok" .= False, "cause" .= ("token-rejected" :: T.Text), "error" .= accessHeadline AccessTokenRejected ])
+
+      it "an unknown repository is 404 and nothing is checked" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withCheck tmp (pure (Right (AccessOk AccessOverHttps 1)))
+          (st, _) <- postCheck app "nope"
+          st `shouldBe` 404
+          readIORef seen `shouldReturn` []
+
+      it "a malformed id is 400" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withCheck tmp (pure (Right (AccessOk AccessOverHttps 1)))
+          (st, _) <- postCheck app "bad.id"
+          st `shouldBe` 400
+          readIORef seen `shouldReturn` []
+
+      it "a vault that is not open gets the locked-vault answer, never a result" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withCheck tmp (pure (Left VaultLocked))
+          addRepo app
+          (st, body) <- postCheck app "docs"
+          st `shouldBe` 500
+          case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> do
+              lookupK "code" o `shouldBe` Just (A.String "vault_locked")
+              lookupK "ok" o `shouldBe` Nothing
+            _ -> expectationFailure "expected a JSON object"
+
+    describe "GET /api/repos/:id/branches" $ do
+      let addRepo app = do
+            req <- testPost ["api", "repos"]
+              (A.encode (A.object
+                [ "id" .= ("docs" :: T.Text)
+                , "url" .= ("https://github.com/acme/docs.git" :: T.Text)
+                , "vcs_kind" .= ("github" :: T.Text)
+                , "credential" .= A.object [ "kind" .= ("pat" :: T.Text), "vault_key" .= ("seal-pat-docs" :: T.Text) ]
+                ]))
+            (st, _) <- runAppBody app req
+            st `shouldBe` 201
+          withBranches tmp answer = do
+            deps <- mkRepoApp tmp
+            seen <- newIORef []
+            let list r = modifyIORef' seen (r :) >> answer
+            pure (apiApp deps { adSetup = stubSetupDeps { sdRepoBranches = list } }, seen)
+          getBranches app rid = runAppBody app (testRequest methodGet ["api", "repos", rid, "branches"])
+          keysOf body = case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> Just (sort (map Key.toText (KeyMap.keys o)))
+            _ -> Nothing
+          advert = RefAdvert
+            { _refAdvert_branches = either (const []) pure (mkBranchName "dev") <> either (const []) pure (mkBranchName "main")
+            , _refAdvert_default = either (const Nothing) Just (mkBranchName "main")
+            , _refAdvert_truncated = False
+            }
+
+      it "a list is 200 {ok, branches, default, truncated} for the stored repository" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withBranches tmp (pure (Right (BranchesOk advert)))
+          addRepo app
+          (st, body) <- getBranches app "docs"
+          st `shouldBe` 200
+          A.decode body `shouldBe` Just (A.object
+            [ "ok" .= True, "branches" .= (["dev", "main"] :: [T.Text]), "default" .= ("main" :: T.Text), "truncated" .= False ])
+          listed <- readIORef seen
+          map srUrl listed `shouldBe` ["https://github.com/acme/docs.git"]
+
+      it "a failure is 200 {ok:false, cause, error} with the access check's cause" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withBranches tmp (pure (Right (BranchesFailed AccessNotFound)))
+          addRepo app
+          (st, body) <- getBranches app "docs"
+          st `shouldBe` 200
+          keysOf body `shouldBe` Just ["cause", "error", "ok"]
+          A.decode body `shouldBe` Just (A.object
+            [ "ok" .= False, "cause" .= ("not-found" :: T.Text), "error" .= accessHeadline AccessNotFound ])
+
+      it "an unknown repository is 404 and nothing is asked" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withBranches tmp (pure (Right (BranchesOk advert)))
+          (st, _) <- getBranches app "nope"
+          st `shouldBe` 404
+          readIORef seen `shouldReturn` []
+
+      it "a malformed id is 400" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, seen) <- withBranches tmp (pure (Right (BranchesOk advert)))
+          (st, _) <- getBranches app "bad.id"
+          st `shouldBe` 400
+          readIORef seen `shouldReturn` []
+
+      it "a vault that is not open gets the locked-vault answer" $
+        withSystemTempDirectory "seal-repos" $ \tmp -> do
+          (app, _) <- withBranches tmp (pure (Left VaultLocked))
+          addRepo app
+          (st, body) <- getBranches app "docs"
+          st `shouldBe` 500
+          case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "vault_locked")
+            _ -> expectationFailure "expected a JSON object"
 
     it "GET /api/repos returns 200 + [] when the registry is empty" $
       withSystemTempDirectory "seal-repos" $ \tmp -> do
@@ -3974,6 +4877,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
                 , adSecurityConfig   = defaultSecurityConfig
                 , adMkSessionExec    = Nothing
                 }
@@ -4173,6 +5078,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
                 , adSecurityConfig   = defaultSecurityConfig
                 , adMkSessionExec    = Nothing
                 }
@@ -4254,6 +5161,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -4310,6 +5219,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
             , adSecurityConfig   = defaultSecurityConfig
             , adMkSessionExec    = Nothing
             }
@@ -4504,6 +5415,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
             , adSecurityConfig   = defaultSecurityConfig
             , adMkSessionExec    = Nothing
             }
@@ -4564,6 +5477,7 @@ spec = describe "Seal.Gateway.API" $ do
             Just (A.String e) -> "vault locked" `T.isInfixOf` e `shouldBe` True
             _ -> expectationFailure "expected error string"
           _ -> expectationFailure "expected error JSON object"
+        bodyCode body `shouldBe` Just "vault_locked"
 
     it "POST /api/repos with token + deploy_key → 400 \"token is only valid for pat/machine_user\"" $
       withSystemTempDirectory "seal-pat" $ \tmp -> do
@@ -4702,6 +5616,112 @@ spec = describe "Seal.Gateway.API" $ do
             vhGet vh "seal-machine_user-chg" `shouldReturn` Right "abc"
           Nothing -> expectationFailure "vault handle missing"
 
+    it "PUT /api/repos/:id changing sign-in keeps a stored secret the repository only used (not one Seal named for it)" $
+      withSystemTempDirectory "seal-pat" $ \tmp -> do
+        vr <- makeFakeVaultRuntime [("GH_PAT", "shared")]
+        deps <- mkVaultApp vr tmp
+        let app = apiApp deps
+        createReq <- testPost ["api", "repos"]
+          (A.encode (A.object
+            [ "id"       .= ("shr" :: T.Text)
+            , "url"      .= ("https://github.com/owner/shr.git" :: T.Text)
+            , "vcs_kind" .= ("github" :: T.Text)
+            , "credential" .= A.object
+                [ "kind"      .= ("pat" :: T.Text)
+                , "vault_key" .= ("GH_PAT" :: T.Text)
+                ]
+            ]))
+        (createSt, _) <- runAppBody app createReq
+        createSt `shouldBe` 201
+        putReq <- testPut ["api", "repos", "shr"]
+          (A.encode (A.object
+            [ "url"      .= ("https://github.com/owner/shr.git" :: T.Text)
+            , "vcs_kind" .= ("github" :: T.Text)
+            , "credential" .= A.object
+                [ "kind"      .= ("machine_user" :: T.Text)
+                , "vault_key" .= ("seal-machine_user-shr" :: T.Text)
+                , "username"  .= ("bot-account" :: T.Text)
+                ]
+            , "token"    .= ("abc" :: T.Text)
+            ]))
+        (st, _) <- runAppBody app putReq
+        st `shouldBe` 200
+        mh <- readIORef (vrHandleRef vr)
+        case mh of
+          Just vh -> do
+            vhGet vh "GH_PAT" `shouldReturn` Right "shared"
+            vhGet vh "seal-machine_user-shr" `shouldReturn` Right "abc"
+          Nothing -> expectationFailure "vault handle missing"
+
+    describe "a sign-in change that fails partway" $ do
+      -- The repository starts with a PAT stored under its own key; the
+      -- change moves it to a machine user with a new token under a new key.
+      -- Each write is failed in turn: the repository must keep a sign-in
+      -- whose secret is still in the vault.
+      let changeBody = A.encode (A.object
+            [ "url"      .= ("git@github.com:owner/swap.git" :: T.Text)
+            , "vcs_kind" .= ("git" :: T.Text)
+            , "credential" .= A.object
+                [ "kind"      .= ("machine_user" :: T.Text)
+                , "vault_key" .= ("seal-machine_user-swap" :: T.Text)
+                , "username"  .= ("bot-account" :: T.Text)
+                ]
+            , "token"    .= ("new-token" :: T.Text)
+            ])
+          -- Make the repository, then run the change with the vault handle
+          -- and registry adjusted; answers the status and, for the
+          -- repository's sign-in afterwards, its vault key and that key's secret.
+          change adjustVault adjustRegistry = withSystemTempDirectory "seal-swap" $ \tmp -> do
+            vr <- makeFakeVaultRuntime [("seal-pat-swap", "old-token")]
+            deps <- mkVaultApp vr tmp
+            createReq <- testPost ["api", "repos"] (A.encode (A.object
+              [ "id"       .= ("swap" :: T.Text)
+              , "url"      .= ("git@github.com:owner/swap.git" :: T.Text)
+              , "vcs_kind" .= ("git" :: T.Text)
+              , "credential" .= A.object [ "kind" .= ("pat" :: T.Text), "vault_key" .= ("seal-pat-swap" :: T.Text) ]
+              ]))
+            (createSt, _) <- runAppBody (apiApp deps) createReq
+            createSt `shouldBe` 201
+            vh <- maybe (fail "vault handle missing") pure =<< readIORef (vrHandleRef vr)
+            writeIORef (vrHandleRef vr) (Just (adjustVault vh))
+            putReq <- testPut ["api", "repos", "swap"] changeBody
+            (st, _) <- runAppBody (apiApp deps { adRepoRegistry = adjustRegistry (adRepoRegistry deps) }) putReq
+            (_, stored) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "repos", "swap"])
+            let key = case lookupK "credential" (replyObject stored) of
+                  Just (A.Object c) -> textAt "vault_key" c
+                  _ -> Nothing
+            secret <- maybe (pure (Left (VaultKeyNotFound ""))) (vhGet vh) key
+            pure (st, key, secret)
+          refuse :: Either VaultError a
+          refuse = Left (VaultBackendError "refused for the test")
+
+      it "is listed among the server's features as repo-signin-safe" $
+        gatewayFeatures `shouldContain` ["repo-signin-safe"]
+
+      it "the new secret can't be saved: the old sign-in stays" $ do
+        (st, key, secret) <- change (\vh -> vh { vhPut = \_ _ -> pure refuse }) id
+        st `shouldBe` 500
+        key `shouldBe` Just "seal-pat-swap"
+        secret `shouldBe` Right "old-token"
+
+      it "the list can't be saved: the old sign-in stays" $ do
+        (st, key, secret) <- change id (\h -> h { rrhMutate = \_ -> pure (Left "disk full") })
+        st `shouldBe` 500
+        key `shouldBe` Just "seal-pat-swap"
+        secret `shouldBe` Right "old-token"
+
+      it "the old secret can't be removed: the new sign-in works" $ do
+        (st, key, secret) <- change (\vh -> vh { vhDelete = \_ -> pure refuse }) id
+        st `shouldBe` 200
+        key `shouldBe` Just "seal-machine_user-swap"
+        secret `shouldBe` Right "new-token"
+
+      it "nothing fails: the new sign-in works and the old secret is gone" $ do
+        (st, key, secret) <- change id id
+        st `shouldBe` 200
+        key `shouldBe` Just "seal-machine_user-swap"
+        secret `shouldBe` Right "new-token"
+
     it "PUT /api/repos/:id changing kind WITHOUT token → 400" $
       withSystemTempDirectory "seal-pat" $ \tmp -> do
         vr <- makeFakeVaultRuntime [("seal-pat-chg2", "xyz")]
@@ -4737,6 +5757,42 @@ spec = describe "Seal.Gateway.API" $ do
             Just (A.String e) -> "no token supplied" `T.isInfixOf` e `shouldBe` True
             _ -> expectationFailure "expected error string"
           _ -> expectationFailure "expected error JSON object"
+
+    it "PUT /api/repos/:id changing only the bot account keeps the stored token" $
+      withSystemTempDirectory "seal-pat" $ \tmp -> do
+        vr <- makeFakeVaultRuntime [("seal-machine_user-bot", "kept-token")]
+        deps <- mkVaultApp vr tmp
+        let app = apiApp deps
+            body user = A.encode (A.object
+              [ "url"      .= ("https://github.com/owner/bot.git" :: T.Text)
+              , "vcs_kind" .= ("git" :: T.Text)
+              , "credential" .= A.object
+                  [ "kind"      .= ("machine_user" :: T.Text)
+                  , "vault_key" .= ("seal-machine_user-bot" :: T.Text)
+                  , "username"  .= (user :: T.Text)
+                  ]
+              ])
+        createReq <- testPost ["api", "repos"] (A.encode (A.object
+          [ "id" .= ("bot" :: T.Text), "url" .= ("https://github.com/owner/bot.git" :: T.Text)
+          , "vcs_kind" .= ("git" :: T.Text)
+          , "credential" .= A.object
+              [ "kind" .= ("machine_user" :: T.Text), "vault_key" .= ("seal-machine_user-bot" :: T.Text)
+              , "username" .= ("old-bot" :: T.Text) ]
+          ]))
+        (createSt, _) <- runAppBody app createReq
+        createSt `shouldBe` 201
+        putReq <- testPut ["api", "repos", "bot"] (body "new-bot")
+        (status, putBody) <- runAppBody app putReq
+        status `shouldBe` 200
+        case A.decode putBody :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "credential" o of
+            Just (A.Object c) -> lookupK "username" c `shouldBe` Just (A.String "new-bot")
+            _ -> expectationFailure "expected a credential object"
+          _ -> expectationFailure "expected JSON object for PUT"
+        mh <- readIORef (vrHandleRef vr)
+        case mh of
+          Nothing -> expectationFailure "expected an open vault"
+          Just vh -> vhGet vh "seal-machine_user-bot" `shouldReturn` Right "kept-token"
 
     it "PUT /api/repos/:id response body never contains the token value" $
       withSystemTempDirectory "seal-pat" $ \tmp -> do
@@ -4841,6 +5897,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                 }
@@ -5280,6 +6338,28 @@ spec = describe "Seal.Gateway.API" $ do
         Just (A.Object o) -> lookupK "defaultModel" o `shouldBe` Just (A.String "claude-sonnet-4")
         _ -> expectationFailure "expected JSON object"
 
+  it "PUT /api/providers/:name sets a built-in's address, and an empty one clears it; a custom one keeps its address" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig { rcProviders = Map.fromList
+        [("team-llm", ProviderConfig { pcDefaultModel = Just "m", pcBaseUrl = Just "http://localhost:8000/v1", pcModels = Nothing })] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+          put name u = do
+            req <- testPut ["api", "providers", name] (A.encode (A.object [ "base_url" .= (u :: T.Text) ]))
+            runAppStatus app req
+          baseOf name = fmap (fmap (\c -> pcBaseUrl =<< Map.lookup name (rcProviders c))) (loadRuntimeConfig cfgPath)
+      put "anthropic" "https://proxy.example.com" `shouldReturn` 200
+      baseOf "anthropic" `shouldReturn` Right (Just "https://proxy.example.com")
+      put "anthropic" "" `shouldReturn` 200
+      baseOf "anthropic" `shouldReturn` Right Nothing
+      put "team-llm" "" `shouldReturn` 200
+      baseOf "team-llm" `shouldReturn` Right (Just "http://localhost:8000/v1")
+
   it "POST + PUT /api/providers store the frequent-model list in config.toml" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -5346,6 +6426,181 @@ spec = describe "Seal.Gateway.API" $ do
       case eCfg of
         Right cfg -> rcDefaultProvider cfg `shouldBe` Nothing
         Left e    -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "DELETE /api/providers/ollama resets its saved address and models; another built-in keeps its section" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+          section = ProviderConfig { pcDefaultModel = Just "qwen3", pcBaseUrl = Just "http://gpu-box:11434", pcModels = Just ["qwen3"] }
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcDefaultProvider = Just "ollama"
+        , rcProviders = Map.fromList [("ollama", section), ("openai", section { pcBaseUrl = Nothing })] }
+      vault <- makeFakeVaultRuntime [("OPENAI_API_KEY", "sk-openai")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "ollama"]) `shouldReturn` 204
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "openai"]) `shouldReturn` 204
+      eCfg <- loadRuntimeConfig cfgPath
+      case eCfg of
+        Right cfg -> do
+          Map.member "ollama" (rcProviders cfg) `shouldBe` False
+          Map.member "openai" (rcProviders cfg) `shouldBe` True
+          rcDefaultProvider cfg `shouldBe` Nothing
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "DELETE /api/providers/:name leaves another provider's sign-in in place" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime [("ANTHROPIC_OAUTH_TOKENS", "tokens"), ("OPENAI_API_KEY", "sk-openai")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "openai"])
+        `shouldReturn` 204
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> do
+          fmap isRight (vhGet vh "ANTHROPIC_OAUTH_TOKENS") `shouldReturn` True
+          fmap isRight (vhGet vh "OPENAI_API_KEY") `shouldReturn` False
+
+  it "DELETE /api/providers/:name reports a key that can't be removed and changes nothing" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath (defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" })
+      vault <- vaultRuntimeFromHandle . Just =<< makeLockedVault
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      runAppStatus (apiApp deps) (testRequest methodDelete ["api", "providers", "anthropic"])
+        `shouldReturn` 500
+      fmap (fmap rcDefaultProvider) (loadRuntimeConfig cfgPath) `shouldReturn` Right (Just "anthropic")
+
+  it "a locked vault is reported with the vault_locked code, keeping the old message" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig (cfgRoot </> "config.toml") defaultRuntimeConfig
+      vault <- vaultRuntimeFromHandle . Just =<< makeLockedVault
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      updateReq <- testPut ["api", "providers", "openai"]
+        (A.encode (A.object [ "api_key" .= ("sk-rotated" :: T.Text) ]))
+      (st1, b1) <- runAppBody app updateReq
+      st1 `shouldBe` 500
+      bodyCode b1 `shouldBe` Just "vault_locked"
+      bodyError b1 `shouldBe` Just "VaultLocked"
+      (st2, b2) <- runAppBody app (testRequest methodGet ["api", "secrets"])
+      st2 `shouldBe` 500
+      bodyCode b2 `shouldBe` Just "vault_locked"
+      (st3, b3) <- runAppBody app (testRequest methodDelete ["api", "providers", "anthropic"])
+      st3 `shouldBe` 500
+      bodyCode b3 `shouldBe` Just "vault_locked"
+      chanReq <- testPost ["api", "channels"]
+        (A.encode (A.object
+          [ "id" .= ("tg" :: T.Text), "kind" .= ("telegram" :: T.Text)
+          , "token" .= ("new-token" :: T.Text) ]))
+      (st4, b4) <- runAppBody app chanReq
+      st4 `shouldBe` 500
+      bodyCode b4 `shouldBe` Just "vault_locked"
+
+  it "a key saved while no vault is open says whether the vault is locked or missing" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig (cfgRoot </> "config.toml") defaultRuntimeConfig
+      vault <- vaultRuntimeFromHandle Nothing
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      let paths = fakePaths { spConfig = cfgRoot }
+          app = apiApp deps0 { adPaths = paths }
+          save = testPost ["api", "providers"]
+            (A.encode (A.object [ "name" .= ("openai" :: T.Text), "api_key" .= ("sk-new" :: T.Text) ]))
+      (st1, b1) <- runAppBody app =<< save
+      st1 `shouldBe` 500
+      bodyCode b1 `shouldBe` Just "vault_not_open"
+      bodyField "state" b1 `shouldBe` Just "missing"
+      createDirectoryIfMissing True (cfgRoot </> "vault")
+      BS.writeFile (vaultFilePath paths) "sealed"
+      (_, b2) <- runAppBody app =<< save
+      bodyCode b2 `shouldBe` Just "vault_not_open"
+      bodyField "state" b2 `shouldBe` Just "locked"
+
+  it "an unreadable settings file is reported with the settings_unreadable code" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      BS.writeFile (cfgRoot </> "config.toml") "default_provider = [unclosed"
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      (st, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers"])
+      st `shouldBe` 503
+      bodyCode body `shouldBe` Just "settings_unreadable"
+      fmap ("settings file" `T.isInfixOf`) (bodyError body) `shouldBe` Just True
+
+  it "provider changes are refused while the settings file can't be read" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      BS.writeFile cfgPath "default_provider = [unclosed"
+      original <- BS.readFile cfgPath
+      vault <- makeFakeVaultRuntime [("OPENAI_API_KEY", "sk-old")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      createReq <- testPost ["api", "providers"]
+        (A.encode (A.object [ "name" .= ("anthropic" :: T.Text), "api_key" .= ("sk-new" :: T.Text) ]))
+      runAppStatus app createReq `shouldReturn` 503
+      updateReq <- testPut ["api", "providers", "openai"]
+        (A.encode (A.object [ "api_key" .= ("sk-rotated" :: T.Text) ]))
+      runAppStatus app updateReq `shouldReturn` 503
+      runAppStatus app (testRequest methodDelete ["api", "providers", "openai"]) `shouldReturn` 503
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> do
+          fmap isRight (vhGet vh "ANTHROPIC_API_KEY") `shouldReturn` False
+          vhGet vh "OPENAI_API_KEY" `shouldReturn` Right "sk-old"
+      BS.readFile cfgPath `shouldReturn` original
+
+  it "channel changes are refused while the settings file can't be read" $
+    withSystemTempDirectory "seal-chan" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      BS.writeFile cfgPath "default_provider = [unclosed"
+      original <- BS.readFile cfgPath
+      vault <- makeFakeVaultRuntime [("TELEGRAM_BOT_TOKEN_tg", "old-token")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      createReq <- testPost ["api", "channels"]
+        (A.encode (A.object
+          [ "id" .= ("tg" :: T.Text), "kind" .= ("telegram" :: T.Text)
+          , "token" .= ("new-token" :: T.Text) ]))
+      runAppStatus app createReq `shouldReturn` 503
+      runAppStatus app (testRequest methodDelete ["api", "channels", "tg"]) `shouldReturn` 503
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> vhGet vh "TELEGRAM_BOT_TOKEN_tg" `shouldReturn` Right "old-token"
+      BS.readFile cfgPath `shouldReturn` original
+
+  it "provider and channel lists report unreadable settings instead of an empty list" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      BS.writeFile (cfgRoot </> "config.toml") "default_provider = [unclosed"
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      runAppStatus app (testRequest methodGet ["api", "providers"]) `shouldReturn` 503
+      runAppStatus app (testRequest methodGet ["api", "providers", "all"]) `shouldReturn` 503
+      runAppStatus app (testRequest methodGet ["api", "channels"]) `shouldReturn` 503
 
   it "DELETE /api/providers/:name with unknown provider returns 400" $ do
     vault <- makeFakeVaultRuntime []
@@ -6329,6 +7584,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
                 }
@@ -6492,6 +7749,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
             }
           app = apiApp deps
       (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sidTxt, "agents"])
@@ -6527,6 +7786,7 @@ spec = describe "Seal.Gateway.API" $ do
       activeRef <- newIORef fakeMeta
       uiState <- newUiStateHandle (fakePaths { spState = tmp })
       execCache404 <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let sr = SessionRuntime { srPaths = fakePaths { spState = tmp }, srConfigPath = "", srActive = activeRef }
           sendDeps = SendDeps
             { sdPaths      = fakePaths { spState = tmp }
@@ -6557,11 +7817,14 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache404
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
         , sdWakeMutex = error "sdWakeMutex: unused on the 404 path"
         , sdEnableIdleWake = False
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -6590,6 +7853,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -6634,6 +7899,7 @@ spec = describe "Seal.Gateway.API" $ do
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           paths = SealPaths
@@ -6675,11 +7941,14 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -6708,6 +7977,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -6803,6 +8074,7 @@ spec = describe "Seal.Gateway.API" $ do
       testLocks <- newSessionLocks
       testLog <- testSealLogger
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let sid = case mkSessionId "e2e-fanout" of Right s -> s; Left _ -> error "sid"
           meta0 = fakeMeta { smId = sid, smChannel = "telegram" }
           paths = SealPaths
@@ -6855,11 +8127,14 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
             , sdResolveProviderOverride = Nothing
             , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             , sdAgentReg    = fakeAgentRegH
             }
           deps = ApiDeps
@@ -6888,6 +8163,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
             , adSecurityConfig = defaultSecurityConfig
             , adMkSessionExec = Nothing
             , adAgentRegistry    = fakeAgentRegH
@@ -6958,6 +8235,7 @@ spec = describe "Seal.Gateway.API" $ do
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
@@ -6991,11 +8269,14 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -7024,6 +8305,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7096,6 +8379,7 @@ spec = describe "Seal.Gateway.API" $ do
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
       execCache <- newSessionExecCache
+      attachmentStore <- newAttachmentStore
       let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
@@ -7129,11 +8413,14 @@ spec = describe "Seal.Gateway.API" $ do
             , sdExecCache   = execCache
             , sdRemoteRunner = Nothing
             , sdHostKeyAdoption = Nothing
+            , sdAttachments = attachmentStore
             , sdMkWorker    = Nothing
 , sdResolveProviderOverride = Nothing
 , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
             }
           deps = ApiDeps
             { adSessionRuntime  = sr
@@ -7162,6 +8449,8 @@ spec = describe "Seal.Gateway.API" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     , adSecurityConfig = defaultSecurityConfig
     , adMkSessionExec = Nothing
             }
@@ -7697,3 +8986,99 @@ spec = describe "Seal.Gateway.API" $ do
                 _ -> False
             _ -> False
         _ -> False
+
+-- | A session whose conversation holds one 1000-byte tool result, at
+-- entry "2", and the gateway app serving it.
+withBigToolResult :: (Application -> T.Text -> T.Text -> IO a) -> IO a
+withBigToolResult act =
+  withSystemTempDirectory "seal-api" $ \stateDir -> do
+    let paths = fakePaths { spState = stateDir }
+        sidTxt = "20260701-120000-042"
+        sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+        sdir = sessionDir paths sid
+        big = T.pack (take 1000 (cycle ['a' .. 'z']))
+        conv = [ Message User [CbText "read it"]
+               , Message Assistant [CbToolUse (ToolCallId "call_0") (OpName "FILE_READ") (A.object [])]
+               , Message User [CbToolResult (ToolCallId "call_0") [TrpText big] False]
+               , Message Assistant [CbText "done"]
+               ]
+    createDirectoryIfMissing True sdir
+    BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat [A.encode m <> "\n" | m <- conv]))
+    deps <- mkDepsFor paths
+    act (apiApp deps) sidTxt big
+
+-- | The first part of an entry's first tool result.
+toolResultPart :: A.Value -> Maybe (KeyMap.KeyMap A.Value)
+toolResultPart e = do
+  A.Object eo <- Just e
+  A.Object po <- lookupK "payload" eo
+  A.Array ms <- lookupK "messages" po
+  A.Object mo <- listToMaybe (V.toList ms)
+  A.Array bs <- lookupK "content" mo
+  A.Object bo <- listToMaybe (V.toList bs)
+  A.Array ps <- lookupK "content" bo
+  A.Object part <- listToMaybe (V.toList ps)
+  pure part
+
+-- | An app whose default agent is read from and written to a real
+-- config.toml under @tmp@, seeded with one empty def per id. Returns the
+-- app and the config path.
+defaultAgentApp :: FilePath -> [T.Text] -> IO (Application, FilePath)
+defaultAgentApp tmp ids = do
+  let cfgRoot = tmp </> "config"
+      cfgPath = cfgRoot </> "config.toml"
+  createDirectoryIfMissing True cfgRoot
+  ensureConfigRepo cfgRoot
+  let repo = openConfigRepo cfgRoot
+  backends <- newBackends (SealPaths { spHome = cfgRoot, spState = cfgRoot </> "state", spConfig = cfgRoot, spKeys = cfgRoot </> "keys", spCache = cfgRoot </> "cache" }) repo nullEmbeddingBackend
+  tabsH <- newTabsHandle
+  reg <- newHarnessRegistry
+  activeRef <- newIORef fakeMeta
+  uiState <- newUiStateHandle (fakePaths { spState = tmp })
+  let now = UTCTime (fromGregorian 2026 7 1) 0
+      adb = bAgentDefs backends
+  forM_ ids $ \t -> case mkAgentDefId t of
+    Right aid -> adbUpdate adb (AgentDef aid t "" (ModelId "") Nothing AllowAll Nothing Nothing Nothing Nothing now now (mkSystemSessionId "manual"))
+    Left e -> expectationFailure (T.unpack e)
+  let paths = fakePaths { spState = tmp, spConfig = cfgRoot }
+      sr = SessionRuntime { srPaths = paths, srConfigPath = cfgPath, srActive = activeRef }
+      deps = ApiDeps
+        { adSessionRuntime = sr
+        , adTabsHandle = tabsH
+        , adHarnessRegistry = reg
+        , adAdoptConsent = Just CcWeb
+        , adAgentDefs = adb
+        , adSkills = bSkills backends
+        , adProviders = pure knownProviders
+        , adOllamaReadiness = noOllamaReadiness
+        , adUiState = uiState
+        , adSend = Nothing
+        , adDefaultAgent = do
+            c <- loadRuntimeConfig cfgPath
+            pure (case c of Right cfg -> rcDefaultAgent cfg; Left _ -> Nothing)
+        , adBroker = Nothing
+        , adTabCloseNotifier = noTabCloseNotifier
+        , adRepoRegistry = fakeRepoRegistryHandle
+        , adAgentRegistry = fakeAgentRegH
+        , adConfigRepo = openConfigRepo "/tmp/nonexistent-seal-test"
+        , adVault = fakeLockedVaultRuntime
+        , adCanonicalOrigin = Nothing
+        , adSetup = stubSetupDeps
+        , adPaths = fakePaths
+        , adWsHealth = pure (StreamHealth "up" 8081)
+        , adAbortReg = testAbortReg
+        , adCronStore = stubCronStore
+        , adFileExplorer = mkFailClosedFileExplorer
+        , adFileExplorerEnabled = False
+        , adDownloadPromptBytes = 268435456
+        , adDownloadChunkBytes = 4194304
+        , adMediaPreviewBytes = 33554432
+        , adDownloadAllowBlocked = False
+        , adHttpManager = Nothing
+        , adIconCache = Nothing
+        , adHealth = Nothing
+        , adPartCache = Nothing
+        , adSecurityConfig = defaultSecurityConfig
+        , adMkSessionExec = Nothing
+        }
+  pure (apiApp deps, cfgPath)

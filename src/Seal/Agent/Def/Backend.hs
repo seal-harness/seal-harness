@@ -54,6 +54,7 @@ module Seal.Agent.Def.Backend
   , staticAgentDefBackend
     -- * Codecs + DirScheme helpers (re-exported from Seal.Agent.Def.Workdir)
   , encodeAgentDef
+  , defPath
   , decodeAgentDef
   , composeDirSystemPrompt
   , defaultSectionCharLimit
@@ -77,7 +78,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory
-  , removeFile, renameFile )
+  , removeDirectory, removeFile, renameFile )
 import System.FilePath (takeDirectory, (</>), (<.>))
 import System.Posix.Files (setFileMode)
 
@@ -85,6 +86,7 @@ import Seal.Agent.Def.Types
   ( AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText
   , sanitizeAgentTextField, agentFieldCapSmall
   )
+import Seal.Core.GroupName (checkGroupName)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Text.LineFile (maxScanBytes)
@@ -136,33 +138,43 @@ defDir dir aid = dir </> T.unpack (agentDefIdText aid)
 -- is empty) lives at @\<root\>\/\<id\>.md@ (back-compat with the flat
 -- layout). The group directory is created on write. Mirrors
 -- 'Seal.Skills.Backend.skillPath'.
-defPath :: FilePath -> AgentDef -> FilePath
-defPath root d =
-  case adGroup d of
-    Just g | not (T.null (T.strip g)) ->
-      root </> T.unpack (T.strip g) </> T.unpack (agentDefIdText (adId d)) <.> "md"
-    _ -> defFile root (adId d)
+--
+-- A group must be a plain name ('checkGroupName'); any other group is
+-- refused with 'Left', never rewritten.
+defPath :: FilePath -> AgentDef -> Either Text FilePath
+defPath root d = fmap (root </>) (defRelPath d)
+
+-- | The def's file relative to the agents folder (see 'defPath').
+defRelPath :: AgentDef -> Either Text FilePath
+defRelPath d =
+  case T.strip <$> adGroup d of
+    Just g | not (T.null g) ->
+      (T.unpack g </> base) <$ checkGroupName g
+    _ -> Right base
+  where
+    base = T.unpack (agentDefIdText (adId d)) <.> "md"
 
 -- | Write one def to disk (atomic) and auto-commit. Honors 'adGroup': a
 -- grouped def is written under @\<root\>\/\<group\>\/\<id\>.md@ (the group
 -- directory is created if absent); an ungrouped def is written flat at
 -- @\<root\>\/\<id\>.md@. The git commit path is relative to the config repo
--- root and encodes the group when present.
+-- root and encodes the group when present. Fails with an 'IOError', writing
+-- nothing, when the group is not a plain name.
 writeAgentDef :: FilePath -> ConfigRepo -> AgentDef -> IO ()
 writeAgentDef dir repo d = do
-  let path = defPath dir d
+  relPath <- either (ioError . userError . T.unpack) pure (defRelPath d)
+  let path = dir </> relPath
       tmp  = path <.> "tmp"
       parent = takeDirectory path
   createDirectoryIfMissing True parent
   TIO.writeFile tmp (encodeAgentDef d)
   setFileMode tmp 0o600
   renameFile tmp path
-  let rel = "agents" </> case adGroup d of
-        Just g | not (T.null (T.strip g)) ->
-          T.unpack (T.strip g) </> (T.unpack (agentDefIdText (adId d)) <.> "md")
-        _ -> T.unpack (agentDefIdText (adId d)) <.> "md"
+  let rel = "agents" </> relPath
   _ <- gitCommitAll repo rel ("seal: AGENT_DEF write " <> agentDefIdText (adId d))
-  pure ()
+  -- A def moved to another group (or out of one) leaves its old file
+  -- behind; remove it so the def lives in exactly one place.
+  removeDefFiles dir repo (adId d) (Just path) ("seal: AGENT_DEF move " <> agentDefIdText (adId d))
 
 -- | Delete one def file and auto-commit. Idempotent (no-op if the file is
 -- absent). Searches both the grouped and flat layouts: a def written under
@@ -171,17 +183,27 @@ writeAgentDef dir repo d = do
 -- PureClaw-style subdirectories (a directory is a human-authored import
 -- path; the model does not delete those).
 deleteAgentDef :: FilePath -> ConfigRepo -> AgentDefId -> IO ()
-deleteAgentDef dir repo aid = do
+deleteAgentDef dir repo aid =
+  removeDefFiles dir repo aid Nothing ("seal: AGENT_DEF delete " <> agentDefIdText aid)
+
+-- | Remove every file of one def (flat and in any group directory) except
+-- @keep@, committing each removal. A group directory left empty is removed
+-- too: an empty directory would otherwise list as a DirScheme agent named
+-- after the group.
+removeDefFiles :: FilePath -> ConfigRepo -> AgentDefId -> Maybe FilePath -> Text -> IO ()
+removeDefFiles dir repo aid keep msg = do
   let base = T.unpack (agentDefIdText aid) <.> "md"
   groups <- listGroupSubdirs dir
-  let groupedPaths = [ dir </> T.unpack g </> base | g <- groups ]
-      flatPath     = defFile dir aid
-  candidates <- filterM doesFileExist (groupedPaths ++ [flatPath])
-  forM_ candidates $ \path -> do
+  let groupedPaths = [ (Just (dir </> T.unpack g), dir </> T.unpack g </> base) | g <- groups ]
+      flatPath     = (Nothing, defFile dir aid)
+  candidates <- filterM (doesFileExist . snd) (filter ((/= keep) . Just . snd) (groupedPaths ++ [flatPath]))
+  forM_ candidates $ \(mGroupDir, path) -> do
     removeFile path
     let rel = "agents" </> fromMaybe base (stripRoot dir path)
-    _ <- gitCommitAll repo rel ("seal: AGENT_DEF delete " <> agentDefIdText aid)
-    pure ()
+    _ <- gitCommitAll repo rel msg
+    forM_ mGroupDir $ \gDir -> do
+      left <- listDirectory gDir
+      when (null left) (removeDirectory gDir)
   where
     stripRoot r p =
       let r' = dropTrailingSlash r

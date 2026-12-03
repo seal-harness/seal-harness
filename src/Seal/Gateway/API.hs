@@ -27,7 +27,7 @@ import Data.ByteString.Base64 qualified as B64
 import Data.Char (isControl)
 import Data.ByteString.Lazy qualified as BL
 import Control.Exception (SomeException, try)
-import Control.Monad (void, replicateM, when, forM_)
+import Control.Monad (filterM, void, replicateM, unless, when, forM_)
 import Control.Applicative ((<|>))
 import Control.Concurrent (MVar, withMVar, newMVar)
 import System.IO.Unsafe (unsafePerformIO)
@@ -35,7 +35,8 @@ import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
 import Data.List (isPrefixOf)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Foldable (for_)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
 import Data.Map.Strict qualified as Map
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
@@ -49,14 +50,14 @@ import Text.Read (readMaybe)
 import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
-  , methodPost, methodPut
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status500, status501 )
+  , methodPost, methodPut, statusIsSuccessful
+  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
-  , requestHeaders )
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
+  , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
+import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -73,17 +74,22 @@ import Seal.Core.AllowList (AllowList (..))
 import Seal.Command.Spec (CommandName (..), CommandSpec (..), Registry (..))
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), mkChannelId, channelIdText, telegramVaultKeyFor, restrictChannelKind)
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindToText)
+import Seal.Core.GroupName (groupFieldProblem)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, mkSystemSessionId, sessionIdText)
+import Seal.Core.TurnEngine (sessionToolNames)
 import Seal.Core.MessageSource (MessageSource (..), mkUserId)
+import Seal.Providers.Class (ContentBlock (..), Message (..))
 import Seal.Skills.Backend (SkillBackend (..))
-import Seal.Skills.Types (Skill (..), SkillId (..), mkSkillId, skillIdText)
+import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
+import Katip (Severity (DebugS), ls)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), repoKeysDir, securityFilePath, sessionMetaPath, sessionWorkdir
-  , workdirsRoot )
+  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
+  , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
 import Seal.Config.Security
-  ( SecurityConfig )
+  ( SecurityConfig (scVaultPath) )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
 
@@ -95,6 +101,8 @@ import Seal.Config.Machines
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir
   ( mkSessionExecFor, remoteSessionWorkdirPath, SessionExec (..) )
+import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
+import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..))
 import Seal.SourceControl.Clone (CloneDeps (..))
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.Security.Path (lexicalCollapse, blockedSegment)
@@ -113,28 +121,45 @@ import qualified Seal.Cron.Operations as CronOps
 import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFire)
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
-import Seal.Core.Backends (Backends (bRunRecords))
+import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
+import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSend, mkWebMessageSource, parseSendBody
+  ( SendDeps (..), handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
-  , handleAskCancel, handleSetupRepo, sendOutcomeJson )
-import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastMachinesChanged)
+  , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
+import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastTurnsStopping, broadcastMachinesChanged)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Gateway.ApiError (ApiErrorCode (..), apiErrorJson, apiErrorJsonWith, codeForStatus)
 import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHardeningCsp)
 import Seal.Gateway.SessionJson
   ( resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson )
-import Seal.Gateway.Stream (StreamHealth (..), streamHealthMessage, streamHealthStatus)
+import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
+import Seal.Attachment
+  ( AttachmentKind (..), AttachmentRef (..), attachmentBytesCeiling, maxImageBytes, uploadNameText )
+import Seal.Gateway.AttachmentSettings (applyAttachmentSettings, attachmentSettingsJson)
+import Seal.Gateway.Attachments
+  ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
+  , loadAttachmentLimits
+  , lookupAttachment )
 import Seal.Gateway.Setup
-  ( SetupDeps (..), SetupEnv (..), handleProviderTest, handleSetupState
+  ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
   , handleVaultCreate, handleVaultReopen )
-import Seal.Gateway.StreamBroker (StreamBroker, thinkingSessions)
+import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
+import Seal.Gateway.StreamBroker
+  ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
+  , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock, workingSessions )
 import Seal.Gateway.OpenApi (encodeOpenApi)
+import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
+import Seal.Transcript.TurnFailure (FailureCause)
+import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
-  (readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
+  (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
 import Seal.Harness.Id (newHarnessId)
 import Seal.Harness.Registry (HarnessRegistry, snapshot)
@@ -159,10 +184,11 @@ import Seal.SourceControl.Repo
 import Seal.SourceControl.Registry
   ( RepoRegistryHandle (..), removeRepo, upsertRepo )
 import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
-import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked))
+import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked, VaultNotFound))
+import Seal.SourceControl.AccessCheck (accessResultJson, branchesResultJson)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
-import Seal.Session.Branch (branchSession)
+import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
@@ -171,7 +197,7 @@ import Seal.Session.Store
   , updateSessionDescription
   , updateSessionSealFrontMatter )
 import Seal.Command.Tab (TabCloseNotifier)
-import Seal.Tabs (TabsHandle, insertTabH, removeTabH, rebindTabH, renameTabH, snapshotTabs)
+import Seal.Tabs (TabsHandle, closeTabForSession, insertTabH, removeTabH, rebindTabH, renameTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs, lookupTab)
 import Seal.Web.UiState
   ( LastOptions (..), UiState (..), UiStateHandle
@@ -262,6 +288,13 @@ data ApiDeps = ApiDeps
   , adIconCache :: Maybe IconCache
     -- ^ In-memory cache of resolved favicons. 'Nothing' in tests;
     -- 'Just cache' in production.
+  , adHealth :: Maybe HealthDeps
+    -- ^ The health checks. 'Nothing' in tests that don't use them: their
+    -- route then answers 503.
+  , adPartCache :: Maybe PartCache
+    -- ^ The tool-result part last sliced, so a large result loaded in parts
+    -- reads the transcript once. 'Nothing' reads it for every slice.
+    -- 'Nothing' in tests that don't use it: its route then answers 501.
   }
 
 -- | The REST API as a WAI Application.
@@ -314,6 +347,8 @@ dispatchApi deps req respond =
           , "wsPort" .= shPort wsHealth
           , "wsStatus" .= streamHealthStatus wsHealth
           , "wsMessage" .= streamHealthMessage wsHealth
+          , "bootId" .= fmap sbBootId (adBroker deps)
+          , "features" .= gatewayFeatures
           ]))
     -- The first-run setup wizard (issue #303). These four live ahead of every
     -- capture arm; the literal "setup" segment cannot be confused with a
@@ -321,12 +356,16 @@ dispatchApi deps req respond =
     -- (see Seal.Gateway.Setup's module header for the trust boundary).
     (m', ["api", "setup"]) | m' == methodGet ->
       respond =<< handleSetupState (setupEnv deps)
-    (m', ["api", "setup", "vault"]) | m' == methodPost ->
-      respond =<< handleVaultCreate (setupEnv deps) req
-    (m', ["api", "setup", "vault", "reopen"]) | m' == methodPost ->
-      respond =<< handleVaultReopen (setupEnv deps)
+    (m', ["api", "setup", "vault"]) | m' == methodPost -> do
+      r <- handleVaultCreate (setupEnv deps) req
+      for_ (adHealth deps) _healthDeps_changed
+      respond r
+    (m', ["api", "setup", "vault", "reopen"]) | m' == methodPost -> do
+      r <- handleVaultReopen (setupEnv deps)
+      for_ (adHealth deps) _healthDeps_changed
+      respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
-      respond =<< handleProviderTest (setupEnv deps) name req
+      respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
     -- GET /api/commands -> the slash-command menu as
     -- [{"name": …, "synopsis": …}], one entry per registered CommandSpec
     -- (canonical names only — aliases are not advertised). The chat channels
@@ -371,11 +410,28 @@ dispatchApi deps req respond =
     -- via 'partitionSessions'. The bare 'ListsSnapshotWire' (no @type@
     -- field — the WS @lists@ frame wraps it with @{"type": "lists", ...}@).
     -- The frontend's primary source (WS) and REST fallback (this endpoint).
+    -- GET /api/version -> this build's version, commit and system, for the
+    -- Copy report. Behind sign-in, unlike /api/health: the exact build is
+    -- not told to whoever can reach the port.
+    (m', ["api", "version"]) | m' == methodGet ->
+      respond (jsonOk (object
+        [ "version" .= sealVersion
+        , "commit" .= sealCommit
+        , "system" .= sealSystem
+        ]))
+    -- GET /api/health/checks -> the system health checks, read from what the
+    -- gateway already knows; nothing is run ('Seal.Gateway.Health').
+    (m', ["api", "health", "checks"]) | m' == methodGet -> case adHealth deps of
+      Nothing -> respond (errJson status503 "health checks are not available")
+      Just hd -> respond . jsonOk . healthJson =<< runHealthChecks (_healthDeps_sources hd)
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker
         Nothing    -> pure Set.empty
-      snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids
+      workingSids <- maybe (pure Set.empty) workingSessions (adBroker deps)
+      needsYouSids <- maybe (pure Set.empty) needsYouSessions (adBroker deps)
+      failedSids <- maybe (pure Set.empty) failedSessions (adBroker deps)
+      snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids workingSids needsYouSids failedSids
       respond (jsonLBS status200 (A.encode snap))
     -- GET /api/sessions -> the recent, non-archived sessions. Archiving is a
     -- pure UI hint persisted as an @archived@ marker file in the session
@@ -401,6 +457,10 @@ dispatchApi deps req respond =
     -- skipped.
     (m', ["api", "sessions", sid, "transcript"]) | m' == methodGet ->
       respond =<< handleTranscript deps sid req
+    -- GET /api/sessions/:id/transcript/tool-result -> one slice of a tool
+    -- result the transcript route sent shortened.
+    (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
+      respond =<< handleToolResultSlice deps sid req
     -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
     -- ('adSend' = 'Just'), route the message through the real agent loop
     -- (slash registry vs plain turn) and return the outcome. When 'adSend'
@@ -426,9 +486,13 @@ dispatchApi deps req respond =
                   mSrc = case mSrc0 of
                     Just src -> Just (augmentMessageSource src passkey ip)
                     Nothing  -> mkWebMessageSource sId passkey ip
-              outcome <- handleSend sendDeps sId mSrc msg
-              let (code, val) = sendOutcomeJson outcome
-              respond (jsonLBS (statusFromInt code) (A.encode val))
+              case parseSendAttachments body of
+                Left e -> respond (errJson status400 e)
+                Right attachmentIds -> do
+                  tid <- newTurnId
+                  outcome <- handleSendTurnWithAttachments sendDeps tid (parseSendMode body) sId mSrc msg attachmentIds
+                  let (code, val) = sendOutcomeJsonForTurn tid outcome
+                  respond (jsonLBS (statusFromInt code) (A.encode val))
     -- POST /api/sessions/:id/stop — abort the session's in-flight tool call
     -- (and any future tool call until the next turn starts). Returns 200
     -- {aborted: true, pending: bool} where pending=true means no turn was
@@ -441,6 +505,10 @@ dispatchApi deps req respond =
          Left e   -> respond (errJson status400 ("invalid session id: " <> e))
          Right sId -> do
            setSessionAbort (adAbortReg deps) sId
+           broadcastTurnsStopping (adBroker deps) sId
+           -- Close the session's open questions, so a turn waiting on one
+           -- (possibly on a channel that can't answer) ends too.
+           forM_ (adSend deps) $ \sendDeps -> cancelSessionQuestions sendDeps sId
            -- Cascade cancellation (WU-4): when a session is stopped, cancel
            -- all pending child runs recursively. The RunRecordRegistry is
            -- accessed via the wired SendDeps (Nothing in tests without the
@@ -455,9 +523,16 @@ dispatchApi deps req respond =
            pending <- case adSend deps of
              Just sendDeps -> sessionTurnInFlight (sdLocks sendDeps) sId
              Nothing       -> pure True
+           -- The turn the Stop reached (the session's current one), if any.
+           current <- case adBroker deps of
+             Just broker -> listToMaybe <$> liveTurns broker sId
+             Nothing     -> pure Nothing
            respond (jsonOk (object
              [ "aborted" .= True
              , "pending" .= pending
+             , "turn" .= fmap (\t -> object
+                 [ "turnId" .= _liveTurn_id t
+                 , "state" .= turnPhaseText (_liveTurn_phase t) ]) current
              ]))
     -- POST /api/sessions/:id/setup-repo — clone a repo into the session's
     -- workdir before the first turn (the web "set up repo" combo box calls
@@ -487,7 +562,7 @@ dispatchApi deps req respond =
               respond (handleSetupRepoResponse eRes)
     -- GET /api/sessions/:id/agents — the session-scoped agent-defs list
     -- (workdir ⊕ user, workdir-wins). Returns 200 + AgentInfo[] with
-    -- isDefault per §3.2 (user default_agent > repo agents.md > none);
+    -- isDefault per §3.2 (repo agents.md > user default_agent > none);
     -- 404 for an unknown session (no session.json). The frontend's
     -- Session setup Agent dropdown populates from this (W3).
     (m', ["api", "sessions", sid, "agents"]) | m' == methodGet -> do
@@ -500,6 +575,17 @@ dispatchApi deps req respond =
     -- @<cache>/workdirs/<sid>@; remote mode →
     -- @<remote-workspace>/workdirs/<sid>@. The frontend uses this for
     -- the "open session workdir in Files" link in the chat header.
+    -- POST /api/sessions/:id/attachments?name=<file name>&uploadId=<id> —
+    -- store one attached file or image (the raw body) in the session's
+    -- working copy ('Seal.Gateway.Attachments'). A repeated uploadId gets
+    -- the first answer.
+    (m', ["api", "sessions", sid, "attachments"]) | m' == methodPost ->
+      respond =<< handleAttachmentUpload deps sid req
+    -- GET /api/sessions/:id/attachments/:attachmentId — an attached image
+    -- served inline for preview (allowlisted raster type, nosniff), any
+    -- other attachment (or ?download=1) as a download.
+    (m', ["api", "sessions", sid, "attachments", aid]) | m' == methodGet ->
+      respond =<< handleAttachmentGet deps sid aid req
     (m', ["api", "sessions", sid, "workdir"]) | m' == methodGet ->
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
@@ -568,6 +654,14 @@ dispatchApi deps req respond =
     -- prompts; the operator answers via POST .../questions/:qid/answer or
     -- cancels via POST .../questions/:qid/cancel. Requires 'adSend' (the
     -- 'AskReplyStore' lives on the 'SendDeps'); returns [] when unwired.
+    -- GET /api/sessions/:id/state -> what the session is doing right now:
+    -- its current turn, the reply being streamed, its open questions, and
+    -- the number of the last stream event this reflects ('seq'). 404 with
+    -- code session_not_found for an unknown session.
+    (m', ["api", "sessions", sid, "state"]) | m' == methodGet ->
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> respond =<< handleSessionState deps sId
     (m', ["api", "sessions", sid, "questions"]) | m' == methodGet ->
       case adSend deps of
         Nothing -> respond (jsonLBS status200 (A.encode ([] :: [Value])))
@@ -666,6 +760,10 @@ dispatchApi deps req respond =
     -- not the def existed). 400 on a malformed id.
     (m', ["api", "agents", aid]) | m' == methodDelete ->
       respond =<< handleAgentDelete deps aid
+    -- GET /api/tools -> the tools an agent can be given, by name, in the
+    -- order the model is offered them.
+    (m', ["api", "tools"]) | m' == methodGet ->
+      respond (jsonOk (A.toJSON [ A.object [ "name" .= n ] | OpName n <- sessionToolNames ]))
     -- GET /api/skills -> all skills, sorted by id.
     (m', ["api", "skills"]) | m' == methodGet -> do
       skills <- sbList (adSkills deps)
@@ -726,6 +824,18 @@ dispatchApi deps req respond =
     -- new public key + instructions. 404/400 as above.
     (m', ["api", "repos", rid, "deploy-key", "generate"]) | m' == methodPost ->
       respond =<< handleRepoDeployKeyGenerate deps rid
+    -- POST /api/repos/:id/check -> can Seal read the repository with its
+    -- saved sign-in? 200 {ok:true, how, latencyMs} or {ok:false, cause,
+    -- error}; 400 bad id, 404 unknown repo, vault not open -> the locked
+    -- vault answer. Nothing is stored.
+    (m', ["api", "repos", rid, "check"]) | m' == methodPost ->
+      respond =<< handleRepoCheck deps rid
+    -- GET /api/repos/:id/branches -> the repository's branches and its
+    -- default one, read from the same probe as the check. 200 {ok:true,
+    -- branches, default, truncated} or {ok:false, cause, error}; 400 bad
+    -- id, 404 unknown repo, vault not open -> the locked vault answer.
+    (m', ["api", "repos", rid, "branches"]) | m' == methodGet ->
+      respond =<< handleRepoBranches deps rid
     -- GET /api/secrets -> all vault key names (values are NEVER returned).
     -- 500 when the vault is unconfigured/locked. Trust boundary:
     -- loopback-only, matching /api/repos.
@@ -736,19 +846,19 @@ dispatchApi deps req respond =
     -- missing/empty name or value. 500 when the vault is unconfigured/locked.
     (m', ["api", "secrets"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleSecretPut deps body
+      respond =<< announceSaved deps ChangedSecrets =<< handleSecretPut deps body
     -- PUT /api/secrets/:name -> update a secret (upsert). Body: {value}.
     -- The name is taken from the path. Returns 200 + {"name": ...}.
     -- 400 on a missing/empty value. 500 when the vault is
     -- unconfigured/locked.
     (m', ["api", "secrets", sname]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleSecretUpdate deps sname body
+      respond =<< announceSaved deps ChangedSecrets =<< handleSecretUpdate deps sname body
     -- DELETE /api/secrets/:name -> remove a secret. Idempotent (204
     -- whether or not the key existed). 500 when the vault is
     -- unconfigured/locked.
     (m', ["api", "secrets", sname]) | m' == methodDelete ->
-      respond =<< handleSecretDelete deps sname
+      respond =<< announceSaved deps ChangedSecrets =<< handleSecretDelete deps sname
     -- T11: GET /api/providers -> every provider Seal knows how to build, each
     -- flagged with whether it is *configured* (has a usable credential or is
     -- keyless). The frontend renders all supported providers in the "new tab"
@@ -758,24 +868,23 @@ dispatchApi deps req respond =
     (m', ["api", "providers"]) | m' == methodGet -> do
       configured <- adProviders deps
       let cfgPath = srConfigPath (adSessionRuntime deps)
-      eCfg <- loadRuntimeConfig cfgPath
-      let cfg = fromRight defaultRuntimeConfig eCfg
-      mh <- readIORef (vrHandleRef (adVault deps))
-      customs <- configuredCustomProviderNames mh cfg
-      let cfgSet = Set.fromList (map providerLabel configured <> customs)
-          customInfos =
-            [ object
-                [ "name" .= name
-                , "type" .= ("openai-compatible" :: Text)
-                , "configured" .= True
-                , "models" .= providerModels cfg name
-                ]
-            | name <- customs
-            ]
-      readiness <- adOllamaReadiness deps
-      respond (jsonLBS status200 (A.encode
-        (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
-          <> customInfos)))
+      respond =<< withReadableConfig cfgPath (\cfg -> do
+        mh <- readIORef (vrHandleRef (adVault deps))
+        customs <- configuredCustomProviderNames mh cfg
+        let cfgSet = Set.fromList (map providerLabel configured <> customs)
+            customInfos =
+              [ object
+                  [ "name" .= name
+                  , "type" .= ("openai-compatible" :: Text)
+                  , "configured" .= True
+                  , "models" .= providerModels cfg name
+                  ]
+              | name <- customs
+              ]
+        readiness <- adOllamaReadiness deps
+        pure (jsonLBS status200 (A.encode
+          (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
+            <> customInfos))))
     -- GET /api/providers/all -> ALL known providers with full status
     -- details (authStatus, isDefault, defaultModel, baseUrl) for the
     -- ProvidersView CRUD page. Literal "all" must precede :p/models.
@@ -785,7 +894,7 @@ dispatchApi deps req respond =
     -- seed config defaults). 201 on success, 400 on unknown provider.
     (m', ["api", "providers"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleProviderCreate deps body
+      respond =<< announceSaved deps ChangedProviders =<< handleProviderCreate deps body
     -- GET /api/providers/default -> the configured default provider.
     -- Literal "default" must precede :name variable routes.
     (m', ["api", "providers", "default"]) | m' == methodGet ->
@@ -794,16 +903,20 @@ dispatchApi deps req respond =
     -- Literal "default" must precede :name variable routes.
     (m', ["api", "providers", "default"]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleProviderDefaultPut deps body
+      respond =<< announceSaved deps ChangedProviders =<< handleProviderDefaultPut deps body
     -- PUT /api/providers/:name -> update a provider's config (rotate key,
     -- set base_url / default_model). 200 on success, 400 on unknown.
     -- Literal "default" must precede this (WU-3).
     (m', ["api", "providers", p]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleProviderUpdate deps p body
+      respond =<< announceSaved deps ChangedProviders =<< handleProviderUpdate deps p body
     -- DELETE /api/providers/:name -> remove vault credentials + clear default.
-    (m', ["api", "providers", p]) | m' == methodDelete ->
-     respond =<< handleProviderDelete deps p
+    (m', ["api", "providers", p]) | m' == methodDelete -> do
+     resp <- handleProviderDelete deps p
+     -- A removed provider's remembered model names go with it.
+     when (statusIsSuccessful (responseStatus resp)) $
+       lmForget (sdListedModels (adSetup deps)) p
+     respond =<< announceSaved deps ChangedProviders resp
     -- GET /api/providers/:name/icon — proxy the provider's favicon.
     -- Fetches the root page, extracts <link rel="icon">, and returns the
     -- image bytes with the correct Content-Type. 404 when no icon found.
@@ -835,23 +948,30 @@ dispatchApi deps req respond =
     -- Telegram tokens stored in vault. Returns 201 + detail.
     (m', ["api", "channels"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleChannelCreate deps body
+      respond =<< announceSaved deps ChangedChannels =<< handleChannelCreate deps body
     -- PUT /api/channels/:id -> update an existing channel's fields. Body
     -- (snake_case, all optional): {label?, account?, token?, text_chunk_limit?,
     -- allow_from?}. kind is immutable. 404 for unknown id. Rotates vault
     -- key if token present (Telegram). Returns 200 + detail.
     (m', ["api", "channels", cid]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleChannelUpdate deps cid body
+      respond =<< announceSaved deps ChangedChannels =<< handleChannelUpdate deps cid body
     -- DELETE /api/channels/:id -> remove a channel. Idempotent (204 for
     -- missing). Deletes the Telegram vault key. Nullifies the legacy
     -- [signal]/[telegram] field when the id is a legacy default.
     (m', ["api", "channels", cid]) | m' == methodDelete ->
-      respond =<< handleChannelDelete deps cid
+      respond =<< announceSaved deps ChangedChannels =<< handleChannelDelete deps cid
     -- GET /api/ui/state -> the persisted last-chosen "new tab" options and
     -- the custom-model id history. The frontend loads this on mount so the
     -- form opens with the last-used selection; the custom-model combobox
     -- is populated from the history list.
+    -- GET /api/settings/attachments -> the attachment limits, their
+    -- defaults and bounds. PUT changes them (checked; written atomically).
+    (m', ["api", "settings", "attachments"]) | m' == methodGet ->
+      respond =<< handleAttachmentSettingsGet deps
+    (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< announceSaved deps ChangedAttachments =<< handleAttachmentSettingsPut deps body
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))
@@ -949,22 +1069,31 @@ dispatchApi deps req respond =
     -- POST /api/cron -> create a new cron job (disabled by default).
     (m', ["api", "cron"]) | m' == methodPost -> do
       body <- collectBody req
-      respond =<< handleCronCreate deps body
+      respond =<< announceSaved deps ChangedSchedules =<< handleCronCreate deps body
     -- GET /api/cron/:id -> read a single cron job (full fields + next_fire).
     (m', ["api", "cron", jid]) | m' == methodGet ->
       respond =<< handleCronGet deps jid
     -- PUT /api/cron/:id -> update a cron job (partial patch).
     (m', ["api", "cron", jid]) | m' == methodPut -> do
       body <- collectBody req
-      respond =<< handleCronUpdate deps jid body
+      respond =<< announceSaved deps ChangedSchedules =<< handleCronUpdate deps jid body
     -- DELETE /api/cron/:id -> delete a cron job (idempotent, 204).
     (m', ["api", "cron", jid]) | m' == methodDelete ->
-      respond =<< handleCronDelete deps jid
+      respond =<< announceSaved deps ChangedSchedules =<< handleCronDelete deps jid
     -- A preflight for a mutation no longer gets a CORS grant (see below), so a
     -- cross-origin ``simple'' request never reaches the handler either.
     (_m', _) | requestMethod req == methodOptions ->
       respond (responseLBS status204 [] "")
     _ -> respond (responseLBS status404 [("Content-Type", "application/json")] "{\"error\":\"not found\"}")
+
+-- | Pass a save's response on, first telling every open page that @area@
+-- changed when the save succeeded (a 2xx). A refused or failed save
+-- announces nothing.
+announceSaved :: ApiDeps -> ChangedArea -> Response -> IO Response
+announceSaved deps area resp = do
+  when (statusIsSuccessful (responseStatus resp)) $
+    broadcastChanged (adBroker deps) area
+  pure resp
 
 -- | A static Swagger UI page that fetches @\/api\/openapi.json@ and renders
 -- the spec. Served at @GET \/api\/openapi@ (no external dependencies — the
@@ -1045,11 +1174,17 @@ handleCronUpdate deps jidText body =
       Just v -> case parseCronUpdateInput v of
         Left e -> pure (errJson status400 e)
         Right upd -> do
-          eJob <- CronOps.updateJob (adCronStore deps) jid upd
+          -- Made on the job as stored now, so a change Seal made since the
+          -- read to an edited part (e.g. switching it off) makes a save
+          -- with that read's version stale; a recorded run doesn't.
+          eJob <- CronOps.updateJobWhen (adCronStore deps) jid (not . (`staleFor` v) . cronEditableJson) upd
+          now <- getCurrentTime
           case eJob of
             Left e -> pure (errJson status400 e)
-            Right job -> do
-              now <- getCurrentTime
+            Right (Left current) -> do
+              mNextFire <- computeNextFire (cjSchedule current) (cjTimezone current) now
+              pure (staleVersionJson (cronJobDetailJson current mNextFire))
+            Right (Right job) -> do
               mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
               pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire)))
 
@@ -1062,11 +1197,29 @@ handleCronDelete deps jidText =
       _ <- CronOps.deleteJob (adCronStore deps) jid
       pure noContent
 
+-- | The parts of a schedule a person edits, plus whether it is on: what its
+-- @version@ is computed from. Run bookkeeping (last run, run count,
+-- failures in a row, update time) is left out, so a run doesn't make an
+-- open edit stale; the scheduler switching it off does.
+cronEditableJson :: CronJob -> A.Value
+cronEditableJson j = A.object
+  [ "name" .= cjName j
+  , "schedule" .= cjSchedule j
+  , "timezone" .= cjTimezone j
+  , "prompt" .= cjPrompt j
+  , "agent_def_id" .= cjAgentDefId j
+  , "provider" .= cjProvider j
+  , "model" .= cjModel j
+  , "enabled" .= cjEnabled j
+  , "one_shot" .= cjOneShot j
+  ]
+
 -- | The list-summary JSON shape: omits @next_fire@, includes
 -- @consecutive_failures@.
 cronJobSummaryJson :: CronJob -> A.Value
 cronJobSummaryJson j = A.object
   [ "id" .= cjId j
+  , "version" .= itemVersion (cronEditableJson j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
@@ -1087,6 +1240,7 @@ cronJobSummaryJson j = A.object
 cronJobDetailJson :: CronJob -> Maybe UTCTime -> A.Value
 cronJobDetailJson j mNextFire = A.object
   [ "id" .= cjId j
+  , "version" .= itemVersion (cronEditableJson j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
@@ -1303,6 +1457,9 @@ statusFromInt :: Int -> Status
 statusFromInt 200 = status200
 statusFromInt 400 = status400
 statusFromInt 404 = status404
+statusFromInt 409 = status409
+statusFromInt 413 = status413
+statusFromInt 502 = status502
 statusFromInt 500 = status500
 statusFromInt _   = status500
 
@@ -1379,15 +1536,17 @@ handleTabNew deps v =
             else do
               meta <- newSessionMeta paths provider model "web" mAgent mMachine
               let sid = smId meta
-              eSeed <- branchSession paths parentSid sid n
-              case eSeed of
+              eFork <- forkSession paths parentSid n meta
+              case eFork of
                 Left err -> pure (errJson status400 err)
-                Right () -> do
+                Right _ -> do
                   res <- insertTabH (adTabsHandle deps) (BoundSession sid) KindProvider Nothing
                   case res of
-                    Left e -> pure (errJson status400 e)
+                    Left e -> do
+                      -- No tab for it: the fork goes, folder and all.
+                      void (try @SomeException (removeDirectoryRecursive (sessionDir paths sid)))
+                      pure (errJson status400 e)
                     Right _ -> do
-                      saveSessionMeta paths meta
                       triggerBroadcast deps
                       pure (tabInsertResponse res (Just sid) "session:provider")
     Just "harness" -> do
@@ -1469,11 +1628,19 @@ parseMachineField v =
 -- before any session is minted, rather than a session that resolves to the
 -- default machine on its first turn.
 --
--- 'Right Nothing' means the field was absent or blank — the session records no
--- machine and the configured default keeps deciding.
+-- An absent or blank field means the default machine, resolved NOW and
+-- recorded (the implicit @local@ included), so the session keeps running where
+-- it started when the default changes later. 'Right Nothing' only when there
+-- is no default to resolve (unreadable @machines.toml@, or no selectable
+-- machine): the session then resolves at call time, as before.
 resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineName))
 resolveMachineFromBody deps v = case lookupMachineText v of
-  Nothing -> pure (Right Nothing)
+  Nothing -> do
+    let paths = srPaths (adSessionRuntime deps)
+    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    pure $ Right $ case eReg of
+      Right reg | Right (nm, _) <- resolveRegistryTarget reg Nothing -> Just nm
+      _ -> Nothing
   Just raw -> do
     let paths = srPaths (adSessionRuntime deps)
     eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
@@ -1567,8 +1734,46 @@ parseLabelBody body =
 -- because 'Seal.Core.TurnEngine.shouldAutoTab' is @False@ for that label),
 -- anything else @"web"@. Everything else — no tab, one broadcast — is
 -- identical for both.
+--
+-- With @branch_from@ (a session id) and @branch_conv_len@ the new session is
+-- a fork of that session: see 'handleSessionFork'.
 handleSessionNew :: ApiDeps -> A.Value -> IO Response
-handleSessionNew deps v = do
+handleSessionNew deps v = case (parseBranchFrom v, parseBranchConvLen v) of
+  (Just _, Nothing) ->
+    pure (errJson status400
+           "branch_from requires branch_conv_len (the conversation \
+           \length to inherit from the parent session)")
+  (Just parentSid, Just n) -> handleSessionFork deps parentSid n
+  (Nothing, _) -> handleBareSessionNew deps v
+
+-- | A fork made without a tab: a new session that starts with the first
+-- @n@ conversation lines of @parentSid@, keeps its provider, model and
+-- agent, and links back to it. Tabs in use don't matter, and a fork that
+-- fails leaves no folder ('forkSession'). 404 when the parent is unknown.
+handleSessionFork :: ApiDeps -> SessionId -> Int -> IO Response
+handleSessionFork deps parentSid n = do
+  let paths = srPaths (adSessionRuntime deps)
+  mParent <- readSessionMeta paths parentSid
+  case mParent of
+    Nothing -> pure (errJson status404 "session not found")
+    Just parent -> do
+      fresh <- newSessionMeta paths (smProvider parent) (smModel parent) "web" (smAgent parent) (smMachine parent)
+      let child = fresh
+            { smAgentName = smAgentName parent
+            , smSystemOverride = smSystemOverride parent
+            , smSealFrontMatter = smSealFrontMatter parent
+            , smAgentChosen = smAgentChosen parent
+            , smModelChosen = smModelChosen parent
+            }
+      r <- forkSession paths parentSid n child
+      case r of
+        Left err -> pure (errJson status500 err)
+        Right forked -> do
+          triggerBroadcast deps
+          pure (jsonOk (object [ "session_id" .= sessionIdText (smId forked) ]))
+
+handleBareSessionNew :: ApiDeps -> A.Value -> IO Response
+handleBareSessionNew deps v = do
   eMachine <- resolveMachineFromBody deps v
   case eMachine of
     Left err -> pure (errJson status400 err)
@@ -1585,7 +1790,15 @@ handleSessionNew deps v = do
             Just t  -> eitherToMaybe (mkAgentDefId t)
             Nothing -> mDefAgent
           channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
-      meta <- newSession paths provider model channel mAgent mMachine
+      fresh <- newSessionMeta paths provider model channel mAgent mMachine
+      -- An agent named in the request is the person's choice: a repository
+      -- cloned into the session later does not replace it. The same holds
+      -- for a provider or model named in the request.
+      let meta = fresh
+            { smAgentChosen = isJust (lookupBodyStr "agent")
+            , smModelChosen = isJust (lookupBodyStr "provider") || isJust (lookupBodyStr "model")
+            }
+      saveSessionMeta paths meta
       triggerBroadcast deps
       pure (jsonOk (object [ "session_id" .= sessionIdText (smId meta) ]))
   where
@@ -2124,13 +2337,20 @@ handleMachineDefault deps body =
 
 
 -- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
--- via 'updateSessionArchived'. Returns 200 {ok:true} on success, 404 when
--- the session has no @session.json@ on disk.
+-- via 'updateSessionArchived'; archiving also closes the session's tab.
+-- Returns 200 {ok:true} on success, 404 when the session has no
+-- @session.json@ on disk.
 handleSessionArchived :: ApiDeps -> SessionId -> Bool -> IO Response
 handleSessionArchived deps sid archived = do
   ok <- updateSessionArchived (srPaths (adSessionRuntime deps)) sid archived
-  if ok then triggerBroadcast deps >> pure (jsonOk (object ["ok" .= True]))
-        else pure (errJson status404 "session not found")
+  if not ok then pure (errJson status404 "session not found") else do
+    -- Archiving closes the session's own tab, so the client need not look
+    -- it up by position. Attached channels hear of it like any tab close.
+    when archived $ do
+      closed <- closeTabForSession (adTabsHandle deps) sid
+      when closed (adTabCloseNotifier deps (BoundSession sid))
+    triggerBroadcast deps
+    pure (jsonOk (object ["ok" .= True]))
 
 -- | Handle PUT /api/sessions/:id/description. Parses the @description@
 -- field from the body (an empty/missing/whitespace value clears it),
@@ -2248,6 +2468,137 @@ handleSessionAgents deps sid = do
         []      -> Nothing
     rightToMaybe (Right a) = Just a
     rightToMaybe (Left _) = Nothing
+
+-- | The session's execution bundle, through the same shared cache the turn
+-- engine uses (the 'adMkSessionExec' seam replaces it in tests).
+sessionExecFor :: ApiDeps -> SendDeps -> SessionId -> IO SessionExec
+sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
+  Just mk -> mk sid
+  Nothing -> do
+    let paths = srPaths (adSessionRuntime deps)
+    cloneDeps <- cloneDepsForApiDeps deps
+    -- The session's recorded machine, so files go where its work is.
+    mMachine <- (>>= smMachine) <$> readSessionMeta paths sid
+    mAdopt <- traverse ($ sid) (sdHostKeyAdoption sendDeps)
+    cachedSessionExec (sdExecCache sendDeps) paths
+      (adSecurityConfig deps) sid cloneDeps
+      (fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)) mAdopt mMachine
+
+-- | Handle POST /api/sessions/:id/attachments. The file name and the
+-- client's upload id come in the query string (a header cannot carry every
+-- file name), the declared type in @Content-Type@, the bytes as the raw
+-- body, read only up to the limit. Same sign-in and cross-site guard as
+-- every other mutating route.
+handleAttachmentUpload :: ApiDeps -> Text -> Request -> IO Response
+handleAttachmentUpload deps sidText req = case adSend deps of
+  Nothing -> pure (errJson status503 "attachments are not available")
+  Just sendDeps -> case mkSessionId sidText of
+    Left e -> pure (errJson status400 ("invalid session id: " <> e))
+    Right sid -> do
+      exists <- doesFileExist (sessionMetaPath (srPaths (adSessionRuntime deps)) sid)
+      if not exists
+        then pure (errJson status404 "session not found")
+        else do
+          exec <- sessionExecFor deps sendDeps sid
+          let queryValue k = case lookup k (queryString req) of
+                Just (Just v) -> Just (TE.decodeUtf8Lenient v)
+                _ -> Nothing
+              upload = UploadRequest
+                { _uploadRequest_name = queryValue "name"
+                , _uploadRequest_uploadId = queryValue "uploadId"
+                , _uploadRequest_declaredType =
+                    maybe "" TE.decodeUtf8Lenient (lookup "Content-Type" (requestHeaders req))
+                , _uploadRequest_declaredLength = case requestBodyLength req of
+                    KnownLength n -> Just (fromIntegral (min n (fromIntegral (maxBound :: Int))))
+                    ChunkedBody -> Nothing
+                }
+          limits <- loadAttachmentLimits (srConfigPath (adSessionRuntime deps))
+          r <- handleUpload (sdAttachments sendDeps) limits (uieUntrustedIO (seUIOEnv exec)) sid upload
+                 (`collectBodyLimited` req)
+          pure $ case r of
+            Left err -> jsonLBS (attachmentErrorStatus err) (A.encode (attachmentErrorJson err))
+            Right ref -> jsonOk (attachmentJson ref)
+
+-- | Handle GET /api/sessions/:id/attachments/:attachmentId.
+--
+-- The attachment is looked up among this session's uploads, then in the
+-- session's own transcript (so sent attachments survive a restart). Its
+-- bytes are read from the working copy and must still match the recorded
+-- hash; a changed or missing file is 410.
+--
+-- An image is served inline only when the existing preview allowlist
+-- ('inlineMediaTypeFor') types its stored name the same as its sniffed
+-- media type, and never as SVG: an image attachment is PNG, JPEG, WebP or
+-- GIF by its bytes. Everything else is the hardened download
+-- (octet-stream, attachment, nosniff).
+handleAttachmentGet :: ApiDeps -> Text -> Text -> Request -> IO Response
+handleAttachmentGet deps sidText aid req = case adSend deps of
+  Nothing -> pure (errJson status503 "attachments are not available")
+  Just sendDeps -> case mkSessionId sidText of
+    Left e -> pure (errJson status400 ("invalid session id: " <> e))
+    Right sid -> do
+      let paths = srPaths (adSessionRuntime deps)
+      exists <- doesFileExist (sessionMetaPath paths sid)
+      mRef <- if not exists then pure Nothing else do
+        known <- lookupAttachment (sdAttachments sendDeps) sid aid
+        case known of
+          Just r -> pure (Just r)
+          Nothing -> findTranscriptAttachment (sessionConversationPath paths sid) aid
+      case mRef of
+        Nothing -> pure (errJson status404 "no such attachment in this session")
+        Just ref -> do
+          exec <- sessionExecFor deps sendDeps sid
+          let limit = case _attachmentRef_kind ref of
+                KindImage -> maxImageBytes
+                KindFile -> attachmentBytesCeiling
+          eBytes <- uioReadUpload (uieUntrustedIO (seUIOEnv exec)) (_attachmentRef_file ref) limit
+          pure $ case eBytes of
+            Right bytes | TE.decodeLatin1 (sha256Hash bytes) == _attachmentRef_sha256 ref ->
+              attachmentResponse (wantsDownload req) ref bytes
+            _ -> errJson status410 "the stored file was changed or removed"
+  where
+    wantsDownload r = case lookup "download" (queryString r) of
+      Just (Just v) -> v `elem` ["1", "true", "yes"]
+      _ -> False
+
+-- | The response for an attachment's bytes (see 'handleAttachmentGet').
+attachmentResponse :: Bool -> AttachmentRef -> BC.ByteString -> Response
+attachmentResponse forceDownload ref bytes =
+  case inlineMediaTypeFor (T.unpack stored) of
+    Just mt
+      | not forceDownload
+      , _attachmentRef_kind ref == KindImage
+      , not (imtNeedsSvgCsp mt)
+      , imtContentType mt == _attachmentRef_mediaType ref ->
+          responseLBS status200
+            [ (mkHN "Content-Type", TE.encodeUtf8 (imtContentType mt))
+            , (mkHN "Content-Disposition", TE.encodeUtf8 ("inline; filename=\"" <> stored <> "\""))
+            , nosniff
+            , (mkHN "Cache-Control", "no-store")
+            ] body
+    _ -> responseLBS status200
+           [ (mkHN "Content-Type", "application/octet-stream")
+           , (mkHN "Content-Disposition", TE.encodeUtf8 ("attachment; filename=\"" <> stored <> "\""))
+           , nosniff
+           ] body
+  where
+    -- The stored name is letters, digits, '.', '-' and '_' only, so it is
+    -- safe inside the quoted filename.
+    stored = uploadNameText (_attachmentRef_file ref)
+    nosniff = (mkHN "X-Content-Type-Options", "nosniff")
+    body = BL.fromStrict bytes
+
+-- | An attachment recorded in a session's conversation, by id.
+findTranscriptAttachment :: FilePath -> Text -> IO (Maybe AttachmentRef)
+findTranscriptAttachment convPath aid = do
+  present <- doesFileExist convPath
+  if not present then pure Nothing else do
+    raw <- BC.readFile convPath
+    let refs = [ r | line <- BC.lines raw
+                   , Just m <- [A.decodeStrict line :: Maybe Message]
+                   , CbAttachment r _ <- msgContent m
+                   , _attachmentRef_id r == aid ]
+    pure (listToMaybe refs)
 
 -- | Handle GET /api/sessions/:id/workdir — returns the session's workdir
 -- absolute path as JSON: @{"path": "<path>"}@. The path is computed from
@@ -2415,6 +2766,7 @@ handleAgentCreate deps body =
     Nothing -> pure (errJson status400 "invalid JSON body")
     Just v  -> case parseAgentIdField v of
       Left e -> pure (errJson status400 ("invalid or missing 'id': " <> e))
+      Right _ | Just why <- groupFieldProblem v -> pure (errJson status400 why)
       Right aid -> do
         d <- stampAgentDef deps aid v Nothing
         adbUpdate (adAgentDefs deps) d
@@ -2439,15 +2791,23 @@ handleAgentUpdate deps aidTxt body =
         Nothing -> pure (errJson status404 "agent not found")
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
+          Just v | Just why <- groupFieldProblem v -> pure (errJson status400 why)
           Just v  -> case parseRenameId v of
             Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
             Just (Right newId) | newId /= aid -> do
-              d <- stampAgentDef deps newId v (Just existing)
-              adbUpdate (adAgentDefs deps) d
-              adbDelete (adAgentDefs deps) aid
-              broadcastAgentDefsChanged (adBroker deps)
-              mDef <- adDefaultAgent deps
-              pure (jsonOk (agentInfoJson mDef d))
+              taken <- adbRead (adAgentDefs deps) newId
+              case taken of
+                Just _ -> pure (errJson status409 ("another agent is already called " <> agentDefIdText newId))
+                Nothing -> do
+                  d <- stampAgentDef deps newId v (Just existing)
+                  adbUpdate (adAgentDefs deps) d
+                  adbDelete (adAgentDefs deps) aid
+                  moved <- moveDefaultAgent deps aid (Just newId)
+                  broadcastAgentDefsChanged (adBroker deps)
+                  mDef <- adDefaultAgent deps
+                  pure $ case moved of
+                    Left e  -> errJson status500 ("the agent was renamed, but the default agent could not be moved to it: " <> e)
+                    Right () -> jsonOk (agentInfoJson mDef d)
             _ -> do
               d <- stampAgentDef deps aid v (Just existing)
               adbUpdate (adAgentDefs deps) d
@@ -2477,7 +2837,24 @@ handleAgentDelete deps aidTxt =
     Left e  -> pure (errJson status400 ("invalid agent id: " <> e))
     Right aid -> do
       adbDelete (adAgentDefs deps) aid
-      pure noContent
+      cleared <- moveDefaultAgent deps aid Nothing
+      broadcastAgentDefsChanged (adBroker deps)
+      pure $ case cleared of
+        Left e  -> errJson status500 ("the agent was deleted, but it is still the default agent: " <> e)
+        Right () -> noContent
+
+-- | When the configured default agent is @old@, point it at @new@ (or
+-- clear it with 'Nothing'), so it never names an agent that is gone. Any
+-- other default is left alone.
+moveDefaultAgent :: ApiDeps -> AgentDefId -> Maybe AgentDefId -> IO (Either Text ())
+moveDefaultAgent deps old new = do
+  mDef <- adDefaultAgent deps
+  if mDef /= Just (agentDefIdText old)
+    then pure (Right ())
+    else do
+      let cfgPath = srConfigPath (adSessionRuntime deps)
+      r <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = agentDefIdText <$> new })
+      pure (void r)
 
 -- | Handle GET /api/agents/default. Returns 200 + {"agent": "<id>"} or
 -- {"agent": null} when no default is configured.
@@ -2516,7 +2893,9 @@ handleAgentSetDefault deps body =
               eRes <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = Just val })
               case eRes of
                 Left e  -> pure (errJson status500 ("config write failed: " <> e))
-                Right _ -> pure (jsonOk (A.object [ "agent" .= val ]))
+                Right _ -> do
+                  broadcastAgentDefsChanged (adBroker deps)
+                  pure (jsonOk (A.object [ "agent" .= val ]))
       DefaultInvalid -> pure (errJson status400 "expected 'agent' to be a string or null")
 
 -- | Parse the @agent@ field from a PUT /api/agents/default body.
@@ -2538,6 +2917,7 @@ parseDefaultAgentBody _ = DefaultClear
 -- @updated_at@ is always re-stamped. The body may supply @name@ (defaults to
 -- the id), @provider@ (default @""@), @model@ (default @""@), @system@
 -- (default 'Nothing' when absent or @null@), and @tools@ (default 'AllowAll').
+-- The spawn setting isn't edited here: an existing def keeps its own.
 stampAgentDef :: ApiDeps -> AgentDefId -> A.Value -> Maybe AgentDef -> IO AgentDef
 stampAgentDef _deps aid v mExisting = do
   now <- getCurrentTime
@@ -2582,7 +2962,7 @@ stampAgentDef _deps aid v mExisting = do
     , adGroup     = group_
     , adRole      = role_
     , adDescription = description_
-    , adAllowSpawn = Nothing
+    , adAllowSpawn = mExisting >>= adAllowSpawn
     , adCreatedAt = createdAt
     , adUpdatedAt = now
     , adSession   = session
@@ -2626,6 +3006,7 @@ handleSkillCreate deps body =
     Nothing -> pure (errJson status400 "invalid JSON body")
     Just v  -> case parseSkillIdField v of
       Left e -> pure (errJson status400 ("invalid or missing 'id': " <> e))
+      Right _ | Just why <- groupFieldProblem v -> pure (errJson status400 why)
       Right sid -> do
         s <- stampSkill sid v Nothing
         sbCreate (adSkills deps) s
@@ -2647,19 +3028,32 @@ handleSkillUpdate deps sidTxt body =
         Nothing -> pure (errJson status404 "skill not found")
         Just existing -> case A.decode body :: Maybe A.Value of
           Nothing -> pure (errJson status400 "invalid JSON body")
-          Just v  -> case parseSkillRenameId v of
-            Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
-            Just (Right newSid) | newSid /= sid -> do
-              s <- stampSkill newSid v (Just existing)
-              sbUpdate (adSkills deps) s
-              sbDelete (adSkills deps) sid
-              broadcastSkillsChanged (adBroker deps)
-              pure (jsonOk (skillInfoJson s))
-            _ -> do
-              s <- stampSkill sid v (Just existing)
-              sbUpdate (adSkills deps) s
-              broadcastSkillsChanged (adBroker deps)
-              pure (jsonOk (skillInfoJson s))
+          Just v
+            | Just why <- groupFieldProblem v -> pure (errJson status400 why)
+            | staleFor (skillFieldsJson existing) v -> pure (staleVersionJson (skillInfoJson existing))
+            | otherwise -> case parseSkillRenameId v of
+                Just (Left e) -> pure (errJson status400 ("invalid new_id: " <> e))
+                Just (Right newSid) | newSid /= sid -> do
+                  s <- stampSkill newSid v (Just existing)
+                  sbUpdate (adSkills deps) s
+                  removeOldSkillFile existing s
+                  broadcastSkillsChanged (adBroker deps)
+                  pure (jsonOk (skillInfoJson s))
+                _ -> do
+                  s <- stampSkill sid v (Just existing)
+                  sbUpdate (adSkills deps) s
+                  removeOldSkillFile existing s
+                  broadcastSkillsChanged (adBroker deps)
+                  pure (jsonOk (skillInfoJson s))
+  where
+    -- After a rename or a group change the old file is removed, by the
+    -- existing skill's own (group-qualified) id. When the new skill was
+    -- written to the same file, nothing is removed.
+    removeOldSkillFile existing s =
+      unless (sameSkillFile existing s) $ sbDelete (adSkills deps) (skId existing)
+    sameSkillFile a b =
+      fmap T.strip (skGroup a) == fmap T.strip (skGroup b)
+        && bareSkillIdText (skId a) == bareSkillIdText (skId b)
 
 -- | Parse an optional @new_id@ field for rename-on-PUT of a skill.
 -- 'Nothing' when absent/null/empty; @Just (Left err)@ on a malformed
@@ -2783,7 +3177,7 @@ handleRepoCreate deps body =
             -- Generate the keypair + store the repo with the public key.
             mh <- readIORef (vrHandleRef (adVault deps))
             case mh of
-              Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+              Nothing -> pure vaultLockedJson
               Just vh -> do
                 let keyfilePath = repoKeysDir (adPaths deps) </> T.unpack (repoIdText (srId repo))
                     vaultKey = cVaultKey (srCredential repo)
@@ -2813,11 +3207,11 @@ handleRepoCreate deps body =
               -- descriptor carries only the vault key NAME — never the token.
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
-                Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+                Nothing -> pure vaultLockedJson
                 Just vh -> do
                   ePut <- vhPut vh (cVaultKey (srCredential repo)) (TE.encodeUtf8 token)
                   case ePut of
-                    Left ve -> pure (errJson status500 ("vault put failed: " <> T.pack (show ve)))
+                    Left ve -> pure (vaultErrJsonWith ve ("vault put failed: " <> T.pack (show ve)))
                     Right _ -> do
                       eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo repo)
                       case eRes of
@@ -2878,6 +3272,14 @@ handleRepoUpdate deps ridTxt body =
                       kindChanged = case mOld of
                         Just old -> srCredential repo' /= srCredential old
                         Nothing  -> False
+                      -- Whether the new credential reads a secret the old
+                      -- one didn't: another kind or another vault key. A
+                      -- bot account renamed under the same kind and key
+                      -- keeps the token already stored.
+                      needsNewSecret = case mOld of
+                        Just old -> repoCredentialKindText (srCredential repo') /= repoCredentialKindText (srCredential old)
+                                 || cVaultKey (srCredential repo') /= cVaultKey (srCredential old)
+                        Nothing  -> False
                       mOldVaultKey = case mOld of
                         Just old | kindChanged -> Just (cVaultKey (srCredential old))
                         _                       -> Nothing
@@ -2885,33 +3287,38 @@ handleRepoUpdate deps ridTxt body =
                     Just _ | isDeployKeyCred (srCredential repo') ->
                       pure (errJson status400 "token is only valid for pat/machine_user credentials")
                     Just token -> do
-                      -- Token present + PAT/MachineUser. If the credential
-                      -- kind changed, best-effort delete the old vault key
-                      -- (the old entry is inert without a repo descriptor,
-                      -- but cleaning it up avoids orphan accumulation). Then
-                      -- vhPut the new token under the new vault key BEFORE
-                      -- upserting the descriptor (fail-closed 500 on vault
-                      -- error, mirroring POST).
+                      -- Token present + PAT/MachineUser. The change is made
+                      -- so the repository always has a working sign-in:
+                      -- vhPut the new token under the new vault key first,
+                      -- then upsert the descriptor, and only then remove the
+                      -- old vault key when the credential kind changed (and
+                      -- the key differs). A failed put or upsert leaves the
+                      -- old descriptor and its secret as they were; a failed
+                      -- removal only leaves an unused secret behind.
                       mh <- readIORef (vrHandleRef (adVault deps))
                       case mh of
-                        Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+                        Nothing -> pure vaultLockedJson
                         Just vh -> do
-                          case mOldVaultKey of
-                            Just oldKey -> void (vhDelete vh oldKey)
-                            Nothing     -> pure ()
-                          ePut <- vhPut vh (cVaultKey (srCredential repo')) (TE.encodeUtf8 token)
+                          let newKey = cVaultKey (srCredential repo')
+                          ePut <- vhPut vh newKey (TE.encodeUtf8 token)
                           case ePut of
-                            Left ve -> pure (errJson status500 ("vault put failed: " <> T.pack (show ve)))
+                            Left ve -> pure (vaultErrJsonWith ve ("vault put failed: " <> T.pack (show ve)))
                             Right _ -> do
                               eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo repo')
                               case eRes of
                                 Left err -> pure (errJson status500 err)
                                 Right _  -> do
+                                  -- Only a secret Seal named for this
+                                  -- repository is removed; a stored secret the
+                                  -- person chose may be used elsewhere.
+                                  for_ mOldVaultKey $ \oldKey ->
+                                    when (oldKey /= newKey && Just oldKey == fmap ownVaultKey mOld) $
+                                      void (try @SomeException (vhDelete vh oldKey))
                                   bestEffortCommitRepos deps
                                   broadcastReposChanged (adBroker deps)
                                   pure (jsonOk (repoInfoJson repo'))
                     Nothing
-                      | kindChanged, not (isDeployKeyCred (srCredential repo')) ->
+                      | needsNewSecret, not (isDeployKeyCred (srCredential repo')) ->
                         -- Kind changed to a token-bearing credential (PAT or
                         -- MachineUser) but no token was supplied: the new vault
                         -- key has no entry. Fail closed (400) — the operator
@@ -2934,6 +3341,51 @@ handleRepoUpdate deps ridTxt body =
                             bestEffortCommitRepos deps
                             broadcastReposChanged (adBroker deps)
                             pure (jsonOk (repoInfoJson repo'))
+
+-- | Handle POST /api/repos/:id/check. A check that asked the host (or found
+-- nothing to ask with) is 200 either way, with a fixed cause code on
+-- failure and never the host's text. Only "nothing was checked" is an
+-- HTTP error: a malformed id (400), an unknown repo (404), a vault that is
+-- not open (the locked-vault answer).
+handleRepoCheck :: ApiDeps -> Text -> IO Response
+handleRepoCheck deps ridTxt =
+  case mkRepoId ridTxt of
+    Left e -> pure (errJson status400 ("invalid repo id: " <> e))
+    Right rid -> do
+      eRepos <- rrhList (adRepoRegistry deps)
+      case eRepos of
+        Left err -> pure (errJson status500 err)
+        Right rs -> case findRepo rid rs of
+          Nothing -> pure (errJson status404 "repo not found")
+          Just r -> sdCheckRepo (adSetup deps) r >>= \case
+            Left VaultLocked -> pure vaultLockedJson
+            Left VaultNotFound -> pure vaultLockedJson
+            Left _ -> pure (errJson status500 "the vault could not be read")
+            Right res -> pure (jsonOk (accessResultJson res))
+
+-- | Handle GET /api/repos/:id/branches. Shaped like 'handleRepoCheck': a
+-- listing that asked the host is 200 either way, with the check's cause
+-- code on failure and never the host's text.
+handleRepoBranches :: ApiDeps -> Text -> IO Response
+handleRepoBranches deps ridTxt =
+  case mkRepoId ridTxt of
+    Left e -> pure (errJson status400 ("invalid repo id: " <> e))
+    Right rid -> do
+      eRepos <- rrhList (adRepoRegistry deps)
+      case eRepos of
+        Left err -> pure (errJson status500 err)
+        Right rs -> case findRepo rid rs of
+          Nothing -> pure (errJson status404 "repo not found")
+          Just r -> sdRepoBranches (adSetup deps) r >>= \case
+            Left VaultLocked -> pure vaultLockedJson
+            Left VaultNotFound -> pure vaultLockedJson
+            Left _ -> pure (errJson status500 "the vault could not be read")
+            Right res -> pure (jsonOk (branchesResultJson res))
+
+-- | The secret name Seal gives a repository's own token or key:
+-- @seal-\<kind\>-\<id\>@.
+ownVaultKey :: SourceRepo -> Text
+ownVaultKey r = "seal-" <> repoCredentialKindText (srCredential r) <> "-" <> repoIdText (srId r)
 
 -- | Handle DELETE /api/repos/:id. Idempotent: 204 whether or not the repo
 -- existed. 400 on a malformed id. Best-effort @gitCommitAll@ + broadcast
@@ -3274,19 +3726,21 @@ handleFilesList deps req = do
             | T.null pathTxt -> pure (errJson status400 "path is required")
             | otherwise -> case validateFilePath pathTxt of
                 Left e -> pure (errJson status400 e)
-                Right path -> do
+                Right path -> unlessBlocked deps path $ do
                   eListing <- feListDirectory (adFileExplorer deps) path
                   case eListing of
                     Left err -> pure (fileExplorerErrResponse err)
                     Right listing -> do
                       -- Optional batched rail listings: one extra SSH round
-                      -- trip for N directories instead of N.
-                      let extra = filter (not . T.null) (parsePathsQuery req)
+                      -- trip for N directories instead of N. A blocked
+                      -- location is left out of the batch.
+                      extra <- filterM (fmap isNothing . checkBlockedPath deps)
+                        (map (joinPath . lexicalCollapse . splitDirectories . T.unpack)
+                          (filter (not . T.null) (parsePathsQuery req)))
                       eRail <-
                         if null extra
                           then pure (Right [])
-                          else feListDirectories (adFileExplorer deps)
-                                 (map (joinPath . lexicalCollapse . splitDirectories . T.unpack) extra)
+                          else feListDirectories (adFileExplorer deps) extra
                       case eRail of
                         -- No `paths` (or the batch failed): keep the ORIGINAL
                         -- response shape so existing clients are unaffected.
@@ -3313,7 +3767,7 @@ handleFileContent deps req = do
           | T.null pathTxt -> pure (errJson status400 "path is required")
           | otherwise -> case validateFilePath pathTxt of
               Left e -> pure (errJson status400 e)
-              Right path -> do
+              Right path -> unlessBlocked deps path $ do
                 eContent <- feReadFile (adFileExplorer deps) path
                 case eContent of
                   Left err -> pure (fileExplorerErrResponse err)
@@ -3352,7 +3806,7 @@ handleFileDownload deps req = do
           | T.null pathTxt -> pure (errJson status400 "path is required")
           | otherwise -> case validateFilePath pathTxt of
               Left e -> pure (errJson status400 e)
-              Right path ->
+              Right path -> unlessBlocked deps path $
                 case (wantsInline req, inlineMediaTypeFor path) of
                   (True, Just mt) -> serveInline deps path mt
                   _ -> serveAttachment deps path
@@ -3383,9 +3837,7 @@ serveAttachment deps path = do
 
 -- | The inline image response: real @Content-Type@, @inline@ disposition,
 -- still @nosniff@ so the browser trusts our declared type over the bytes.
--- Honors the SEC-B3 blocked-path check, which the attachment arm deliberately
--- skips: an attachment never renders, so a path resolving into a blocked
--- location is only a confidentiality problem once the browser draws it.
+-- The caller ('handleFileDownload') has already refused a blocked location.
 --
 -- The body is streamed ('responseStream') one bounded chunk at a time instead
 -- of being read whole and concatenated. Reading the whole file would hold
@@ -3394,10 +3846,6 @@ serveAttachment deps path = do
 -- preview ceiling.
 serveInline :: ApiDeps -> FilePath -> InlineMediaType -> IO Response
 serveInline deps path mt = do
-  mBlocked <- checkBlockedPath deps path
-  case mBlocked of
-    Just resp -> pure resp
-    Nothing -> do
       eStat <- feStatFile (adFileExplorer deps) path
       case eStat of
         Left err -> pure (fileExplorerErrResponse err)
@@ -3651,6 +4099,12 @@ checkBlockedPath deps path =
             allowed <- isUnderWorkdirsRoot deps canon
             pure (if allowed then Nothing else Just (errJson status403 "blocked_path"))
 
+-- | Run the action only when 'checkBlockedPath' lets the path through;
+-- otherwise answer its 403 @blocked_path@. Every file route goes through
+-- this, so listing, showing and downloading refuse the same locations.
+unlessBlocked :: ApiDeps -> FilePath -> IO Response -> IO Response
+unlessBlocked deps path act = checkBlockedPath deps path >>= maybe act pure
+
 -- | Whether a canonical path sits inside the harness's per-session workdir
 -- cache. The root is canonicalized through the same file-explorer handle as
 -- the candidate (local or remote) so @\/tmp@ vs @\/private\/tmp@ style
@@ -3760,7 +4214,7 @@ handleTranscript deps sidTxt req =
       active <- readIORef (srActive (adSessionRuntime deps))
       tReadStart <- getCurrentTime
       let mLimit = parseLimitQuery req
-      putStrLn $ "[http] handleTranscript: mLimit=" <> show mLimit
+      globalLogIO DebugS $ ls $ "[http] handleTranscript: mLimit=" <> show mLimit
       (entries, tt0) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid (limitFromMaybe mLimit)
       tEncStart <- getCurrentTime
       -- When a limit was applied, readTranscriptEntriesTimed already
@@ -3770,7 +4224,11 @@ handleTranscript deps sidTxt req =
           hasMore = case mLimit of
             Just n  -> n < totalCount
             Nothing -> False
-          body = A.encode entries
+          -- A client that asks for previews gets long tool results shortened.
+          shown = case parseNatQuery "preview_bytes" req >>= clampPreviewBytes of
+            Just n  -> map (previewEntry n) entries
+            Nothing -> entries
+          body = A.encode shown
       tEncEnd <- getCurrentTime
       -- Fold the encode duration + the gap between read-complete and
       -- encode-start (negligible) into the timings so the @en@ token
@@ -3785,6 +4243,60 @@ handleTranscript deps sidTxt req =
       pure (responseLBS status200 [jsonHeader, timingHeader, hasMoreHdr, totalCountHdr] body)
   where
     msDiff a b = round (realToFrac (b `diffUTCTime` a) * 1000 :: Double)
+
+-- | GET /api/sessions/:id/transcript/tool-result?entry=&block=&part=&offset=&limit=
+-- One slice of a tool-result text part, by UTF-8 byte offset: @text@,
+-- @offset@, @nextOffset@ (null at the end) and @totalBytes@. @limit@ is at
+-- most 'maxSliceBytes' (also its default). The part is read from the same
+-- entries the transcript route serves, so a slice never holds more than
+-- the transcript does. 404 when the session, entry or part isn't there;
+-- 400 for a missing number or an offset that doesn't start a character.
+handleToolResultSlice :: ApiDeps -> Text -> Request -> IO Response
+handleToolResultSlice deps sidTxt req =
+  case (mkSessionId sidTxt, mEntry, num "block", num "part", num "offset") of
+    (Left _, _, _, _, _) -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    (Right sid, Just entryId, Just blockN, Just partN, Just offset) -> do
+      let paths = srPaths (adSessionRuntime deps)
+          readPart = do
+            active <- readIORef (srActive (adSessionRuntime deps))
+            (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
+            pure (listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ] >>= toolResultText blockN partN)
+      size <- sum <$> mapM fileSizeOr0
+        [sessionConversationPath paths sid, sessionEntriesPath paths sid, sessionTranscriptPath paths sid]
+      found <- case adPartCache deps of
+        Just cache -> cachedPart cache (PartKey sidTxt entryId blockN partN size) readPart
+        Nothing -> readPart
+      pure $ case found of
+        Nothing -> errJson status404 "tool result not found"
+        Just t -> case slicePart offset limit t of
+          Left e -> errJson status400 e
+          Right sl -> jsonOk (object
+            [ "text" .= sliceText sl
+            , "offset" .= sliceOffset sl
+            , "nextOffset" .= sliceNext sl
+            , "totalBytes" .= sliceTotal sl
+            ])
+    _ -> pure (errJson status400 "entry, block, part and offset are required")
+  where
+    num key = parseNatQuery key req
+    limit = maybe maxSliceBytes (max 1 . min maxSliceBytes) (num "limit")
+    mEntry = case lookup "entry" (queryString req) of
+      Just (Just bs) | not (BS.null bs), BS.length bs <= 128 -> either (const Nothing) Just (TE.decodeUtf8' bs)
+      _ -> Nothing
+    fileSizeOr0 path = do
+      exists <- doesFileExist path
+      if exists then getFileSize path else pure 0
+    entryIdOf = \case
+      Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
+      _ -> Nothing
+
+-- | A non-negative whole number from the query string: digits only, at
+-- most twelve of them, so it can't overflow. 'Nothing' when absent or not
+-- such a number.
+parseNatQuery :: ByteString -> Request -> Maybe Int
+parseNatQuery key req = case lookup key (queryString req) of
+  Just (Just bs) | not (BS.null bs), BS.length bs <= 12, BC.all (`elem` ['0' .. '9']) bs -> readMaybe (BC.unpack bs)
+  _ -> Nothing
 
 -- | Parse the @limit@ query parameter from a WAI request. Returns
 -- 'Nothing' when absent or unparseable; clamps to @[0, 1000]@.
@@ -3810,20 +4322,75 @@ handleListQuestions deps sidTxt =
         pending <- pendingForSession (sdAskReply sendDeps) sid
         let vals = map questionJson pending
         pure (jsonLBS status200 (A.encode vals))
-  where
-    questionJson info =
-      let base = [ "id" .= askIdText (pqiId info)
-                 , "kind" .= pqiKind info
-                 , "question" .= pqiQuestion info
-                 , "createdAt" .= pqiCreatedAt info
-                 ]
-          withMeta = case pqiMeta info of
-            Nothing -> base
-            Just m  -> base ++ ["meta" .= m]
-          withOptions = case pqiOptions info of
-            [] -> withMeta
-            os -> withMeta ++ ["options" .= os]
-      in object withOptions
+
+-- | One open question, as GET /api/sessions/:id/questions lists it.
+questionJson :: PendingQuestionInfo -> Value
+questionJson info =
+  let base = [ "id" .= askIdText (pqiId info)
+             , "kind" .= pqiKind info
+             , "question" .= pqiQuestion info
+             , "createdAt" .= pqiCreatedAt info
+             ]
+      withMeta = case pqiMeta info of
+        Nothing -> base
+        Just m  -> base ++ ["meta" .= m]
+      withOptions = case pqiOptions info of
+        [] -> withMeta
+        os -> withMeta ++ ["options" .= os]
+  in object withOptions
+
+-- | GET /api/sessions/:id/state. The turn, the streamed reply and the open
+-- questions are read while the session's send lock is held, so together
+-- they are the state right after stream event @seq@: a client that has
+-- applied every event up to @seq@ and this snapshot is up to date. A turn
+-- that is running while the session has an open question is
+-- @waiting_for_answer@.
+handleSessionState :: ApiDeps -> SessionId -> IO Response
+handleSessionState deps sid = do
+  let paths = srPaths (adSessionRuntime deps)
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure (jsonLBS status404 (A.encode (apiErrorJson ErrSessionNotFound "session not found")))
+    else do
+      background <- case adSend deps of
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          pure (length [ () | i <- insts, aiParentSession i == sid, not (aiPeer i), aiStatus i `elem` [Starting, Running] ])
+        Nothing -> pure 0
+      let questionsNow = maybe (pure []) (\sd -> pendingForSession (sdAskReply sd) sid) (adSend deps)
+          readState broker n = do
+            turns <- liveTurns broker sid
+            live <- readLiveReply broker sid
+            qs <- questionsNow
+            pure (n, listToMaybe turns, live, qs)
+      (n, mTurn, mLive, qs) <- case adBroker deps of
+        Just broker -> withSessionSendLock broker sid (readState broker)
+        Nothing -> (0, Nothing, Nothing,) <$> questionsNow
+      let turnState t
+            | _liveTurn_phase t == TurnRunning && not (null qs) = "waiting_for_answer"
+            | otherwise = turnPhaseText (_liveTurn_phase t)
+          turnJson t = object
+            [ "turnId" .= _liveTurn_id t
+            , "kind" .= ("user" :: Text)
+            , "state" .= turnState t
+            , "startedAt" .= _liveTurn_startedAt t
+            ]
+          liveJson r = object
+            [ "responseId" .= _liveReply_responseId r
+            , "turnId" .= _liveReply_turnId r
+            , "rev" .= _liveReply_rev r
+            , "text" .= _liveReply_text r
+            ]
+      pure (jsonOk (object
+        [ "sessionId" .= sessionIdText sid
+        , "bootId" .= fmap sbBootId (adBroker deps)
+        , "seq" .= (n :: Int)
+        , "turn" .= fmap turnJson mTurn
+        , "live" .= fmap liveJson mLive
+        , "questions" .= map questionJson qs
+        , "queue" .= A.Null
+        , "backgroundAgents" .= background
+        ]))
 
 -- | Map an 'AgentDef' to the frontend's 'AgentInfo' JSON shape. @isDefault@
 -- is a UI convenience resolved by id against the configured
@@ -3872,7 +4439,11 @@ allowListFromValue _               = AllowAll
 -- match the wire convention used elsewhere). The body is included in full
 -- so the Skills CRUD UI can render + edit it without a second round-trip.
 skillInfoJson :: Skill -> Value
-skillInfoJson s = A.object
+skillInfoJson = withVersion . skillFieldsJson
+
+-- | A skill's fields, without its version.
+skillFieldsJson :: Skill -> Value
+skillFieldsJson s = A.object
   [ "id" .= skillIdText (skId s)
   , "description" .= skDescription s
   , "group" .= skGroup s
@@ -3921,19 +4492,39 @@ readinessFields mReadiness name casing = case (name, mReadiness) of
     countKey SnakeCaseKeys = "readiness_models"
     countKey CamelCaseKeys = "readinessModels"
 
+-- | A provider test that really called a provider tells the provider health
+-- check how it went, as a finished turn does.
+providerTested :: ApiDeps -> Either FailureCause () -> IO ()
+providerTested deps result = for_ (adHealth deps) $ \h -> do
+  now <- getCurrentTime
+  for_ (either (`providerOutcomeOf` now) (const (Just (ProviderAnswered now))) result)
+    (_healthDeps_providerTested h)
+
 -- | Handle GET /api/providers/all — returns ALL known providers with full
 -- status details for the ProvidersView CRUD page. Each provider object
 -- includes name, isDefault, defaultModel, models, baseUrl, and authStatus.
 handleProvidersAll :: ApiDeps -> IO Response
 handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg <- loadRuntimeConfig cfgPath
-  let cfg = fromRight defaultRuntimeConfig eCfg
-  mh <- readIORef (vrHandleRef (adVault deps))
-  readiness <- adOllamaReadiness deps
-  details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
-  custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
-  pure (jsonLBS status200 (A.encode (details <> custom)))
+  withReadableConfig cfgPath $ \cfg -> do
+    mh <- readIORef (vrHandleRef (adVault deps))
+    readiness <- adOllamaReadiness deps
+    details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
+    custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
+    listed <- lmRecall (sdListedModels (adSetup deps))
+    pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
+
+-- | Add what a provider last really listed (@listedModels@, in its order,
+-- and @listedAt@) to its row. A provider never listed since the gateway
+-- started gets neither key.
+withListed :: Map.Map Text Listed -> Value -> Value
+withListed listed = \case
+  Object o
+    | Just (String name) <- KeyMap.lookup "name" o
+    , Just l <- Map.lookup name listed ->
+        Object (KeyMap.insert "listedModels" (A.toJSON (_listed_names l))
+          (KeyMap.insert "listedAt" (A.toJSON (_listed_at l)) o))
+  v -> v
 
 -- | Build the detailed JSON object for a single built-in provider, including
 -- its auth status (derived from the vault + config), default-model, base-URL,
@@ -4059,14 +4650,12 @@ handleProviderCreate deps body =
             mDefaultModel = parseMaybe (withObject "provider" (.: "default_model")) v
             mModels = parseMaybe (withObject "provider" (.: "models")) v :: Maybe [Text]
             cfgPath = srConfigPath (adSessionRuntime deps)
-        eCfg0 <- loadRuntimeConfig cfgPath
-        let cfg0 = fromRight defaultRuntimeConfig eCfg0
-        case resolveCreateTarget cfg0 name mType mBaseUrl of
+        withReadableConfig cfgPath $ \cfg0 -> case resolveCreateTarget cfg0 name mType mBaseUrl of
           Left (status, msg) -> pure (errJson status msg)
           Right (lbl, typeId, vKey, defModel) -> do
             vaultResult <- storeProviderKey deps vKey mApiKey
             case vaultResult of
-              Left e -> pure (errJson status500 e)
+              Left r -> pure r
               Right () -> do
                 let seedCfg :: RuntimeConfig -> RuntimeConfig
                     seedCfg cfg1 =
@@ -4136,18 +4725,34 @@ resolveExistingTarget cfg name = case parseProvider name of
     | otherwise -> Nothing
 
 -- | Store a non-empty API key in the vault. An absent/empty key is a no-op.
-storeProviderKey :: ApiDeps -> Text -> Maybe Text -> IO (Either Text ())
+-- 'Left' the error reply when the key could not be stored.
+storeProviderKey :: ApiDeps -> Text -> Maybe Text -> IO (Either Response ())
 storeProviderKey deps vKey mApiKey = case mApiKey of
   Just key | not (T.null key) -> do
     mh <- readIORef (vrHandleRef (adVault deps))
     case mh of
-      Nothing -> pure (Left "vault not configured \x2014 run /vault setup")
+      Nothing -> Left <$> vaultNotOpenJson deps
       Just vh -> do
         r <- vhPut vh vKey (TE.encodeUtf8 key)
         pure $ case r of
-          Left e  -> Left (T.pack (show e))
+          Left e  -> Left (vaultErrJson e)
           Right _ -> Right ()
   _ -> pure (Right ())
+
+-- | The reply when a key can't be saved because no vault is open: the
+-- @vault_not_open@ code, and whether the vault file exists (@locked@:
+-- reopening it helps) or not (@missing@: it has to be made first). The
+-- message is the one this reply always had.
+vaultNotOpenJson :: ApiDeps -> IO Response
+vaultNotOpenJson deps = do
+  let path = maybe (vaultFilePath (adPaths deps)) T.unpack
+        (scVaultPath (adSecurityConfig deps))
+  exists <- doesFileExist path
+  pure $ responseLBS status500 [jsonHeader] $ A.encode $ object
+    [ "error" .= ("vault not configured \x2014 run /vault setup" :: Text)
+    , "code" .= ErrVaultNotOpen
+    , "state" .= (if exists then "locked" else "missing" :: Text)
+    ]
 
 -- | Handle PUT /api/providers/:name — update a provider's config. If
 -- @api_key@ is present and non-empty, rotates the vault key. If
@@ -4157,9 +4762,7 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
 handleProviderUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleProviderUpdate deps name body = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg0 <- loadRuntimeConfig cfgPath
-  let cfg0 = fromRight defaultRuntimeConfig eCfg0
-  case resolveExistingTarget cfg0 name of
+  withReadableConfig cfgPath $ \cfg0 -> case resolveExistingTarget cfg0 name of
     Nothing -> pure (errJson status400 ("unknown provider: " <> name))
     Just (lbl, typeId, vKey) -> case A.decode body :: Maybe A.Value of
       Nothing -> pure (errJson status400 "invalid JSON body")
@@ -4170,12 +4773,16 @@ handleProviderUpdate deps name body = do
             mModels = parseMaybe (withObject "provider" (.: "models")) v :: Maybe [Text]
         vaultResult <- storeProviderKey deps vKey mApiKey
         case vaultResult of
-          Left e -> pure (errJson status500 e)
+          Left r -> pure r
           Right () -> do
             let updateCfg :: RuntimeConfig -> RuntimeConfig
                 updateCfg cfg =
                   let cfg1 = case mBaseUrl of
                         Just u | not (T.null u) -> upsertProvider lbl (\p -> p { pcBaseUrl = Just u }) cfg
+                        -- An empty address clears a built-in's own address, so
+                        -- it goes back to its default. A custom provider has
+                        -- no default, so it keeps the one it has.
+                        Just _ | isJust (parseProvider name) -> upsertProvider lbl (\p -> p { pcBaseUrl = Nothing }) cfg
                         _ -> cfg
                       cfg2 = case mDefaultModel of
                         Just dm | not (T.null dm) -> upsertProvider lbl (\p -> p { pcDefaultModel = Just dm }) cfg1
@@ -4196,28 +4803,35 @@ handleProviderUpdate deps name body = do
                 pure (jsonOk detail)
 
 -- | Handle DELETE /api/providers/:name — remove all vault credentials for
--- the provider (both the API key and the OAuth token) and clear
+-- the provider (its API key, and for Anthropic also the OAuth sign-in) and clear
 -- @default_provider@ / @default_model@ if set to this provider. A custom
--- OpenAI-compatible instance also has its config section removed. Returns 204
+-- OpenAI-compatible instance also has its config section removed, and so does
+-- Ollama (which resets its address and models to the defaults). Returns 204
 -- (idempotent — missing keys are not an error). 500 when the vault is not
--- configured or locked.
+-- configured or locked, or a key can't be removed; the configuration is then
+-- left unchanged.
 handleProviderDelete :: ApiDeps -> Text -> IO Response
 handleProviderDelete deps name = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg0 <- loadRuntimeConfig cfgPath
-  let cfg0 = fromRight defaultRuntimeConfig eCfg0
-  case resolveExistingTarget cfg0 name of
+  withReadableConfig cfgPath $ \cfg0 -> case resolveExistingTarget cfg0 name of
     Nothing -> pure (errJson status400 ("unknown provider: " <> name))
     Just (lbl, _typeId, vKey) -> do
       mh <- readIORef (vrHandleRef (adVault deps))
       case mh of
         Nothing -> pure (errJson status500 "vault not configured \x2014 run /vault setup")
         Just vh -> do
-          _ <- vhDelete vh vKey
-          _ <- vhDelete vh anthropicOAuthKey
+          -- The OAuth sign-in belongs to Anthropic alone.
+          let keys = vKey : [ anthropicOAuthKey | parseProvider name == Just AnthropicProvider ]
+          removed <- removeVaultKeys vh keys
+          -- A custom instance goes with its section. Ollama is always there
+          -- and needs no key, so removing it resets its saved address and
+          -- models to the defaults.
           let isCustom = isNothing (parseProvider name)
-              removeSection c = if isCustom then deleteProvider lbl c else c
-          if isCustom || rcDefaultProvider cfg0 == Just lbl
+              resetsSection = isCustom || parseProvider name == Just OllamaProvider
+              removeSection c = if resetsSection then deleteProvider lbl c else c
+          case removed of
+           Left ve -> pure (vaultErrJsonWith ve "the provider's key could not be removed from the vault; nothing was changed")
+           Right () -> if resetsSection || rcDefaultProvider cfg0 == Just lbl
             then do
               eSaved <- updateRuntimeConfig cfgPath $ \c ->
                 let c1 = removeSection c
@@ -4229,6 +4843,53 @@ handleProviderDelete deps name = do
                             ("the credentials were removed, but the provider config could not be updated: " <> e))
                 Right () -> pure noContent
             else pure noContent
+
+-- | Handle GET /api/settings/attachments: the limits in effect, the
+-- defaults and the bounds ('attachmentSettingsJson').
+handleAttachmentSettingsGet :: ApiDeps -> IO Response
+handleAttachmentSettingsGet deps =
+  withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
+    pure (jsonOk (attachmentSettingsJson cfg))
+
+-- | Handle PUT /api/settings/attachments: change any of the limits (or
+-- @null@ to go back to the default). 400 when a value is out of range or
+-- not a whole number, or a key is unknown; nothing is written then.
+handleAttachmentSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
+handleAttachmentSettingsPut deps body = case A.decode body of
+  Nothing -> pure (errJson status400 "invalid JSON body")
+  Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyAttachmentSettings v cfg0 of
+    Left e -> pure (errJson status400 e)
+    Right _ -> do
+      -- Re-apply inside the write, so a concurrent change to another
+      -- setting is kept.
+      eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyAttachmentSettings v c))
+      case eRes of
+        Left e -> pure (errJson status500 e)
+        Right () -> withReadableConfig cfgPath (pure . jsonOk . attachmentSettingsJson)
+  where
+    cfgPath = srConfigPath (adSessionRuntime deps)
+
+-- | Load the settings file and run the handler with it. When the file
+-- exists but can't be read, answer 503 before anything else happens: acting
+-- on the built-in defaults instead would change keys or show "nothing set
+-- up" based on settings that aren't the real ones.
+withReadableConfig :: FilePath -> (RuntimeConfig -> IO Response) -> IO Response
+withReadableConfig cfgPath handler = do
+  eCfg <- loadRuntimeConfig cfgPath
+  case eCfg of
+    Left _    -> pure (errJsonCode status503 ErrSettingsUnreadable "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.")
+    Right cfg -> handler cfg
+
+-- | Delete each key from the vault, stopping at the first failure. A key
+-- that isn't there counts as removed. 'Left' the first failed delete's error.
+removeVaultKeys :: VaultHandle -> [Text] -> IO (Either VaultError ())
+removeVaultKeys _ [] = pure (Right ())
+removeVaultKeys vh (k : ks) = do
+  r <- vhDelete vh k
+  case r of
+    Right ()                  -> removeVaultKeys vh ks
+    Left (VaultKeyNotFound _) -> removeVaultKeys vh ks
+    Left e                    -> pure (Left e)
 
 -- | Handle GET /api/providers/:name/icon — proxy the provider's favicon.
 -- Looks up the provider's base URL from config, derives the root page URL,
@@ -4278,11 +4939,10 @@ handleProviderIconWith cache deps name = do
 handleChannelsList :: ApiDeps -> IO Response
 handleChannelsList deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
-  eCfg <- loadRuntimeConfig cfgPath
-  let cfg = fromRight defaultRuntimeConfig eCfg
-  mh <- readIORef (vrHandleRef (adVault deps))
-  details <- mapM (channelDetailJson mh) (Map.toList (rcChannels cfg))
-  pure (jsonLBS status200 (A.encode details))
+  withReadableConfig cfgPath $ \cfg -> do
+    mh <- readIORef (vrHandleRef (adVault deps))
+    details <- mapM (channelDetailJson mh) (Map.toList (rcChannels cfg))
+    pure (jsonLBS status200 (A.encode details))
 
 -- | Build the camelCase detail JSON for one channel. Wire keys match the
 -- frontend's @ChannelDetail@ TS type 1:1 (no mapping function): @id@,
@@ -4369,9 +5029,7 @@ handleChannelCreate deps body =
                         Just xs -> AllowOnly (Set.fromList xs)
                         Nothing -> AllowAll
                   -- duplicate check (after migration so legacy ids conflict)
-                  eCfg <- loadRuntimeConfig cfgPath
-                  let cfg0 = fromRight defaultRuntimeConfig eCfg
-                  if Map.member cid (rcChannels cfg0)
+                  withReadableConfig cfgPath $ \cfg0 -> if Map.member cid (rcChannels cfg0)
                     then pure (errJson status409 ("channel already exists: " <> channelIdText cid))
                     else do
                       -- store token in vault (Telegram only)
@@ -4379,15 +5037,15 @@ handleChannelCreate deps body =
                         (Telegram, Just tok) | not (T.null tok) -> do
                           mh <- readIORef (vrHandleRef (adVault deps))
                           case mh of
-                            Nothing -> pure (Left "vault not configured \x2014 run /vault setup")
+                            Nothing -> pure (Left (errJson status500 "vault not configured \x2014 run /vault setup"))
                             Just vh -> do
                               r <- vhPut vh (telegramVaultKeyFor cid) (TE.encodeUtf8 tok)
                               pure $ case r of
-                                Left e' -> Left (T.pack (show e'))
+                                Left e' -> Left (vaultErrJson e')
                                 Right _ -> Right ()
                         _ -> pure (Right ())
                       case vaultResult of
-                        Left e -> pure (errJson status500 e)
+                        Left resp -> pure resp
                         Right () -> do
                           let newCc = ChannelConfig
                                 { ccKind = kind
@@ -4439,15 +5097,15 @@ handleChannelUpdate deps cidTxt body =
               (Telegram, Just tok) | not (T.null tok) -> do
                 mh <- readIORef (vrHandleRef (adVault deps))
                 case mh of
-                  Nothing -> pure (Left "vault not configured \x2014 run /vault setup")
+                  Nothing -> pure (Left (errJson status500 "vault not configured \x2014 run /vault setup"))
                   Just vh -> do
                     r <- vhPut vh (telegramVaultKeyFor cid) (TE.encodeUtf8 tok)
                     pure $ case r of
-                      Left e' -> Left (T.pack (show e'))
+                      Left e' -> Left (vaultErrJson e')
                       Right _ -> Right ()
               _ -> pure (Right ())
             case vaultResult of
-              Left e -> pure (errJson status500 e)
+              Left resp -> pure resp
               Right () -> do
                 let updatedCc = cc
                       { ccLabel = mLabel <|> ccLabel cc
@@ -4483,40 +5141,39 @@ handleChannelDelete deps cidTxt =
     Left e -> pure (errJson status400 ("invalid id: " <> e))
     Right cid -> do
       let cfgPath = srConfigPath (adSessionRuntime deps)
-      eCfg <- loadRuntimeConfig cfgPath
-      let cfg0 = fromRight defaultRuntimeConfig eCfg
-          mExisting = Map.lookup cid (rcChannels cfg0)
-          isLegacySignal = channelIdText cid == "signal"
-          isLegacyTelegram = channelIdText cid == "telegram"
-      -- delete the Telegram vault key (idempotent — missing key is fine)
-      forM_ mExisting $ \c -> case ccKind c of
-        Telegram -> do
-          mh <- readIORef (vrHandleRef (adVault deps))
-          forM_ mh $ \vh -> void (vhDelete vh (telegramVaultKeyFor cid))
-        _ -> pure ()
-      -- Skip the write entirely when there is nothing to persist (the
-      -- channel is absent AND no legacy field needs nullifying). This keeps
-      -- DELETE idempotent without requiring the config dir to pre-exist.
-      let needsWrite = isJust mExisting
-            || (isLegacySignal && isJust (rcSignal cfg0))
-            || (isLegacyTelegram && isJust (rcTelegram cfg0))
-      if not needsWrite
-        then pure noContent
-        else do
-          -- remove the channel + nullify the matching legacy field
-          let updateCfg c0 =
-                let c1 = deleteChannel cid c0
-                    c2 = if isLegacySignal
-                           then c1 { rcSignal = Nothing }
-                           else c1
-                    c3 = if isLegacyTelegram
-                           then c2 { rcTelegram = Nothing }
-                           else c2
-                in c3
-          eRes <- updateRuntimeConfig cfgPath updateCfg
-          case eRes of
-            Left e  -> pure (errJson status500 e)
-            Right _ -> pure noContent
+      withReadableConfig cfgPath $ \cfg0 -> do
+        let mExisting = Map.lookup cid (rcChannels cfg0)
+            isLegacySignal = channelIdText cid == "signal"
+            isLegacyTelegram = channelIdText cid == "telegram"
+        -- delete the Telegram vault key (idempotent — missing key is fine)
+        forM_ mExisting $ \c -> case ccKind c of
+          Telegram -> do
+            mh <- readIORef (vrHandleRef (adVault deps))
+            forM_ mh $ \vh -> void (vhDelete vh (telegramVaultKeyFor cid))
+          _ -> pure ()
+        -- Skip the write entirely when there is nothing to persist (the
+        -- channel is absent AND no legacy field needs nullifying). This keeps
+        -- DELETE idempotent without requiring the config dir to pre-exist.
+        let needsWrite = isJust mExisting
+              || (isLegacySignal && isJust (rcSignal cfg0))
+              || (isLegacyTelegram && isJust (rcTelegram cfg0))
+        if not needsWrite
+          then pure noContent
+          else do
+            -- remove the channel + nullify the matching legacy field
+            let updateCfg c0 =
+                  let c1 = deleteChannel cid c0
+                      c2 = if isLegacySignal
+                             then c1 { rcSignal = Nothing }
+                             else c1
+                      c3 = if isLegacyTelegram
+                             then c2 { rcTelegram = Nothing }
+                             else c2
+                  in c3
+            eRes <- updateRuntimeConfig cfgPath updateCfg
+            case eRes of
+              Left e  -> pure (errJson status500 e)
+              Right _ -> pure noContent
 
 -- | Handle GET /api/providers/default — returns the configured
 -- @default_provider@ from config.toml as @{"provider": "anthropic"}@ or
@@ -4617,10 +5274,53 @@ noStoreHeader = (mkHN "Cache-Control", "no-store")
 noContent :: Response
 noContent = responseLBS status204 [] ""
 
--- | A JSON error response with a status code.
+-- | A JSON error response with a status code: the message as @error@ and
+-- the status's stable @code@.
 errJson :: Status -> Text -> Response
 errJson st msg = responseLBS st [jsonHeader]
-  (A.encode (object ["error" .= msg]))
+  (A.encode (apiErrorJson (codeForStatus st) msg))
+
+-- | The version of a stored item: a hash of its JSON, so any change to the
+-- item gives a new one. Nothing extra is saved.
+itemVersion :: Value -> Text
+itemVersion = TE.decodeUtf8 . sha256Hash . BL.toStrict . A.encode
+
+-- | The item's JSON with its @version@ added.
+withVersion :: Value -> Value
+withVersion v@(A.Object o) = A.Object (KeyMap.insert "version" (A.String (itemVersion v)) o)
+withVersion v = v
+
+-- | Whether a save body names an @if_version@ that the stored item (its JSON
+-- without the version; for a schedule, its edited parts) no longer has. A
+-- body without one is never stale.
+staleFor :: Value -> Value -> Bool
+staleFor stored = \case
+  A.Object o | Just (A.String iv) <- KeyMap.lookup "if_version" o -> iv /= itemVersion stored
+  _ -> False
+
+-- | The 409 for a stale save, with the item as it is stored now.
+staleVersionJson :: Value -> Response
+staleVersionJson current = responseLBS status409 [jsonHeader]
+  (A.encode (apiErrorJsonWith ErrStaleVersion "This was changed since it was read. Nothing was saved." current))
+
+-- | An error reply with a specific code instead of the one its status gives.
+errJsonCode :: Status -> ApiErrorCode -> Text -> Response
+errJsonCode st code msg = responseLBS st [jsonHeader] (A.encode (apiErrorJson code msg))
+
+-- | A failed vault operation as a 500. A locked vault gets the
+-- @vault_locked@ code; the message stays the error's own text.
+vaultErrJson :: VaultError -> Response
+vaultErrJson e = vaultErrJsonWith e (T.pack (show e))
+
+-- | 'vaultErrJson' with a message of the caller's own.
+vaultErrJsonWith :: VaultError -> Text -> Response
+vaultErrJsonWith e = case e of
+  VaultLocked -> errJsonCode status500 ErrVaultLocked
+  _ -> errJson status500
+
+-- | The reply when no vault handle is open, worded as before.
+vaultLockedJson :: Response
+vaultLockedJson = errJsonCode status500 ErrVaultLocked "vault locked — run /vault unlock"
 
 ----------------------------------------------------------------------------
 -- Deploy-key generation endpoints (W5)
@@ -4684,7 +5384,7 @@ handleRepoDeployKeyGenerate deps ridTxt =
               -- Resolve the vault handle.
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
-                Nothing -> pure (errJson status500 "vault locked — run /vault unlock")
+                Nothing -> pure vaultLockedJson
                 Just vh -> do
                   -- Generate a new passphrase + overwrite the keyfile.
                   let keyfilePath = T.unpack (fromMaybe (T.pack (repoKeysDir (adPaths deps) </> T.unpack (repoIdText rid))) (srKeyfilePath r))
@@ -4720,7 +5420,7 @@ handleSecretList deps = do
     Just vh -> do
       eKeys <- vhList vh
       case eKeys of
-        Left e   -> pure (errJson status500 (T.pack (show e)))
+        Left e   -> pure (vaultErrJson e)
         Right ks -> pure (jsonLBS status200 (A.encode ks))
 
 -- | Handle POST /api/secrets — store a secret (upsert). Body: {name,
@@ -4743,7 +5443,7 @@ handleSecretPut deps body =
             Just vh -> do
               eRes <- vhPut vh name (TE.encodeUtf8 val)
               case eRes of
-                Left e  -> pure (errJson status500 (T.pack (show e)))
+                Left e  -> pure (vaultErrJson e)
                 Right _ -> pure (jsonLBS status201 (A.encode (object ["name" .= name])))
 
 -- | Handle PUT /api/secrets/:name — update a secret (upsert). Body:
@@ -4763,7 +5463,7 @@ handleSecretUpdate deps name body =
           Just vh -> do
             eRes <- vhPut vh name (TE.encodeUtf8 val)
             case eRes of
-              Left e  -> pure (errJson status500 (T.pack (show e)))
+              Left e  -> pure (vaultErrJson e)
               Right _ -> pure (jsonOk (object ["name" .= name]))
 
 -- | Handle DELETE /api/secrets/:name — remove a secret. Idempotent: 204
@@ -4777,7 +5477,7 @@ handleSecretDelete deps name = do
       eRes <- vhDelete vh name
       case eRes of
         Left (VaultKeyNotFound _) -> pure noContent
-        Left e                    -> pure (errJson status500 (T.pack (show e)))
+        Left e                    -> pure (vaultErrJson e)
         Right _                   -> pure noContent
 
 -- | Extract the @name@ field from a JSON object (the secret name).

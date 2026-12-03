@@ -1,9 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 module Seal.Command.ModelSpec (spec) where
 
 import Control.Monad (void)
 import Data.Either (fromRight)
 import Data.IORef (newIORef, readIORef)
+import Data.Aeson (object, (.=))
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
@@ -13,6 +16,7 @@ import Network.HTTP.Types (status200)
 import Network.Wai (Application, responseLBS)
 import Network.Wai.Handler.Warp (testWithApplication)
 import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure)
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -27,7 +31,8 @@ import Seal.Config.Paths (SealPaths (..), sessionDir)
 import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Security.Vault (VaultHandle)
-import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..))
+import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..))
+import Seal.Session.Lock (newSessionLocks, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.TestHelpers.FakeCaps (getSent, makeFakeCaps)
@@ -35,6 +40,24 @@ import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Transcript.Conv (readConversation)
 import Seal.Vault.Commands (VaultRuntime (..))
+import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
+import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+
+-- | A bare entry of the given kind and conversation length.
+plainEntry :: EntryKind -> Int -> EntryRecord
+plainEntry kind n = EntryRecord
+  { erId = "e"
+  , erTimestamp = aTime
+  , erKind = kind
+  , erConvLen = n
+  , erEnvelope = Nothing
+  , erUsage = Nothing
+  , erStop = Nothing
+  , erDurationMs = Nothing
+  , erHarness = Nothing
+  , erCorrelation = Nothing
+  , erMeta = mempty
+  }
 
 aTime :: UTCTime
 aTime = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime 43200)
@@ -42,7 +65,7 @@ aTime = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime 43200)
 mkSR :: FilePath -> IO SessionRuntime
 mkSR root = do
   let sid = fromRight (error "invalid session id") (mkSessionId "20260701-120000-002")
-      m0 = SessionMeta sid "anthropic" "claude-opus-4-8" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing aTime aTime
+      m0 = SessionMeta sid "anthropic" "claude-opus-4-8" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False
       paths = SealPaths root (root </> "config") (root </> "state") (root </> "keys") (root </> "cache")
   ref <- newIORef m0
   pure SessionRuntime { srPaths = paths, srConfigPath = root </> "config.toml", srActive = ref }
@@ -270,8 +293,8 @@ spec = describe "Seal.Command.Model" $ do
       -- points at "target". /model use must update "target"'s session.json.
       let activeSid = mkSid "20260825-120000-active"
           targetSid = mkSid "20260825-120000-target"
-      saveSessionMeta paths (SessionMeta activeSid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing aTime aTime)
-      saveSessionMeta paths (SessionMeta targetSid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing aTime aTime)
+      saveSessionMeta paths (SessionMeta activeSid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
+      saveSessionMeta paths (SessionMeta targetSid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
       (fc, caps) <- makeFakeCaps []
       runModelForSession pr paths (pure targetSid) Nothing ["use","ollama","qwen3.8"] caps
       sent <- getSent fc
@@ -288,7 +311,7 @@ spec = describe "Seal.Command.Model" $ do
       let paths = mkPaths root
       pr <- mkPR (root </> "config.toml") Nothing
       let sid = mkSid "20260825-120000-persist"
-      saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing aTime aTime)
+      saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
       (fc, caps) <- makeFakeCaps []
       runModelForSession pr paths (pure sid) Nothing ["use","ollama","glm-5.2:cloud"] caps
       _ <- getSent fc
@@ -297,24 +320,46 @@ spec = describe "Seal.Command.Model" $ do
       smProvider (fromMaybe (error "meta missing") mMeta) `shouldBe` "ollama"
       smModel    (fromMaybe (error "meta missing") mMeta) `shouldBe` "glm-5.2:cloud"
 
-  it "model use with a transcript writer records an EKResponse entry in the session's transcript" $
+  it "model use records a model-change note and leaves the conversation as it is" $
     withSystemTempDirectory "seal-model-transcript" $ \root -> do
       let paths = mkPaths root
       pr <- mkPR (root </> "config.toml") Nothing
       let sid = mkSid "20260825-120000-transcript"
-      saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing aTime aTime)
+          dir = sessionDir paths sid
+          earlier = [Message User [CbText "hi"], Message Assistant [CbText "hello"]]
+      saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
+      -- A session that already holds a conversation.
+      withIndexedTranscript dir $ \h ->
+        itwRecordAndAck h (IndexedTranscriptWrite earlier (plainEntry EKResponse 2))
       (fc, caps) <- makeFakeCaps []
-      let writer = mkModelTranscriptWriter paths Nothing
+      locks <- newSessionLocks
+      let writer = mkModelTranscriptWriter paths locks Nothing
       runModelForSession pr paths (pure sid) (Just writer) ["use","ollama","qwen3.8"] caps
       _ <- getSent fc
-      -- The transcript's conversation.jsonl must contain the confirmation as
-      -- an assistant message.
-      let convPath = sessionDir paths sid </> "conversation.jsonl"
-      raw <- BS.readFile convPath
-      let msgs = readConversation raw
-      case [ t | m <- msgs, msgRole m == Assistant, CbText t <- msgContent m ] of
-        (t : _) -> t `shouldSatisfy` ("session model set to ollama/qwen3.8" `T.isInfixOf`)
-        []      -> expectationFailure "no assistant confirmation in the transcript — /model use did not write to the transcript"
+      readConversation <$> BS.readFile (dir </> "conversation.jsonl") `shouldReturn` earlier
+      entries <- withIndexedTranscript dir itwReadEntries
+      case reverse entries of
+        (e : _) -> do
+          erKind e `shouldBe` EKHarness
+          erHarness e `shouldBe` Just "model-change"
+          erConvLen e `shouldBe` 0
+          Map.lookup "modelChange" (erMeta e)
+            `shouldBe` Just (object ["provider" .= ("ollama" :: T.Text), "model" .= ("qwen3.8" :: T.Text)])
+        [] -> expectationFailure "no entry recorded for the model change"
+
+  it "model use writes no transcript entry while a turn holds the session lock" $
+    withSystemTempDirectory "seal-model-locked" $ \root -> do
+      let paths = mkPaths root
+      pr <- mkPR (root </> "config.toml") Nothing
+      let sid = mkSid "20260825-120000-locked"
+      saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
+      (fc, caps) <- makeFakeCaps []
+      locks <- newSessionLocks
+      let writer = mkModelTranscriptWriter paths locks Nothing
+      withSessionLock locks sid $
+        runModelForSession pr paths (pure sid) (Just writer) ["use","ollama","qwen3.8"] caps
+      _ <- getSent fc
+      doesFileExist (sessionDir paths sid </> "entries.jsonl") `shouldReturn` False
 
   it "model use against a missing session.json reports 'no active session' and does not crash" $
     withSystemTempDirectory "seal-model-nosession" $ \root -> do

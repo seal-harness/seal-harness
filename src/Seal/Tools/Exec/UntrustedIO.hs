@@ -56,16 +56,24 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (renameFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, renameFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (isAbsolute)
+import System.FilePath (isAbsolute, (</>))
+import System.IO (hClose, hFileSize)
+import System.IO.Error (isAlreadyExistsError)
+import System.Posix.Files (getSymbolicLinkStatus, isDirectory)
+import System.Posix.IO
+  ( OpenFileFlags (..), OpenMode (..), defaultFileFlags, fdToHandle, openFd )
 import System.Process
   ( CreateProcess (..), StdStream (..), proc, waitForProcess
   )
 
+import Seal.Attachment
+  ( UploadName, attachmentBytesCeiling, uploadNameText, uploadRelPath, uploadsDir )
 import Seal.Security.Path
-  ( PathError (..), SafePath, WorkspaceRoot (..), getSafePath
+  ( PathError (..), SafePath, WorkspaceRoot (..), getSafePath, mkSafePath
+  , mkSafePathForWrite
   , mkSafePathRemote
   , mkSafePathAllowAbs, mkSafePathForWriteAllowAbs, mkSafePathRemoteAllowAbs
   )
@@ -195,6 +203,19 @@ data UntrustedIO = UntrustedIO
     -- forwarded socket replaces them). Used by BIN_EXEC when the binary
     -- is @git@ and the cwd is inside a registered repo with a deploy-key
     -- credential.
+
+  , uioWriteUpload :: UploadName -> BS.ByteString
+                   -> IO (Either UntrustedErr Text)
+    -- ^ Store a file a person attached to a message as
+    -- @uploads/<name>@ in the workspace and return that relative path. The
+    -- @uploads@ folder is created when missing and must not be a symlink;
+    -- the file is created exclusively, so an existing file is never
+    -- overwritten and a symlink is never followed. Content above
+    -- 'attachmentBytesCeiling' is refused with 'UeBounded'.
+
+  , uioReadUpload :: UploadName -> Int -> IO (Either UntrustedErr BS.ByteString)
+    -- ^ Read @uploads/<name>@ from the workspace, refusing a file larger
+    -- than the given number of bytes with 'UeBounded'.
   }
 
 -- | Write mode for 'uioWriteFile': truncate + create (@'WMWrite'@, the
@@ -374,6 +395,8 @@ mkLocalUntrustedIO wsRoot =
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
       -- + delegate to uioBinExecEnv.
       uioBinExecEnv (mkLocalUntrustedIO wsRoot) extras bin bargs mCwd
+  , uioWriteUpload = writeUploadLocal wsRoot
+  , uioReadUpload = readUploadLocal wsRoot
   }
 
 -- | Build the @rg@ command string from a validated 'SearchPattern' + an
@@ -412,6 +435,111 @@ writeLocal sp content mode =
          let tmp = path <> ".seal-write-tmp"
          BS.writeFile tmp bytes
          renameFile tmp path
+
+-- | The local arm of 'uioWriteUpload'. The @uploads@ folder is created
+-- inside the workspace and checked with @lstat@ (a symlink planted there is
+-- refused, not followed); the target then goes through 'mkSafePathForWrite'
+-- and is opened with @O_CREAT|O_EXCL|O_NOFOLLOW@, so the call can neither
+-- overwrite an existing file nor write through a link.
+writeUploadLocal :: WorkspaceRoot -> UploadName -> BS.ByteString -> IO (Either UntrustedErr Text)
+writeUploadLocal wsRoot@(WorkspaceRoot root) name bytes
+  | BS.length bytes > attachmentBytesCeiling = pure (Left (UeBounded attachmentBytesCeiling))
+  | otherwise = do
+      eDir <- try prepareDir :: IO (Either IOException (Maybe FilePath))
+      case eDir of
+        Left ioErr -> pure (Left (UeIo (T.pack (show ioErr))))
+        Right (Just bad) -> pure (Left (UePath (PathEscapesWorkspace bad)))
+        Right Nothing -> do
+          eSafe <- mkSafePathForWrite wsRoot (T.unpack rel)
+          case eSafe of
+            Left pe -> pure (Left (UePath pe))
+            Right sp -> do
+              let flags = defaultFileFlags { exclusive = True, nofollow = True, creat = Just 0o600 }
+              eWrite <- try (do
+                fd <- openFd (getSafePath sp) WriteOnly flags
+                h <- fdToHandle fd
+                BS.hPut h bytes
+                hClose h) :: IO (Either IOException ())
+              pure $ case eWrite of
+                Left ioErr
+                  | isAlreadyExistsError ioErr -> Left (UeIo "an upload with this name already exists")
+                  | otherwise -> Left (UeIo (T.pack (show ioErr)))
+                Right () -> Right rel
+  where
+    rel = uploadRelPath name
+    prepareDir = do
+      canonRoot <- canonicalizePath root
+      let dir = canonRoot </> T.unpack uploadsDir
+      createDirectoryIfMissing False dir
+      st <- getSymbolicLinkStatus dir
+      pure (if isDirectory st then Nothing else Just dir)
+
+-- | The local arm of 'uioReadUpload': confined by 'mkSafePath', opened
+-- without following a final symlink, and refused when over the limit.
+readUploadLocal :: WorkspaceRoot -> UploadName -> Int -> IO (Either UntrustedErr BS.ByteString)
+readUploadLocal wsRoot name limit = do
+  eSafe <- mkSafePath wsRoot (T.unpack (uploadRelPath name))
+  case eSafe of
+    Left pe -> pure (Left (UePath pe))
+    Right sp -> do
+      eRead <- try (do
+        fd <- openFd (getSafePath sp) ReadOnly defaultFileFlags { nofollow = True }
+        h <- fdToHandle fd
+        size <- hFileSize h
+        r <- if size > fromIntegral limit
+          then pure Nothing
+          else Just <$> BS.hGet h (fromIntegral size)
+        hClose h
+        pure r) :: IO (Either IOException (Maybe BS.ByteString))
+      pure $ case eRead of
+        Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+        Right Nothing -> Left (UeBounded limit)
+        Right (Just bs) -> Right bs
+
+-- | Printed by the remote upload command only after the file is complete.
+uploadStoredMarker :: Text
+uploadStoredMarker = "seal-upload-stored"
+
+-- | The remote arm of 'uioWriteUpload': one SSH call with the bytes on
+-- stdin. @set -C@ (noclobber) makes the shell create the file exclusively;
+-- the folder must be a real directory, not a symlink. The marker is printed
+-- only when every step succeeded.
+writeUploadRemote :: SshConfig -> RemoteRunner -> UploadName -> BS.ByteString -> IO (Either UntrustedErr Text)
+writeUploadRemote sshCfg runner name bytes
+  | BS.length bytes > attachmentBytesCeiling = pure (Left (UeBounded attachmentBytesCeiling))
+  | otherwise =
+      case ( mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack uploadsDir)
+           , mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack (uploadRelPath name)) ) of
+        (Left pe, _) -> pure (Left (UePath pe))
+        (_, Left pe) -> pure (Left (UePath pe))
+        (Right dirSp, Right fileSp) -> do
+          let dir = shellQuote (getSafePath dirSp)
+              file = shellQuote (getSafePath fileSp)
+              cmd = T.pack ("set -C && mkdir -p " <> dir
+                            <> " && test -d " <> dir <> " && test ! -L " <> dir
+                            <> " && cat > " <> file
+                            <> " && printf '%s' " <> T.unpack uploadStoredMarker)
+          res <- runRemoteStdin runner (sshExecArgv sshCfg cmd) bytes
+          pure $ case res of
+            Left e -> Left (UeExec e)
+            Right out
+              | T.strip out == uploadStoredMarker -> Right (uploadRelPath name)
+              | otherwise -> Left (UeIo ("could not store " <> uploadNameText name <> " on the execution machine"))
+
+-- | The remote arm of 'uioReadUpload': @head -c@ one byte past the limit,
+-- so an oversized file is noticed without transferring it all.
+readUploadRemote :: SshConfig -> RemoteRunner -> UploadName -> Int -> IO (Either UntrustedErr BS.ByteString)
+readUploadRemote sshCfg runner name limit =
+  case mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack (uploadRelPath name)) of
+    Left pe -> pure (Left (UePath pe))
+    Right sp -> do
+      let cmd = T.pack ("head -c " <> show (limit + 1) <> " -- " <> shellQuote (getSafePath sp))
+      res <- runRemoteStream runner (sshExecArgv sshCfg cmd) (\h -> BS.hGet h (limit + 1))
+      pure $ case res of
+        Left e -> Left (UeExec e)
+        Right bs
+          | BS.length bs > limit -> Left (UeBounded limit)
+          | otherwise -> Right bs
 
 -- | Apply a unified diff to the local file at the validated 'SafePath':
 -- read → apply in-process → atomic temp+rename write.
@@ -776,6 +904,8 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
              in runRemoteShellForwardingEnvText runner sshCfg localEnv (cdPart <> remoteEnvPrefix <> cmd)
+    , uioWriteUpload = writeUploadRemote sshCfg runner
+    , uioReadUpload = readUploadRemote sshCfg runner
    }
 
 -- | A stub remote executor that fails-closed on every method (preserving
@@ -796,6 +926,8 @@ mkRemoteUntrustedIOStub = UntrustedIO
   , uioShellExecGitEnv = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioBinExecEnv   = \_ _ _ _  -> pure (Left (UeExec ExecNotImplemented))
   , uioBinExecGitEnv = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioWriteUpload = \_ _       -> pure (Left (UeExec ExecNotImplemented))
+  , uioReadUpload  = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   }
 
 -- | A fail-closed stub that carries a descriptive reason (instead of the
@@ -819,6 +951,8 @@ mkRemoteUntrustedIOStubWithReason reason =
   , uioShellExecGitEnv = \_ _ _ _ -> pure (Left err)
   , uioBinExecEnv   = \_ _ _ _  -> pure (Left err)
   , uioBinExecGitEnv = \_ _ _ _ _ -> pure (Left err)
+  , uioWriteUpload = \_ _       -> pure (Left err)
+  , uioReadUpload  = \_ _       -> pure (Left err)
   }
 
 -- | The workspace root for remote confinement. The 'SshConfig' carries

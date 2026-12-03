@@ -62,7 +62,7 @@ export interface VirtualWindow {
   bottomSpacerHeight: number
   /** Ref to attach to the div wrapping the rendered messages. Used to
    *  measure actual content height and refine the average row height. */
-  contentRef: React.RefObject<HTMLDivElement>
+  contentRef: React.RefObject<HTMLDivElement | null>
 }
 
 export interface VirtualWindowOptions {
@@ -76,7 +76,7 @@ export interface VirtualWindowOptions {
 
 export function useVirtualWindow(
   messageCount: number,
-  scrollerRef: React.RefObject<HTMLDivElement>,
+  scrollerRef: React.RefObject<HTMLDivElement | null>,
   /** When this value changes, the window resets to the bottom (used for
    *  session switches). */
   resetKey: string | null,

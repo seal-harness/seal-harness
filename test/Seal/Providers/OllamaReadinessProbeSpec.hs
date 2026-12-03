@@ -7,6 +7,7 @@ module Seal.Providers.OllamaReadinessProbeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Data.ByteString (ByteString)
+import Data.ByteString.Lazy qualified as BL
 import Data.CaseInsensitive qualified as CI
 import Data.IORef
 import Data.Map.Strict qualified as Map
@@ -216,6 +217,43 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         nA <- length <$> readIORef seenA
         nA `shouldBe` 1
 
+    it "after a base_url edit a read answers for the new address, never the old one" $
+      withTwoListeners okTags serverError $ \portA portB seenA seenB -> do
+        urls <- newIORef [urlFor portA]
+        probes <- probesReadingFrom urls 2_000_000 30_000_000
+        _ <- oprRefresh probes
+        waitForCount seenA 1
+        waitForReadiness probes (RdReady 1)
+        -- Within the TTL, the address changes: the old answer is no answer,
+        -- so the read asks the new address before it replies.
+        writeIORef urls [urlFor portB]
+        oprReadiness probes `shouldReturn` RdUnknown
+        nB <- length <$> readIORef seenB
+        nB `shouldBe` 1
+
+  describe "telling open pages what changed" $ do
+
+    it "a probe whose answer differs runs the change hook once; the same answer again does not" $ do
+      answer <- newIORef (200 :: Int, "{\"models\":[{\"name\":\"llama3.2\"}]}")
+      withListener (scripted answer) $ \port seen -> do
+        changes <- newIORef (0 :: Int)
+        cfg <- stubConfig (urlFor port) 2_000_000 30_000_000
+        probes <- mkOllamaProbes cfg { pcOnChange = modifyIORef' changes (+ 1) }
+        let probeNumber n = oprRefresh probes >> waitForCount seen n >> threadDelay 150_000
+        -- The first answer replaces "not asked yet".
+        probeNumber 1
+        readIORef changes `shouldReturn` 1
+        probeNumber 2
+        readIORef changes `shouldReturn` 1
+        -- Another model with the same count is a change too.
+        writeIORef answer (200, "{\"models\":[{\"name\":\"qwen3\"}]}")
+        probeNumber 3
+        readIORef changes `shouldReturn` 2
+        writeIORef answer (500, "boom")
+        probeNumber 4
+        readIORef changes `shouldReturn` 3
+        oprReadiness probes `shouldReturn` RdUnknown
+
   describe "the seam record (14: no test touches the real PATH or the network)" $ do
 
     it "consults only the injected executable lookup" $ do
@@ -285,6 +323,12 @@ slowTags :: Application
 slowTags _ respond = do
   threadDelay 300_000
   respond (responseLBS status200 [] "{\"models\":[{\"name\":\"llama3.2\"}]}")
+
+-- | Answers with whatever status and body the test has put in the ref.
+scripted :: IORef (Int, BL.ByteString) -> Application
+scripted ref _ respond = do
+  (code, body) <- readIORef ref
+  respond (responseLBS (if code == 200 then status200 else status500) [] body)
 
 redirects :: Application
 redirects _ respond =
@@ -391,6 +435,7 @@ baseConfig mgr readCfg timeoutMicro ttlMicro = ProbesConfig
   , pcNow          = getCurrentTime
   , pcIsExecutable = \_ -> pure Nothing
   , pcTotalRam     = pure Nothing
+  , pcOnChange     = pure ()
   }
 
 runtimeFor :: Text -> RuntimeConfig
@@ -401,6 +446,15 @@ runtimeFor url = defaultRuntimeConfig
       , pcModels       = Nothing
       }
   }
+
+-- | Poll the cache until it reads the given state (bounded, ~3 s).
+waitForReadiness :: OllamaProbes -> OllamaReadiness -> IO ()
+waitForReadiness probes want = go (300 :: Int)
+  where
+    go 0 = oprReadiness probes `shouldReturn` want
+    go k = do
+      r <- oprReadiness probes
+      if r == want then pure () else threadDelay 10_000 >> go (k - 1)
 
 -- | Poll until the listener has seen @n@ requests (bounded).
 waitForCount :: IORef [a] -> Int -> IO ()

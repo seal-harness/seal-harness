@@ -2,7 +2,7 @@
  * MarkdownView — renders a message body as formatted HTML.
  *
  * Every node is a React element built from the tree produced by
- * `lib/markdown`. There is no `dangerouslySetInnerHTML` on this path, so
+ * `core/markdown/parse`. There is no `dangerouslySetInnerHTML` on this path, so
  * model-written HTML stays text. Links are scheme-checked in the parser and
  * get `rel="noopener noreferrer nofollow"`. Images never render as images —
  * the parser turns them into links so a transcript can't beacon out to a host
@@ -12,7 +12,7 @@
  * the SHOW_HUMAN box share the same typography).
  */
 
-import { type MdBlock, type MdInline, type MdAlign, parseMarkdownCached } from '../lib/markdown'
+import { type MdBlock, type MdInline, type MdAlign, parseMarkdownCached } from '../core/markdown/parse'
 
 const HEADING_TAGS = ['h4', 'h5', 'h6', 'h6', 'h6', 'h6'] as const
 

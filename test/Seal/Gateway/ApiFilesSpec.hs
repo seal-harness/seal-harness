@@ -23,7 +23,7 @@ import Network.Wai
   , requestMethod, requestHeaders, responseHeaders, responseStatus
   , responseToStream )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
-import System.Directory (createDirectoryIfMissing, createFileLink)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -56,6 +56,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 
@@ -422,6 +423,78 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
           (mkGetReq ["api", "files", "download", "manifest"] [("path", Just (T.pack link))])
         responseStatus resp `shouldBe` status403
 
+  -- Every file route resolves the real path (after links) and refuses a
+  -- blocked location the same way the download routes do.
+  describe "file routes refuse blocked locations" $ do
+    let withTree act = withSystemTempDirectory "seal-files-blocked" $ \tmp -> do
+          createDirectoryIfMissing True (tmp </> ".ssh")
+          createDirectoryIfMissing True (tmp </> "plain")
+          TIO.writeFile (tmp </> ".ssh" </> "id_test") "k"
+          TIO.writeFile (tmp </> "plain" </> "notes.txt") "fine"
+          createDirectoryLink (tmp </> ".ssh") (tmp </> "keysdir")
+          createFileLink (tmp </> ".ssh" </> "id_test") (tmp </> "plain" </> "key.txt")
+          deps <- mkDeps (mkLocalFileExplorer 131072 131072) True
+          act tmp deps
+        fetch route p deps = do
+          resp <- runAppResp (apiApp deps) (mkGetReq route [("path", Just (T.pack p))])
+          body <- responseBodyText resp
+          pure (responseStatus resp, body)
+        refused route p deps = do
+          (st, body) <- fetch route p deps
+          st `shouldBe` status403
+          body `shouldSatisfy` T.isInfixOf "blocked_path"
+        listing = ["api", "files"]
+        content = ["api", "files", "content"]
+        download = ["api", "files", "download"]
+
+    it "refuses to list a blocked folder" $ withTree $ \tmp deps ->
+      refused listing (tmp </> ".ssh") deps
+    it "refuses to list a link that points into a blocked folder" $ withTree $ \tmp deps ->
+      refused listing (tmp </> "keysdir") deps
+    it "refuses to list a blocked folder reached through .." $ withTree $ \tmp deps ->
+      refused listing (tmp </> "plain" </> ".." </> ".ssh") deps
+    it "leaves blocked folders out of the extra rail listings" $ withTree $ \tmp deps -> do
+      resp <- runAppResp (apiApp deps)
+        (mkGetReq listing
+          [ ("path", Just (T.pack tmp))
+          , ("paths", Just (T.pack (tmp </> "plain")))
+          , ("paths", Just (T.pack (tmp </> "keysdir")))
+          ])
+      responseStatus resp `shouldBe` status200
+      body <- responseBodyText resp
+      body `shouldSatisfy` T.isInfixOf "notes.txt"
+      body `shouldSatisfy` (not . T.isInfixOf "id_test")
+
+    it "refuses the content of a file in a blocked folder" $ withTree $ \tmp deps ->
+      refused content (tmp </> ".ssh" </> "id_test") deps
+    it "refuses the content of a link that points into a blocked folder" $ withTree $ \tmp deps ->
+      refused content (tmp </> "plain" </> "key.txt") deps
+    it "refuses the content of a blocked file reached through a linked folder" $ withTree $ \tmp deps ->
+      refused content (tmp </> "keysdir" </> "id_test") deps
+    it "refuses the content of a blocked file reached through .." $ withTree $ \tmp deps ->
+      refused content (tmp </> "plain" </> ".." </> ".ssh" </> "id_test") deps
+
+    it "refuses a plain download of a file in a blocked folder" $ withTree $ \tmp deps ->
+      refused download (tmp </> ".ssh" </> "id_test") deps
+    it "refuses a plain download of a link that points into a blocked folder" $ withTree $ \tmp deps ->
+      refused download (tmp </> "plain" </> "key.txt") deps
+    it "refuses a plain download of a blocked file reached through .." $ withTree $ \tmp deps ->
+      refused download (tmp </> "plain" </> ".." </> ".ssh" </> "id_test") deps
+
+    it "still lists, shows and downloads ordinary locations" $ withTree $ \tmp deps -> do
+      (st1, b1) <- fetch listing (tmp </> "plain") deps
+      st1 `shouldBe` status200
+      b1 `shouldSatisfy` T.isInfixOf "notes.txt"
+      (st2, b2) <- fetch content (tmp </> "plain" </> "notes.txt") deps
+      st2 `shouldBe` status200
+      b2 `shouldSatisfy` T.isInfixOf "fine"
+      (st3, b3) <- fetch download (tmp </> "plain" </> "notes.txt") deps
+      st3 `shouldBe` status200
+      b3 `shouldBe` "fine"
+      -- A folder that merely contains a blocked folder is still listed.
+      (st4, _) <- fetch listing tmp deps
+      st4 `shouldBe` status200
+
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
@@ -444,7 +517,8 @@ mkDepsWithCache cacheRoot fe enabled = do
       meta0 = SessionMeta
         (case mkSessionId "test" of Right s -> s; Left _ -> error "sid")
         "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-        (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+        Nothing
+        (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
   activeRef <- newIORef meta0
   let sr = SessionRuntime
         { srPaths = paths, srConfigPath = "/tmp/config.toml"
@@ -483,6 +557,8 @@ mkDepsWithCache cacheRoot fe enabled = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     }
 
 -- | Build a GET request with path segments and query params.

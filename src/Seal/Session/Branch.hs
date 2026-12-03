@@ -11,6 +11,7 @@
 -- correct behaviour is the default.
 module Seal.Session.Branch
   ( branchSession
+  , forkSession
   , clampBranchLen
   , foldEntryPrefix
   ) where
@@ -32,7 +33,8 @@ import Seal.Config.Paths
   ( SealPaths, sessionConversationIndexPath, sessionConversationPath
   , sessionDir, sessionEntriesPath, sessionMetaPath )
 import Seal.Core.Types (SessionId, sessionIdText)
-import Seal.Session.Meta (readSessionMeta)
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Session.Store (saveSessionMeta)
 import Seal.Transcript.ConvIndex (ensureIndex)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..), encodeEntryRecordRaw)
 import Seal.Util.StrictIO (readFileTextStrict)
@@ -137,6 +139,25 @@ branchSession paths parentSid childSid requestedLen = do
               exists <- doesDirectoryExist childDir
               when exists (ignoreIO (removeDirectoryRecursive childDir))
               pure (Left ("could not seed branch: " <> T.pack (show ioe)))
+
+-- | Fork: save @child@ as a new session that starts with the parent's first
+-- @n@ conversation lines and names the parent as the session it came from.
+-- The transcript is copied first and @session.json@ written last; if either
+-- fails, the child's folder is removed, so a failed fork leaves nothing.
+-- The parent is only read.
+forkSession :: SealPaths -> SessionId -> Int -> SessionMeta -> IO (Either Text SessionMeta)
+forkSession paths parentSid n child = do
+  eSeed <- branchSession paths parentSid (smId child) n
+  case eSeed of
+    Left err -> pure (Left err)
+    Right () -> do
+      let forked = child { smBranchedFrom = Just parentSid }
+      saved <- try @IOException (saveSessionMeta paths forked)
+      case saved of
+        Right () -> pure (Right forked)
+        Left ioe -> do
+          ignoreIO (removeDirectoryRecursive (sessionDir paths (smId child)))
+          pure (Left ("could not save the fork: " <> T.pack (show ioe)))
 
 -- | Read a conversation file as (per-line bytes, per-line bytes). The
 -- line list is used for counting; the byte list is what we copy verbatim.

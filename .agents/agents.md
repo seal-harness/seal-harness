@@ -145,10 +145,19 @@ cabal, or hlint yourself. Use the Makefile wrappers (all run inside
 make build    # cabal build all (-Werror clean)
 make test     # cabal test
 make lint     # hlint src/ test/ — must report: No hints
-make check    # build + test + lint — the full local gate; what CI runs
+make check    # build + test + lint + frontend unit tests and lint — the local gate
 make serve    # rebuild frontend + launch gateway
 make tui      # interactive TUI
+make e2e      # browser tests against real gateways (Playwright)
+make coverage # coverage: the frontend's is gated, Haskell's is reported
+make dev-backend   # gateway from GHCi with a fresh home, restarts on save
+make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
+
+CI runs more than `make check`; on Linux also the in-browser component tests
+(`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
+check (`npm run test:visual`, approve changes with `npm run visual:approve`);
+see `.github/workflows/gate.yml`.
 
 **SIGPIPE pitfall:** never pipe Haskell binaries (`cabal`, `hlint`, `ghcid`)
 through `head`/`tail`. The RTS sets `SIGPIPE` to `SIG_IGN`, so the writer
@@ -161,9 +170,11 @@ nix develop --command cabal test >test.log 2>&1; head -80 test.log
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
-**Frontend:** React 18 + TS + Vite + Tailwind, embedded into the binary via
+**Frontend:** React 19 + TS + Vite + Tailwind, embedded into the binary via
 `file-embed`, so `frontend/dist` must exist when `cabal build` runs (the
-Makefile gates this).
+Makefile gates this). The new app (`frontend/src/core`, `frontend/src/ui`,
+`frontend/src/app`) is served at `?ui=new`; the previous app
+(`frontend/src/components`, `hooks`, `lib`) stays at `?ui=old`.
 
 ## Architecture
 
@@ -253,6 +264,36 @@ function typed by trust level (`UntrustedIO` for Untrusted,
   the program pattern-matches on it to drive control flow.
 - Naming: user-facing terms are descriptive words, not metaphors — a user
   should know what an opcode does from its name alone.
+
+## Web app
+
+The new app lives in `frontend/src/core` (logic), `frontend/src/ui` (views)
+and `frontend/src/app` (boot). The previous app (`components/`, `hooks/`,
+`lib/`) is only kept running at `?ui=old`; new work never goes there.
+
+- **Logic in the core, views thin.** `core/` is plain TypeScript: no React,
+  nothing from `ui/`, `app/` or the old app, and no browser globals — it
+  reaches the browser, the clock and the network only through the Ports in
+  `core/ports.ts`. `ui/` renders what the core decides.
+- **One way to the server.** Requests go through `core/api`; only
+  `core/connection` opens the WebSocket.
+- **No polling.** Live data arrives over the WebSocket. When the page needs
+  to know something changed, the server announces it; never re-read on a
+  timer (`setInterval` is a lint error).
+- **Styles.** `src/styles/seal.css` holds the design tokens and is not
+  edited; additions go in `src/styles/app.css`.
+- **No HTML strings.** Render elements; never `innerHTML` or
+  `dangerouslySetInnerHTML`.
+- **Exact versions.** Dependencies in `package.json` are pinned to an exact
+  version, so the lock file and the Nix hash only change on purpose.
+- **Tests are not weakened.** Never delete, skip or loosen a test to make a
+  change pass; fix the cause. Browser tests wait for what the page shows,
+  never for a fixed time.
+- **Parity, not quirks.** When something exists in the old app, keep what a
+  person could do with it, not its accidental behaviour.
+
+Most of these are enforced by `frontend/oxlint.config.ts` (run by
+`npm test`); the `seal.css`, test and parity rules are not.
 
 ## Recipes
 

@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 -- | The @/model@ command group: list known providers/models and set the active
 -- session's provider+model (persisted to session.json). Provider+model are named
 -- explicitly (unambiguous once providers host arbitrary model names).
@@ -16,11 +15,11 @@
 --   the process-global @srActive@ — which on those surfaces points at an
 --   unrelated session and would silently lose the change on the next turn.
 --
--- @\/model use@ records an @EKResponse@ audit entry in the target session's
--- transcript (via 'ModelTranscriptWriter', twin of 'StopTranscriptWriter') so
--- the change is visible cross-channel and survives a @seal serve@ restart. It
--- makes NO LLM request — it is pure session-state mutation + one transcript
--- line, like @\/stop@.
+-- @\/model use@ records a @model-change@ note (an 'EKHarness' entry naming the
+-- new provider and model) in the target session's transcript (via
+-- 'ModelTranscriptWriter') so the change is visible cross-channel and survives
+-- a @seal serve@ restart. The note adds nothing to the conversation the model
+-- reads, and the command makes NO LLM request.
 module Seal.Command.Model
   ( modelCommandSpec
   , modelCommandSpecForSession
@@ -29,11 +28,14 @@ module Seal.Command.Model
   , mkModelTranscriptWriter
   ) where
 
+import Control.Monad (void)
 import Data.Either (fromRight)
 import Data.IORef (readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (getCurrentTime)
+import Data.Aeson (object, (.=))
+import Data.Map.Strict qualified as Map
+import Data.Time (UTCTime, getCurrentTime)
 import Options.Applicative
 
 import Seal.Channel.Caps (ChannelCaps (..))
@@ -48,23 +50,23 @@ import Seal.Config.Paths (SealPaths, sessionDir)
 import Seal.Core.Types (ModelId (..), SessionId)
 import Seal.Core.TurnEngine (broadcastNewEntries, loadSessionMeta)
 import Seal.Gateway.StreamBroker (StreamBroker)
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
-import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..))
 import Seal.Providers.Registry
   ( KnownProvider, configuredProviders, defaultModelFor, knownProviders, listSome
   , parseProvider, providerLabel, resolveDefaultModel, resolveProvider )
+import Seal.Session.Lock (SessionLocks, tryWithSessionLock)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Vault.Commands (VaultRuntime (..))
 
--- | A function that records the @\/model use@ confirmation to the target
--- session's transcript and broadcasts the new entry to WS subscribers. Built
--- at the wiring site from 'SealPaths' + the broker (twin of
--- 'Seal.Command.Stop.StopTranscriptWriter'). 'Nothing' (via
--- 'noModelTranscriptWriter') skips the write — used in tests or contexts
--- without a transcript.
-newtype ModelTranscriptWriter = ModelTranscriptWriter (Maybe (SessionId -> Text -> IO ()))
+-- | A function that records a @\/model use@ change (the session, the new
+-- provider, the new model) to the target session's transcript and broadcasts
+-- the new entry to WS subscribers. Built at the wiring site from 'SealPaths' +
+-- the broker. 'Nothing' (via 'noModelTranscriptWriter') skips the write —
+-- used in tests or contexts without a transcript.
+newtype ModelTranscriptWriter = ModelTranscriptWriter (Maybe (SessionId -> Text -> Text -> IO ()))
 
 -- | The no-op writer (no transcript write). Used in tests or contexts without
 -- a transcript.
@@ -72,34 +74,40 @@ noModelTranscriptWriter :: ModelTranscriptWriter
 noModelTranscriptWriter = ModelTranscriptWriter Nothing
 
 -- | Build a 'ModelTranscriptWriter' from the shared dependencies. Opens the
--- session's transcript, writes the confirmation as an assistant 'EKResponse'
--- entry, and broadcasts the new entry via the broker. Mirrors
--- 'Seal.Command.Stop.mkStopTranscriptWriter'.
-mkModelTranscriptWriter :: SealPaths -> Maybe StreamBroker -> ModelTranscriptWriter
-mkModelTranscriptWriter paths mBroker =
-  ModelTranscriptWriter $ Just $ \sid msg -> do
+-- session's transcript, writes a @model-change@ note (an 'EKHarness' entry
+-- that adds no conversation line, with the provider and model in its
+-- @modelChange@ meta), and broadcasts the new entry via the broker. The note
+-- is skipped while a turn holds the session's lock, so it never lands beside
+-- the turn's entries.
+mkModelTranscriptWriter :: SealPaths -> SessionLocks -> Maybe StreamBroker -> ModelTranscriptWriter
+mkModelTranscriptWriter paths locks mBroker =
+  ModelTranscriptWriter $ Just $ \sid provider model -> do
     let dir = sessionDir paths sid
     mMeta <- loadSessionMeta paths sid
     now <- getCurrentTime
-    let model = maybe "" smModel mMeta
-        createdAt = maybe now smCreatedAt mMeta
-    withIndexedTranscript dir $ \h -> do
-      let assistantMsg = Message Assistant [CbText msg]
-          entry = EntryRecord
-            { erId = ""
-            , erTimestamp = now
-            , erKind = EKResponse
-            , erConvLen = 1
-            , erEnvelope = Nothing
-            , erUsage = Nothing
-            , erStop = Nothing
-            , erDurationMs = Nothing
-            , erHarness = Nothing
-            , erCorrelation = Nothing
-            , erMeta = mempty
-            }
-      itwRecordAndAck h (IndexedTranscriptWrite [assistantMsg] entry)
+    entryId <- harnessIdToText <$> newHarnessId
+    let createdAt = maybe now smCreatedAt mMeta
+    void $ tryWithSessionLock locks sid $ withIndexedTranscript dir $ \h -> do
+      itwRecordAndAck h (IndexedTranscriptWrite [] (modelChangeEntry entryId now provider model))
       broadcastNewEntries mBroker paths sid model createdAt
+
+-- | The note a model change leaves in the transcript: no conversation line
+-- (@erConvLen@ 0 on a harness entry), the provider and model in its meta.
+modelChangeEntry :: Text -> UTCTime -> Text -> Text -> EntryRecord
+modelChangeEntry entryId now provider model = EntryRecord
+  { erId = entryId
+  , erTimestamp = now
+  , erKind = EKHarness
+  , erConvLen = 0
+  , erEnvelope = Nothing
+  , erUsage = Nothing
+  , erStop = Nothing
+  , erDurationMs = Nothing
+  , erHarness = Just "model-change"
+  , erCorrelation = Nothing
+  , erMeta = Map.fromList
+      [ ("modelChange", object ["provider" .= provider, "model" .= model]) ]
+  }
 
 -- | The @\/model@ command spec for single-session channels (CLI, TUI).
 -- Reads 'srActive' at dispatch time and saves back to it + its on-disk
@@ -131,7 +139,7 @@ modelCommandSpecWith
   :: ProviderRuntime
   -> IO (Maybe SessionMeta)
   -> (SessionMeta -> IO ())
-  -> Maybe (SessionId -> Text -> IO ())
+  -> Maybe (SessionId -> Text -> Text -> IO ())
   -> CommandSpec
 modelCommandSpecWith pr resolveMeta save mWriter = CommandSpec
   { csName         = CommandName "model"
@@ -144,7 +152,7 @@ modelCommandSpecWith pr resolveMeta save mWriter = CommandSpec
 
 modelParserInfo
   :: ProviderRuntime -> IO (Maybe SessionMeta) -> (SessionMeta -> IO ())
-  -> Maybe (SessionId -> Text -> IO ()) -> ParserInfo CommandAction
+  -> Maybe (SessionId -> Text -> Text -> IO ()) -> ParserInfo CommandAction
 modelParserInfo pr resolveMeta save mWriter =
   info (modelParser pr resolveMeta save mWriter <**> helper)
     (  progDesc "List known providers/models and choose the session's model"
@@ -153,7 +161,7 @@ modelParserInfo pr resolveMeta save mWriter =
 
 modelParser
   :: ProviderRuntime -> IO (Maybe SessionMeta) -> (SessionMeta -> IO ())
-  -> Maybe (SessionId -> Text -> IO ()) -> Parser CommandAction
+  -> Maybe (SessionId -> Text -> Text -> IO ()) -> Parser CommandAction
 modelParser pr resolveMeta save mWriter = hsubparser
   (  command "list"
        (info (listCmd pr resolveMeta <$> optional listProvArg)
@@ -247,7 +255,7 @@ useCmd
   :: ProviderRuntime
   -> IO (Maybe SessionMeta)
   -> (SessionMeta -> IO ())
-  -> Maybe (SessionId -> Text -> IO ())
+  -> Maybe (SessionId -> Text -> Text -> IO ())
   -> Text
   -> Maybe Text
   -> CommandAction
@@ -267,11 +275,11 @@ useCmd pr resolveMeta save mWriter provLbl mModel = commandAction $ \caps ->
         Nothing -> ccSend caps "no active session to update"
         Just m0 -> do
           let lbl = providerLabel kp
-              m1 = m0 { smProvider = lbl, smModel = model }
+              m1 = m0 { smProvider = lbl, smModel = model, smModelChosen = True }
               confirm = "session model set to " <> lbl <> "/" <> model
           save m1
           case mWriter of
-            Just w  -> w (smId m1) confirm
+            Just w  -> w (smId m1) lbl model
             Nothing -> pure ()
           ccSend caps confirm
 

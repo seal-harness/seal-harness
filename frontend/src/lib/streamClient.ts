@@ -583,6 +583,8 @@ async function discoverStreamUrl(): Promise<string> {
   const fallbackPort = import.meta.env.VITE_WS_PORT ?? '8081'
   if (typeof window === 'undefined') return `ws://localhost:${fallbackPort}/`
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  // The dev server forwards the stream under /api to the gateway.
+  if (import.meta.env.DEV) return `${proto}//${window.location.host}/api/stream`
   const host = window.location.hostname
   // Default to the page's own port — that is where the gateway serves the
   // WS stream.

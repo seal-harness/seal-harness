@@ -726,6 +726,13 @@ spec = do
       -- One delivery, as a real message.
       sends `shouldBe` ["bg reply text"]
 
+    it "takes the bubble's body from the frame's turn text, falling back to its content" $ do
+      extractTurnText (A.object
+        [ "turnText" .= ("first second" :: Text)
+        , "payload" .= A.object ["content" .= A.Array (V.fromList [A.object ["text" .= ("second" :: Text), "type" .= ("text" :: Text)]])]
+        ]) `shouldBe` "first second"
+      extractTurnText (streamingJsonFor "whole turn") `shouldBe` "whole turn"
+
     it "keeps both segments of a StopMaxTokens continuation" $ do
       ch <- mkBubbleChan
       let key = ConversationKey "signal" "conv1"

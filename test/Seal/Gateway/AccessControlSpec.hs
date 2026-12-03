@@ -298,6 +298,34 @@ spec = describe "Seal.Gateway.AccessControl" $ do
              [("Authorization", "Bearer " <> naServiceToken na)])
         st `shouldBe` status200'
 
+    it "names who asked from how the request was authenticated" $
+      withHome (Just passkeySection) $ \paths -> do
+        na <- bootHandle paths (Just passkeySection) passkeyCreds
+        let req = postReqWith ["api", "problems", "p", "resolve"]
+        accessControlCaller (naHandle na) (req []) `shouldReturn` CallerUnknown
+        accessControlCaller (naHandle na) (req [("Cookie", "seal_session=made-up")]) `shouldReturn` CallerUnknown
+        accessControlCaller (naHandle na) (req [("Authorization", "Bearer " <> naServiceToken na)])
+          `shouldReturn` CallerService
+        -- A cookie next to the service token does not make it a person.
+        accessControlCaller (naHandle na)
+          (req [("Authorization", "Bearer " <> naServiceToken na), ("Cookie", "seal_session=x")])
+          `shouldReturn` CallerService
+        callerIsPerson CallerService `shouldBe` False
+        callerIsPerson CallerUnknown `shouldBe` False
+
+    it "counts the local app as a person only while access control is off" $
+      withHome Nothing $ \paths -> do
+        let plan = BootPlan
+              { bpMode = AccessOpen, bpOrigin = Just "http://localhost:8787", bpRpId = Nothing
+              , bpCreds = Map.empty, bpMintGrant = Nothing }
+        na <- newAccessControlHandle paths plan
+        let req = postReqWith ["api", "problems", "p", "resolve"]
+        accessControlCaller (naHandle na) (req []) `shouldReturn` CallerLocalOpen
+        accessControlCaller (naHandle na) (req [("Authorization", "Bearer " <> naServiceToken na)])
+          `shouldReturn` CallerService
+        callerIsPerson CallerLocalOpen `shouldBe` True
+        callerIsPerson CallerSignedIn `shouldBe` True
+
     it "refuses the service token on auth paths" $
       withHome (Just passkeySection) $ \paths -> do
         na <- bootHandle paths (Just passkeySection) passkeyCreds
@@ -356,6 +384,14 @@ spec = describe "Seal.Gateway.AccessControl" $ do
             (stAuth, _, _) <- runApp (gated na)
               (getReqWith ["api", "sessions"] [("Cookie", "seal_session=" <> c)])
             stAuth `shouldBe` status200'
+            -- The browser's cookie is a signed-in person; the same token
+            -- presented as a bearer token is not a browser session.
+            accessControlCaller (naHandle na)
+              (postReqWith ["api", "problems", "p", "resolve"] [("Cookie", "seal_session=" <> c)])
+              `shouldReturn` CallerSignedIn
+            accessControlCaller (naHandle na)
+              (postReqWith ["api", "problems", "p", "resolve"] [("Authorization", "Bearer " <> c)])
+              `shouldReturn` CallerUnknown
 
         -- 6. Signing out clears the cookie and ends the session.
         case mCookie of
@@ -663,6 +699,29 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         (st, _, body) <- runApp (gated na) (getReq ["api", "auth", "credentials"])
         st `shouldBe` status403'
         jsonField body "code" `shouldBe` Just (String "grant_required")
+
+    it "removing a passkey signs out every browser that signed in with it" $
+      withHome (Just passkeySection) $ \paths -> do
+        (pubA, privA) <- generate (getCurveByName SEC_p256r1)
+        (pubB, privB) <- generate (getCurveByName SEC_p256r1)
+        let idA = BS.replicate 16 0x11
+            idB = BS.replicate 16 0x22
+            store = Map.fromList
+              [ (b64 idA, credFor idA (pointBytes (public_q pubA)))
+              , (b64 idB, credFor idB (pointBytes (public_q pubB)))
+              ]
+        na <- bootHandle paths (Just passkeySection) store
+        cookieA <- loginSession na idA privA
+        cookieB <- loginSession na idB privB
+        let asA = [("Cookie", "seal_session=" <> cookieA)]
+            asB = [("Cookie", "seal_session=" <> cookieB)]
+        (stDel, _, _) <- runApp (gated na)
+          (deleteReq ["api", "auth", "credentials", b64 idB] asA)
+        stDel `shouldBe` status200'
+        (stB, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asB)
+        stB `shouldBe` status401'
+        (stA, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asA)
+        stA `shouldBe` status200'
 
   -- The label is the only part of a credential the operator names, and renaming
   -- it is the only credential mutation that cannot lock anyone out — hence no

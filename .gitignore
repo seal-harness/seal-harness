@@ -10,6 +10,7 @@ dist-hardened/
 # Frontend build artifacts
 node_modules
 frontend/dist/
+frontend/*.tsbuildinfo
 # BEADS working state (the plan docs under docs/superpowers/plans/ are tracked)
 .beads/plans/active-plan.md
 .beads/plans/active-plan.md.bak
@@ -20,6 +21,7 @@ frontend/dist/
 
 # Stray session dirs from test runs (shouldn't be created, but safety net)
 sessions/
+!frontend/src/core/sessions/
 workdirs/
 *.log
 
@@ -30,6 +32,9 @@ currently-running.txt
 # Playwright artifacts
 frontend/test-results/
 frontend/playwright-report/
+
+# Frontend coverage report (npm run coverage)
+frontend/coverage/
 
 # Release tarballs produced by scripts/package-release.sh
 /seal-*.tar.gz

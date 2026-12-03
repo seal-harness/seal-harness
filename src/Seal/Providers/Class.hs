@@ -9,6 +9,10 @@ module Seal.Providers.Class
   ( Role (..)
   , ToolResultPart (..)
   , ContentBlock (..)
+  , ImageData (..)
+  , noImageData
+  , AttachmentPart (..)
+  , attachmentPart
   , MessageOrigin (..)
   , Message (msgRole, msgContent, msgOrigin)
   , pattern Message
@@ -22,6 +26,7 @@ module Seal.Providers.Class
   , CompletionResponse (..)
   , Provider (..)
   , SomeProvider (..)
+  , KeyCheck (..)
   , StreamEvent (..)
   , StreamOutcome (..)
   , providerStreamWithRetry
@@ -33,11 +38,15 @@ import Control.Retry
 import Data.Aeson
 import Data.Aeson.Key (fromString)
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
 
+import Seal.Attachment
+  ( AttachmentKind (..), AttachmentRef (..), attachmentNote, attachmentUnavailableNote )
 import Seal.Core.Types (ModelId, OpName (..), ToolCallId)
 import Seal.Util.AesonUtils (stripPrefixToJSON, stripPrefixParseJSON)
 
@@ -70,9 +79,54 @@ data ContentBlock
   | CbThinking Text
   | CbToolUse    { cbId :: ToolCallId, cbName :: OpName, cbInput :: Value }
   | CbToolResult { cbForId :: ToolCallId, cbParts :: [ToolResultPart], cbIsError :: Bool }
+  | CbAttachment { cbAttachment :: AttachmentRef, cbImageData :: ImageData }
+    -- ^ A file or image a person attached to their message. The transcript
+    -- stores only the 'AttachmentRef'; 'cbImageData' holds an image's bytes
+    -- for one provider request and is never serialized.
   deriving stock (Eq, Show, Generic)
-instance ToJSON ContentBlock where toJSON = stripPrefixToJSON
-instance FromJSON ContentBlock where parseJSON = stripPrefixParseJSON
+
+-- | An attached image's bytes, read from the working copy just before a
+-- request is sent. Never written anywhere: its JSON is @null@ and its
+-- 'Show' gives only the size.
+newtype ImageData = ImageData (Maybe ByteString)
+  deriving stock (Eq)
+
+instance Show ImageData where
+  show (ImageData Nothing) = "ImageData Nothing"
+  show (ImageData (Just bs)) = "ImageData <" <> show (BS.length bs) <> " bytes>"
+
+instance ToJSON ImageData where toJSON _ = Null
+instance FromJSON ImageData where parseJSON _ = pure noImageData
+
+-- | No bytes loaded (the state of every attachment read from a transcript).
+noImageData :: ImageData
+noImageData = ImageData Nothing
+
+-- | @CbAttachment@ is written as @{"tag":"CbAttachment","attachment":{..}}@;
+-- every other block keeps aeson's generic tagged shape.
+instance ToJSON ContentBlock where
+  toJSON = \case
+    CbAttachment ref _ -> object ["tag" .= ("CbAttachment" :: Text), "attachment" .= ref]
+    other -> stripPrefixToJSON other
+
+instance FromJSON ContentBlock where
+  parseJSON v = case v of
+    Object o | KeyMap.lookup "tag" o == Just (String "CbAttachment") ->
+      (`CbAttachment` noImageData) <$> o .: "attachment"
+    _ -> stripPrefixParseJSON v
+
+-- | How one attachment reaches a model: an image with its bytes, or a text
+-- note (a file, or an image whose bytes are not loaded).
+data AttachmentPart
+  = PartImage Text ByteString  -- ^ media type and bytes
+  | PartText Text
+  deriving stock (Eq, Show)
+
+attachmentPart :: AttachmentRef -> ImageData -> AttachmentPart
+attachmentPart ref (ImageData mBytes) = case (_attachmentRef_kind ref, mBytes) of
+  (KindImage, Just bs) -> PartImage (_attachmentRef_mediaType ref) bs
+  (KindImage, Nothing) -> PartText (attachmentUnavailableNote ref)
+  (KindFile, _) -> PartText (attachmentNote ref)
 
 -- | Provenance of a single conversation message: the channel it arrived on
 -- and, when that channel authenticates one, the sender.
@@ -248,6 +302,23 @@ instance FromJSON CompletionResponse where parseJSON = stripPrefixParseJSON
 class Provider p where
   complete   :: p -> CompletionRequest -> IO (Either Text CompletionResponse)
   listModels :: p -> IO (Either Text [ModelId])
+  -- | Whether this provider's model accepts images in a user message. Asked
+  -- only when a request carries an image; 'False' makes the turn fail with
+  -- a fixed cause instead of sending (or dropping) the image. Fail-closed
+  -- default: a provider that does not say otherwise takes no images.
+  supportsImages :: p -> ModelId -> IO Bool
+  supportsImages _ _ = pure False
+  -- | Whether 'listModels' asks the provider (a network request with the
+  -- stored credentials) rather than answering from a built-in list. Only
+  -- then does a passing model list say the key works. Fail-closed default:
+  -- a provider that does not say otherwise is not counted as asked.
+  modelListAsksProvider :: p -> Bool
+  modelListAsksProvider _ = False
+  -- | Check the stored key with a call that needs it and spends no tokens,
+  -- for providers whose model list answers without a key. The default is
+  -- for a provider whose model list already needs the key.
+  checkKey :: p -> IO KeyCheck
+  checkKey _ = pure KeyProvenByList
   -- | Stream a completion request, invoking the callback for each 'StreamEvent'
   -- as it arrives. The callback returns 'True' to continue streaming or 'False'
   -- to abort early (e.g. the consumer is no longer interested). The final
@@ -279,8 +350,21 @@ emitBlock k block = case block of
     void (k (StreamToolStart tcid (OpName name)) >>
           k (StreamToolEnd tcid (OpName name) args))
   CbToolResult{} -> pure ()  -- tool results are not model output
+  CbAttachment{} -> pure ()  -- attachments come from people, not the model
 
 data SomeProvider = forall p. Provider p => SomeProvider p
+
+-- | What a provider found out about its stored key, beyond its model list.
+data KeyCheck
+  = KeyProvenByList
+    -- ^ The model list itself needs the key, so a passing list is the check.
+  | KeyAccepted
+  | KeyRejected !Text
+    -- ^ The provider refused the key; the text is the client's error sentence.
+  | KeyNotChecked
+    -- ^ The model list answers without a key and the key check could not be
+    -- made, so nothing is known about the key.
+  deriving stock (Eq, Show)
 
 -- | A single streaming event emitted by 'streamComplete'. Mirrors the
 -- 'LLMEvent' contract from OpenCode: text deltas, tool-call lifecycle

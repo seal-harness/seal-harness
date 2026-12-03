@@ -40,6 +40,7 @@ import Seal.Types.App (App)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), attachmentNote, uploadRelPath)
 import Seal.Config.Paths
   ( SealPaths, sessionConversationPath, sessionDir, sessionMetaPath
   , resolveChildSessionPath )
@@ -1000,6 +1001,9 @@ renderBlock (CbToolResult{cbParts = parts, cbIsError = isErr}) =
   let label = if isErr then "[tool error]" else "[tool result]"
       content = T.intercalate "\n" [t | TrpText t <- parts]
   in if T.null content then label else label <> " " <> content
+renderBlock (CbAttachment{cbAttachment = ref}) = case _attachmentRef_kind ref of
+  KindImage -> "[attached image: " <> uploadRelPath (_attachmentRef_file ref) <> "]"
+  KindFile -> attachmentNote ref
 
 -- | Render the pagination footer, telling the model how to page further.
 -- The @displayOffset@ is the 0-based index in the transcript where the

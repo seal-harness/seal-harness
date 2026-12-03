@@ -8,6 +8,23 @@
  * than on prose.
  */
 
+import {
+  assertionBody,
+  attestationBody,
+  b64urlToBytes,
+  bytesToB64url,
+  ceremonyCode,
+  ceremonyMessage,
+  normaliseToken,
+  toCreationOptions,
+  toRequestOptions,
+  type CreationOptionsJSON,
+  type RequestOptionsJSON,
+} from '../core/auth/passkey'
+
+// Moved to core/auth/passkey; re-exported for today's app.
+export { b64urlToBytes, bytesToB64url, ceremonyCode, normaliseToken }
+
 export type AccessState = 'unconfigured' | 'open' | 'passkey'
 
 export interface AuthStatus {
@@ -80,15 +97,6 @@ export function readEnrollTokenFromHash(): string | null {
     }
   }
   return getStoredEnrollToken()
-}
-
-/** A pasted full URL contributes only its `#enroll=` fragment; a bare token is
- *  taken as-is. The server's tokens are lowercase hex, so input is lowercased
- *  and trimmed to the 32-character shape rather than validated as hex here (a
- *  wrong token must reach the server to be told so). */
-export function normaliseToken(raw: string): string {
-  const fromUrl = raw.includes('#') ? (raw.split('#').pop() ?? '') : raw
-  return fromUrl.trim().replace(/^#?(enroll)?=/, '').trim().toLowerCase()
 }
 
 export function storeEnrollToken(token: string): void {
@@ -168,50 +176,11 @@ export function fetchAuthStatus(): Promise<AuthResult<AuthStatus>> {
   return authRequest<AuthStatus>('status', { method: 'GET' })
 }
 
-// ── base64url helpers ────────────────────────────────────────────────────
-
-export function bytesToB64url(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer)
-  let binary = ''
-  for (const b of bytes) binary += String.fromCharCode(b)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-/** Decode base64url into an ArrayBuffer (a valid `BufferSource` for WebAuthn). */
-export function b64urlToBytes(value: string): ArrayBuffer {
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/')
-  const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4))
-  const buffer = new ArrayBuffer(binary.length)
-  const view = new Uint8Array(buffer)
-  for (let i = 0; i < binary.length; i += 1) view[i] = binary.charCodeAt(i)
-  return buffer
-}
-
 // ── Ceremonies ───────────────────────────────────────────────────────────
 
 export interface CeremonyFailure {
   code: string
   error: string
-}
-
-/** Map a DOMException from `navigator.credentials` onto our code vocabulary. */
-export function ceremonyCode(err: unknown): string {
-  // A DOMException is not an Error subclass in every engine, so read `.name`
-  // structurally rather than via `instanceof`.
-  const name = (err as { name?: string } | null)?.name ?? ''
-  switch (name) {
-    case 'NotAllowedError':
-      // Cancelled, timed out, or no such credential on this device.
-      return 'not_allowed'
-    case 'InvalidStateError':
-      return 'already_registered'
-    case 'SecurityError':
-      return 'origin_mismatch'
-    case 'NotSupportedError':
-      return 'unsupported'
-    default:
-      return 'ceremony_failed'
-  }
 }
 
 /**
@@ -222,7 +191,7 @@ export async function createPasskey(
   enrollToken: string | null,
   target: 'bootstrap' | 'add' = 'bootstrap',
 ): Promise<AuthResult<unknown>> {
-  const options = await authRequest<PublicKeyCredentialCreationOptionsJSON>(
+  const options = await authRequest<CreationOptionsJSON>(
     target === 'add' ? 'credentials/options' : 'register/options',
     { enrollToken },
   )
@@ -231,40 +200,14 @@ export async function createPasskey(
   const opts = options.data
   let cred: Credential | null
   try {
-    cred = await navigator.credentials.create({
-      publicKey: {
-        challenge: b64urlToBytes(opts.challenge),
-        rp: { id: opts.rp.id, name: opts.rp.name },
-        user: {
-          id: b64urlToBytes(opts.user.id),
-          name: opts.user.name,
-          displayName: opts.user.displayName,
-        },
-        pubKeyCredParams: opts.pubKeyCredParams,
-        timeout: opts.timeout,
-        attestation: opts.attestation,
-        authenticatorSelection: opts.authenticatorSelection,
-        excludeCredentials: (opts.excludeCredentials ?? []).map((c) => ({
-          type: c.type,
-          id: b64urlToBytes(c.id),
-        })),
-      },
-    })
+    cred = await navigator.credentials.create({ publicKey: toCreationOptions(opts) })
   } catch (e) {
-    return { ok: false, code: ceremonyCode(e), error: describe(e) }
+    return { ok: false, code: ceremonyCode(e), error: ceremonyMessage(e) }
   }
   if (!(cred instanceof PublicKeyCredential)) {
     return { ok: false, code: 'ceremony_failed', error: 'no credential was returned' }
   }
-  const attestation = cred.response as AuthenticatorAttestationResponse
-  return {
-    ok: true,
-    data: {
-      clientDataJSON: bytesToB64url(attestation.clientDataJSON),
-      attestationObject: bytesToB64url(attestation.attestationObject),
-      rawId: bytesToB64url(cred.rawId),
-    },
-  }
+  return { ok: true, data: attestationBody(cred.rawId, cred.response as AuthenticatorAttestationResponse) }
 }
 
 /**
@@ -272,7 +215,7 @@ export async function createPasskey(
  * Returns the JSON body for `/api/auth/login/verify`.
  */
 export async function getPasskey(): Promise<AuthResult<unknown>> {
-  const options = await authRequest<PublicKeyCredentialRequestOptionsJSON>(
+  const options = await authRequest<RequestOptionsJSON>(
     'login/options',
     {},
   )
@@ -281,56 +224,14 @@ export async function getPasskey(): Promise<AuthResult<unknown>> {
   const opts = options.data
   let cred: Credential | null
   try {
-    cred = await navigator.credentials.get({
-      publicKey: {
-        challenge: b64urlToBytes(opts.challenge),
-        rpId: opts.rpId,
-        timeout: opts.timeout,
-        userVerification: opts.userVerification,
-        allowCredentials: (opts.allowCredentials ?? []).map((c) => ({
-          type: c.type,
-          id: b64urlToBytes(c.id),
-        })),
-      },
-    })
+    cred = await navigator.credentials.get({ publicKey: toRequestOptions(opts) })
   } catch (e) {
-    return { ok: false, code: ceremonyCode(e), error: describe(e) }
+    return { ok: false, code: ceremonyCode(e), error: ceremonyMessage(e) }
   }
   if (!(cred instanceof PublicKeyCredential)) {
     return { ok: false, code: 'ceremony_failed', error: 'no credential was returned' }
   }
-  const assertion = cred.response as AuthenticatorAssertionResponse
-  return {
-    ok: true,
-    data: {
-      clientDataJSON: bytesToB64url(assertion.clientDataJSON),
-      authenticatorData: bytesToB64url(assertion.authenticatorData),
-      signature: bytesToB64url(assertion.signature),
-      rawId: bytesToB64url(cred.rawId),
-    },
-  }
-}
-
-function describe(err: unknown): string {
-  const name = (err as { name?: string } | null)?.name ?? ''
-  switch (name) {
-    case 'NotAllowedError':
-      return 'The passkey prompt was cancelled or timed out.'
-    case 'SecurityError':
-      // The browser's own sentence is the only thing that separates "this is an
-      // IP, which can never be an RP ID" from "the origin and rp_id disagree".
-      // Reporting both as "does not match" sent operators hunting for a suffix
-      // bug in a configuration that could never have worked.
-      return `This address cannot use passkeys: ${
-        err instanceof Error && err.message ? err.message : 'the browser refused the ceremony'
-      }. The gateway's origin and rp_id must be an https hostname that matches this page — an IP address can never be a relying-party id.`
-    case 'InvalidStateError':
-      return 'That passkey is already registered on this device.'
-    case 'NotSupportedError':
-      return 'This browser or device cannot use passkeys.'
-    default:
-      return err instanceof Error ? err.message : 'the passkey ceremony failed'
-  }
+  return { ok: true, data: assertionBody(cred.rawId, cred.response as AuthenticatorAssertionResponse) }
 }
 
 // ── Endpoint convenience wrappers ────────────────────────────────────────
@@ -356,7 +257,7 @@ export function verifyRegistration(
 /** `enroll/options`: prove an existing passkey before adding another (design
  *  §8.1). Session-gated; offers only usable credentials. */
 export function enrollOptions() {
-  return authRequest<PublicKeyCredentialRequestOptionsJSON>('enroll/options', {})
+  return authRequest<RequestOptionsJSON>('enroll/options', {})
 }
 
 /** What a completed step-up yields. `url` is present only for a portable grant,
@@ -397,30 +298,15 @@ export async function stepUpPasskey(
   const opts = options.data
   let cred: Credential | null
   try {
-    cred = await navigator.credentials.get({
-      publicKey: {
-        challenge: b64urlToBytes(opts.challenge),
-        rpId: opts.rpId,
-        timeout: opts.timeout,
-        userVerification: opts.userVerification,
-        allowCredentials: (opts.allowCredentials ?? []).map((c) => ({
-          type: c.type,
-          id: b64urlToBytes(c.id),
-        })),
-      },
-    })
+    cred = await navigator.credentials.get({ publicKey: toRequestOptions(opts) })
   } catch (e) {
-    return { ok: false, code: ceremonyCode(e), error: describe(e) }
+    return { ok: false, code: ceremonyCode(e), error: ceremonyMessage(e) }
   }
   if (!(cred instanceof PublicKeyCredential)) {
     return { ok: false, code: 'ceremony_failed', error: 'no credential was returned' }
   }
-  const assertion = cred.response as AuthenticatorAssertionResponse
   const verified = await enrollVerify({
-    clientDataJSON: bytesToB64url(assertion.clientDataJSON),
-    authenticatorData: bytesToB64url(assertion.authenticatorData),
-    signature: bytesToB64url(assertion.signature),
-    rawId: bytesToB64url(cred.rawId),
+    ...assertionBody(cred.rawId, cred.response as AuthenticatorAssertionResponse),
     grant,
     force,
   })
@@ -476,25 +362,4 @@ export function renameCredential(id: string, label: string): Promise<AuthResult<
     method: 'PUT',
     body: { label },
   })
-}
-
-// ── JSON shapes sent to navigator.credentials (camelCase, verbatim) ──────
-
-interface PublicKeyCredentialCreationOptionsJSON {
-  challenge: string
-  rp: { id: string; name: string }
-  user: { id: string; name: string; displayName: string }
-  pubKeyCredParams: PublicKeyCredentialParameters[]
-  timeout: number
-  attestation: AttestationConveyancePreference
-  authenticatorSelection: AuthenticatorSelectionCriteria
-  excludeCredentials?: { type: PublicKeyCredentialType; id: string }[]
-}
-
-interface PublicKeyCredentialRequestOptionsJSON {
-  challenge: string
-  rpId: string
-  timeout: number
-  userVerification: UserVerificationRequirement
-  allowCredentials?: { type: PublicKeyCredentialType; id: string }[]
 }

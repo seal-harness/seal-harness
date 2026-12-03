@@ -15,7 +15,8 @@ import Seal.Core.MessageSource
 import Seal.Core.Types (ToolCallId (..))
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), MessageOrigin (..), Role (..), pattern Message
-  , ToolResultPart (..), textMsg )
+  , ToolResultPart (..), noImageData, textMsg )
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.TestHelpers.Arbitrary ()
 import Seal.Transcript.Origin
 
@@ -67,6 +68,13 @@ spec = describe "Seal.Transcript.Origin" $ do
         `shouldBe` "[signal]"
 
   describe "annotateOrigins" $ do
+    it "names the sender of a message that holds only attachments" $ do
+      let ref = AttachmentRef "att_1" "a.pdf"
+            (either (error . show) id (mkUploadName "abc-a.pdf")) KindFile "application/pdf" 1 "abc" Nothing
+          msg = originOf "web" (Message User [CbAttachment ref noImageData])
+      annotateOrigins [msg]
+        `shouldBe` [originOf "web" (Message User [CbAttachment ref noImageData, CbText "[web]"])]
+
     it "prefixes a user message with its origin tag" $
       annotateOrigins [originOf "telegram" (textMsg User "hello")]
         `shouldBe` [originOf "telegram" (textMsg User "[telegram] hello")]

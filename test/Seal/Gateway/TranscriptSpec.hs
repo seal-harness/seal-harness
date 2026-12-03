@@ -211,6 +211,32 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       let te = mkHarnessTe turnFailurePayload
       reconEntryToFrontend 0 te `shouldSatisfy` isJust
 
+  describe "model-change note" $
+    it "surfaces with the new provider and model" $ do
+      let change = object ["provider" .= String "ollama", "model" .= String "fake:latest"]
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "model-change"
+            , "op" .= Null
+            , "modelChange" .= change
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "the model-change note was dropped"
+        Just v -> getPayloadField "modelChange" v `shouldBe` Just change
+
+  describe "stop note" $
+    it "surfaces with what was stopped" $ do
+      let stopped = object ["cancelledRuns" .= (2 :: Int)]
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "stop"
+            , "op" .= Null
+            , "stopNote" .= stopped
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "the stop note was dropped"
+        Just v -> getPayloadField "stopNote" v `shouldBe` Just stopped
+
   describe "branch anchor (convLen) on the wire" $ do
     it "reconEntryToFrontend emits convLen from teConvLen" $ do
       let te = (mkHarnessTe skillLoadPayload) { teConvLen = Just 7 }
@@ -1071,6 +1097,49 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         f <- sessionEntryFactsFast paths testSid
         sefTokensUsed f `shouldBe` Nothing
         sefLastUserMessageAt f `shouldSatisfy` (/= Nothing)
+
+    it "names the newest message entry, skipping tool steps but not a turn failure" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            named i k = (mkE k 1 Nothing) { erId = i }
+            failure = (named "f1" EKHarness)
+              { erHarness = Just "turn-failure", erMeta = Map.fromList [("failure", A.Null)] }
+        writeEntries paths testSid
+          [ named "r1" EKRequest, named "a1" EKResponse, named "h1" EKHarness ]
+        f <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry f) `shouldBe` Just "a1"
+        writeEntries paths testSid
+          [ named "r1" EKRequest, failure, named "h1" EKHarness ]
+        g <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry g) `shouldBe` Just "f1"
+
+    it "names an entry without an id by its position, as the transcript does" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 Nothing ]
+        f <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry f) `shouldBe` Just "1"
+
+    it "totals every response's input+output for the session" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 100 20))
+          , mkE EKRequest 3 Nothing
+          , mkE EKResponse 4 (Just (Usage 0 0))
+          , mkE EKRequest 5 Nothing
+          , mkE EKResponse 6 (Just (Usage 400 50))
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensTotal f `shouldBe` Just 570
+
+    it "has no token total when no response reported usage" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 (Just (Usage 0 0)) ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensTotal f `shouldBe` Nothing
 
     it "is unchanged by a later in-progress request (no completed response yet)" $
       withSystemTempDirectory "seal-facts" $ \stateDir -> do

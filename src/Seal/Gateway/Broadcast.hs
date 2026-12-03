@@ -22,9 +22,24 @@ module Seal.Gateway.Broadcast
   , broadcastAgentDefsChanged
   , broadcastSkillsChanged
   , broadcastReposChanged
+  , broadcastChanged
+  , announceAgentWrites
+  , announceSkillWrites
+  , announceAgentDefWrites
+  , announceCronWrites
+  , announceAudited
   , broadcastMachinesChanged
   , broadcastToolCall
   , wrapCapsForAskStatus
+  , turnActivityJson
+  , broadcastTurnStarting
+  , broadcastTurnPhase
+  , broadcastTurnsStopping
+  , broadcastTurnEnded
+  , broadcastNeedsYou
+  , noteLastTurnOutcome
+  , restoreFailedLastTurns
+  , restoreOpenQuestions
   ) where
 
 import Data.Aeson (object, (.=))
@@ -39,15 +54,27 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 
 import Seal.Transcript.TurnFailure (TurnFailure (..))
-import Control.Exception (onException)
+import Control.Exception (SomeException, catch, onException)
+import Data.Either (rights)
 import Katip (Severity (..), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Seal.Config.Paths (SealPaths)
-import Seal.Core.Types (OpName (..), SessionId, sessionIdText)
+import Seal.Core.Types (OpName (..), SessionId, mkSessionId, sessionIdText)
+import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
+import Seal.Transcript.LastTurn (sessionLastTurnFailed, sessionsWithFailedLastTurn)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
-import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastMachinesChanged)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast, broadcastLists, setThinking, thinkingSessions)
+import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastMachinesChanged)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Core.Backends (Backends (..))
+import Seal.Skills.Backend (SkillBackend (..))
+import Seal.Agent.Def.Workdir (AgentDefBackend (..))
+import Seal.Cron.Store (CronStore (..))
+import Seal.Gateway.StreamBroker
+  ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
+  , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
+  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
+  , workingSessions )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
 
@@ -58,7 +85,10 @@ import Seal.Tabs (TabsHandle)
 broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
 broadcastListsSnapshot broker tabsH paths = do
   thinkingSids <- thinkingSessions broker
-  snap <- buildListsSnapshot tabsH paths thinkingSids
+  workingSids <- workingSessions broker
+  needsYouSids <- needsYouSessions broker
+  failedSids <- failedSessions broker
+  snap <- buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids
   -- Merge the "type": "lists" tag into the snapshot object so the WS frame
   -- carries the discriminator the frontend's useListsStream dispatches on.
   let snapObj = case A.toJSON snap of
@@ -178,6 +208,68 @@ broadcastReposChanged :: Maybe StreamBroker -> IO ()
 broadcastReposChanged mBroker =
   for_ mBroker SB.broadcastReposChanged
 
+-- | Push an @\<area\>-changed@ signal to every WS subscriber; the page
+-- showing that area loads it again. 'Nothing' broker (tests) is a no-op.
+broadcastChanged :: Maybe StreamBroker -> ChangedArea -> IO ()
+broadcastChanged mBroker area =
+  for_ mBroker (`SB.broadcastChanged` area)
+
+-- | The stores agent turns write to, each announcing its area to open pages
+-- after a write is saved. This is how a change an agent makes (SKILL_MANAGE,
+-- AGENT_DEF_MANAGE, CRON_MANAGE and their older single-action forms) reaches
+-- the settings pages: the gateway wraps the stores it hands to turns, so no
+-- opcode gains a capability. A write that throws announces nothing.
+announceAgentWrites :: Maybe StreamBroker -> Backends -> Backends
+announceAgentWrites mBroker b = b
+  { bSkills = announceSkillWrites mBroker (bSkills b)
+  , bAgentDefs = announceAgentDefWrites mBroker (bAgentDefs b)
+  , bCronStore = announceCronWrites mBroker (bCronStore b)
+  }
+
+-- | Announce @skills-changed@ after each saved skill write.
+announceSkillWrites :: Maybe StreamBroker -> SkillBackend -> SkillBackend
+announceSkillWrites mBroker sb = sb
+  { sbCreate = \x -> sbCreate sb x >> announce
+  , sbUpdate = \x -> sbUpdate sb x >> announce
+  , sbDelete = \x -> sbDelete sb x >> announce
+  }
+  where announce = broadcastSkillsChanged mBroker
+
+-- | Announce @agent-defs-changed@ after each saved agent-definition write.
+announceAgentDefWrites :: Maybe StreamBroker -> AgentDefBackend -> AgentDefBackend
+announceAgentDefWrites mBroker adb = adb
+  { adbUpdate = \x -> adbUpdate adb x >> announce
+  , adbDelete = \x -> adbDelete adb x >> announce
+  }
+  where announce = broadcastAgentDefsChanged mBroker
+
+-- | Announce @schedules-changed@ after each saved change to a schedule:
+-- its definition, and what Seal changes on it after a run (last run, run
+-- count, failures, switching it off), which open pages show. Run records
+-- themselves are left alone: they are not the schedule.
+announceCronWrites :: Maybe StreamBroker -> CronStore -> CronStore
+announceCronWrites mBroker cs = cs
+  { csCreate = \x -> csCreate cs x >> announce
+  , csSave = \x -> csSave cs x >> announce
+  , csModify = \jid f -> do
+      found <- csModify cs jid f
+      for_ found (const announce)
+      pure found
+  , csDelete = \x -> csDelete cs x >> announce
+  }
+  where announce = broadcastChanged mBroker ChangedSchedules
+
+-- | Announce the area an audited agent write changed. The vault is shared by
+-- reference, not handed to turns as a store, so SECRET_MANAGE is seen here,
+-- in the audit entry the agent loop records after a successful put or
+-- delete. The frame carries no secret name. Skills and agent definitions are
+-- announced by their stores ('announceAgentWrites'), so they are not
+-- announced again here.
+announceAudited :: Maybe StreamBroker -> OpName -> Maybe Text -> IO ()
+announceAudited mBroker (OpName op) _
+  | op == "SECRET_MANAGE" = broadcastChanged mBroker ChangedSecrets
+  | otherwise = pure ()
+
 -- | Push a @machines-changed@ invalidation signal to every connection.
 broadcastMachinesChanged :: Maybe StreamBroker -> IO ()
 broadcastMachinesChanged mBroker =
@@ -212,3 +304,84 @@ wrapCapsForAskStatus mBroker sid caps =
            broadcastHarnessStatus mBroker sid "thinking"
            pure ans
        }
+
+-- | The @turn@ activity: a turn's id, its state, and how it ended (only
+-- with state @ended@).
+turnActivityJson :: Text -> Text -> Maybe TurnEnd -> A.Value
+turnActivityJson tid state mEnd = object
+  [ "kind" .= ("turn" :: Text)
+  , "turnId" .= tid
+  , "state" .= state
+  , "outcome" .= fmap turnEndText mEnd
+  ]
+
+broadcastTurn :: StreamBroker -> SessionId -> LiveTurn -> IO ()
+broadcastTurn broker sid t =
+  broadcast broker (BeActivity sid
+    (turnActivityJson (_liveTurn_id t) (turnPhaseText (_liveTurn_phase t)) Nothing))
+
+-- | Record a newly accepted turn and tell every subscriber it is starting.
+-- 'Nothing' broker (tests) is a no-op.
+broadcastTurnStarting :: Maybe StreamBroker -> SessionId -> Text -> IO ()
+broadcastTurnStarting mBroker sid tid =
+  for_ mBroker $ \broker -> addLiveTurn broker sid tid >>= broadcastTurn broker sid
+
+-- | Move a live turn to a new phase and tell every subscriber, unless it is
+-- already stopping or no longer live.
+broadcastTurnPhase :: Maybe StreamBroker -> SessionId -> Text -> TurnPhase -> IO ()
+broadcastTurnPhase mBroker sid tid phase =
+  for_ mBroker $ \broker ->
+    setLiveTurnPhase broker sid tid phase >>= mapM_ (broadcastTurn broker sid)
+
+-- | Mark the session's live turns as stopping and tell every subscriber.
+broadcastTurnsStopping :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastTurnsStopping mBroker sid =
+  for_ mBroker $ \broker -> stopLiveTurns broker sid >>= mapM_ (broadcastTurn broker sid)
+
+-- | Forget a turn that ended, and the reply it was streaming, and tell
+-- every subscriber how it ended.
+broadcastTurnEnded :: Maybe StreamBroker -> SessionId -> Text -> TurnEnd -> IO ()
+broadcastTurnEnded mBroker sid tid end =
+  for_ mBroker $ \broker -> do
+    _ <- removeLiveTurn broker sid tid
+    clearLiveReply broker sid
+    broadcast broker (BeActivity sid (turnActivityJson tid "ended" (Just end)))
+
+-- | Record how many open questions and approvals a session is waiting on,
+-- and tell every subscriber with a @needs-you@ activity. It carries the
+-- two counts only, never a question's text.
+broadcastNeedsYou :: Maybe StreamBroker -> SessionId -> Int -> Int -> IO ()
+broadcastNeedsYou mBroker sid questions approvals =
+  for_ mBroker $ \broker -> do
+    setNeedsYou broker sid questions approvals
+    broadcast broker (BeActivity sid (object
+      [ "kind" .= ("needs-you" :: Text)
+      , "questions" .= questions
+      , "approvals" .= approvals
+      ]))
+
+-- | After a turn of the session whose directory is given ended, record
+-- whether it failed, as the session's transcript now says. Best-effort: a
+-- transcript that cannot be read leaves the mark as it was.
+noteLastTurnOutcome :: Maybe StreamBroker -> SessionId -> FilePath -> IO ()
+noteLastTurnOutcome mBroker sid dir =
+  for_ mBroker $ \broker ->
+    (setSessionFailed broker sid =<< sessionLastTurnFailed dir)
+      `catch` \(e :: SomeException) ->
+        globalLogIO WarningS (ls ("failed-last-turn: could not read the transcript of "
+          <> sessionIdText sid <> ": " <> T.pack (show e)))
+
+-- | At start-up, mark the sessions under the sessions folder whose last
+-- turn failed, without telling anyone (nobody is connected yet). Run after
+-- the turns cut off by the last stop were recorded, so they count.
+restoreFailedLastTurns :: StreamBroker -> FilePath -> IO ()
+restoreFailedLastTurns broker root = do
+  names <- sessionsWithFailedLastTurn root
+  setFailedSessions broker (Set.fromList (rights (map mkSessionId (Set.toList names))))
+
+-- | At start-up, mark the sessions under the sessions folder that still wait
+-- for the answer to a question, without telling anyone.
+restoreOpenQuestions :: StreamBroker -> FilePath -> IO ()
+restoreOpenQuestions broker root = do
+  names <- sessionsWaitingForAnswer root
+  setLeftAsking broker (Set.fromList (rights (map mkSessionId (Set.toList names))))

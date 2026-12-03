@@ -17,7 +17,9 @@ module Seal.Gateway.SessionJson
 
 import Data.Aeson (Value, object, (.=))
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import Data.Text qualified as T
 
 import Seal.Agent.Def.Types (agentDefIdText)
 import Seal.Config.Machines
@@ -27,7 +29,7 @@ import Seal.Config.Paths (SealPaths, securityFilePath)
 import Seal.Config.Security (loadSecurityConfig)
 import Seal.Core.Types (sessionIdText)
 import Seal.Gateway.Transcript
-  (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..))
+  (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
 import Seal.Handles.Tab (TabKind (..), tabIndexToInt)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Tabs.Types (Tab (..), TabRef (..), TabStatus (..))
@@ -84,8 +86,8 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe MachineName -> Maybe Text -> Maybe Text -> Maybe Int -> SessionMeta -> Value
-sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed m = object
+sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionMeta -> Value
+sessionInfoJson mFallback mSnippet facts m = object
   -- The machine is NEVER null (design §5.6): a legacy session that recorded
   -- none reports the machine it RESOLVES to. 'smMachine' is the raw record;
   -- when it is absent the caller-supplied fallback (the registry's default,
@@ -99,21 +101,37 @@ sessionInfoJson mFallback mSnippet mLastUserMessageAt mTokensUsed m = object
   , "runtime" .= ("session:" <> smProvider m)
   , "model" .= smModel m
   , "repoUrl" .= smRepoUrl m
-  , "lastActive" .= smLastActive m
+  -- When the session last did something: its newest entry, or the
+  -- session.json time when that is later (a session with no entries yet).
+  , "lastActive" .= maybe (smLastActive m) (max (smLastActive m)) (sefLastEntryAt facts)
   , "createdAt" .= smCreatedAt m
   , "description" .= smDescription m
   , "autoSummary" .= (Nothing :: Maybe Text)
   , "firstMessageSnippet" .= mSnippet
   , "channel" .= smChannel m
   , "channelUserId" .= (Nothing :: Maybe Text)
-  , "lastUserMessageAt" .= mLastUserMessageAt
+  , "lastUserMessageAt" .= sefLastUserMessageAt facts
+  -- The newest message entry (request, response or turn failure): its id as
+  -- the transcript names it, and its time. Null for a session with none.
+  , "lastEntryId" .= (fst <$> sefNewestEntry facts)
+  , "lastEntryAt" .= (T.pack . showIso . snd <$> sefNewestEntry facts)
   -- Context occupancy of the most recent completed response (input+output),
   -- derived server-side from the whole session's entries.jsonl. Null when no
   -- response has reported usage. This is what the web status bar shows, so it
   -- must never be derived from a client's loaded chunk window.
-  , "tokensUsed" .= mTokensUsed
+  , "tokensUsed" .= sefTokensUsed facts
+  -- Every response's input+output summed over the whole session; null when
+  -- no response reported usage.
+  , "tokensTotal" .= sefTokensTotal facts
   , "sealFrontMatter" .= smSealFrontMatter m
+  -- The name of the one-off agent file the session uses instead of an
+  -- agent; null when it uses none. (The file's text stays on the server.)
+  , "agentFile" .= (agentFileName <$ smSystemOverride m)
+  -- The session this one was forked from; null when it wasn't forked.
+  , "branchedFrom" .= (sessionIdText <$> smBranchedFrom m)
   ]
+  where
+    agentFileName = fromMaybe "agent file" (smAgentName m)
 
 -- | Build the 'SessionInfo' JSON for a session, reading the first user
 -- message snippet, the last user-message timestamp, and the session's token
@@ -128,10 +146,7 @@ sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionMeta -> I
 sessionInfoJsonWithSnippet mFallback paths m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
-  pure (sessionInfoJson mFallback mSnippet
-          (sefLastUserMessageAt facts)
-          (sefTokensUsed facts)
-          m)
+  pure (sessionInfoJson mFallback mSnippet facts m)
 
 -- | The machine a session that recorded none resolves to: the registry's
 -- default, else the implicit @local@ when permitted. 'Nothing' when the

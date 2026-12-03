@@ -34,6 +34,7 @@ import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
+import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionDir, sessionEntriesPath, sessionMetaPath )
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSystemSessionId)
@@ -145,6 +146,9 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         `shouldBe` CerError
     it "abort text (exact (stopped)) classifies to CerInterrupted" $ do
       resolveExitReason (Just "(stopped)") False Nothing `shouldBe` CerInterrupted
+    it "a stopped reply's text classifies to CerInterrupted even though its fan-out fired" $ do
+      resolveExitReason (Just "partial answer\n\n(stopped)") True Nothing `shouldBe` CerInterrupted
+      resolveExitReason (Just "(stopped)") True Nothing `shouldBe` CerInterrupted
     it "non-completion with no summary is CerMaxIterations (preserved residual)" $ do
       resolveExitReason Nothing False Nothing `shouldBe` CerMaxIterations
     it "fanoutDone with no summary is still CerCompleted (fanout is the completion signal)" $ do
@@ -170,6 +174,29 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- must have fired with the CHILD's sid.
         mSeen <- readIORef hookSidRef
         mSeen `shouldBe` Just childSid
+
+  describe "dwdRunStarted (a handoff session shows as working)" $ do
+    let runWith :: Bool -> (FilePath -> IO DelegationWorkerDeps) -> IO [Either SessionId Bool]
+        runWith topLevel mkDeps = withSystemTempDirectory "seal-worker-run" $ \tmp -> do
+          seen <- newIORef []
+          deps0 <- mkDeps tmp
+          let deps = deps0
+                { dwdTopLevel = topLevel
+                , dwdRunStarted = \sid -> do
+                    modifyIORef' seen (Left sid :)
+                    pure (\ok -> modifyIORef' seen (Right ok :))
+                }
+          hooks <- mkHooks
+          _ <- mkDelegateWorker deps sampleAgentDef (mkSystemSessionId "child")
+                 (ChildTask "a1" "go" Nothing Nothing True Nothing) hooks
+          reverse <$> readIORef seen
+        child = mkSystemSessionId "child"
+    it "tells when the run starts and that it completed" $
+      runWith True sampleWorkerDeps `shouldReturn` [Left child, Right True]
+    it "tells that a crashed run did not complete" $
+      runWith True mkCrashingWorkerDepsIO `shouldReturn` [Left child, Right False]
+    it "says nothing for a nested child, which its parent stands for" $
+      runWith False sampleWorkerDeps `shouldReturn` []
 
   describe "broadcastSessionEntries — production path (WU-5)" $ do
     -- The reviewer-found gap: the sid-threading test proves the hook
@@ -327,6 +354,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = now, smLastActive = now }
         saveSessionMeta paths parentMeta
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
@@ -363,6 +391,21 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- The seam must receive the CHILD's full lineage: the child's own
         -- id prepended to the parent's baked chain (self first).
         captured `shouldBe` Just [childSid, sampleSession, grandparentSid]
+
+  describe "handoffMachine (where a handoff session runs)" $ do
+    let named t = either (error "bad machine name") id (mkMachineName t)
+        parentOn m = Just ((callerMeta Nothing Nothing) { smMachine = m })
+
+    it "runs where the calling session runs" $
+      handoffMachine (parentOn (Just (named "builder"))) (Just localMachineName)
+        `shouldBe` Just (named "builder")
+
+    it "takes the default as it is now when the caller recorded no machine" $ do
+      handoffMachine (parentOn Nothing) (Just (named "builder")) `shouldBe` Just (named "builder")
+      handoffMachine Nothing (Just localMachineName) `shouldBe` Just localMachineName
+
+    it "records none only when there is no default either" $
+      handoffMachine (parentOn Nothing) Nothing `shouldBe` Nothing
 
   describe "handoffRepo (the one handoff repo rule)" $ do
     let parent r b = Just (callerMeta r b)
@@ -630,6 +673,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdToolTimeout = defaultToolTimeoutConfig
     , dwdStreamTimeout = defaultStreamTimeoutConfig
     , dwdTopLevel = False
+    , dwdRunStarted = \_ -> pure (const (pure ()))
     }
 
 -- | A minimal 'SealPaths' fixture rooted at @tmp@.
@@ -676,6 +720,7 @@ sampleMetaWithRepo mRepo = SessionMeta
   , smRepoUrl = mRepo
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t
   , smLastActive = t
   }

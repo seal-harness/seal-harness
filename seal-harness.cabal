@@ -119,6 +119,7 @@ library
     exposed-modules:
         Seal.Core.AllowList
         Seal.Core.ChannelKind
+        Seal.Core.GroupName
         Seal.Core.MessageSource
         Seal.Core.Paging
         Seal.Core.Types
@@ -132,8 +133,11 @@ library
         Seal.Providers.OllamaReadiness
         Seal.Providers.OllamaReadinessProbe
         Seal.Providers.Registry
+        Seal.Providers.ListedModels
         Seal.Providers.OpenRouter
+        Seal.Providers.OpenAIStream
         Seal.Util.AesonUtils
+        Seal.Util.AppendLog
         Seal.Util.AtomicJson
         Seal.Util.StrictIO
         Seal.Routing.Route
@@ -143,6 +147,10 @@ library
         Seal.Transcript.Entries
         Seal.Transcript.Error
         Seal.Transcript.Origin
+        Seal.Transcript.ToolPairing
+        Seal.Transcript.InFlight
+        Seal.Transcript.OpenQuestion
+        Seal.Transcript.LastTurn
         Seal.Transcript.TurnFailure
         Seal.Transcript.Reconstruct
         Seal.Handles.Channel
@@ -220,6 +228,8 @@ library
           Seal.SourceControl.AgentRegistry
           Seal.SourceControl.Clone
           Seal.SourceControl.GithubKeys
+          Seal.SourceControl.AccessCheck
+          Seal.SourceControl.RefAdvert
          Seal.Signal.Config
          Seal.Telegram.Config
          Seal.Channels.Config
@@ -230,6 +240,7 @@ library
          Seal.Security.Path
         Seal.Security.AccessControl
          Seal.Security.Policy
+         Seal.Security.Scrub
          Seal.Security.Secrets
         Seal.Security.WebAuthn
         Seal.Security.TlsCert
@@ -264,6 +275,7 @@ library
         Seal.Media.Tts
          Seal.Gateway.Config
           Seal.Gateway.AccessControl
+        Seal.Gateway.ApiError
          Seal.Gateway.OriginGuard
          Seal.Gateway.Setup
          Seal.Gateway.Audit
@@ -275,11 +287,16 @@ library
          Seal.Gateway.SessionJson
          Seal.Gateway.ListsSnapshot
          Seal.Gateway.MediaType
+         Seal.Gateway.Attachments
+         Seal.Gateway.AttachmentSettings
+         Seal.Attachment
          Seal.Gateway.Broadcast
          Seal.Gateway.Server
          Seal.Gateway.OpenApi
+         Seal.Gateway.Health
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
+         Seal.Gateway.ToolResultPreview
          Seal.Gateway.Transcript
         Seal.Tui
         Seal.Types.App
@@ -296,6 +313,7 @@ library
         Seal.Agent.Loop
         Seal.Agent.StreamTimeout
         Seal.Agent.ContextTruncation
+        Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
         Seal.Agent.Def.Backend
@@ -345,6 +363,11 @@ library
         Seal.Audit.Log
         Seal.Audit.Predicate
         Seal.Tools.Exec.Proc
+        Seal.Version
+    other-modules:
+        Paths_seal_harness
+    autogen-modules:
+        Paths_seal_harness
     -- The local untrusted executor is omitted under -f remote-only-untrusted
     -- (the hardened build: untrusted execution can only run remotely).
     if !flag(remote-only-untrusted)
@@ -490,9 +513,11 @@ test-suite tests
     other-modules:
         Seal.Core.ChannelKindSpec
         Seal.Core.MessageSourceSpec
+        Seal.Util.AppendLogSpec
         Seal.Util.StrictIOSpec
         Seal.RepoDiscoverySpec
         Seal.Core.AllowListSpec
+        Seal.Core.GroupNameSpec
         Seal.Core.TypesSpec
         Seal.Core.PagingSpec
         Seal.Core.SystemPromptSpec
@@ -503,10 +528,14 @@ test-suite tests
         Seal.Gateway.OriginGuardSpec
         Seal.Gateway.MutationGuardSpec
         Seal.Gateway.AuditSpec
+        Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
         Seal.Gateway.ApiSpec
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec
+        Seal.Gateway.AttachmentsSpec
+        Seal.Gateway.AttachmentSettingsSpec
+        Seal.AttachmentSpec
         Seal.Gateway.ApiIntegrationSpec
         Seal.Gateway.AgentIntegrationSpec
         Seal.Gateway.BroadcastSpec
@@ -537,6 +566,10 @@ test-suite tests
         Seal.Transcript.ConvIndexSpec
         Seal.Transcript.EntriesSpec
         Seal.Transcript.OriginSpec
+        Seal.Transcript.ToolPairingSpec
+        Seal.Transcript.InFlightSpec
+        Seal.Transcript.OpenQuestionSpec
+        Seal.Transcript.LastTurnSpec
         Seal.Transcript.TurnFailureSpec
         Seal.Transcript.ReconstructSpec
         Seal.Handles.ChannelSpec
@@ -556,6 +589,9 @@ test-suite tests
        Seal.Cron.OperationsSpec
         Seal.ISA.Ops.CronSpec
         Seal.Cron.SchedulerSpec
+        Seal.Gateway.HealthSpec
+        Seal.Gateway.ToolResultPreviewSpec
+        Seal.VersionSpec
         Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec
@@ -645,6 +681,7 @@ test-suite tests
        Seal.Security.WebAuthnSpecFixture
         Seal.Security.PathSpec
         Seal.Security.PolicySpec
+        Seal.Security.ScrubSpec
         Seal.Security.SecretsSpec
         Seal.Session.AgentMetaCacheSpec
         Seal.Session.ExecCacheSpec
@@ -660,11 +697,14 @@ test-suite tests
         Seal.SourceControl.RegistrySpec
         Seal.SourceControl.AgentRegistrySpec
         Seal.SourceControl.CloneSpec
+        Seal.SourceControl.AccessCheckSpec
+        Seal.SourceControl.RefAdvertSpec
         Seal.Text.LineFileSpec
          Seal.Tools.Ssh.AgentSpec
          Seal.Tools.Exec.TypesSpec
          Seal.Tools.Exec.UntrustedSpec
          Seal.Tools.Exec.UntrustedIORemoteSpec
+         Seal.Tools.Exec.UntrustedIOUploadSpec
          Seal.Web.UrlSafetySpec
          Seal.Config.WorkdirSpec
          Seal.Tools.Exec.LocalSpec
@@ -705,6 +745,7 @@ test-suite tests
         Seal.TestHelpers.TimingFormatter
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort
+        Seal.TestHelpers.RawHttpServer
         Seal.TestHelpers.ScriptProvider
         Seal.TestHelpers.ApiTestHarness
         Seal.Providers.AnthropicSpec
@@ -718,6 +759,7 @@ test-suite tests
         Seal.Command.ServeWiringSpec
         Seal.Providers.ContextWindowSpec
         Seal.Providers.OpenRouterSpec
+        Seal.Providers.OpenAIStreamSpec
         Seal.Providers.RegistrySpec
         Seal.Vault.BackendSpec
         Seal.Vault.ProvisionSpec
@@ -728,6 +770,7 @@ test-suite tests
         Seal.Agent.LoopSpec
         Seal.Agent.StreamTimeoutSpec
         Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec
         Seal.ISA.IntegrationSpec
         Seal.ISA.Ops.HumanSpec

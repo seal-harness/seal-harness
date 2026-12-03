@@ -1,17 +1,35 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Coverage thresholds for orchestrator agents and CI. Portable across projects — adjust values per-repo.",
-  "$comment-project": "seal-harness is a Haskell/cabal project. Tests run via `make test` (wraps `nix develop --command cabal test`). HPC (Haskell Program Coverage) instrumentation is not yet wired into the build — until it is, the enforcement command runs the test suite and the line/branch/function/statement thresholds below are aspirational (not measured). To enable real coverage enforcement, add `cabal test --enable-coverage` (or an HPC wrapper) and update this file.",
-  "thresholds": {
-    "lines": 95,
-    "branches": 95,
-    "functions": 95,
-    "statements": 95
+  "$comment": "Coverage thresholds for orchestrator agents and CI. Only measured figures are listed; each tool has its own.",
+  "tools": {
+    "frontend-core": {
+      "measures": "frontend/src/core, by the core unit group (Vitest, V8 coverage)",
+      "thresholds": { "lines": 90, "branches": 76, "functions": 86, "statements": 86 },
+      "target": { "lines": 95, "branches": 95, "functions": 95, "statements": 95 },
+      "gated": true,
+      "enforcedBy": "frontend/vitest.config.ts (coverage.thresholds); fails `npm run coverage`",
+      "note": "Thresholds are the measured figures of 2026-11-30, rounded down; raise them as coverage rises until the target is met."
+    },
+    "frontend-ui": {
+      "measures": "frontend/src/ui, by the ui unit group (Vitest, jsdom). Browser-group and e2e runs are not counted.",
+      "thresholds": { "lines": 17 },
+      "target": { "lines": 80 },
+      "gated": true,
+      "enforcedBy": "frontend/vitest.config.ts (coverage.thresholds); fails `npm run coverage`",
+      "note": "Measured 17.3 % of lines on 2026-11-30; the threshold is that figure rounded down."
+    },
+    "haskell": {
+      "measures": "HPC over the library (expressions, booleans, alternatives, top-level declarations; HPC has no line or statement figure)",
+      "thresholds": null,
+      "gated": false,
+      "enforcedBy": "nothing yet: reported, not gated. CI's gate posts the HPC summary to the job summary.",
+      "note": "Run `cabal test --enable-coverage` and read `hpc report`."
+    }
   },
   "enforcement": {
-    "command": "make test",
+    "command": "make coverage",
     "blockPRCreation": true,
     "blockTaskCompletion": true,
-    "description": "Orchestrator agents MUST run the enforcement command and check coverage against these thresholds before marking any task complete or creating a PR. If coverage drops below any threshold, the task fails. NOTE: HPC instrumentation is pending for this repo; until then the command runs the test suite but does not measure line/branch/function/statement coverage."
+    "description": "Run the command before marking a task complete or creating a PR. It fails when a gated tool falls below its thresholds; the Haskell report is printed for reading, not compared."
   }
 }

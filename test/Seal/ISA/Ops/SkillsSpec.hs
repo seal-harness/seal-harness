@@ -68,6 +68,35 @@ spec = describe "Seal.ISA.Ops.Skills" $ do
           skSession s `shouldBe` sampleSession
         Nothing -> expectationFailure "skill not found after update"
 
+  describe "SKILL_WRITE group names" $ do
+    let skillFields g = ["id" .= ("s1" :: Text), "description" .= ("d" :: Text), "body" .= ("b" :: Text), "group" .= (g :: Text)]
+        notPlain = ["..", "../x", "../../x", "/abs", "a/b", "a\\b", ".hidden", T.replicate 65 "a"]
+    it "the write and manage authorize steps refuse a group that is not a plain name" $ do
+      backend <- noneBackend
+      let writeOp = skillWriteOp backend sampleSession
+          manageOp = skillManageOp backend sampleSession
+      mapM_ (\g -> do
+               case opAuthorize writeOp (object (skillFields g)) of
+                 Left msg -> msg `shouldSatisfy` T.isInfixOf "plain name"
+                 Right () -> expectationFailure ("accepted group " <> show g)
+               case opAuthorize manageOp (object (("action" .= ("write" :: Text)) : skillFields g)) of
+                 Left msg -> msg `shouldSatisfy` T.isInfixOf "plain name"
+                 Right () -> expectationFailure ("manage accepted group " <> show g))
+        notPlain
+
+    it "the authorize steps accept a plain group, an empty group and no group" $ do
+      backend <- noneBackend
+      let writeOp = skillWriteOp backend sampleSession
+      opAuthorize writeOp (object (skillFields "core")) `shouldBe` Right ()
+      opAuthorize writeOp (object (skillFields "")) `shouldBe` Right ()
+      opAuthorize writeOp (object ["id" .= ("s1" :: Text), "description" .= ("d" :: Text), "body" .= ("b" :: Text)]) `shouldBe` Right ()
+
+    it "the write handler refuses such a group and stores nothing" $ do
+      backend <- noneBackend
+      r <- runTestApp (opRun (skillWriteOp backend sampleSession) localBackend (object (skillFields "../x")))
+      orIsError r `shouldBe` True
+      sbRead backend sampleSkillId `shouldReturn` Nothing
+
   describe "SKILL_LOAD" $ do
     it "returns the skill body" $ do
       backend <- noneBackend

@@ -17,6 +17,11 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Network.HTTP.Client.TLS (newTlsManager)
+import Network.HTTP.Client qualified as HC
+import Network.HTTP.Types (status200, status401, status404)
+import Network.Wai (pathInfo, requestHeaders, responseLBS)
+import Network.Wai qualified as Wai
+import Network.Wai.Handler.Warp (testWithApplication)
 import Network.HTTP.Client
   ( HttpException (..), HttpExceptionContent (..)
   , parseRequest )
@@ -26,15 +31,18 @@ import Test.Hspec
 
 import qualified OpenAI.V1.Chat.Completions as Chat (ChatCompletionObject)
 
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types (ModelId (ModelId), OpName (OpName), ToolCallId (ToolCallId))
 import Seal.Providers.Class
-  ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..)
-  , pattern Message, Provider (..), Role (..), StopReason (..), ToolChoice (..)
+  ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..), ImageData (..), noImageData
+  , KeyCheck (..), pattern Message, Provider (..), Role (..), StopReason (..), ToolChoice (..)
   , ToolResultPart (..), Usage (..), textMsg )
 import Seal.Providers.OpenRouter
-  ( bearerHeaders, decodeModelIds, decodeResponse, encodeRequest
+  ( bearerHeaders, decodeModelIds, decodeResponse, encodeRequest, modelAcceptsImages
   , mapFinishReason, mkOpenRouter, defaultOpenRouterBaseUrl
-  , sendChatCompletion, httpTransportErrorText, chatCompletionTimeoutMicro )
+  , sendChatCompletion, httpTransportErrorText, chatCompletionTimeoutMicro
+  , ollamaCloudKeyCheck, openRouterKeyCheck, withKeyCheck )
+import Seal.Security.Secrets (mkApiKey)
 
 -- | A minimal request: one user text message, no tools, ToolAuto, 256 tokens.
 minimalReq :: CompletionRequest
@@ -118,8 +126,37 @@ decodeFromJson endpoint v =
 
 -- ── Spec ────────────────────────────────────────────────────────────────────
 
+
+-- | An attached image and an attached file, as the transcript records them.
+imageRef, fileRef :: AttachmentRef
+imageRef = AttachmentRef "att_img" "cat.png"
+  (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
+fileRef = AttachmentRef "att_file" "notes.pdf"
+  (either (error . T.unpack) id (mkUploadName "abc-notes.pdf")) KindFile "application/pdf" 9 "abc" Nothing
+
 spec :: Spec
 spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
+  it "reads image support from the model list when it says, and only then" $ do
+    let body = encode (object ["data" .=
+          [ object ["id" .= ("a/vision" :: Text), "architecture" .= object ["input_modalities" .= (["text", "image"] :: [Text])]]
+          , object ["id" .= ("a/text" :: Text), "architecture" .= object ["input_modalities" .= (["text"] :: [Text])]]
+          , object ["id" .= ("a/plain" :: Text)] ]])
+    modelAcceptsImages (ModelId "a/vision") body `shouldBe` Just True
+    modelAcceptsImages (ModelId "a/text") body `shouldBe` Just False
+    modelAcceptsImages (ModelId "a/plain") body `shouldBe` Nothing
+    modelAcceptsImages (ModelId "a/missing") body `shouldBe` Nothing
+
+  it "sends an attached image as an image_url data URL and a file as text" $ do
+    let cr = minimalReq
+          { crMessages = [ Message User
+              [ CbAttachment imageRef (ImageData (Just "PNG"))
+              , CbAttachment fileRef noImageData
+              , CbText "look" ] ] }
+        encoded = T.pack (show (encode (encodeRequest cr)))
+    encoded `shouldSatisfy` T.isInfixOf "data:image/png;base64,UE5H"
+    encoded `shouldSatisfy` T.isInfixOf "image_url"
+    encoded `shouldSatisfy` T.isInfixOf "uploads/abc-notes.pdf"
+
 
   describe "encodeRequest" $ do
     it "sets model + tool_choice and emits a user message" $ do
@@ -155,6 +192,21 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
                 other                 -> expectationFailure ("tool_call_id: " <> show other)
             _ -> expectationFailure "no tool-role message emitted (or not an object)"
         Nothing -> expectationFailure "messages missing"
+
+    -- OpenAI refuses a request where anything but the tool messages follows
+    -- an assistant message with tool_calls, and an empty user message.
+    it "puts the tool messages right after the tool calls, then the user's text, and no empty user message" $ do
+      let cr = minimalReq
+            { crMessages =
+                [ textMsg User "go"
+                , Message Assistant [CbToolUse (ToolCallId "c1") (OpName "ASK_HUMAN") (object [])]
+                , Message User [CbToolResult (ToolCallId "c1") [TrpText "yes"] False]
+                , Message Assistant [CbToolUse (ToolCallId "c2") (OpName "ASK_HUMAN") (object [])]
+                , Message User [CbToolResult (ToolCallId "c2") [TrpText "no"] True, CbText "hello"]
+                ]
+            }
+      map roleOf <$> arrAt "messages" (reqObject cr)
+        `shouldBe` Just (map Just ["user", "assistant", "tool", "assistant", "tool", "user"])
 
   describe "mapFinishReason" $ do
     it "maps stop / tool_calls / tool_use / length / content_filter / unknown" $ do
@@ -293,6 +345,39 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       r <- listModels prov
       r `shouldBe` Right [ModelId "deepseek/deepseek-v4.1-flash-1017"]
 
+  -- Ollama Cloud and OpenRouter answer their model list without any key, so
+  -- a passing list proves nothing about the key; a separate, token-free call
+  -- that needs the key does.
+  describe "checkKey" $ do
+    let withPublicList auth act = testWithApplication (pure (publicListApp auth)) $ \port ->
+          act ("http://127.0.0.1:" <> T.pack (show port))
+        cloud mgr base key = withKeyCheck (ollamaCloudKeyCheck (base <> "/v1"))
+          (mkOpenRouter mgr (Just (mkApiKey key)) (base <> "/v1") (ModelId "gpt-oss:120b"))
+    it "rejects a wrong key even though the model list answers" $
+      withPublicList (Just ["api", "me"]) $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        let prov = cloud mgr base "wrong"
+        listModels prov `shouldReturn` Right [ModelId "gpt-oss:120b"]
+        checkKey prov >>= (`shouldSatisfy` isRejected)
+    it "accepts the right key" $
+      withPublicList (Just ["api", "me"]) $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        checkKey (cloud mgr base "good") `shouldReturn` KeyAccepted
+    it "says the key was not checked when the check cannot be made" $
+      withPublicList Nothing $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        checkKey (cloud mgr base "good") `shouldReturn` KeyNotChecked
+    it "asks OpenRouter's key endpoint under its base URL" $
+      withPublicList (Just ["api", "v1", "key"]) $ \base -> do
+        mgr <- HC.newManager HC.defaultManagerSettings
+        let prov key = withKeyCheck (openRouterKeyCheck (base <> "/api/v1"))
+              (mkOpenRouter mgr (Just (mkApiKey key)) (base <> "/api/v1") (ModelId "m"))
+        checkKey (prov "good") `shouldReturn` KeyAccepted
+        checkKey (prov "wrong") >>= (`shouldSatisfy` isRejected)
+    it "leaves a provider whose list needs the key as it was" $ do
+      mgr <- newTlsManager
+      checkKey (mkOpenRouter mgr Nothing defaultOpenRouterBaseUrl (ModelId "m")) `shouldReturn` KeyProvenByList
+
   describe "decodeModelIds" $ do
     it "reads the OpenAI-compatible model list" $
       decodeModelIds "{\"data\":[{\"id\":\"gpt-4o-mini\"},{\"id\":\"local-llama\"}]}"
@@ -312,3 +397,24 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       -- No header's VALUE is the bare key (the key only appears inside the
       -- Bearer prefix in authorization).
       [ () | (_, v) <- hdrs, v == ("sk-test-key" :: ByteString) ] `shouldBe` []
+
+-- | A fake endpoint whose model list answers anyone, and whose key check
+-- (at the given path, when there is one) accepts only @Bearer good@.
+publicListApp :: Maybe [Text] -> Wai.Application
+publicListApp auth req respond
+  | Just p <- auth, pathInfo req == p =
+      respond $ if lookup hAuthorization (requestHeaders req) == Just "Bearer good"
+        then responseLBS status200 [] "{\"user\":\"x\"}"
+        else responseLBS status401 [] "{\"error\":\"unauthorized\"}"
+  | last' (pathInfo req) == Just "models" =
+      respond (responseLBS status200 [] "{\"data\":[{\"id\":\"gpt-oss:120b\"}]}")
+  | otherwise = respond (responseLBS status404 [] "")
+  where
+    last' xs = case reverse xs of
+      (x : _) -> Just x
+      [] -> Nothing
+
+isRejected :: KeyCheck -> Bool
+isRejected = \case
+  KeyRejected _ -> True
+  _ -> False

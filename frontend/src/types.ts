@@ -6,7 +6,8 @@
 
 // ── Agent ──────────────────────────────────────────────────────────────
 
-export type AgentStatus = 'needs-input' | 'thinking' | 'idle' | 'completed'
+import type { AgentStatus } from './core/transcript/rows'
+export type { AgentStatus }
 
 export interface Agent {
   id: string
@@ -540,57 +541,7 @@ export interface SecretInput {
 
 // ── Transcript ─────────────────────────────────────────────────────────
 
-export interface TranscriptEntry {
-  id: string
-  timestamp: string
-  direction: 'request' | 'response'
-  /** The transcript entry's payload as a JSON object. The backend sends this
-   *  as a JSON object (not a string) so the frontend can access its fields
-   *  directly without a second `JSON.parse` pass. The legacy path
-   *  (`teLineToFrontend`) still encodes `payload` as a JSON string for
-   *  backward compatibility; the reconstructed path (`reconEntryToFrontend`)
-   *  sends it as an object. `transcriptToMessages` handles both shapes via
-   *  `tryParsePayload`. */
-  payload: Record<string, unknown> | string
-  harness: string | null
-  model: string | null
-  /** The conversation length AFTER this entry's messages — the branch
-   *  anchor, rendered onto the derived `Message`. Null on legacy
-   *  `transcript.jsonl` rows, which carry no trustworthy position. */
-  convLen?: number | null
-  /** The originating communications-channel label of this entry (e.g.
-   *  "telegram", "web", "cli"), or null when the entry carries no channel
-   *  (response entries, CLI TUI turns with no MessageSource, the
-   *  conversation-only fallback path). Stamped into the request entry's
-   *  erMeta by runTurn's requestMeta, and into SKILL_LOAD entries by
-   *  recordSkillLoadResult. Surfaced so the frontend can attribute user
-   *  messages and skill loads to the channel they came from. */
-  channel: string | null
-  /** The authenticated sender user id on the originating channel (a Telegram
-   *  user id, or a Signal phone/uuid), or null when the channel carried no
-   *  sender identity (web/CLI, response entries, the conversation-only
-   *  fallback). Stamped into the request entry's erMeta as `userId` by
-   *  runTurn's requestMeta. */
-  userId: string | null
-  /** Whether this is a harness-internal entry (e.g. the synthetic
-   *  continuation prompt appended after a StopMaxTokens truncation).
-   *  When true, the frontend hides the entry from the chat view so the
-   *  user doesn't see system-injected messages as user bubbles. Null
-   *  for entries that don't carry the internal flag (the common case:
-   *  real user messages, responses, harness entries). */
-  internal: boolean | null
-  /** The full, verbatim on-disk transcript.jsonl line for this entry — all 9
-   *  `_te_*` fields including `_te_metadata`, byte-faithful to disk. Surfaced in
-   *  the "View raw JSON (message)" modal. Required, never optional, per the
-   *  governing principle: Seal always makes EVERYTHING visible to the user;
-   *  raw views must never silently hide fields. Empty string for the
-   *  reconstructed (two-file) path — the modal falls back to `payload`. */
-  raw: string
-  /** Set to `true` when this entry was delivered via an `entry-update` event,
-   *  indicating the entry is still being streamed and may be updated further.
-   *  Absent (undefined) or false for finalized `entry` events. */
-  streaming?: boolean
-}
+export type { TranscriptEntry } from './core/transcript/rows'
 
 // ── File Explorer ───────────────────────────────────────────────────────
 
@@ -669,104 +620,13 @@ export interface FileManifest {
 
 // ── Message derivation (UI-internal, from TranscriptEntry) ─────────────
 
-export interface CodeSpan {
-  type: 'kw' | 'str' | 'fn' | 'cm' | 'text'
-  text: string
-}
-
-export interface ToolCallInfo {
-  id: string                // stable id (from the provider's tool_use_id when available)
-  name: string              // tool name, e.g. "shell"
-  input: unknown            // argument payload
-  result?: string           // matching tool_result content, pretty-printed
-  resultIsError?: boolean
-  exitCode?: number | null  // exit code parsed from the result, when available
-}
-
-/** A tool-definition block, shown collapsed by default. `count` and
- *  `names` drive the compact collapsed header (e.g. "3 tools: shell, read,
- *  edit"); `descriptions` carries the per-tool one-line description;
- *  `json` is the verbatim tools array the LLM was sent, rendered in a
- *  pretty-printed <pre> when expanded. Nested inside the System block
- *  as an independently collapsible sub-section. */
-export interface ToolDefsBlock {
-  count: number
-  names: string[]
-  descriptions: string[]  // per-tool one-line description (parallel to names)
-  json: string  // pretty-printed JSON of the tools array
-}
-
-export interface MessageContent {
-  id?: string              // stable per-block id used for #fragment deep-links
-  text?: string
-  codeBlock?: CodeSpan[][]
-  listItems?: string[]
-  orderedItems?: string[]
-  collapsedText?: string   // System-prompt block, shown collapsed by default, expandable
-  thinkingText?: string    // claude-code "thinking" block, collapsed by default under a "Thinking" label
-  rawJson?: string         // raw JSON, hidden by default, toggleable
-  toolCall?: ToolCallInfo  // assistant tool invocation (with matched result when available)
-  toolDefs?: ToolDefsBlock // tool definitions, nested inside the System block as a sub-section
-}
-
-export interface Message {
-  id: string
-  /** Raw transcript-entry id (`_te_id`) this row was derived from. Present
-   *  on branchable rows (user + assistant); absent on synthesized rows
-   *  (e.g. the System prompt row). Used as the branch boundary key. */
-  entryId?: string
-  /** The conversation length AFTER this row — the branch anchor. The
-   *  backend copies this many `conversation.jsonl` lines into a branched
-   *  session. Undefined means "no anchor": the row cannot be branched from
-   *  (legacy `transcript.jsonl` rows, and synthesized rows that have no
-   *  conversation position). The branch button is gated on this field
-   *  rather than `entryId`, because `entryId` is a render index while this
-   *  is a real position in the conversation file. */
-  convLen?: number
-  agentName: string
-  agentStatus: AgentStatus
-  timestamp: string
-  blocks: MessageContent[]
-  /** Set on SYNTHETIC optimistic messages (pending-thinking, remote-thinking)
-   *  to show the TypingIndicator while the local UI awaits the LLM response.
-   *  Distinct from `streaming` — this is local optimistic state, not a
-   *  transcript-entry flag. */
-  isGenerating?: boolean
-  /** Set to `true` when the derived message originates from a transcript entry
-   *  with `streaming: true` (i.e. an `entry-update` event — the entry is still
-   *  being written). Causes the TypingIndicator to render. Cleared (false or
-   *  absent) once the entry is finalized via a normal `entry` event. Kept
-   *  DISTINCT from `isGenerating` to avoid conflating transcript-streaming with
-   *  the local optimistic-pending UI. */
-  streaming?: boolean
-  meta?: string            // e.g. model name, token usage
-  /** Full transcript-entry payload for the "View raw JSON" modal. A
-   *  provider function so the pretty-printed string is only computed when
-   *  the user actually clicks the "View raw JSON" button — not on every
-   *  render. A plain string is also accepted (for test fixtures). */
-  rawJson?: string | (() => string)
-  /** Marks a TRANSIENT output bubble: the response to a `kind:"slash"` send
-   *  (command output) or a `kind:"answer"` send (an `ASK_HUMAN` answer the
-   *  gateway consumed, so no turn runs and no transcript entry follows).
-   *  These rows are NOT persisted — they never enter the
-  *  transcript and vanish on reload. Rendered in a muted "command output"
-   *  style with a "command output — not saved" label. Spliced into the
-   *  message list at the position the command occupied in the conversation
-   *  flow, so no reordering happens when new entries arrive later. */
-  slashBubble?: boolean
-  /** Overrides the bubble's muted tag when it is set. A slash-command bubble
-   *  keeps the default "command output — not saved"; an `ASK_HUMAN` answer
-   *  confirmation says "sent as the answer — not saved". */
-  slashBubbleLabel?: string
-  /** Discriminant for rows that are not ordinary conversation. Currently only
-   *  'turn-failure': a turn that died before producing a reply. Absent on
-   *  every other row, so existing consumers are unaffected. */
-  kind?: 'turn-failure'
-  /** Present iff `kind === 'turn-failure'`. `cause` is a closed kebab-case
-   *  vocabulary from the backend (already mapped to user-facing text by the
-   *  renderer), and `ref` joins this row to the full detail in seal.log. */
-  turnFailure?: { headline: string; cause: string; ref: string }
-}
+export type {
+  CodeSpan,
+  Message,
+  MessageContent,
+  ToolCallInfo,
+  ToolDefsBlock,
+} from './core/transcript/rows'
 
 // ── Cron ───────────────────────────────────────────────────────────────
 

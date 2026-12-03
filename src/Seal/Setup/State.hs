@@ -38,7 +38,7 @@ import Data.Text qualified as T
 import System.FilePath (takeDirectory, takeFileName)
 
 import Seal.Config.File
-  ( RuntimeConfig (..), defaultRuntimeConfig, providerDefaultModel, providerModels )
+  ( RuntimeConfig (..), defaultRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels )
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security (SecurityConfig (..), defaultSecurityConfig)
 import Seal.Core.Types (ModelId (..))
@@ -59,6 +59,8 @@ data SetupStep = SetupStep
   { stId       :: Text
   , stRequired :: Bool
   , stStatus   :: StepStatus
+  , stCode     :: Text
+    -- ^ One fixed word per state of the step, so a page can word it itself.
   , stDetail   :: Maybe Text
     -- ^ Path-free: tilde form at most. Never a secret or a credential value.
   , stActions  :: [Text]
@@ -91,6 +93,11 @@ data ProviderCard = ProviderCard
     -- ^ The observed readiness of Ollama, or 'Nothing' for every other
     -- provider. Ollama-only by design: the remote HTTPS providers' config plus
     -- credential genuinely is their whole story (design D1).
+  , pcModel :: Text
+    -- ^ The model a new session would use with this provider: its configured
+    -- default model, else the provider's built-in one.
+  , pcAddress :: Maybe Text
+    -- ^ The address configured for this provider, when one is.
   } deriving stock (Eq, Show)
 
 data SetupState = SetupState
@@ -175,7 +182,7 @@ classifyVault inputs
   -- V0: the file exists but does not decode. Never attempt a write; the
   -- runtime case is "boot refused, then a later edit broke it".
   | Just summary <- siSecurityProblem inputs =
-      pure (blockedVault
+      pure (blockedVault "settings_unreadable"
         ("security.toml could not be parsed (" <> summary
           <> "). Fix or restore it, then Re-check.")
         ["recheck"])
@@ -183,10 +190,10 @@ classifyVault inputs
   -- both are wrong the operator must attach a key first, and the reverse order
   -- would give advice that cannot fix the blocker.
   | siVaultFileExists inputs, isNothing recipient =
-      pure (blockedVault (orphanDetail inputs) ["recheck"])
+      pure (blockedVault "vault_file_without_key" (orphanDetail inputs) ["recheck"])
   -- V2: the recorded identity cannot be read.
   | isJust recipient, Just False <- siIdentityReadable inputs =
-      pure (blockedVault (identityDetail inputs) ["recheck"])
+      pure (blockedVault "key_file_unreadable" (identityDetail inputs) ["recheck"])
   | otherwise = do
       locked <- handleLocked (siHandle inputs)
       pure (classifyWith locked)
@@ -200,22 +207,24 @@ classifyVault inputs
     classifyWith locked
       -- V3: startup mode, handle present, genuinely locked.
       | hasHandle, startupMode, locked =
-          blockedVault
+          blockedVault "vault_locked"
             "The vault is locked (mode: `startup`). Reopen it here, or run \
             \`/vault unlock` in `seal tui`."
             ["reopen", "recheck"]
       -- V4: configured on disk but no handle in this process.
       | isJust recipient, vaultExists, not hasHandle =
-          blockedVault "The vault is configured but not open in this process." ["reopen"]
+          blockedVault "vault_not_open"
+            "The vault is configured but not open in this process." ["reopen"]
       -- V5: key recorded, no vault file — one click from done.
       | isJust recipient, not vaultExists =
-          pendingVault "Finish creating the vault (a key is already recorded)." ["resume"]
+          pendingVault "vault_unfinished"
+            "Finish creating the vault (a key is already recorded)." ["resume"]
       -- V6: open, on disk, identity readable, and not genuinely locked.
       | hasHandle, vaultExists, not (startupMode && locked) =
-          readyVault ("Key type: `" <> fromMaybe "unknown" (scVaultKeyType security) <> "`.")
+          readyVault "vault_open" ("Key type: `" <> fromMaybe "unknown" (scVaultKeyType security) <> "`.")
       -- Nothing recorded, no vault file: the clean first run.
       | otherwise =
-          pendingVault "Create an encrypted vault for API keys and tokens." ["create"]
+          pendingVault "no_vault" "Create an encrypted vault for API keys and tokens." ["create"]
 
 handleLocked :: Maybe VaultHandle -> IO Bool
 handleLocked Nothing = pure False
@@ -273,17 +282,17 @@ classifyProvider inputs configured readiness =
     Just label
       -- P1
       | isYubiKeyVault inputs || Set.member label configured ->
-          readyProvider (withReadinessNote label (providerDetailText inputs label))
+          readyProvider "provider_ready" (withReadinessNote label (providerDetailText inputs label))
       -- P2
       | otherwise ->
-          pendingProvider ("Add credentials for " <> label <> ".") ["configure"]
+          pendingProvider "provider_needs_key" ("Add credentials for " <> label <> ".") ["configure"]
     Nothing
       -- P3
       | not (Set.null configured) ->
-          pendingProvider "Choose which provider new sessions should use." ["configure"]
+          pendingProvider "provider_not_chosen" "Choose which provider new sessions should use." ["configure"]
       -- P4
       | otherwise ->
-          pendingProvider
+          pendingProvider "no_provider"
             "Add an LLM provider: Anthropic, OpenAI, Ollama (local), \
             \Ollama Cloud, OpenRouter, or a self-hosted OpenAI-compatible endpoint."
             ["configure"]
@@ -340,6 +349,8 @@ providerCards inputs configured readiness =
       , pcReadiness = case known of
           OllamaProvider -> Just readiness
           _ -> Nothing
+      , pcModel = let ModelId m = resolveDefaultModelForName (siRuntime inputs) (providerLabel known) in m
+      , pcAddress = providerBaseUrl (siRuntime inputs) (providerLabel known)
       }
   | known <- knownProviders
   ]
@@ -366,17 +377,17 @@ vaultStepId, providerStepId :: Text
 vaultStepId = "vault"
 providerStepId = "provider"
 
-readyVault :: Text -> SetupStep
-readyVault detail = SetupStep vaultStepId True StepReady (Just detail) []
+readyVault :: Text -> Text -> SetupStep
+readyVault code detail = SetupStep vaultStepId True StepReady code (Just detail) []
 
-pendingVault :: Text -> [Text] -> SetupStep
-pendingVault detail = SetupStep vaultStepId True StepPending (Just detail)
+pendingVault :: Text -> Text -> [Text] -> SetupStep
+pendingVault code detail = SetupStep vaultStepId True StepPending code (Just detail)
 
-blockedVault :: Text -> [Text] -> SetupStep
-blockedVault detail = SetupStep vaultStepId True StepBlocked (Just detail)
+blockedVault :: Text -> Text -> [Text] -> SetupStep
+blockedVault code detail = SetupStep vaultStepId True StepBlocked code (Just detail)
 
-readyProvider :: Text -> SetupStep
-readyProvider detail = SetupStep providerStepId True StepReady (Just detail) []
+readyProvider :: Text -> Text -> SetupStep
+readyProvider code detail = SetupStep providerStepId True StepReady code (Just detail) []
 
-pendingProvider :: Text -> [Text] -> SetupStep
-pendingProvider detail = SetupStep providerStepId True StepPending (Just detail)
+pendingProvider :: Text -> Text -> [Text] -> SetupStep
+pendingProvider code detail = SetupStep providerStepId True StepPending code (Just detail)

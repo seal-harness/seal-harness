@@ -7,6 +7,9 @@
 -- OTHER subscribed channels with a [channel] prefix.
 module Seal.Session.LockSpec (spec) where
 
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (forkIO)
+import Control.Exception (ErrorCall (..), throwIO, try)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Test.Hspec
@@ -15,7 +18,7 @@ import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Session.Lock
   ( newReplyRegistry, replySubscribe, replyFanout, replyFanoutMessage
-  , replySubscriberCount )
+  , replySubscriberCount, newSessionLocks, withSessionLock, tryWithSessionLock )
 
 -- | A recording channel handle: every 'chSend' appends to the IORef
 -- (reversed; read via 'getSent'). The 'chLabel' is the supplied channel
@@ -45,6 +48,25 @@ sid = either (error "sid") id (mkSessionId "s1")
 
 spec :: Spec
 spec = describe "Seal.Session.Lock" $ do
+  describe "tryWithSessionLock" $ do
+    it "does not run the action while another thread holds the lock" $ do
+      locks <- newSessionLocks
+      held <- newEmptyMVar
+      release <- newEmptyMVar
+      _ <- forkIO $ withSessionLock locks sid $ do
+        putMVar held ()
+        takeMVar release
+      takeMVar held
+      r <- tryWithSessionLock locks sid (pure ())
+      putMVar release ()
+      r `shouldBe` Nothing
+
+    it "runs the action when the lock is free and releases it after a throw" $ do
+      locks <- newSessionLocks
+      r1 <- try (tryWithSessionLock locks sid (throwIO (ErrorCall "boom") :: IO ()))
+      (r1 :: Either ErrorCall (Maybe ())) `shouldBe` Left (ErrorCall "boom")
+      tryWithSessionLock locks sid (pure (42 :: Int)) `shouldReturn` Just 42
+
   describe "replySubscribe (accumulate by channel kind)" $ do
     it "subscribes one handle per channel kind; different kinds accumulate" $ do
       reg <- newReplyRegistry
