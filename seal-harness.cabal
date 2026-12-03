@@ -575,6 +575,7 @@ test-suite tests
         Seal.ISA.Ops.AgentHandoffSpec
         Seal.ISA.Ops.SessionSpec
         Seal.ISA.Ops.Session.SearchFilterSpec
+        Seal.ISA.Ops.Session.Wu5Spec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec

@@ -55,6 +55,8 @@ module Seal.ISA.Ops.Session.SearchSchema
   , searchLimitMax
   , searchQueryMaxChars
   , parseSearchDay
+    -- * Shared constants
+  , zeroTime
   ) where
 
 import Data.Aeson (FromJSON (parseJSON), Object, Value (..), object, (.=))
@@ -69,9 +71,13 @@ import Data.Time
   ( Day, UTCTime (..), addDays, defaultTimeLocale, parseTimeM )
 
 import Seal.Agent.Def.Types (bareAgentDefIdText)
-import Seal.Session.Search (AuthorFilter (..))
 import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Search (AuthorFilter (..))
+
+-- | The zero timestamp, for a synthesised record that has no real one.
+zeroTime :: UTCTime
+zeroTime = UTCTime (toEnum 0) 0
 
 -- ---------------------------------------------------------------------------
 -- Limits

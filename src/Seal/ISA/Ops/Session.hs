@@ -21,6 +21,8 @@ module Seal.ISA.Ops.Session
   , sessionListOp
   , sessionSearchOp
   , sessionGetOp
+    -- * Narrowed child-registry opcode
+  , sessionSearchOnlyOp
   ) where
 
 import Control.Monad (join)
@@ -32,20 +34,19 @@ import Data.Aeson.Key (fromText)
 import Data.Aeson.Types (Pair, parseMaybe)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.Either (fromRight)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error (lenientDecode)
-import Data.Time (formatTime, defaultTimeLocale)
+import Data.Time (UTCTime, formatTime, defaultTimeLocale)
 import Seal.Types.App (App)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 import Seal.Config.Paths
-  ( SealPaths, sessionConversationPath, sessionDir, sessionMetaPath
-  , resolveChildSessionPath )
+  ( SealPaths, agentSessionDir, sessionConversationPath, sessionDir
+  , sessionMetaPath, resolveChildSessionPath )
 import Seal.Core.Paging
   ( Page (..), PageParams (..), clamp, paginate, paginateDesc, windowSize )
 import Seal.Core.Types
@@ -57,10 +58,13 @@ import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.ISA.Ops.Session.SearchSchema
-  ( authorizeSearchInput )
+  ( ArchivedScope (..), SessionSearchInput (..), authorizeSearchInput
+  , matchesFilters, parseSearchInput, searchFiltersOf, searchInputProperties
+  , zeroTime )
 import Seal.Session.Search
-  ( Hit (..), SearchQuery (..), SessionHits (..)
-  , SessionSearchBackend (..), defaultSearchQuery, keeps, snippetText )
+  ( Author (..), AuthorFilter (..), Hit (..), SearchQuery (..)
+  , SessionHits (..), SessionSearchBackend (..), defaultSearchQuery
+  , snippetText )
 import Seal.Session.Store
   ( listChildSessions, listSessions, listArchivedSessions, newSession
   , saveSessionMeta )
@@ -321,14 +325,6 @@ redactWindowedRead wr = wr
 -- Search result cap + snippet clamp
 -- ---------------------------------------------------------------------------
 
--- | Maximum number of result rows (backend matches + child matches
--- combined, in that order) a single search renders. A broad query can
--- match the whole session store; without a cap every row (meta line +
--- snippet) would flood the caller's context. Excess matches are reported
--- in the footer and as @match_total@ in 'orRecorded'.
-searchResultCap :: Int
-searchResultCap = 20
-
 -- | Maximum length, in characters of snippet content, of a rendered
 -- search-result snippet. Backend snippets arrive up to ~200 chars; the
 -- render clamp (via 'truncateSnippet') keeps every result a short
@@ -387,69 +383,353 @@ handleList paths v = do
         ]
   pure (OpResult [TrpText rendered] False recorded)
 
--- | Search sessions by query. The sessions in the current session's
--- lineage are excluded from both transcript matches and child (sub-agent)
--- matches — a session never sees its own contents, nor its ancestors',
--- in search results. The lineage is ordered self-first (the current
--- session is the head); an empty lineage excludes nothing. Results are
--- capped at 'searchResultCap' rendered rows (backend matches first, then
--- child matches) with a footer when matches were cut; every rendered
--- snippet is clamped to 'searchSnippetCap' characters of content.
+-- | Search sessions (design §6.1-§6.5).
+--
+-- The handler is deliberately thin: the ENGINE decides what matched and who
+-- authored it, 'Seal.ISA.Ops.Session.SearchSchema' decides what the input
+-- means, and this function only resolves scope, renders rows, and reports.
+--
+-- Scope resolution order matters and is §6.2's:
+--
+-- 1. enumerate the metas for the requested @archived@ scope;
+-- 2. apply the metadata filters (which also subtract the lineage, and gate
+--    child sessions on @include_children@);
+-- 3. subtract @sessions@ narrowing — already done by the filter;
+-- 4. add child transcripts, but ONLY when @include_children@;
+-- 5. hand the candidates to the engine and drop sessions it found nothing
+--    in — except sessions retained solely by 'shOtherAuthor', which exist to
+--    feed the cross-filter hint.
+--
+-- Steps 1-2 run BEFORE any transcript is read, so a narrowing filter costs
+-- nothing in IO.
 handleSearch :: SessionSearchBackend -> SealPaths -> [SessionId] -> Value -> App OpResult
-handleSearch searchBackend paths lineage v = do
-  let q = fromMaybe "" (textField v "query")
-  if T.null (T.strip q)
-    then pure (OpResult [TrpText "search: query is empty"] True (object []))
-    else do
-      let archived = fromMaybe False (boolField v "archived")
-          qLower = T.toCaseFold (T.strip q)
-      metas <- liftIO (if archived then listArchivedSessions paths else listSessions paths)
-      eRaw <- liftIO (ssbSearch searchBackend paths metas
-                        (defaultSearchQuery q) { sqDescription = Nothing })
-      let rawMatched = fromRight [] eRaw
-      children <- liftIO (listChildSessions paths)
-      childResults <- liftIO (mapM (searchChildSession paths qLower) children)
-      let excluded = lineage
-          -- WU-3 keeps this handler's existing SHAPE (one opaque snippet per
-          -- session, rendered by the old row format) so PR-2 is a compiling,
-          -- behaviour-preserving step. WU-5 replaces the rendering with the
-          -- §6.3 design; keeping the two changes in separate units is what
-          -- lets each one be reviewed on its own merits.
-          metaById sid = [ m | m <- metas, smId m == sid ]
-          matched = [ (m, hitsSnippet sh)
-                    | (sid, sh) <- rawMatched
-                    , keeps sh
-                    , m <- metaById sid
-                    , smId m `notElem` excluded ]
-          childMatched = [ (p, c, snip) | (p, c, Just snip) <- childResults, c `notElem` excluded ]
-          matchTotal = length matched + length childMatched
-          shownMatched = take searchResultCap matched
-          shownChildMatched =
-            take (max 0 (searchResultCap - length shownMatched)) childMatched
-          shownCount = length shownMatched + length shownChildMatched
-          capFooter
-            | matchTotal > searchResultCap =
-                "\n\n(showing " <> T.pack (show shownCount) <> " of "
-                  <> T.pack (show matchTotal) <> " matches — refine your query)"
-            | otherwise = ""
-          rendered
-            | null matched && null childMatched = "(no sessions found)"
-            | otherwise = T.intercalate "\n\n"
-                ([ renderSessionMeta m <> "\n  snippet: "
-                     <> truncateSnippet searchSnippetCap snip
-                 | (m, snip) <- shownMatched ]
-                <> [ renderChildSummary p c <> "\n  snippet: "
-                       <> truncateSnippet searchSnippetCap snip
-                   | (p, c, snip) <- shownChildMatched ])
-                <> capFooter
-          recorded = object
-            [ "query" .= q
-            , "archived" .= archived
-            , "match_count" .= shownCount
-            , "match_total" .= matchTotal
-            , "session_ids" .= fmap (sessionIdText . smId . fst) shownMatched
-            ]
-      pure (OpResult [TrpText rendered] False recorded)
+handleSearch searchBackend paths lineage v =
+  case authorizeSearchInput v of
+    Left e -> pure (OpResult [TrpText e] True (object []))
+    Right () -> case parseSearchInput v of
+      Left e -> pure (OpResult [TrpText e] True (object []))
+      Right si -> do
+        let filters = searchFiltersOf si
+        parentMetas <- liftIO (enumerateScope paths (ssiArchived si))
+        -- Child transcripts are not in the parent store at all; they are
+        -- enumerated separately and only when asked for.
+        children <- if ssiIncludeChildren si
+                      then liftIO (listChildSessions paths)
+                      else pure []
+        childCandidates <- liftIO (mapM (childCandidate paths) children)
+        let -- A child's own meta is synthesised so the same filter and
+            -- engine paths apply; its parent link is what marks it a child.
+            candidates =
+              [ m | m <- parentMetas, matchesFilters lineage filters m ]
+              <> [ m | Just m <- childCandidates
+                     , matchesFilters lineage filters m
+                     , smId m `notElem` map smId parentMetas ]
+        eHits <- liftIO (ssbSearch searchBackend paths candidates (engineQuery si))
+        case eHits of
+          Left e -> pure (OpResult [TrpText e] True (object []))
+          Right pairs -> do
+            let metaOf sid = [ m | m <- candidates, smId m == sid ]
+                found = [ (m, h) | (sid, h) <- pairs, isMessageHit h
+                                 , m <- metaOf sid ]
+                descOnly = [ m | (sid, h) <- pairs, shDescOnly h
+                               , m <- metaOf sid ]
+                -- The row cap counts SESSIONS, and a description-only row
+                -- is a session too, so both lists are capped TOGETHER --
+                -- otherwise 20 message rows plus N description rows would
+                -- silently exceed the documented limit.
+                shown = take (ssiLimit si) found
+                shownDesc = take (max 0 (ssiLimit si - length shown)) descOnly
+                -- The hint counts SESSIONS whose only matches the author
+                -- filter rejected. Rows are not rendered for them; only the
+                -- count survives, so `from: user` can tell the caller that
+                -- something matched elsewhere.
+                otherAuthorSessions =
+                  length [ () | (_, h) <- pairs
+                               , shTotal h == 0, not (shDescOnly h)
+                               , shOtherAuthor h > 0 ]
+                unreadableCount = length [ () | (_, h) <- pairs, shUnreadable h ]
+                -- Did the lineage subtraction actually drop a session the
+                -- store would otherwise have offered? The design pins the
+                -- answer WITHOUT a count: a step-3 session was never
+                -- searched, so "n matching" is unknowable without a second
+                -- scan. This flag distinguishes "excluded by design" from
+                -- "nothing matched", which is the difference between an
+                -- honest reply and a falsehood the agent repeats.
+                -- Every candidate the caller's lineage removed counts,
+                -- including a CHILD transcript: a child can be the caller
+                -- itself, and reporting "no sessions found" for it would be
+                -- the same falsehood the parent case avoids.
+                lineageExcluded =
+                  any isLineageSession
+                    (parentMetas <> catMaybes childCandidates)
+                isLineageSession m = smId m `elem` lineage
+                rendered = renderSearchReply si found descOnly shown shownDesc
+                             otherAuthorSessions unreadableCount
+                             (length candidates) (length parentMetas)
+                             lineageExcluded
+                recorded = object
+                  [ "query" .= ssiQuery si
+                  , "from" .= renderAuthorFilter (ssiFrom si)
+                  , "filters" .= renderFilterEcho si
+                  , "match_count" .= length shown
+                  , "match_total" .= (length found + length descOnly)
+                  , "session_ids" .= fmap (sessionIdText . smId . fst) shown
+                  ]
+            pure (OpResult [TrpText rendered] False recorded)
+
+-- | Does this session get a MESSAGE-HIT row?
+--
+-- Only a session with at least one admitted message hit does. A
+-- description-only session gets its own row shape (no index, no @hits:@
+-- line), and a session retained solely for the cross-filter hint gets no row
+-- at all — so the two sets are disjoint by construction rather than by
+-- luck.
+isMessageHit :: SessionHits -> Bool
+isMessageHit h = shTotal h > 0
+
+-- | The metas the requested archived scope covers.
+enumerateScope :: SealPaths -> ArchivedScope -> IO [SessionMeta]
+enumerateScope paths scope = case scope of
+  ArchivedActive -> listSessions paths
+  ArchivedArchived -> listArchivedSessions paths
+  ArchivedBoth -> (<>)
+    <$> listSessions paths
+    <*> listArchivedSessions paths
+
+-- | A child transcript's synthesised meta, so the same filter and engine
+-- path applies to it. 'smParent' is what marks it a child, so
+-- @include_children = false@ excludes it without a special case.
+childCandidate :: SealPaths -> (SessionId, SessionId) -> IO (Maybe SessionMeta)
+childCandidate paths' (parentSid, childSid) = do
+  -- A child's session.json lives at
+  -- sessions/<parent>/agents/<child>/session.json, NOT at the top-level
+  -- sessions/<child>/ path that 'readSessionMeta' derives from a SessionId.
+  -- Reading through the wrong path would silently fall back to the
+  -- synthesised record -- which carries no description, so a child could
+  -- never match the agent filter or a description either way -- and, worse,
+  -- would hide a genuinely-archived child's state.
+  let childMetaPath =
+        agentSessionDir paths' parentSid childSid </> "session.json"
+  exists <- doesFileExist childMetaPath
+  mChild <- if exists then decodeFileStrict childMetaPath else pure Nothing
+  pure $ Just $ case mChild of
+    Just m -> m { smParent = Just parentSid }
+    -- A child written before child metas existed: synthesise just enough
+    -- for the filter and the row header. Its transcript is found through
+    -- resolveChildSessionPath, so no path is stored here.
+    Nothing -> SessionMeta
+      { smId = childSid
+      , smProvider = "unknown"
+      , smModel = "unknown"
+      , smChannel = "agent"
+      , smParent = Just parentSid
+      , smAgent = Nothing
+      , smSystemOverride = Nothing
+      , smAgentName = Nothing
+      , smDescription = Nothing
+      , smSealFrontMatter = True
+      , smRepoUrl = Nothing
+      , smMachine = Nothing
+      , smRepoBranch = Nothing
+      , smCreatedAt = zeroTime
+      , smLastActive = zeroTime
+      }
+
+-- | The engine query a parsed input implies.
+--
+-- 'sqDescription' is left 'Nothing' here on purpose: the HANDLE fills it
+-- per session from that session's meta ('Seal.Session.Search.perSessionQuery'),
+-- because the description belongs to the session, not to the request.
+engineQuery :: SessionSearchInput -> SearchQuery
+engineQuery si = (defaultSearchQuery (ssiQuery si))
+  { sqAuthor = ssiFrom si
+  , sqMaxSnippets = 3
+  , sqSnippetWidth = searchSnippetCap
+  }
+
+-- | Render the reply (§6.3).
+renderSearchReply
+  :: SessionSearchInput
+  -> [(SessionMeta, SessionHits)]
+  -> [SessionMeta]
+  -> [(SessionMeta, SessionHits)]
+  -> [SessionMeta]
+  -> Int   -- ^ sessions whose only hits another author owned
+  -> Int   -- ^ sessions whose transcript could not be read
+  -> Int   -- ^ candidates searched
+  -> Int   -- ^ parent sessions enumerated
+  -> Bool  -- ^ the lineage subtraction excluded a stored session
+  -> Text
+renderSearchReply si found descOnly shown shownDesc otherAuthor unreadable
+                  candidateCount enumeratedCount lineageExcluded
+  | null shown && null descOnly = renderEmptyState si otherAuthor unreadable
+                                    candidateCount enumeratedCount lineageExcluded
+  | otherwise = budgeted si body
+  where
+    body = T.intercalate "\n\n"
+      ( [ renderHitRow m h | (m, h) <- shown ]
+        <> [ renderDescRow m | m <- shownDesc ] )
+      <> truncationFooter (length found + length descOnly)
+                           (length shown + length shownDesc)
+      <> unreadableFooter unreadable
+
+-- | The row-cap footer: the true total, so a narrowed reply never reads as
+-- "this is everything".
+truncationFooter :: Int -> Int -> Text
+truncationFooter total shownCount
+  | total <= shownCount = ""
+  | otherwise = "\n\n(showing " <> T.pack (show shownCount) <> " of "
+      <> T.pack (show total) <> " sessions — narrow by repo, date, or author)"
+
+-- | The unreadable-transcript footer (Designer F-9): the caller must not
+-- report "no match" as fact when a transcript could not be read.
+unreadableFooter :: Int -> Text
+unreadableFooter n
+  | n <= 0 = ""
+  | otherwise = "\n\n(" <> T.pack (show n)
+      <> " session(s) could not be read — index corrupt)"
+
+-- | One message-hit row: header, @hits:@ count, then up to three
+-- @#N [tag] snippet@ lines.
+renderHitRow :: SessionMeta -> SessionHits -> Text
+renderHitRow m h = T.intercalate "\n"
+  ( [ renderSearchHeader m
+    , "  hits: " <> T.pack (show (shTotal h)) ]
+    <> [ "  #" <> T.pack (show (hitIndex hit))
+           <> " [" <> renderAuthor (hitAuthor hit) <> "] "
+           <> hitSnippet hit
+       | hit <- shHits h ] )
+
+-- | A description-only row: no index (there is none), no @hits: 0@.
+renderDescRow :: SessionMeta -> Text
+renderDescRow m = renderSearchHeader m <> "\n  description matched (not a message hit)"
+
+-- | The row header: id, provider/model, clamped description, last-active.
+--
+-- The description is COLLAPSED before clamping. @smDescription@ is
+-- model-settable and unbounded ('handleNew' writes it verbatim), so an
+-- uncollapsed one can forge @hits:@ / @#N [user]@ lines in a later search's
+-- output — a model reading the reply would see a row that does not exist.
+renderSearchHeader :: SessionMeta -> Text
+renderSearchHeader m =
+  let (desc, _) = capHeader searchHeaderBytes (collapse (smDescription m))
+      active = T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M" (smLastActive m))
+      childPrefix = case smParent m of
+        Just parent -> "[child of " <> sessionIdText parent <> "] "
+        Nothing -> ""
+  in childPrefix <> sessionIdText (smId m)
+       <> " | " <> smProvider m <> "/" <> smModel m
+       <> " | " <> desc
+       <> " | last active: " <> active
+
+-- | Collapse every whitespace run to one space and trim.
+collapse :: Maybe Text -> Text
+collapse = T.unwords . T.words . fromMaybe "(no description)"
+
+-- | Per-row header budget in UTF-8 bytes.
+searchHeaderBytes :: Int
+searchHeaderBytes = 240
+
+-- | The total reply budget, in UTF-8 bytes. 12 KiB is roughly three chat
+-- chunks on both Telegram (3900) and Signal (4000), which is the actual
+-- intent; a larger number was rejected in review as "nine chunks".
+searchRenderBudgetBytes :: Int
+searchRenderBudgetBytes = 12288
+
+-- | Cut the reply at 'searchRenderBudgetBytes', appending the documented
+-- notice. Cutting UTF-8 safely reuses 'truncateToBytes'.
+budgeted :: SessionSearchInput -> Text -> Text
+budgeted _si t
+  | utf8Bytes t <= searchRenderBudgetBytes = t
+  | otherwise =
+      truncateToBytes
+        (searchRenderBudgetBytes - utf8Bytes searchBudgetNotice) t
+        <> searchBudgetNotice
+
+searchBudgetNotice :: Text
+searchBudgetNotice = "\n\n[output truncated — narrow the search]"
+
+-- | The empty states (§6.3). Precedence is stated by the design: the
+-- @from: user@ miss wins when @from = user@, because it is the most
+-- actionable message.
+renderEmptyState
+  :: SessionSearchInput -> Int -> Int -> Int -> Int -> Bool -> Text
+renderEmptyState si otherAuthor _unreadable _candidateCount _enumeratedCount
+                  lineageExcluded
+  | ssiSessionsGiven si, null (ssiSessions si) =
+      "(sessions: [] selected no sessions)"
+  -- The lineage state outranks the generic miss: it says WHY nothing came
+  -- back, where "no sessions found" would read as "nothing exists".
+  | lineageExcluded =
+      "(a matching session was not searched — a session cannot search its "
+        <> "own lineage)"
+  | ssiFrom si == FilterUser && otherAuthor > 0 =
+      "No sessions match \"" <> ssiQuery si <> "\" in your own messages. ("
+        <> T.pack (show otherAuthor)
+        <> " session(s) match assistant/tool/harness text — retry with from: any.)"
+  | ssiFrom si == FilterUser =
+      "No sessions match \"" <> ssiQuery si <> "\" in your own messages."
+  | otherwise = "(no sessions found for \"" <> ssiQuery si <> "\""
+      <> echoSuffix <> ")"
+  where
+    -- The echo is only worth showing when something narrowed. An empty echo
+    -- would render a dangling " — )", so it is omitted entirely.
+    echo = renderFilterEcho si
+    echoSuffix
+      | T.null echo = ""
+      | otherwise = " — " <> echo
+
+-- | The filter echo: @k=v@ pairs in a pinned order, defaults omitted, at
+-- most four then @+n more@. The keys are the REAL schema property names —
+-- a model copies back what it reads, so @children@ would be rejected.
+renderFilterEcho :: SessionSearchInput -> Text
+renderFilterEcho si =
+  let pairs =
+        [ ("from", Just (renderAuthorFilter (ssiFrom si)))
+        , ("repo", ssiRepo si)
+        , ("channel", ssiChannel si)
+        , ("agent", ssiAgent si)
+        , ("since", renderDay <$> ssiSince si)
+        , ("before", renderDay <$> ssiBefore si)
+        , ("archived", Just (renderArchived (ssiArchived si)))
+        , ("sessions", if ssiSessionsGiven si then Just "given" else Nothing)
+        , ("include_children",
+            if ssiIncludeChildren si then Just "true" else Nothing)
+        ]
+      applied = [ k <> "=" <> v
+                | (k, Just v) <- pairs
+                , not (isDefault k v) ]
+      (front, rest) = splitAt 4 applied
+  in if null rest
+       then T.intercalate ", " front
+       else T.intercalate ", " front <> ", +" <> T.pack (show (length rest)) <> " more"
+  where
+    -- A default is omitted so the echo shows only what NARROWED.
+    isDefault "from" v = v == "any"
+    isDefault "archived" v = v == "active"
+    isDefault _ _ = False
+
+-- | A UTC day as @YYYY-MM-DD@.
+renderDay :: UTCTime -> Text
+renderDay = T.pack . formatTime defaultTimeLocale "%Y-%m-%d"
+
+renderArchived :: ArchivedScope -> Text
+renderArchived ArchivedActive = "active"
+renderArchived ArchivedArchived = "archived"
+renderArchived ArchivedBoth = "both"
+
+renderAuthorFilter :: AuthorFilter -> Text
+renderAuthorFilter FilterUser = "user"
+renderAuthorFilter FilterAssistant = "assistant"
+renderAuthorFilter FilterAny = "any"
+
+-- | The human/machine-facing author tag (§6.3).
+renderAuthor :: Author -> Text
+renderAuthor AuthorUser = "user"
+renderAuthor AuthorAssistant = "assistant"
+renderAuthor AuthorHarness = "harness"
+renderAuthor AuthorTool = "tool"
+renderAuthor AuthorThinking = "thinking"
 
 -- | Refusal message for a session attempting to read its own transcript.
 -- Reading own transcript content appends the read result to that same
@@ -610,11 +890,11 @@ sessionManageOp :: SealPaths -> SessionSearchBackend -> [SessionId] -> Opcode
 sessionManageOp paths searchBackend lineage = TrustedOpcode
   { toName = OpName "SESSION_MANAGE"
   , toTrust = Trusted
-  , toDesc = "Manage sessions. Use action to select: new (create session), list (enumerate), search (by text), get (read transcript with pagination). For get, reads are anchor-based: pass around_index to center the window on a global message index (the #N the transcript renders); the default back-to-front read (order=back-to-front, offset=0, most recent messages first) is the tail anchor — the window ending at the newest message — and offset remains for literal absolute paging. A session cannot read its own transcript or any ancestor's — get on a session in this session's lineage is refused, and search never includes this session's lineage in its results. Search renders at most 20 result rows."
+  , toDesc = manageDescription
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
-          [ fromText "action" .= object
+          ([ fromText "action" .= object
               [ "type" .= ("string" :: Text)
               , "enum" .= (["new", "list", "search", "get"] :: [Text])
               , "description" .= ("Operation to perform." :: Text)
@@ -668,7 +948,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
               , "enum" .= (["front-to-back", "back-to-front"] :: [Text])
               , "description" .= ("Read direction (get). front-to-back: offset from start. back-to-front: offset from end. Default: back-to-front." :: Text)
               ]
-          ]
+          ] <> searchInputProperties)
       , "required" .= (["action"] :: [Text])
       ]
   , toOutSchema = object []
@@ -683,6 +963,105 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
           SessSearch -> handleSearch searchBackend paths lineage v
           SessGet    -> handleGet paths lineage v
   }
+
+
+-- | The consolidated opcode's model-facing description.
+--
+-- The literal from design §6.5, shipped verbatim and golden-tested. Four
+-- clauses are load-bearing and must not be dropped in an edit: the
+-- @#N@ to @get around_index@ round trip (which is the whole point of
+-- carrying a hit index), the from-retry rule, the retained lineage clause,
+-- and the query cap.
+manageDescription :: Text
+manageDescription = T.concat
+  [ "Search sessions. Use action to select: new, list, search, get. For "
+  , "search: from=user means text a HUMAN TYPED — it excludes assistant "
+  , "prose, tool calls/results, thinking, and harness-injected notices. Use "
+  , "from=user when the person asks what they said; use from=any (default) "
+  , "to search everything. Each result row carries #N, a message index — "
+  , "pass it as get around_index=N to read the surrounding context. Search "
+  , "never returns this session's lineage (itself or ancestors). If "
+  , "from=user returns nothing but the reply says other authors matched, "
+  , "retry with from=any. limit defaults to 20 sessions (max 50); query is "
+  , "capped at 500 characters. include_children defaults false; archived is "
+  , "active|archived|both." ]
+
+-- | The @search@-only opcode a SUB-AGENT may call.
+--
+-- §4 wanted @sessionManageOp@ added to the child registry so the two
+-- registries cannot drift. Registering the consolidated opcode would also
+-- hand a sub-agent @action=new@, because 'authorizeManage' returns
+-- @Right ()@ for @SessNew@ — a capability nobody asked for. This opcode is
+-- the same search implementation with the action enum narrowed, so the
+-- de-drift goal is met and the widening is not.
+sessionSearchOnlyOp
+  :: SealPaths -> SessionSearchBackend -> [SessionId] -> Opcode
+sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
+  { toName = OpName "SESSION_MANAGE"
+  , toTrust = Trusted
+  , toDesc = T.replace "action to select: new, list, search, get"
+               "action to select: list, search, get" manageDescription
+  , toInSchema = object
+      [ "type" .= ("object" :: Text)
+      , "properties" .= object
+          ( [ fromText "action" .= object
+                [ "type" .= ("string" :: Text)
+                , "enum" .= (["list", "search", "get"] :: [Text])
+                , "description" .= ("Operation to perform." :: Text)
+                ]
+            , fromText "query" .= object
+                [ "type" .= ("string" :: Text)
+                , "description" .= ("Search query (search)." :: Text)
+                ]
+            , fromText "session_id" .= object
+                [ "type" .= ("string" :: Text)
+                , "description" .= ("Session id to read (get)." :: Text)
+                ]
+            , fromText "offset" .= object
+                [ "type" .= ("integer" :: Text)
+                , "description" .= ("Message offset, 0-based (get). Default: 0." :: Text)
+                ]
+            , fromText "around_index" .= object
+                [ "type" .= ("integer" :: Text)
+                , "description" .= ("Center the read window on this global message index (get)." :: Text)
+                ]
+            , fromText "order" .= object
+                [ "type" .= ("string" :: Text)
+                , "enum" .= (["front-to-back", "back-to-front"] :: [Text])
+                , "description" .= ("Read direction (get). Default: back-to-front." :: Text)
+                ]
+            ] <> searchInputProperties )
+      , "required" .= (["action"] :: [Text])
+      ]
+  , toOutSchema = object []
+  -- The authorizer is the CONSOLIDATED one, which is what refuses `new`:
+  -- its action enum is validated before the handler runs, and the handler's
+  -- own dispatch only knows list/search/get anyway.
+  , toAuthorize = authorizeSearchOnly
+  , toBlocking = False
+  , toRun = \_ v ->
+      case parseSessionAction v of
+        Left e -> pure (OpResult [TrpText e] True (object []))
+        Right SessList   -> handleList paths v
+        Right SessSearch -> handleSearch searchBackend paths lineage v
+        Right SessGet    -> handleGet paths lineage v
+        Right SessNew    ->
+          pure (OpResult
+            [TrpText "SESSION_MANAGE action=new is not available to a sub-agent; \
+                     \ask the parent session to create it"]
+            True (object []))
+  }
+
+-- | Gate for the narrowed opcode: no @new@, and the search checks still
+-- apply.
+authorizeSearchOnly :: Value -> Either Text ()
+authorizeSearchOnly v =
+  case parseSessionAction v of
+    Left e -> Left e
+    Right SessNew -> Left "SESSION_MANAGE action=new is not available to a sub-agent"
+    Right SessList -> Right ()
+    Right SessSearch -> authorizeSearchInput v
+    Right SessGet -> authorizeGet v
 
 -- ---------------------------------------------------------------------------
 -- Legacy shims (backward compatibility)
@@ -830,15 +1209,6 @@ boolField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 intField :: Value -> Text -> Maybe Int
 intField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
--- | The snippet text this PR-2 shim renders for a session's hits: the
--- first hit's snippet, or the description when only the description
--- matched. WU-5 replaces this with the design's row format.
-hitsSnippet :: SessionHits -> Text
-hitsSnippet hits =
-  case shHits hits of
-    (h : _) -> hitSnippet h
-    [] -> "(no matching message)"
-
 -- | Render a SessionMeta as a compact one-line summary.
 renderSessionMeta :: SessionMeta -> Text
 renderSessionMeta m =
@@ -850,69 +1220,12 @@ renderSessionMeta m =
        <> " | " <> desc
        <> " | created: " <> created <> " | last active: " <> active
 
--- | Search a child (sub-agent) session's transcript for the query string.
--- Returns 'Just snippet' when the first user message matches, 'Nothing'
--- otherwise. The child is identified by its parent + child SessionId pair.
-searchChildSession
-  :: SealPaths -> Text -> (SessionId, SessionId) -> IO (SessionId, SessionId, Maybe Text)
-searchChildSession paths qLower (parentSid, childSid) = do
-  mSnippet <- firstUserSnippet paths childSid
-  let snippetLower = maybe "" T.toCaseFold mSnippet
-      snippetMatch = qLower `T.isInfixOf` snippetLower
-  pure (parentSid, childSid, if snippetMatch then mSnippet else Nothing)
-
 -- | Render a one-line summary for a child (sub-agent) session, attributing it
 -- to its parent. The marker @[child of \<parent\>]@ distinguishes child
--- sessions from top-level ones in SESSION_LIST / SESSION_SEARCH output.
+-- sessions from top-level ones in SESSION_LIST output.
 renderChildSummary :: SessionId -> SessionId -> Text
 renderChildSummary parentSid childSid =
   "[child of " <> sessionIdText parentSid <> "] " <> sessionIdText childSid
-
--- | Extract the first user message's text from a session's
--- @conversation.jsonl@. Returns 'Nothing' when the session has no
--- conversation or no user message with text content. Falls back to the
--- child (sub-agent) transcript path when the top-level conversation file
--- does not exist.
-firstUserSnippet :: SealPaths -> SessionId -> IO (Maybe Text)
-firstUserSnippet paths sid = do
-  let convPath = sessionConversationPath paths sid
-  exists <- doesFileExist convPath
-  if exists
-    then firstUserSnippetFromDir (sessionDir paths sid)
-    else do
-      mChild <- resolveChildSessionPath paths sid
-      case mChild of
-        Just (_, childDir) -> firstUserSnippetFromDir childDir
-        Nothing            -> pure Nothing
-
--- | Extract the first user message's text from a @conversation.jsonl@ in the
--- given directory. Returns 'Nothing' when the file is absent or has no user
--- message with text content.
-firstUserSnippetFromDir :: FilePath -> IO (Maybe Text)
-firstUserSnippetFromDir dir = do
-  let convPath = dir </> "conversation.jsonl"
-  exists <- doesFileExist convPath
-  if not exists
-    then pure Nothing
-    else do
-      raw <- readFileTextStrict convPath
-      let msgs = mapMaybe decodeMsg (T.lines raw)
-      pure (snippetFromMessages msgs)
-
--- | Extract the first user message's text from a list of messages.
-snippetFromMessages :: [Message] -> Maybe Text
-snippetFromMessages msgs =
-  case filter (\m -> msgRole m == User) msgs of
-    (m : _) -> case [t | CbText t <- msgContent m] of
-      (t : _) -> Just (truncateSnippet 120 t)
-      []      -> Nothing
-    [] -> Nothing
-
--- | Truncate a snippet to at most @n@ characters, appending an ellipsis.
-truncateSnippet :: Int -> Text -> Text
-truncateSnippet n t
-  | T.length t <= n = t
-  | otherwise       = T.take n t <> "…"
 
 -- | The outcome of rendering a message window under the byte budget.
 data BudgetedRender = BudgetedRender

@@ -57,7 +57,7 @@ module Seal.Session.Search
 import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
 import Data.Foldable (for_)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isNothing, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -74,7 +74,8 @@ import System.Process
 
 import Seal.Agent.Injection
   ( Author (..), MessageContext (..), classifyMessage )
-import Seal.Config.Paths (SealPaths, sessionDir, sessionsRoot)
+import Seal.Config.Paths
+  ( SealPaths, resolveChildSessionPath, sessionDir, sessionsRoot )
 import Seal.Core.Types (OpName (..), SessionId, ToolCallId, mkSessionId)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.Memory.Embedding (EmbeddingBackend (..))
@@ -383,8 +384,10 @@ inMemorySearch
   :: SealPaths -> [SessionMeta] -> SearchQuery
   -> IO (Either Text [(SessionId, SessionHits)])
 inMemorySearch paths metas sq = do
-  rs <- mapM (\m -> (,) (smId m) <$> searchTranscriptDir (perSessionQuery m sq)
-                              (sessionSearchDir paths m)) metas
+  rs <- mapM (\m -> do
+                dir <- sessionSearchDir paths m
+                (,) (smId m) <$> searchTranscriptDir (perSessionQuery m sq) dir)
+             metas
   let pairs = [ (sid, h) | (sid, Right h) <- rs, keeps h ]
   -- A single unreadable transcript does not sink the whole search: the
   -- engine has already reported it as 'shUnreadable' on that session's own
@@ -521,11 +524,22 @@ resolveSessionSearchBackend embedding _paths findBin =
         Just _  -> pure ripgrepSessionSearchBackend
         Nothing -> pure inMemorySessionSearchBackend
 
--- | The directory holding a session's transcript. Top-level sessions live
--- at @sessions\/\<sid\>@; the opcode resolves child paths itself and
--- passes the directory directly to 'searchTranscriptDir'.
-sessionSearchDir :: SealPaths -> SessionMeta -> FilePath
-sessionSearchDir paths m = sessionDir paths (smId m)
+-- | The directory holding a session's transcript.
+--
+-- A top-level session lives at @sessions\/\<sid\>@. A CHILD transcript
+-- does not: it lives at @sessions\/\<parent\>\/agents\/\<child\>@, which
+-- cannot be derived from a 'SessionId', so the parent link is what lets this
+-- resolve it. Mirrors 'Seal.ISA.Ops.Session.sessionReadDir' so search and
+-- @get@ read the same file for the same session.
+sessionSearchDir :: SealPaths -> SessionMeta -> IO FilePath
+sessionSearchDir paths m = do
+  let topLevel = sessionDir paths (smId m)
+  exists <- doesFileExist (topLevel </> "conversation.jsonl")
+  if exists || isNothing (smParent m)
+    then pure topLevel
+    else do
+      mChild <- resolveChildSessionPath paths (smId m)
+      pure (maybe topLevel snd mChild)
 
 -- ---------------------------------------------------------------------------
 -- Helpers
