@@ -87,3 +87,11 @@ test('Branch at a step: the fork copies the turn up to that step and its result'
   await expect.poll(() => transcriptText(page, fork)).toContain('Try the other tool instead')
   expect(await transcriptText(page, fork)).toContain('NO_SUCH_TOOL')
 })
+
+test('A fork of a long session opens at its end, where the fork starts', async ({ page }) => {
+  const original = await sessionWithReply(page, Array.from({ length: 120 }, (_, i) => `Line ${i}`).join('\n\n'))
+  await page.goto(`/sessions/${original}?ui=new`)
+  await page.getByRole('link', { name: 'Branch session from here' }).last().click()
+  await expect(page.getByRole('separator', { name: 'The fork starts here' })).toBeInViewport()
+  await expect(page.getByRole('note')).toBeInViewport()
+})

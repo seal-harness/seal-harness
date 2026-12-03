@@ -399,7 +399,7 @@ test('a working session shows Working with Stop; Stop shows Stopping until the t
   await page.getByRole('textbox', { name: /Message to/ }).fill('slow: write a long report')
   await page.getByRole('button', { name: 'Send' }).click()
   await expect(head.locator('.pill')).toHaveText('Working')
-  await expect(head).toContainText('Started in the web app')
+  await expect(head.locator('h1 .clip')).toHaveAttribute('title', /Started in the web app/)
   holding = true
   await head.getByRole('button', { name: 'Stop this turn' }).click()
   await expect(head.locator('.pill')).toHaveText('Stopping')
@@ -1061,7 +1061,7 @@ test("the status bar says the session's token total, live and after a reload", a
   const listed = (await (await page.request.get('/api/sessions')).json() as { id: string; tokensUsed: number | null; tokensTotal: number | null }[]).find((s) => s.id === id)
   expect(listed?.tokensTotal).toBeGreaterThan(0)
   const total = listed!.tokensTotal!
-  const words = `${total < 1000 ? total : `${(Math.round(total / 100) / 10).toString()}k`} tokens used`
+  const words = `${total < 1000 ? total : `${(Math.round(total / 100) / 10).toString()}k`} tokens used in total`
   await page.goto(`/sessions/${id}?ui=new`)
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   const bar = page.locator('.statusbar')

@@ -171,9 +171,9 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal dialog.rawjson::backdrop { background: var(--scrim); }
 .seal .rawjson-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .seal .rawjson-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; font-size: 13px; line-height: 20px; }
-.seal .tostart { position: absolute; z-index: 1; top: 40px; right: 32px; }
+.seal .tostart { position: absolute; z-index: 1; top: 16px; right: 32px; }
 .seal .tostart .btn { background: var(--surface); }
-.seal.is-narrow .tostart { top: 40px; right: 16px; }
+.seal.is-narrow .tostart { top: 16px; right: 16px; }
 .seal.is-slim .tostart { position: sticky; top: 8px; align-self: flex-end; height: 0; overflow: visible; }
 .seal .rawjson-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 

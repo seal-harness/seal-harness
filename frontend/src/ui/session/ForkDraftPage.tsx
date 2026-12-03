@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Result } from '../../core/api/client'
 import { createFork, sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
@@ -22,7 +22,6 @@ import { Outcome } from './NewSessionPage'
 import { PreambleRow } from './PreambleRow'
 import { StepsRow } from './StepsRow'
 
-const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 const ROWS = { display: 'flex', flexDirection: 'column', gap: 20 } as const
 
 /** The draft's key beside the sessions' own drafts. */
@@ -94,6 +93,22 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
     const prepare = switchTo ? (sessionId: string) => sendMessage(ports, sessionId, switchTo) : undefined
     leaveIfStarted(await start.start(draft.text, {}, { anyway, prepare }))
   }
+  // Opens at the end, where the fork starts, and stays there while rows take their size, until the reader scrolls.
+  const box = useRef<HTMLElement>(null)
+  const loaded = view.data !== undefined
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el || !loaded) return
+    let atEnd = true
+    const toEnd = () => { if (atEnd) el.scrollTop = el.scrollHeight }
+    const read = () => { atEnd = el.scrollHeight - el.clientHeight - el.scrollTop < 2 }
+    toEnd()
+    const sizes = new ResizeObserver(toEnd)
+    sizes.observe(el)
+    if (el.firstElementChild) sizes.observe(el.firstElementChild)
+    el.addEventListener('scroll', read)
+    return () => { sizes.disconnect(); el.removeEventListener('scroll', read) }
+  }, [loaded])
   const cancel = () => { drafts.set(key, ''); navigate(back) }
 
   return (
@@ -107,16 +122,8 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
       <div className="session-split">
         <div className="session-column">
           <div className="tarea">
-            <section className="transcript" aria-label="Copied messages" aria-busy={view.phase === 'loading' || undefined}>
+            <section ref={box} className="transcript" aria-label="Copied messages" aria-busy={view.phase === 'loading' || undefined}>
               <div style={ROWS}>
-                <div className="notice" role="note" style={{ maxWidth: 720 }}>
-                  <span className="warn" style={{ display: 'flex', marginTop: 4 }}><Warn /></span>
-                  <div className="grow col-4">
-                    <div className="t-label">The earlier messages are copied read-only, up to the point you chose.</div>
-                    <div>{pointText(rows, at, agent)}</div>
-                    {original?.machine && <div>Runs on <span className="mono">{original.machine}</span>, like the original.</div>}
-                  </div>
-                </div>
                 {view.phase === 'failed' && view.data === undefined ? (
                   <div className="row-12" role="alert">
                     <span className="bad">Could not load the messages to copy. {view.error.message}</span>
@@ -135,6 +142,10 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
                 <div className="row-12" role="separator" aria-label="The fork starts here" style={{ maxWidth: 720 }}>
                   <span className="t-meta nowrap">The fork starts here, with your next message</span>
                   <span className="divider grow" />
+                </div>
+                <div className="t-meta col-4" role="note" style={{ maxWidth: 720 }}>
+                  <div>The earlier messages are copied read-only, up to the point you chose. {pointText(rows, at, agent)}</div>
+                  {original?.machine && <div>Runs on <span className="mono">{original.machine}</span>, like the original.</div>}
                 </div>
               </div>
             </section>

@@ -110,7 +110,7 @@ test('a new session offers the machines once there is a choice, and sends the on
     await expect(page).toHaveURL(/\/sessions\/[^/?]+/, { timeout: 60_000 })
     expect(creates).toHaveLength(1)
     expect(creates[0]).not.toHaveProperty('machine')
-    await expect(page.locator('.page-head')).toContainText('on local')
+    await expect(page.locator('.page-head h1 .clip')).toHaveAttribute('title', /on local$/)
 
     await page.goto('/?ui=new')
     await page.getByRole('combobox', { name: 'Machine' }).selectOption(name)
@@ -119,7 +119,7 @@ test('a new session offers the machines once there is a choice, and sends the on
     await expect(page).toHaveURL(/\/sessions\/[^/?]+/, { timeout: 60_000 })
     expect(creates).toHaveLength(2)
     expect(creates[1]).toMatchObject({ machine: name })
-    await expect(page.locator('.page-head')).toContainText(`on ${name}`)
+    await expect(page.locator('.page-head h1 .clip')).toHaveAttribute('title', new RegExp(`on ${name}$`))
     await expect(page.getByRole('navigation', { name: 'Sessions', exact: true })).toContainText(`on ${name}`)
   } finally {
     await forget(page, name)
