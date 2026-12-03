@@ -164,7 +164,7 @@ test.describe('session', () => {
   test('"N tokens used" follows the next turn without a reload', async ({ page }) => {
     const id = await openedSession(page, `Claim tokens ${stamp()}`)
     const total = async () => ((await (await page.request.get('/api/sessions')).json()) as { id: string; tokensTotal: number | null }[]).find((s) => s.id === id)?.tokensTotal ?? null
-    const words = (n: number) => `${n < 1000 ? n : `${(Math.round(n / 100) / 10).toString()}k`} tokens used`
+    const words = (n: number) => `${n < 1000 ? n : `${(Math.round(n / 100) / 10).toString()}k`} tokens used in total`
     const before = await total()
     expect(before).toBeGreaterThan(0)
     const bar = page.locator('.statusbar')

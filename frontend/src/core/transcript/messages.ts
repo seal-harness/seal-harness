@@ -6,6 +6,7 @@
  * redraws only what changed.
  */
 
+import { compactCount } from '../sessions/model'
 import { attachmentUrl } from '../api/attachments'
 import type { WireEntry } from '../wire/entry'
 import { answerRow, approvalOf, type DecisionRow } from './decisions'
@@ -320,9 +321,7 @@ export function messageRows(sessionId: string, entries: readonly WireEntry[], vi
 
 /** "30 tokens", "18.4k tokens". */
 export function tokensText(n: number): string {
-  if (n < 1000) return `${n} tokens`
-  const k = Math.round(n / 100) / 10
-  return `${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}k tokens`
+  return `${compactCount(n)} tokens`
 }
 
 /** "18.4k tokens (18k in, 400 out)": the total, and how it splits when known. */

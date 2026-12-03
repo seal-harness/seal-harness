@@ -13,6 +13,10 @@ spec = do
       it "returns 1048576 for glm-5.2:cloud" $
         modelContextWindow "glm-5.2:cloud" `shouldBe` 1048576
 
+      it "returns 1000000 for the deepseek-v4 models" $
+        mapM_ (\m -> modelContextWindow m `shouldBe` 1000000)
+          ["deepseek-v4.1-flash:cloud", "deepseek-v4"]
+
       it "returns 1048576 for glm-5" $
         modelContextWindow "glm-5" `shouldBe` 1048576
 

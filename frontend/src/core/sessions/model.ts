@@ -21,13 +21,19 @@ export const sessionModelKey = (provider: string, model: string) => `${provider}
 /** "30", "8.2k", "128k". */
 export function compactCount(n: number): string {
   if (n < 1000) return String(n)
-  const k = Math.round(n / 100) / 10
-  return `${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}k`
+  let shown = Math.round(n / 100) / 10
+  let unit = 'k'
+  for (const next of ['M', 'B']) {
+    if (shown < 1000) break
+    shown = Math.round(shown / 100) / 10
+    unit = next
+  }
+  return `${Number.isInteger(shown) ? shown.toFixed(0) : shown.toFixed(1)}${unit}`
 }
 
 /** "30 / 8.2k (0%)": the last request's size against the model's context window; only the size when the window is unknown. */
 export function contextText(used: number, window: number): string {
-  if (window <= 0) return compactCount(used)
+  if (window <= 0) return `${compactCount(used)} used`
   return `${compactCount(used)} / ${compactCount(window)} (${Math.round((used / window) * 100)}%)`
 }
 

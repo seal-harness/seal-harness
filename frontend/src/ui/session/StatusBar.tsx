@@ -23,7 +23,7 @@ export function StatusBar({ status, offlineSince = null, tokensTotal = null, con
   context?: { used: number; window: number | null } | null
   createdAt?: string | null
 }) {
-  const tokens = tokensTotal !== null && <span>{tokensText(tokensTotal)} used</span>
+  const tokens = tokensTotal !== null && <span title="Every model call sends the whole conversation again, so this adds up the input and output of all calls">{tokensText(tokensTotal)} used in total</span>
   const window = context && <span title="The last request against the model's context window">Context {contextText(context.used, context.window ?? 0)}</span>
   const age = createdAt && <SessionAge createdAt={createdAt} />
   if (offlineSince) {

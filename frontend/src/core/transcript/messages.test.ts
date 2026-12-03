@@ -63,8 +63,8 @@ it('rows of unchanged entries stay the same objects when an entry is added', () 
 })
 
 it('token counts read like the design', () => {
-  expect([tokensText(30), tokensText(999), tokensText(18_400), tokensText(120_000)]).toEqual([
-    '30 tokens', '999 tokens', '18.4k tokens', '120k tokens',
+  expect([tokensText(30), tokensText(999), tokensText(18_400), tokensText(120_000), tokensText(132_005_500)]).toEqual([
+    '30 tokens', '999 tokens', '18.4k tokens', '120k tokens', '132M tokens',
   ])
 })
 
