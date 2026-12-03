@@ -214,6 +214,7 @@ library
         Seal.Session.Store
         Seal.Session.Workdir
         Seal.Session.Search
+        Seal.ISA.Ops.Session.SearchSchema
          Seal.Session.Log
           Seal.SourceControl.Repo
           Seal.SourceControl.Registry
@@ -573,6 +574,7 @@ test-suite tests
         Seal.ISA.Ops.AgentSpec
         Seal.ISA.Ops.AgentHandoffSpec
         Seal.ISA.Ops.SessionSpec
+        Seal.ISA.Ops.Session.SearchFilterSpec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec

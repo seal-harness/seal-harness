@@ -14,6 +14,8 @@
 module Seal.ISA.Ops.Session
   ( -- * Consolidated opcode
     sessionManageOp
+    -- * Authorize gate (exported for its own spec)
+  , authorizeManage
     -- * Legacy shims
   , sessionNewOp
   , sessionListOp
@@ -54,6 +56,8 @@ import Seal.ISA.Registry (secretOpcodes)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.ISA.Ops.Session.SearchSchema
+  ( authorizeSearchInput )
 import Seal.Session.Search
   ( Hit (..), SearchQuery (..), SessionHits (..)
   , SessionSearchBackend (..), defaultSearchQuery, keeps, snippetText )
@@ -574,12 +578,7 @@ renderGetPage rawHeader order userOffset mAround extraRecorded wr =
 -- ---------------------------------------------------------------------------
 
 authorizeSearch :: Value -> Either Text ()
-authorizeSearch v =
-  case textField v "query" of
-    Nothing -> Left "search requires {query:string}"
-    Just q
-      | T.null (T.strip q) -> Left "search: query is empty"
-      | otherwise -> Right ()
+authorizeSearch = authorizeSearchInput
 
 authorizeGet :: Value -> Either Text ()
 authorizeGet v =
