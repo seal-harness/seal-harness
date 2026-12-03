@@ -11,6 +11,7 @@ module Seal.Agent.Loop
   , aggregateStreamEvents
   , stripToolCallXml, findAllInvokeCalls
   , requestMeta
+  , appendDebugRequest
   ) where
 
 import Control.Exception (SomeException, catch)
@@ -26,6 +27,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Lazy.Char8 qualified as BLC
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -44,13 +46,15 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply
   ( ApprovalScope (..), AskKind (..), checkApproval, recordApproval
   , noPromptReply, parseGateReply, sentinelCancelled, sentinelTimedOut )
-import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..))
+import Seal.Handles.Transcript
+  ( IndexedTranscriptHandle (..), IndexedTranscriptWrite (..)
+  , redactMessages, redactToolInput )
 import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
 import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
 import Seal.Tools.Exec.Abort (clearAbort, isAborted)
 import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
-import Seal.ISA.Registry (registryToolDefs', lookupOp)
+import Seal.ISA.Registry (registryToolDefs', lookupOp, secretOpNames)
 import Seal.ISA.RepeatDetect
   (RepeatVerdict (..), recordCall, repeatScope, repeatWarnNote, repeatBlockedMessage)
 import Seal.Providers.Class
@@ -329,7 +333,8 @@ runTurn env userText = do
       -- whole (possibly truncated) list is annotated, so earlier senders in a
       -- group chat stay attributable too. This is the only place the tag is
       -- applied: the transcript keeps the clean text plus the structured
-      -- origin, and @requests.jsonl@ (below) records exactly what was sent.
+      -- origin, and @requests.jsonl@ (below) records what was sent, with
+      -- secret-opcode arguments redacted.
       let req = CompletionRequest
                   { crModel = aeModel env
                   , crSystem = aeSystem env
@@ -338,7 +343,7 @@ runTurn env userText = do
                   , crToolChoice = ToolAuto
                   , crMaxTokens = defaultMaxTokens
                   }
-      liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
+      liftIO (appendDebugRequest (aeDebugRequestsPath env) (secretOpNames (aeRegistry env)) req)
       -- Stream the completion, aggregating events into ContentBlocks. Text
       -- deltas are broadcast live via ccSend (CLI/Telegram/Signal) so the
       -- user sees incremental output. This replaces the blocking
@@ -808,6 +813,13 @@ runTurn env userText = do
         prependRepeatNote :: Maybe RepeatVerdict -> [ToolResultPart] -> [ToolResultPart]
         prependRepeatNote (Just RvWarn) parts = TrpText repeatWarnNote : parts
         prependRepeatNote _ parts = parts
+        -- | A tool input on its way into a durable record: redacted when the
+        -- opcode produces or accepts secret material (#381). The gate's evidence
+        -- entries carry the input for audit purposes; for a secret opcode the
+        -- audit needs the action and the key name, not the value.
+        persistedInput :: OpName -> Value -> Value
+        persistedInput = redactToolInput (secretOpNames (aeRegistry env))
+
         recordApprovalEvidence :: OpName -> Value -> ApprovalScope -> App ()
         recordApprovalEvidence opName' input' scope = liftIO $ do
           now <- getCurrentTime
@@ -824,7 +836,7 @@ runTurn env userText = do
                 , erCorrelation = Nothing
                 , erMeta = Map.fromList
                     [ ("op", object ["name" .= opName'])
-                    , ("input", input')
+                    , ("input", persistedInput opName' input')
                     , ("approval", object ["scope" .= scope])
                     ]
                 }
@@ -850,7 +862,7 @@ runTurn env userText = do
                 , erCorrelation = Nothing
                 , erMeta = Map.fromList
                     [ ("op", object ["name" .= opName'])
-                    , ("input", input')
+                    , ("input", persistedInput opName' input')
                     , ("denial", object ["reason" .= denialReasonText reason])
                     ]
                 }
@@ -884,15 +896,18 @@ backoffDelayMs baseDelay attempt =
   min 30000 (baseDelay * (2 ^ (attempt - 1)))
 
 -- | When the debug-transcript flag is set ('aeDebugRequestsPath' = 'Just path'),
--- append the full 'CompletionRequest' (one JSONL line, with trailing newline)
--- to @requests.jsonl@. The contract: each line is the complete request exactly
--- as sent to the LLM, including the full 'crMessages' history. When the path
--- is 'Nothing' (the default), this is a no-op. Best-effort: an IO error is
--- swallowed (the debug file must never break the agent loop).
-appendDebugRequest :: Maybe FilePath -> CompletionRequest -> IO ()
-appendDebugRequest Nothing _ = pure ()
-appendDebugRequest (Just path) req =
-  let line = BL.toStrict (A.encode req) <> "\n"
+-- append the 'CompletionRequest' (one JSONL line, with trailing newline) to
+-- @requests.jsonl@. The contract: each line is the request as sent to the
+-- LLM, including the full 'crMessages' history — with secret-opcode arguments
+-- redacted, so a @SECRET_MANAGE put@ cannot leave the secret in a second file
+-- (#381). When the path is 'Nothing' (the default), this is a no-op.
+-- Best-effort: an IO error is swallowed (the debug file must never break the
+-- agent loop).
+appendDebugRequest :: Maybe FilePath -> Set OpName -> CompletionRequest -> IO ()
+appendDebugRequest Nothing _ _ = pure ()
+appendDebugRequest (Just path) secretOps req =
+  let redacted = redactMessages secretOps (crMessages req) (crMessages req)
+      line = BL.toStrict (A.encode req { crMessages = redacted }) <> "\n"
   in IO.withFile path IO.AppendMode (`BS.hPutStr` line)
      `catch` \(_ :: SomeException) -> pure ()
 

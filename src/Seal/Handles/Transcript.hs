@@ -40,6 +40,8 @@ module Seal.Handles.Transcript
   , readAndClearCompletions
   , readEntries
   , redactMessages
+  , redactSecretInput
+  , redactToolInput
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -50,7 +52,9 @@ import Control.Concurrent.STM
   , takeTMVar, tryPutTMVar, tryReadTQueue, writeTQueue, writeTVar )
 import Control.Exception (bracket, catch, IOException, SomeException, throwIO)
 import Control.Monad (void, foldM, unless, when)
-import Data.Aeson (decode)
+import Data.Aeson (Value (..), decode)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
@@ -734,15 +738,32 @@ pendingCompletionCount paths sid =
         pure 0
     )
 
--- | Redact tool-result parts that may carry secret values. Only results from
--- secret-producing opcodes (those whose name is in the provided set) are
--- redacted — Untrusted opcodes (SHELL_EXEC, FILE_READ, etc.) produce non-secret
--- output that passes through verbatim so the frontend can display it.
+-- | Redact secret material from a message list before it is persisted or
+-- rendered.
 --
--- The @allMsgs@ list (the full conversation) is scanned for 'CbToolUse' blocks
--- whose 'cbName' is in the secret-opcode-name set; their 'cbId's form the set
--- of tool-call ids whose results should be redacted. Only the @newMsgs@ are
--- returned (after redaction); @allMsgs@ is only used for the scan.
+-- Two places in a secret-producing opcode's round trip can carry the secret:
+--
+--   * its __result__ ('CbToolResult') — the value a @SECRET_MANAGE get@
+--     hands back, and
+--   * its __argument__ ('CbToolUse'.'cbInput') — the value a
+--     @SECRET_MANAGE put@ is asked to store (#381).
+--
+-- Both are redacted here. Every other opcode passes through verbatim:
+-- Untrusted opcodes (@SHELL_EXEC@, @FILE_READ@, …) produce non-secret output
+-- the frontend must be able to display, and their arguments are the
+-- tool-call history the transcript exists to record.
+--
+-- The @allMsgs@ list (the full conversation) is scanned for 'CbToolUse'
+-- blocks whose 'cbName' is in the secret-opcode-name set; their 'cbId's form
+-- the set of tool-call ids whose results should be redacted. Only the
+-- @newMsgs@ are returned (after redaction); @allMsgs@ is only used for the
+-- scan. Arguments need no such scan: the secret opcode's name is on the
+-- block itself.
+--
+-- This one function covers both the write path (@conversation.jsonl@ via
+-- 'withIndexedTranscript') and the read path (@SESSION_MANAGE get@ via
+-- 'Seal.ISA.Ops.Session.redactWindowedRead'), which is why the argument
+-- redaction lives here rather than at a single call site.
 redactMessages :: Set OpName -> [Message] -> [Message] -> [Message]
 redactMessages secretOps allMsgs newMsgs =
   let secretIds = buildSecretIds secretOps allMsgs
@@ -765,14 +786,89 @@ redactMessages secretOps allMsgs newMsgs =
     redactMessage secretIds m@(Message _ blocks) =
       m { msgContent = map (redactBlock secretIds) blocks }
       where
+        redactBlock :: Set ToolCallId -> ContentBlock -> ContentBlock
         redactBlock ids (CbToolResult tcid parts isErr)
           | tcid `Set.member` ids = CbToolResult tcid (map redactPart parts) isErr
           | otherwise             = CbToolResult tcid parts isErr
+        -- The ARGUMENT to a secret-producing opcode is the secret itself in
+        -- the @put@ case: the model passes it as @value@. Persisting
+        -- @cbInput@ verbatim wrote it to conversation.jsonl in cleartext.
+        redactBlock _ (CbToolUse tcid name input) =
+          CbToolUse tcid name (redactToolInput secretOps name input)
         redactBlock _ other = other
 
         redactPart (TrpText t)
-          | not (T.null t) = TrpText "<redacted:secret>"
+          | not (T.null t) = TrpText redactedSecretPlaceholder
           | otherwise      = TrpText t
+
+-- | A tool-call argument as it may be written to a durable record or
+-- rendered: redacted when the opcode produces or accepts secret material
+-- (#381), verbatim otherwise.
+--
+-- Exactly one rule, used by every copy of a tool call that outlives the turn:
+-- the conversation line ('redactMessages'), the debug request log
+-- ('Seal.Agent.Loop.appendDebugRequest'), and the harness entries that record
+-- a gate decision.
+redactToolInput :: Set OpName -> OpName -> Value -> Value
+redactToolInput secretOps name input
+  | name `Set.member` secretOps = redactSecretInput input
+  | otherwise                   = input
+
+-- | The placeholder that replaces secret material in a transcript. Shared by
+-- argument and result redaction so a reader sees one marker.
+redactedSecretPlaceholder :: Text
+redactedSecretPlaceholder = "<redacted:secret>"
+
+-- | The argument fields that may survive redaction of a secret opcode's tool
+-- call: what was done, and to which key. Everything else is replaced.
+--
+-- The set is an allow-list on purpose. Deny-listing @value@ would mean the
+-- next secret-bearing field added to @SECRET_MANAGE@ — or a field the model
+-- invents — silently becomes an on-disk leak. Fail closed instead: a new
+-- field is redacted until someone deliberately adds it here.
+secretInputAuditKeys :: Set Text
+secretInputAuditKeys = Set.fromList ["action", "name"]
+
+-- | The @action@ values @SECRET_MANAGE@ accepts ('Seal.ISA.Ops.Secret'
+-- @parseSecretAction@). An @action@ outside this set is redacted: if the
+-- model typed the secret into the wrong field it must not be preserved
+-- merely because the field's name is on the audit allow-list.
+secretInputActions :: Set Text
+secretInputActions = Set.fromList ["get", "put", "delete", "list"]
+
+-- | Longest @name@ kept verbatim. Vault key names are short; a very long
+-- string in @name@ is not a key name and is redacted.
+secretInputMaxNameChars :: Int
+secretInputMaxNameChars = 128
+
+-- | Redact a secret-producing opcode's tool-call argument for persistence.
+--
+-- Keeps 'secretInputAuditKeys' (when their values are plausible audit
+-- values) and replaces every other member with 'redactedSecretPlaceholder'.
+-- A non-object argument is replaced whole: a bare string could be the
+-- secret.
+redactSecretInput :: Value -> Value
+redactSecretInput v =
+  case v of
+    Object o -> Object (KeyMap.mapWithKey keep o)
+    _        -> String redactedSecretPlaceholder
+  where
+    keep :: Key.Key -> Value -> Value
+    keep k fieldValue =
+      case (Key.toText k, asText fieldValue) of
+        (keyName, Just t)
+          | keyName `Set.member` secretInputAuditKeys
+          , plausible keyName t -> String t
+        _ -> String redactedSecretPlaceholder
+
+    plausible :: Text -> Text -> Bool
+    plausible "action" t = t `Set.member` secretInputActions
+    plausible "name"   t = T.length t <= secretInputMaxNameChars
+    plausible _        _ = False
+
+    asText :: Value -> Maybe Text
+    asText (String t) = Just t
+    asText _          = Nothing
 
 -- | A neutral baseline envelope used when no prior envelope exists (the
 -- first request). Mirrors 'Seal.Transcript.Reconstruct.defaultEnv'.
