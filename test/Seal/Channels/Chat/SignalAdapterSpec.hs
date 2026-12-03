@@ -3,12 +3,13 @@
 module Seal.Channels.Chat.SignalAdapterSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.STM (newTVarIO)
+import Control.Concurrent.STM (atomically, newTQueueIO, newTVarIO, tryReadTQueue, writeTQueue)
 import Control.Exception (bracket)
 import Data.Aeson qualified as A
 import Data.Aeson ((.=))
 import Data.IORef (newIORef, modifyIORef', readIORef)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text qualified as T
 import Data.Text.Read qualified as TR
@@ -20,6 +21,7 @@ import System.Directory
 import System.Environment (lookupEnv, setEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import System.Timeout (timeout)
 import Test.Hspec (Spec, describe, expectationFailure, it, pendingWith, shouldBe, shouldSatisfy)
 
 import Seal.Channels.Chat.Class (ChatChannel (..))
@@ -49,7 +51,7 @@ import Seal.Gateway.Types.AllowList (AllowList (..))
 import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Types.Core (mkSessionId, SessionId)
 import Seal.Gateway.Types.MessageSource
-  ( mkConversationId, mkMessageSource, MessageSource )
+  ( mkConversationId, mkMessageSource, mkUserId, MessageSource, UserId )
 import Seal.Gateway.Types.Stream (ServerEvent (..))
 
 -- | Build a MessageSource for a conversation id (test helper).
@@ -84,6 +86,31 @@ waitForSeed = threadDelay 50000  -- 50ms
 -- | Test backoff: 1ms — keeps the retry test sub-second.
 testBackoff :: Int
 testBackoff = 1000
+
+-- | A received message from a chosen sender, replying to a chosen peer.
+-- The sender and the reply target are separate fields because Signal's peer
+-- id is what every send and edit reads; an unauthorised retarget is only
+-- observable when they can differ.
+mkMsg :: Maybe T.Text -> T.Text -> T.Text -> ReceivedMessage
+mkMsg sender peer body = ReceivedMessage
+  { rmConversationId = case mkConversationId peer of Right c -> c; Left _ -> error "bad cid"
+  , rmSender = sender
+  , rmReplyTo = peer
+  , rmBody = body
+  , rmCallbackData = Nothing
+  , rmCallbackId = Nothing
+  , rmCallbackMessageId = Nothing
+  }
+
+-- | A smart-constructed sender identity.
+uidOf :: T.Text -> UserId
+uidOf t = case mkUserId t of Right u -> u; Left _ -> error "bad uid"
+
+-- | Run an action with a bound, defaulting to 'Nothing' on timeout.
+-- 'ccReceive' polls while the reader is alive, so asserting that nothing is
+-- delivered needs a ceiling rather than a direct call.
+withTimeout :: Int -> IO (Maybe a) -> IO (Maybe a)
+withTimeout us act = fromMaybe Nothing <$> timeout us act
 
 spec :: Spec
 spec = do
@@ -270,6 +297,75 @@ spec = do
         case reverse sends of
           (final : _) -> final `shouldBe` T.replicate 274 "x"
           [] -> expectationFailure "expected the answer to be delivered"
+
+  -- The inbound allow-list (issue #332), Signal side. sccAllowList was
+  -- assigned in withSignalChatChannel and never read, exactly like Telegram:
+  -- any party who could message the account was processed as an operator, and
+  -- one message permanently retargeted every reply (sccLastSender).
+  describe "inbound allow-list enforcement" $ do
+    let onlyAlice = AllowOnly (Set.fromList [uidOf "+15550000001"])
+
+    it "rejects a message from a non-allow-listed sender" $ do
+      (transport, _, _) <- mkMockSignalChatTransport
+        [mkMsg (Just "+15559999999") "+15559999999" "let me in"]
+      withSignalChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+
+    it "still accepts a message from an allow-listed sender" $ do
+      (transport, _, _) <- mkMockSignalChatTransport
+        [mkMsg (Just "+15550000001") "+15550000001" "hello"]
+      withSignalChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just (InboundMessage _ body _) -> body `shouldBe` "hello"
+          Nothing -> fail "an allow-listed sender's message must be delivered"
+
+    it "does not let a non-allow-listed sender retarget replies" $ do
+      -- The reply target ('sccLastSender') is what every send and edit reads,
+      -- so the assertion is on the recipient of a real send. Signal has no
+      -- 'ccLastChatId', so a recipient-recording transport is used rather
+      -- than reading the ref directly.
+      targets <- newIORef ([] :: [T.Text])
+      q <- newTQueueIO
+      mapM_ (atomically . writeTQueue q)
+        [ mkMsg (Just "+15550000001") "+15550000001" "hi"
+        , mkMsg (Just "+15559999999") "+15559999999" "spoof"
+        ]
+      let transport = SignalChatTransport
+            { sctReceive = do
+                m <- atomically (tryReadTQueue q)
+                pure $ maybe (Left "inbox empty") Right m
+            , sctSend = \recipient _ -> modifyIORef' targets (recipient :)
+            , sctSendWithId = \recipient _ -> do
+                modifyIORef' targets (recipient :)
+                pure (Just "1")
+            , sctEditMessage = \_ _ _ -> pure True
+            , sctClose = pure ()
+            }
+      withSignalChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mFirst <- withTimeout 500000 (ccReceive ch)
+        mFirst `shouldSatisfy` isJust
+        threadDelay 100000   -- let the stranger's message be processed
+        ccSend ch "reply"
+        sent <- readIORef targets
+        sent `shouldBe` ["+15550000001"]
+
+    it "rejects when the transport reports no sender id" $ do
+      (transport, _, _) <- mkMockSignalChatTransport
+        [mkMsg Nothing "+15550000001" "who am i"]
+      withSignalChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+
+    it "accepts any sender when allow_from is absent (AllowAll)" $ do
+      (transport, _, _) <- mkMockSignalChatTransport
+        [mkMsg (Just "+15559999999") "+15559999999" "hi"]
+      withSignalChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just (InboundMessage _ body _) -> body `shouldBe` "hi"
+          Nothing -> fail "AllowAll must admit every sender"
 
   -- Chunked-send ordering, exercised against a fake parallel-executing
   -- signal-cli (see 'spec_chunkOrdering' below).
