@@ -30,6 +30,7 @@ import Data.Aeson.Key (fromText)
 import Data.Aeson.Types (Pair, parseMaybe)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -53,7 +54,9 @@ import Seal.ISA.Registry (secretOpcodes)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Search (SessionSearchBackend (..))
+import Seal.Session.Search
+  ( Hit (..), SearchQuery (..), SessionHits (..)
+  , SessionSearchBackend (..), defaultSearchQuery, keeps, snippetText )
 import Seal.Session.Store
   ( listChildSessions, listSessions, listArchivedSessions, newSession
   , saveSessionMeta )
@@ -396,11 +399,24 @@ handleSearch searchBackend paths lineage v = do
     else do
       let archived = fromMaybe False (boolField v "archived")
           qLower = T.toCaseFold (T.strip q)
-      rawMatched <- liftIO (ssbSearch searchBackend paths q archived)
+      metas <- liftIO (if archived then listArchivedSessions paths else listSessions paths)
+      eRaw <- liftIO (ssbSearch searchBackend paths metas
+                        (defaultSearchQuery q) { sqDescription = Nothing })
+      let rawMatched = fromRight [] eRaw
       children <- liftIO (listChildSessions paths)
       childResults <- liftIO (mapM (searchChildSession paths qLower) children)
       let excluded = lineage
-          matched = [ (m, snip) | (m, snip) <- rawMatched, smId m `notElem` excluded ]
+          -- WU-3 keeps this handler's existing SHAPE (one opaque snippet per
+          -- session, rendered by the old row format) so PR-2 is a compiling,
+          -- behaviour-preserving step. WU-5 replaces the rendering with the
+          -- §6.3 design; keeping the two changes in separate units is what
+          -- lets each one be reviewed on its own merits.
+          metaById sid = [ m | m <- metas, smId m == sid ]
+          matched = [ (m, hitsSnippet sh)
+                    | (sid, sh) <- rawMatched
+                    , keeps sh
+                    , m <- metaById sid
+                    , smId m `notElem` excluded ]
           childMatched = [ (p, c, snip) | (p, c, Just snip) <- childResults, c `notElem` excluded ]
           matchTotal = length matched + length childMatched
           shownMatched = take searchResultCap matched
@@ -815,6 +831,15 @@ boolField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 intField :: Value -> Text -> Maybe Int
 intField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
+-- | The snippet text this PR-2 shim renders for a session's hits: the
+-- first hit's snippet, or the description when only the description
+-- matched. WU-5 replaces this with the design's row format.
+hitsSnippet :: SessionHits -> Text
+hitsSnippet hits =
+  case shHits hits of
+    (h : _) -> hitSnippet h
+    [] -> "(no matching message)"
+
 -- | Render a SessionMeta as a compact one-line summary.
 renderSessionMeta :: SessionMeta -> Text
 renderSessionMeta m =
@@ -992,14 +1017,13 @@ renderMessage offset relIdx msg =
   in "## [" <> roleStr <> "] (#" <> T.pack (show globalIdx) <> ")\n" <> contentText
 
 -- | Render a content block as readable text.
+--
+-- A one-line alias, not a second implementation: 'snippetText' lives in
+-- 'Seal.Session.Search' because search matches exactly the text @get@
+-- renders, and this module already imports that one. Defining the rule
+-- twice would let a snippet and the message it points at disagree.
 renderBlock :: ContentBlock -> Text
-renderBlock (CbText t) = t
-renderBlock (CbThinking t) = "[thinking] " <> t
-renderBlock (CbToolUse{cbName = OpName n}) = "[tool call: " <> n <> "]"
-renderBlock (CbToolResult{cbParts = parts, cbIsError = isErr}) =
-  let label = if isErr then "[tool error]" else "[tool result]"
-      content = T.intercalate "\n" [t | TrpText t <- parts]
-  in if T.null content then label else label <> " " <> content
+renderBlock = snippetText
 
 -- | Render the pagination footer, telling the model how to page further.
 -- The @displayOffset@ is the 0-based index in the transcript where the

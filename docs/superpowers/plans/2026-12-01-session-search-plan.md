@@ -4,6 +4,25 @@
 **Design**: `docs/superpowers/specs/2026-12-01-session-search-design.md` (rev 15, gate complete on 4 of 5)
 **Branch**: `session-search/agent-usable-requirements`
 
+## Plan-gate corrections (applied before WU-3 began)
+
+The Plan Review Gate returned FAIL from all three reviewers (Feasibility,
+Completeness, Scope). Every finding is applied below; the table records what
+changed and where, so the plan and the implementation can be checked against
+each other.
+
+| # | Finding | Correction |
+|---|---|---|
+| P1 | WU-3 is under-scoped: widening `ssbSearch` breaks `handleSearch`'s call site (`Session.hs:399`), but WU-3 claimed only `renderBlock` — so PR-2 does not compile as written; and WU-3 had no `make check` DoD though it carries the widest compile cascade | WU-3's file scope now includes the `handleSearch` call site; **WU-3 DoD 22 = `make check` green** |
+| P2 | WU-3 DoD 1 (`snippetText b == renderBlock b`) is definitional once `renderBlock = snippetText`, so it can never fail — and it needs a private symbol | Replaced by a golden-output assertion per `ContentBlock` constructor |
+| P3 | Handoff and cron sessions are TOP-LEVEL with model-authored first messages; the plan never mentioned `sqFirstMessageHarness`, `handoff` or `cron`, and WU-6 said "nine" classes where design §7b lists **eleven** | WU-3 DoD 17/18, WU-5 filter plumbing, WU-6 corrected to eleven classes |
+| G4 | No benchmark harness exists (`seal-harness.cabal` has no `benchmark` stanza, no criterion dep) | WU-3 DoD 20 restated as a **measured manual run**, not a runnable assertion |
+| G5 | The fixture script cannot use `encodeConvLine` (Haskell-only, no CLI emitter) | WU-6 states the script emits JSONL directly; the anti-drift guarantee is forfeited for the fixture and that is acceptable |
+| G6 | WU-4 DoD 7 depends on child gating owned by `handleSearch` | Assigned explicitly to **WU-4** (the `include_children` gate), with WU-5 consuming it |
+| G7 | `IndexCorrupt` / unreadable transcript had no plan item, so `shUnreadable` had no producer | WU-3 DoD 19 |
+| G8 | No reply byte-budget DoD | WU-5 DoD 15 (`searchRenderBudgetBytes`) |
+| G9 | **Scope blocker**: WU-5 DoD 13 registered `sessionManageOp` in the child registry, which also makes `action=new` reachable by a sub-agent (`authorizeManage` returns `Right ()` for `SessNew`) — an unrequested capability widening | Replaced by a **search-only narrowed opcode** (`sessionSearchOnlyOp`), so no sub-agent gains `new`. See WU-5 DoD 13 |
+
 ---
 
 ## Work unit decomposition
@@ -81,14 +100,16 @@ does not exist) → define the module and rewire → the literals now pass.
 **File scope**:
 - `src/Seal/Session/Search.hs` (rewrite)
 - `src/Seal/Core/Backends.hs`, `src/Seal/Core/TurnEngine.hs` (handle widening)
-- `src/Seal/ISA/Ops/Session.hs` (`renderBlock = snippetText` only)
+- `src/Seal/ISA/Ops/Session.hs` — **two** edits, both required for PR-2 to
+  compile (P1): the `handleSearch` call site of `ssbSearch` (`Session.hs:399`)
+  and `renderBlock = snippetText`
 - `test/Seal/Session/SearchSpec.hs` (rewrite + `referenceSearch`)
 
 **DoD** (one red test per row, from design §7):
 
 | DoD | Test |
 |---|---|
-| 1 | `snippetText b == renderBlock b` for all four `ContentBlock` constructors, incl. empty content and `[tool error]` |
+| 1 | **golden**: `snippetText` output pinned verbatim for each of the four `ContentBlock` constructors — `CbText`, `CbThinking`, `CbToolUse`, and `CbToolResult` × {empty parts, non-empty, `cbIsError`} |
 | 2 | user text matches under `FilterUser`; assistant text does not |
 | 3 | tool-result text does not match under `FilterUser`, does under `FilterAny` |
 | 4 | `"[subagent x completed] …"` does not match under `FilterUser` |
@@ -104,10 +125,20 @@ does not exist) → define the module and rewire → the literals now pass.
 | 14 | **`shOtherAuthor == 0` for the secret-byte query, under BOTH `FilterUser` and `FilterAny`** (Security #76) |
 | 15 | **prefix sweep: no single-char extension changes `shTotal`** |
 | 16 | tool-call **arguments never appear** in any snippet |
-| 17 | child transcript's first message does not match under `FilterUser` |
-| 18 | description-only match: absent under `FilterUser`, present under `FilterAny` |
-| 19 | query spanning a JSON escape matches (matcher semantics) |
-| 20 | benchmark: p95 < 2s over 200 seeded sessions / ~50 MB |
+| 17 | child transcript's (model-authored) first message does not match under `FilterUser`, via `sqFirstMessageHarness = True` |
+| 18 | **handoff / cron** (P3): a TOP-LEVEL transcript whose first message is model-authored does not match under `FilterUser` when `sqFirstMessageHarness = True` |
+| 19 | `shUnreadable = True` when the transcript cannot be read, `False` when it can (G7) |
+| 20 | description-only match: absent under `FilterUser`, present under `FilterAny` |
+| 21 | query spanning a JSON escape matches (matcher semantics) |
+| 22 | **`make check` green** (P1 — the unit with the widest compile cascade must build) |
+
+**Benchmark, restated** (G4): the repo has **no benchmark stanza** — no
+`benchmark` section in `seal-harness.cabal` and no criterion/tasty-bench
+dependency — and a 200-session / 50 MB seed would violate CONTRIBUTING.md's
+sub-second-suite rule. Design §8's budget (p95 < 2 s) is therefore **measured
+manually** against the §7b fixture set and reported in the PR, exactly as §8
+already proposes. It is deliberately **not** an in-suite assertion: a DoD
+nobody can run is not a DoD.
 
 **Property test**: `searchTranscriptDir q dir == referenceSearch q messages`,
 with `referenceSearch` a separate whole-file unbatched implementation in `test/`.
@@ -137,7 +168,10 @@ lands in batch N+1 with a query matching its bytes. Property runs under **each**
 6. `archived` three-way (`active`/`archived`/`both`) works; the legacy boolean
    maps `true`→archived, `false`→active.
 7. `include_children` tested **both ways** — `false` excludes a seeded child;
-   `true` returns it as a locatable row carrying `[child of <parent>]`.
+   `true` returns it as a locatable row carrying `[child of <parent>]`. **This
+   DoD owns the child-enumeration gate** (G6): `handleSearch` currently
+   enumerates children unconditionally (`Session.hs:400`), so WU-4 makes
+   enumeration conditional on `include_children` and WU-5 only consumes it.
 8. The two `sessions` interactions: archived session invisible unless
    `archived` includes archived; child id invisible unless `include_children`.
 9. `make check` green.
@@ -169,9 +203,21 @@ lands in batch N+1 with a query matching its bytes. Property runs under **each**
     creates no forged row.
 11. `toDesc` matches the literal string in design §6.5 (golden-tested).
 12. DoD 8: `csName`/`csAliases` for the specs this PR touches are unchanged.
-13. `sessionSearchOp` delegates to the same `handleSearch`; child registry gains
-    `sessionManageOp`.
+13. `sessionSearchOp` delegates to the same `handleSearch`, and the child
+    registry gains a **search-only narrowed opcode** (`sessionSearchOnlyOp`:
+    `search`, `list`, `get` — **not** `new`). (G9) Registering the
+    consolidated `sessionManageOp` would also make `action=new` reachable by a
+    sub-agent, because `authorizeManage` returns `Right ()` for `SessNew` — an
+    unrequested capability widening. The narrowed opcode delivers §4's
+    de-drift goal (one search implementation across both registries) without
+    granting it. A red test asserts `sessionSearchOnlyOp`'s schema has no
+    `new` value in its `action` enum.
 14. `make check` green.
+15. **Reply byte budget** (G8): a search whose rendered output would exceed
+    `searchRenderBudgetBytes = 12288` is cut and carries the
+    `[output truncated — narrow the search]` footer; a search under the budget
+    carries no such footer (both directions tested, so a footer hard-wired to
+    always print fails).
 
 ---
 
@@ -189,9 +235,19 @@ lands in batch N+1 with a query matching its bytes. Property runs under **each**
    line: a `hitIndex` from search, fed to `get around_index`, shows the hit — or
    the limitation is recorded explicitly.
 3. Fixture script exists at `test/fixtures/session-search/seed.sh`, seeds the
-   nine classes in design §7b plus contrast fixtures, and fixture 8 carries the
-   paired `CbToolUse`.
-4. `make check` green.
+   **eleven** match classes in design §7b — including **10 (handoff:
+   `smChannel = "agent"`, top-level, model-authored goal)** and **11 (cron:
+   `smChannel = "cron"`)** — plus the contrast fixtures, and fixture 8 carries
+   the paired `CbToolUse` (matching `cbForId`/`cbId`, `cbName = SECRET_MANAGE`);
+   without that pairing the redaction accumulator never seeds and a human would
+   wrongly conclude DoD 6 passed (G5).
+4. The fixture script emits `conversation.jsonl` **JSONL directly**, not via
+   `encodeConvLine`: that encoder is Haskell-only and the `seal` binary exposes
+   no line-emitting subcommand. The anti-drift guarantee design §7b wanted is
+   therefore forfeited for the fixture — acceptable, since a drift shows up as a
+   fixture that renders nothing, and the real writer's encoding is pinned by its
+   own tests.
+5. `make check` green.
 
 ---
 

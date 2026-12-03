@@ -172,19 +172,33 @@ defaultMessageContext = MessageContext { mcFirstMessageHarness = False }
 -- 'mcFirstMessageHarness' applies to the transcript's first user-role
 -- message only; callers pass 'defaultMessageContext' for every other
 -- message.
+--
+-- The flag exists because three kinds of prompt are chosen by a /model/
+-- yet arrive as a bare 'CbText' on a 'User' message, with no marker to
+-- recognise: a delegated child's goal ('ChildTask.ctGoal'), an
+-- @AGENT_START action=handoff@ goal (a TOP-LEVEL session, so directory
+-- nesting cannot identify it), and a @CRON_MANAGE@ prompt. Without this
+-- flag they classify 'AuthorUser' and a search reports the model's
+-- delegation wording as the operator's own words — the requirements'
+-- DoD 2 failing outright.
 classifyMessage :: MessageContext -> Message -> [(Author, ContentBlock)]
-classifyMessage _ctx msg =
-  [ classifyBlock (msgRole msg) b | b <- msgContent msg ]
+classifyMessage ctx msg =
+  [ classifyBlock ctx (msgRole msg) b | b <- msgContent msg ]
 
--- | Classify one block given its message's role.
-classifyBlock :: Role -> ContentBlock -> (Author, ContentBlock)
-classifyBlock role block = (author, block)
+-- | Classify one block given its message's role and context.
+classifyBlock :: MessageContext -> Role -> ContentBlock -> (Author, ContentBlock)
+classifyBlock ctx role block = (author, block)
   where
     author = case block of
       CbText t
-        | role == Assistant      -> AuthorAssistant
-        | isHarnessAuthored t    -> AuthorHarness
-        | otherwise              -> AuthorUser
-      CbThinking _               -> AuthorThinking
-      CbToolUse{}                -> AuthorTool
-      CbToolResult{}             -> AuthorTool
+        | role == Assistant            -> AuthorAssistant
+        -- A model-authored first prompt is harness text, but only when it
+        -- really is user-role text: an assistant reply is still the
+        -- assistant's, and a tool block is still a tool block.
+        | role == User
+        , mcFirstMessageHarness ctx    -> AuthorHarness
+        | isHarnessAuthored t          -> AuthorHarness
+        | otherwise                    -> AuthorUser
+      CbThinking _                     -> AuthorThinking
+      CbToolUse{}                      -> AuthorTool
+      CbToolResult{}                   -> AuthorTool
