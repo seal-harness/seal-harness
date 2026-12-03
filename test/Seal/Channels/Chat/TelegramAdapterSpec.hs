@@ -4,7 +4,10 @@ module Seal.Channels.Chat.TelegramAdapterSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Data.IORef (newIORef, modifyIORef', readIORef)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
+import Data.Set qualified as Set
+import Data.Text (Text)
+import System.Timeout (timeout)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), ProgressStyle (..))
@@ -15,7 +18,7 @@ import Seal.Channels.Chat.Telegram
   , chunkMessage
   )
 import Seal.Channels.Chat.Types (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..))
-import Seal.Gateway.Types.MessageSource (mkConversationId)
+import Seal.Gateway.Types.MessageSource (mkConversationId, mkUserId, UserId)
 import Seal.Gateway.Types.AllowList (AllowList (..))
 
 -- | A dummy received message for seeding the last-chat id in tests.
@@ -29,6 +32,38 @@ dummyMsg = ReceivedMessage
   , rmCallbackId = Nothing
   , rmCallbackMessageId = Nothing
   }
+
+-- | A received message from a chosen sender, replying to a chosen chat.
+-- The sender is @from.id@ and the reply target is @chat.id@ — they differ in
+-- a group chat, which is what makes an unauthorised retarget observable.
+mkMsg :: Maybe Text -> Text -> Text -> ReceivedMessage
+mkMsg sender chat body = ReceivedMessage
+  { rmConversationId = case mkConversationId ("tg:" <> chat) of Right c -> c; Left _ -> error "bad cid"
+  , rmSender = sender
+  , rmReplyTo = chat
+  , rmBody = body
+  , rmCallbackData = Nothing
+  , rmCallbackId = Nothing
+  , rmCallbackMessageId = Nothing
+  }
+
+-- | A button tap (@callback_query@) from a chosen sender. A tap can resolve
+-- a pending confirmation gate, so it is the most consequential inbound path.
+mkCallback :: Text -> Text -> ReceivedMessage
+mkCallback sender chat = (mkMsg (Just sender) chat "deadbeef:0")
+  { rmCallbackData = Just "deadbeef:0"
+  , rmCallbackId = Just "cb1"
+  , rmCallbackMessageId = Just "77"
+  }
+
+uidOf :: Text -> UserId
+uidOf t = case mkUserId t of Right u -> u; Left _ -> error "bad uid"
+
+-- | Run an action with a bound, defaulting to 'Nothing' on timeout.
+-- 'ccReceive' blocks (polling while the reader is alive), so an assertion
+-- that nothing is delivered needs a ceiling rather than a direct call.
+withTimeout :: Int -> IO (Maybe a) -> IO (Maybe a)
+withTimeout us act = fromMaybe Nothing <$> timeout us act
 
 -- | Wait briefly for the reader thread to process the seed message.
 waitForSeed :: IO ()
@@ -177,3 +212,80 @@ spec = do
         case mMsg of
           Just (InboundMessage _ body _) -> body `shouldBe` "init"
           Nothing -> fail "expected a message after repeated retries"
+
+  -- The inbound allow-list (issue #332). Before this, tccAllowList was
+  -- assigned in withTelegramChatChannel and never read: any party who could
+  -- message the bot was processed exactly like an allow-listed operator, and
+  -- one message permanently retargeted every reply into their own chat.
+  describe "inbound allow-list enforcement" $ do
+    let onlyAlice = AllowOnly (Set.fromList [uidOf "111"])
+
+    it "rejects a message from a non-allow-listed sender" $ do
+      -- DoD 1: no InboundMessage reaches the consumer.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkMsg (Just "999") "stranger-chat" "let me in"]
+      withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+
+    it "still accepts a message from an allow-listed sender" $ do
+      -- DoD 3: the operator's path is untouched.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkMsg (Just "111") "alice-chat" "hello"]
+      withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just (InboundMessage _ body _) -> body `shouldBe` "hello"
+          Nothing -> fail "an allow-listed sender's message must be delivered"
+
+    it "does not let a non-allow-listed sender retarget replies" $ do
+      -- DoD 2, and why the check must precede the writeIORef: a stranger's
+      -- message must not become the reply target. Alice's chat is seeded
+      -- first; the stranger's message arrives second and must be ignored.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [ mkMsg (Just "111") "alice-chat" "hi"
+        , mkMsg (Just "999") "stranger-chat" "spoof"
+        ]
+      withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mFirst <- withTimeout 500000 (ccReceive ch)
+        mFirst `shouldSatisfy` isJust
+        threadDelay 100000   -- let the stranger's message be processed
+        mChat <- ccLastChatId ch
+        mChat `shouldBe` Just "alice-chat"
+
+    it "rejects a button tap from a non-allow-listed sender" $ do
+      -- Default 4: a tap can resolve a pending confirmation gate, so it must
+      -- pass the same admission check as text.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkCallback "999" "stranger-chat"]
+      withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+
+    it "accepts a button tap from an allow-listed sender" $ do
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkCallback "111" "alice-chat"]
+      withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just (InboundMessage _ _ mCb) -> mCb `shouldBe` Just "deadbeef:0"
+          Nothing -> fail "an allow-listed sender's tap must be delivered"
+
+    it "rejects when the transport reports no sender id" $ do
+      -- Constraint: fail closed. An unidentifiable sender is not an
+      -- allow-listed sender.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkMsg Nothing "alice-chat" "who am i"]
+      withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+
+    it "accepts any sender when allow_from is absent (AllowAll)" $ do
+      -- DoD 4: this change must not turn silence into a lockout.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkMsg (Just "999") "stranger-chat" "hi"]
+      withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just (InboundMessage _ body _) -> body `shouldBe` "hi"
+          Nothing -> fail "AllowAll must admit every sender"

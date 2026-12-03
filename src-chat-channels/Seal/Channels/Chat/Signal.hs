@@ -1,9 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Signal chat-channel adapter. Implements 'ChatChannel' for
 -- 'SignalChatChannel', wrapping the transport + inbox + allow-list.
--- The reader thread parses signal-cli output, allow-lists the sender,
--- and pushes envelopes to the inbox. Sends are chunked to the configured
--- limit and addressed to the last sender.
+-- The reader thread parses signal-cli output, admits the sender through
+-- 'Seal.Channels.Chat.Admit' (rejecting non-allow-listed senders before they
+-- can be processed or retarget the channel), and pushes envelopes to the
+-- inbox. Sends are chunked to the configured limit and addressed to the last
+-- sender.
 module Seal.Channels.Chat.Signal
   ( SignalChatChannel (..)
   , withSignalChatChannel
@@ -40,13 +42,14 @@ import System.Process
 import System.Timeout (timeout)
 
 import Seal.Channels.Chat.Bubble qualified as Bubble
+import Seal.Channels.Chat.Admit (Admission (..), admission, describeRejection)
 import Seal.Channels.Chat.Class (ChunkUnit (..), ChatChannel (..), ProgressStyle (..))
 import Seal.Channels.Chat.Types
   (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..))
 import Seal.Gateway.Types.AllowList (AllowList (..))
 import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Types.MessageSource
-  (ConversationId, mkMessageSource, mkConversationId, mkUserId, UserId)
+  (ConversationId, MessageSource (..), mkMessageSource, mkConversationId, mkUserId, UserId)
 
 -- | The testability seam over signal-cli. Mirrors the existing
 -- 'Seal.Channels.Signal.Transport.SignalTransport' but in the
@@ -528,8 +531,11 @@ withSignalChatChannel allow chunkLimit initialBackoff transport action =
       sctClose transport
 
 -- | The background reader: loop 'sctReceive', construct a 'MessageSource'
--- from the received conversation id + sender, update the last sender, and
--- push to the inbox. Exits when 'sctReceive' returns 'Left'.
+-- from the received conversation id + sender, decide admission, and — only
+-- when admitted — update the last sender and push to the inbox. The check
+-- precedes the reply-target write on purpose: a non-allow-listed sender must
+-- not be able to retarget the channel. Exits when 'sctReceive' returns
+-- 'Left'.
 -- Retries with exponential backoff on transient errors instead of dying.
 readerLoop :: SignalChatChannel -> Int -> IO ()
 readerLoop ch initialBackoff = go initialBackoff
@@ -551,11 +557,22 @@ readerLoop ch initialBackoff = go initialBackoff
           | otherwise -> do
               case mkMessageSource cid Signal (mkSender <$> mSender) mempty of
                 Right ms -> do
-                  writeIORef (sccLastSender ch) (Just replyTo)
-                  atomically (writeTQueue (sccInbox ch) (InboundMessage ms body Nothing))
+                  -- Admission control runs BEFORE the reply-target write.
+                  -- Checking after would still let a non-allow-listed sender
+                  -- win the retarget, since every send and edit reads
+                  -- 'sccLastSender' (issue #332).
+                  case admission (sccAllowList ch) (msUserId ms) of
+                    Admitted ->
+                      writeIORef (sccLastSender ch) (Just replyTo)
+                        >> atomically (writeTQueue (sccInbox ch)
+                                        (InboundMessage ms body Nothing))
+                    rejected ->
+                      mapM_ logRejected (describeRejection "signal" (msUserId ms) rejected)
                 Left _ -> pure ()
               go initialBackoff
     logErr msg = hPutStrLn stderr ("[signal] " <> T.unpack msg)
+    -- One line per rejection; the body is never logged.
+    logRejected msg = hPutStrLn stderr ("[signal] " <> T.unpack msg)
 
 -- | Construct a 'UserId' from a sender text, best-effort.
 mkSender :: Text -> UserId

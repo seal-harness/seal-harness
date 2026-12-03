@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Telegram chat-channel adapter. Implements 'ChatChannel' for
 -- 'TelegramChatChannel', wrapping the transport + inbox + allow-list.
--- Mirrors the Signal adapter in structure.
+-- Mirrors the Signal adapter in structure, including the inbound admission
+-- check in 'Seal.Channels.Chat.Admit'.
 module Seal.Channels.Chat.Telegram
   ( TelegramChatChannel (..)
   , withTelegramChatChannel
@@ -29,12 +30,13 @@ import Seal.Channels.Chat.Class
   (ChunkUnit (..), ChatChannel (..), ProgressStyle (..), QuestionOption (..))
 import Seal.Channels.Chat.TelegramCommands
   (BotCommand, commandsPayload)
+import Seal.Channels.Chat.Admit (Admission (..), admission, describeRejection)
 import Seal.Channels.Chat.Types
   (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..))
 import Seal.Gateway.Types.AllowList (AllowList (..))
 import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Types.MessageSource
-  (UserId, mkMessageSource, mkConversationId, mkUserId)
+  (UserId, MessageSource (..), mkMessageSource, mkConversationId, mkUserId)
 
 import Data.Aeson (Value, (.=))
 import Data.Aeson qualified as A
@@ -307,8 +309,10 @@ buildKeyboard prefix opts =
   ]
 
 -- | Run the reader thread with cleanup. Spawns a background thread that
--- loops 'tctReceive', allow-lists the sender, and pushes 'InboundMessage's
--- to 'tccInbox'. On transport close or exception, the thread exits.
+-- loops 'tctReceive', decides admission for the sender, and pushes the
+-- admitted 'InboundMessage's to 'tccInbox'. A rejected sender's message is
+-- dropped and logged, and never reaches the inbox or the reply target. On
+-- transport close or exception, the thread exits.
 -- The initial backoff (microseconds) is used for retry delays on
 -- transient errors; it doubles on each consecutive error (capped at 30s)
 -- and resets on a successful receive.
@@ -342,8 +346,11 @@ withTelegramChatChannel allow chunkLimit initialBackoff transport action =
       tctClose transport
 
 -- | The background reader: loop 'tctReceive', construct a 'MessageSource'
--- from the received conversation id + sender, update the last chat id,
--- and push to the inbox. Exits when 'tctReceive' returns 'Left'.
+-- from the received conversation id + sender, decide admission, and — only
+-- when admitted — update the last chat id and push to the inbox. The check
+-- precedes the reply-target write on purpose: a non-allow-listed sender must
+-- not be able to retarget the channel. Exits when 'tctReceive' returns
+-- 'Left'.
 -- Retries with exponential backoff on transient errors instead of dying.
 readerLoop :: TelegramChatChannel -> Int -> IO ()
 readerLoop ch initialBackoff = go initialBackoff
@@ -364,12 +371,23 @@ readerLoop ch initialBackoff = go initialBackoff
           | not (T.null body) -> do
               case mkMessageSource cid Telegram (mkSender <$> mSender) mempty of
                 Right ms -> do
-                  writeIORef (tccLastChat ch) (Just replyTo)
-                  atomically (writeTQueue (tccInbox ch) (InboundMessage ms body mCbData))
+                  -- Admission control runs BEFORE the reply-target write.
+                  -- Checking after would still let a non-allow-listed sender
+                  -- win the retarget, since every send and edit reads
+                  -- 'tccLastChat' (issue #332).
+                  case admission (tccAllowList ch) (msUserId ms) of
+                    Admitted ->
+                      writeIORef (tccLastChat ch) (Just replyTo)
+                        >> atomically (writeTQueue (tccInbox ch)
+                                        (InboundMessage ms body mCbData))
+                    rejected ->
+                      mapM_ logRejected (describeRejection "telegram" (msUserId ms) rejected)
                 Left _ -> pure ()
               go initialBackoff
           | otherwise -> go initialBackoff
     logErr msg = hPutStrLn stderr ("[telegram] " <> T.unpack msg)
+    -- One line per rejection; the body is never logged.
+    logRejected msg = hPutStrLn stderr ("[telegram] " <> T.unpack msg)
 
 -- | Construct a 'UserId' from a sender text, best-effort.
 mkSender :: Text -> UserId
