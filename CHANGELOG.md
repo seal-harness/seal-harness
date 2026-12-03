@@ -2,6 +2,20 @@
 
 ## 0.1.0.0 — unreleased
 
+* **Secrets no longer reach the transcript.** `SECRET_MANAGE put` takes the
+  secret as a tool-call *argument*, and that argument was written verbatim to
+  every durable copy of the turn: `conversation.jsonl` (what the web transcript
+  view, `SESSION_MANAGE get`, and a resumed session read), `requests.jsonl`
+  (the debug request log), and the confirmation gate's evidence entry in
+  `entries.jsonl`. All three now store
+  `{"action":"put","name":"GH_TOKEN","value":"<redacted:secret>"}` — enough to
+  audit what was done and to which key, with the value gone. The redaction is an
+  allow-list over the argument's fields, so a field added later is redacted by
+  default instead of silently becoming a new leak.
+
+  Transcripts written before this change still contain any secret that went
+  through them: **rotate any secret that was stored via the agent**.
+
 * **Untrusted tool calls can now run on several named machines.** A new
   `~/.seal/machines.toml` declares execution machines by name, and a session
   picks one. Every untrusted opcode (`SHELL_EXEC`, `BIN_EXEC`, `FILE_READ`,

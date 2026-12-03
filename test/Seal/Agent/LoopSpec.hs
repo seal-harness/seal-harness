@@ -8,6 +8,7 @@ import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson qualified as A
 import Data.Map qualified as Map
+import Data.Set qualified as Set
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as BS8
@@ -266,6 +267,52 @@ spec = describe "Seal.Agent.Loop" $ do
       Map.lookup "userId" (requestMeta "web" (Just ms)) `shouldBe` Nothing
       Map.lookup "conversationId" (requestMeta "web" (Just ms))
         `shouldBe` Just (String "tg:12345")
+
+  describe "appendDebugRequest" $ do
+    -- #381: requests.jsonl records the full request "exactly as sent", which
+    -- includes earlier turns' tool-call arguments. A secret put in a
+    -- SECRET_MANAGE argument is therefore written there too unless the
+    -- debug writer redacts it.
+    let debugReq input =
+          CompletionRequest
+            { crModel = ModelId "test-model"
+            , crSystem = Nothing
+            , crMessages = [ Message Assistant
+                               [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input] ]
+            , crTools = []
+            , crToolChoice = ToolAuto
+            , crMaxTokens = 100
+            }
+        secretOps = Set.fromList [OpName "SECRET_MANAGE"]
+
+    it "redacts a secret opcode's tool-call argument before writing requests.jsonl" $
+      withSystemTempDirectory "seal-debug-req" $ \dir -> do
+        let path = dir </> "requests.jsonl"
+            input = object
+              [ "action" .= ("put" :: Text)
+              , "name"   .= ("GH_TOKEN" :: Text)
+              , "value"  .= ("ghp_debug_s3cr3t" :: Text)
+              ]
+        appendDebugRequest (Just path) secretOps (debugReq input)
+        contents <- BS8.readFile path
+        let written = BS8.unpack contents
+        written `shouldNotContain` "ghp_debug_s3cr3t"
+        written `shouldContain` "GH_TOKEN"
+        written `shouldContain` "<redacted:secret>"
+
+    it "leaves a non-secret opcode's argument verbatim" $
+      withSystemTempDirectory "seal-debug-req" $ \dir -> do
+        let path = dir </> "requests.jsonl"
+            input = object ["command" .= ("echo hi" :: Text)]
+            req = (debugReq input)
+                    { crMessages = [ Message Assistant
+                                       [CbToolUse (ToolCallId "tc1") (OpName "SHELL_EXEC") input] ] }
+        appendDebugRequest (Just path) secretOps req
+        contents <- BS8.readFile path
+        BS8.unpack contents `shouldContain` "echo hi"
+
+    it "writes nothing when the debug path is unset" $
+      appendDebugRequest Nothing secretOps (debugReq (object []))
 
   describe "message origin" $ do
     -- The gap this closes: the agent must be able to tell several senders
@@ -891,6 +938,86 @@ spec = describe "Seal.Agent.Loop" $ do
       runTestApp (runTurn env "run echo hi")
       readIORef ran `shouldReturn` True
       readIORef prompts `shouldReturn` ([] :: [Text])
+
+    it "redacts a secret opcode's argument in the gate's evidence entry (#381)" $ do
+      -- The gate records what it decided about in entries.jsonl
+      -- (`recordApprovalEvidence` / `recordDenialEvidence` put the tool input
+      -- in erMeta). For a secret opcode that would be a third cleartext copy
+      -- of the secret, in the audit sidecar.
+      --
+      -- The real SECRET_MANAGE is Trusted, so the gate skips it today. This
+      -- stands in an UNTRUSTED secret opcode to pin the redaction for the day
+      -- a secret-producing opcode is gated.
+      approvals <- newApprovalCache
+      let caps = def
+                   { ccSend = \_ -> pure ()
+                   , ccPrompt = \_ -> pure "rejected"
+                   , ccPromptSecret = \_ -> pure "" }
+          fakeSecretOp = UntrustedOpcode
+            { uoName = OpName "SECRET_MANAGE"
+            , uoDesc = "test secret opcode"
+            , uoInSchema = object []
+            , uoOutSchema = object []
+            , uoAuthorize = const (Right ())
+            , uoRun = \_ -> pure (OpResult [TrpText "unused"] False (object []))
+            }
+          reg = mkRegistry [fakeSecretOp]
+          gateScript =
+            [ CompletionResponse
+                [ CbToolUse (ToolCallId "t1") (OpName "SECRET_MANAGE")
+                    (object [ "action" .= ("put" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text)
+                            , "value"  .= ("gate-s3cr3t" :: Text) ]) ]
+                StopToolUse
+                (Usage 0 0)
+            , CompletionResponse [CbText "denied"] StopEnd (Usage 0 0)
+            ]
+      ref <- newIORef gateScript
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (ScriptProvider ref)
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = reg
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Supervised
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing
+                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                  , aeOnStop = Nothing
+                  , aeStopFanoutDone = stopFanoutDoneRef
+                  , aeOnToolCall = \_ _ -> pure ()
+                  , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeStreamTimeout = defaultStreamTimeoutConfig
+                  }
+      runTestApp (runTurn env "put a secret")
+      (_msgs, entries) <- readState
+      let harnessInputs =
+            [ v | e <- entries
+                , erKind e == EKHarness
+                , Just v <- [Map.lookup "input" (erMeta e)] ]
+          rendered = concatMap (BS8.unpack . BL.toStrict . A.encode) harnessInputs
+      length harnessInputs `shouldSatisfy` (> 0)
+      rendered `shouldNotContain` "gate-s3cr3t"
+      rendered `shouldContain` "GH_TOKEN"
 
     it "Supervised + Trusted opcode → no prompt, the opcode executes" $ do
       approvals <- newApprovalCache
