@@ -348,11 +348,20 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
         .toContain('Which tag should I use?')
       await route.continue()
     })
-    await page.goto('/?ui=new')
-    await chooseModel(page, name, MODEL)
-    await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`ask: Which tag should I use? | v1 | v2 ${Date.now()}`)
-    await page.getByRole('button', { name: 'Start session' }).click()
-    await expect(page.getByRole('region', { name: 'Question' })).toContainText('Which tag should I use?', { timeout: 15_000 })
+    try {
+      await page.goto('/?ui=new')
+      await chooseModel(page, name, MODEL)
+      await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`ask: Which tag should I use? | v1 | v2 ${Date.now()}`)
+      await page.getByRole('button', { name: 'Start session' }).click()
+      await expect(page.getByRole('region', { name: 'Question' })).toContainText('Which tag should I use?', { timeout: 15_000 })
+    } finally {
+      // The route above still polls the gateway while the page loads. Left
+      // registered, that callback is still in flight when the test ends and
+      // Playwright fails the test with "apiRequestContext.get: Test ended."
+      // while running route callback. Unrouting first, ignoring errors from
+      // a request that is already cancelled, lets it drain.
+      await page.unrouteAll({ behavior: 'ignoreErrors' })
+    }
   })
 
   test('a provider error fails the turn with a fixed sentence', async ({ page }) => {
