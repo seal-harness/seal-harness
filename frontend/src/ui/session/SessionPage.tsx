@@ -12,7 +12,7 @@ import { followCurrentTool } from '../../core/sessions/currentTool'
 import { modelCommand } from '../../core/sessions/model'
 import { followOrphan } from '../../core/sessions/orphan'
 import { createResource } from '../../core/resources/resource'
-import { isArchived, markFailed } from '../../core/sessions/list'
+import { isArchived, markListed } from '../../core/sessions/list'
 import { sessionTab } from '../../core/harness/tabs'
 import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
@@ -150,7 +150,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         sessionId={id}
         session={session}
         original={lists && session?.branchedFrom ? findSession(lists, session.branchedFrom) : undefined}
-        status={lists ? markFailed(state, lists, id) : state}
+        status={lists ? markListed(state, lists, id) : state}
         offlineSince={offlineSince}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}

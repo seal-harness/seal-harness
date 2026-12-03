@@ -175,6 +175,29 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         mSeen <- readIORef hookSidRef
         mSeen `shouldBe` Just childSid
 
+  describe "dwdRunStarted (a handoff session shows as working)" $ do
+    let runWith :: Bool -> (FilePath -> IO DelegationWorkerDeps) -> IO [Either SessionId Bool]
+        runWith topLevel mkDeps = withSystemTempDirectory "seal-worker-run" $ \tmp -> do
+          seen <- newIORef []
+          deps0 <- mkDeps tmp
+          let deps = deps0
+                { dwdTopLevel = topLevel
+                , dwdRunStarted = \sid -> do
+                    modifyIORef' seen (Left sid :)
+                    pure (\ok -> modifyIORef' seen (Right ok :))
+                }
+          hooks <- mkHooks
+          _ <- mkDelegateWorker deps sampleAgentDef (mkSystemSessionId "child")
+                 (ChildTask "a1" "go" Nothing Nothing True Nothing) hooks
+          reverse <$> readIORef seen
+        child = mkSystemSessionId "child"
+    it "tells when the run starts and that it completed" $
+      runWith True sampleWorkerDeps `shouldReturn` [Left child, Right True]
+    it "tells that a crashed run did not complete" $
+      runWith True mkCrashingWorkerDepsIO `shouldReturn` [Left child, Right False]
+    it "says nothing for a nested child, which its parent stands for" $
+      runWith False sampleWorkerDeps `shouldReturn` []
+
   describe "broadcastSessionEntries — production path (WU-5)" $ do
     -- The reviewer-found gap: the sid-threading test proves the hook
     -- receives the child's sid, but nothing exercised the PRODUCTION
@@ -650,6 +673,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdToolTimeout = defaultToolTimeoutConfig
     , dwdStreamTimeout = defaultStreamTimeoutConfig
     , dwdTopLevel = False
+    , dwdRunStarted = \_ -> pure (const (pure ()))
     }
 
 -- | A minimal 'SealPaths' fixture rooted at @tmp@.

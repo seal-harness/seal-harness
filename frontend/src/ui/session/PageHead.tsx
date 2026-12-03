@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { setDescription } from '../../core/api/sessions'
-import { originParts } from '../../core/sessions/list'
+import { startedText } from '../../core/sessions/list'
 import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { titleChange } from '../../core/sessions/title'
@@ -11,6 +11,7 @@ import { ChatAddress } from '../harness/ChatAddress'
 import { usePorts, useStore } from '../bind/core'
 import { copyText } from '../platform/clipboard'
 import { archiveProblem } from './ArchivedNotice'
+import { Question } from '../kit/icons'
 import { ForkedFrom } from './ForkedFrom'
 import { StopArchiveDialog } from './StopArchiveDialog'
 
@@ -18,12 +19,6 @@ const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="current
 const Cross = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 4 L12 12 M12 4 L4 12" /></svg>
 )
-
-function startedBy(s: SessionInfo): string {
-  const o = originParts(s)
-  const from = o.web ? 'Started in the web app' : 'Started from a chat channel'
-  return [from, s.agent, o.repo, o.machine ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
-}
 
 export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLButtonElement>; toggle(): void }
 
@@ -75,7 +70,7 @@ function Title({ sessionId, session }: { sessionId: string; session: SessionInfo
   return (
     <>
       <h1 className="t-head" style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
-        <span className="clip">{sessionTitle(session)}</span>
+        <span className="clip" title={`${sessionTitle(session)}\n${startedText(session)}`}>{sessionTitle(session)}</span>
         <button ref={button} type="button" className="btn-quiet title-pencil" aria-label="Rename session" title="Rename this session" onClick={startEditing}>
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 2 L14 5 L5 14 L2 14 L2 11 Z" /></svg>
         </button>
@@ -137,7 +132,7 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
     archive.archived ? <span className="pill"><Ring />Archived</span>
     : offlineSince && (running || waiting > 0) ? <span className="pill pill-warn"><Warn />{waiting > 0 ? 'Waiting for you' : state.s === 'stopping' ? 'Stopping' : 'Working'}{lastSeen}</span>
     : state.s === 'stopping' ? <span className="pill pill-warn"><Warn />Stopping</span>
-    : waiting > 0 ? <span className="pill pill-warn"><Warn />Waiting for you</span>
+    : waiting > 0 ? <span className="pill pill-acc"><Question />Waiting for you</span>
     : state.s === 'working' ? <span className="pill pill-acc"><span className="spin" style={{ width: 12, height: 12 }} />Working</span>
     : state.s === 'failed' ? <span className="pill pill-bad"><Cross />Failed</span>
     : null
@@ -145,7 +140,6 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
     <div className="page-head">
       <Title sessionId={sessionId} session={session} />
       {pill}
-      {session && <span className="t-meta nowrap">{startedBy(session)}</span>}
       <ChatAddress tab={tab} />
       {session?.branchedFrom && <ForkedFrom id={session.branchedFrom} title={original ? sessionTitle(original) : null} />}
       {state.s === 'working' && !offlineSince && (

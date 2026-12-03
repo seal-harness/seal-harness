@@ -140,8 +140,9 @@ encodeStreamRequest cr =
     other    -> other
 
 -- | Flatten one provider-agnostic message into zero or more Ollama messages.
--- A User message becomes a "user" message (its text, if any) followed by one
--- "tool" message per tool-result block. An Assistant message becomes one
+-- A User message becomes one "tool" message per tool-result block, right
+-- after the calls they answer, followed by a "user" message (its text, if
+-- any), so the person's words are the newest the model sees. An Assistant message becomes one
 -- "assistant" message carrying its text and any tool_calls.
 encMsg :: Message -> [Value]
 encMsg (Message User blocks) =
@@ -155,7 +156,7 @@ encMsg (Message User blocks) =
       toolMsgs =
         [ object ["role" .= ("tool" :: Text), "content" .= renderToolContent isErr parts]
         | CbToolResult _ parts isErr <- blocks ]
-  in userMsg <> toolMsgs
+  in toolMsgs <> userMsg
 encMsg (Message Assistant blocks) =
   let content = T.intercalate "\n" [t | CbText t <- blocks]
       thinking = T.intercalate "\n" [t | CbThinking t <- blocks]

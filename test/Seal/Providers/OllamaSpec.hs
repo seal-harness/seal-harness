@@ -180,6 +180,13 @@ spec = describe "Seal.Providers.Ollama" $ do
         Just [ object ["role" .= ("tool" :: String), "content" .= ("one" :: String)]
              , object ["role" .= ("tool" :: String), "content" .= ("[tool error] two" :: String)] ]
 
+    it "sends tool results before the same message's text, right after their calls" $ do
+      let user = Message User [CbToolResult (ToolCallId "call_0") [TrpText "one"] False, CbText "go on"]
+          req = CompletionRequest (ModelId "m") Nothing [user] [] ToolAuto 16
+      parseMaybe (withObject "req" (.: "messages")) (encodeRequest req) `shouldBe`
+        Just [ object ["role" .= ("tool" :: String), "content" .= ("one" :: String)]
+             , object ["role" .= ("user" :: String), "content" .= ("go on" :: String)] ]
+
     it "includes a tools array only when tools are present" $ do
       let realSchema = object
             [ "type" .= ("object" :: String)

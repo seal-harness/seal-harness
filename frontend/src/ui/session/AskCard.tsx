@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ApprovalScope } from '../../core/api/questions'
 import { CANCELLING, type Approval, type OpenAsk } from '../../core/sessions/asks'
+import { Question } from '../kit/icons'
 
 const Warn = () => (
   <span className="warn" style={{ display: 'flex' }}>
@@ -120,12 +121,12 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
   const cancel = onCancel && s.phase !== 'closed' && !sending ? onCancel : undefined
   return (
     <div
-      className="ask"
+      className="ask is-question"
       role="region"
       aria-label="Question"
       onKeyDown={(e) => { if (e.key === 'Escape' && cancel) { e.preventDefault(); e.stopPropagation(); cancel() } }}
     >
-      <div className="ask-head"><Warn /><span className="t-head">{agent} is waiting for your answer</span></div>
+      <div className="ask-head"><span className="acc" style={{ display: 'flex' }}><Question /></span><span className="t-head">{agent} is waiting for your answer</span></div>
       <div className="card-pad col-12">
         <div className="t-body">{ask.question}</div>
         {s.phase === 'closed' ? (

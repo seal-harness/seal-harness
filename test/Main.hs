@@ -161,6 +161,7 @@ import qualified Seal.Transcript.EntriesSpec
 import qualified Seal.Transcript.OriginSpec
 import qualified Seal.Transcript.ToolPairingSpec
 import qualified Seal.Transcript.InFlightSpec
+import qualified Seal.Transcript.OpenQuestionSpec
 import qualified Seal.Transcript.LastTurnSpec
 import qualified Seal.Transcript.TurnFailureSpec
 import qualified Seal.Transcript.ReconstructSpec
@@ -431,6 +432,7 @@ specs = do
   Seal.Transcript.OriginSpec.spec
   Seal.Transcript.ToolPairingSpec.spec
   Seal.Transcript.InFlightSpec.spec
+  Seal.Transcript.OpenQuestionSpec.spec
   Seal.Transcript.LastTurnSpec.spec
   Seal.Transcript.TurnFailureSpec.spec
   Seal.Transcript.ReconstructSpec.spec

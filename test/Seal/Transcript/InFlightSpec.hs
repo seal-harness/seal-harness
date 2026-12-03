@@ -3,14 +3,16 @@
 module Seal.Transcript.InFlightSpec (spec) where
 
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Data.Aeson (Result (..), fromJSON)
+import Data.Aeson (Result (..), fromJSON, object, (.=))
 import Data.Map.Strict qualified as Map
+import Data.Text (Text)
 import Data.Time (getCurrentTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Handles.Transcript
 import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..))
 import Seal.Transcript.Entries
@@ -38,6 +40,21 @@ failureOf :: EntryRecord -> Maybe TurnFailure
 failureOf e = case fromJSON <$> Map.lookup "failure" (erMeta e) of
   Just (Success f) -> Just f
   _ -> Nothing
+
+-- | Like 'seedAskedSession', with the agent's reply asking the person something.
+seedQuestion :: FilePath -> IO ()
+seedQuestion dir = do
+  seedAskedSession dir
+  now <- getCurrentTime
+  withIndexedTranscript dir $ \h -> do
+    prior <- itwReadConversation h
+    let ask = Message Assistant [CbToolUse (ToolCallId "c1") (OpName "ASK_HUMAN") (object ["question" .= ("Go on?" :: Text)])]
+        entry = EntryRecord
+          { erId = "res-1", erTimestamp = now, erKind = EKResponse, erConvLen = 2
+          , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing
+          , erDurationMs = Nothing, erHarness = Nothing, erCorrelation = Nothing
+          , erMeta = Map.empty }
+    itwRecordAndAck h (IndexedTranscriptWrite (prior <> [ask]) entry)
 
 spec :: Spec
 spec = describe "Seal.Transcript.InFlight" $ do
@@ -93,6 +110,16 @@ spec = describe "Seal.Transcript.InFlight" $ do
         writeFile (turnInFlightPath dir) "entry-abc"
         _ <- repairInterruptedTurns root
         length <$> entriesOf dir `shouldReturn` 2
+        doesFileExist (turnInFlightPath dir) `shouldReturn` False
+
+    it "records no failure for a turn that only waited for the person's answer" $
+      withSystemTempDirectory "seal-inflight" $ \root -> do
+        let dir = root </> "s1"
+        seedQuestion dir
+        writeFile (turnInFlightPath dir) "entry-abc"
+        repaired <- repairInterruptedTurns root
+        repaired `shouldBe` []
+        map erHarness <$> entriesOf dir `shouldReturn` [Nothing, Nothing]
         doesFileExist (turnInFlightPath dir) `shouldReturn` False
 
     it "leaves a session that finished its turn alone" $

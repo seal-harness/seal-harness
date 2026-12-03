@@ -48,6 +48,7 @@ module Seal.Gateway.StreamBroker
   , readLiveReply
   , setNeedsYou
   , needsYouSessions
+  , setLeftAsking
   , setFailedSessions
   , setSessionFailed
   , failedSessions
@@ -117,6 +118,9 @@ data StreamBroker = StreamBroker
   , sbNeedsYou :: TVar (Map.Map SessionId (Int, Int))
     -- ^ The sessions waiting for a person: their open questions and open
     -- approvals, counted. A session with neither is absent.
+  , sbLeftAsking :: TVar (Set SessionId)
+    -- ^ The sessions whose question outlived a restart: no turn waits on it
+    -- any more, the person's next message answers it.
   , sbFailed :: TVar (Set SessionId)
     -- ^ The sessions whose most recent turn failed, as their transcripts
     -- say ('Seal.Transcript.LastTurn').
@@ -132,7 +136,7 @@ newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
   StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
     <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId) <*> newTVarIO Map.empty
-    <*> newTVarIO Map.empty <*> newTVarIO Set.empty <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty <*> newTVarIO Set.empty <*> newTVarIO Set.empty <*> newTVarIO Map.empty
 
 -- | Record how many questions and approvals a session is waiting on.
 setNeedsYou :: StreamBroker -> SessionId -> Int -> Int -> IO ()
@@ -141,7 +145,13 @@ setNeedsYou broker sid questions approvals = atomically $ modifyTVar' (sbNeedsYo
 
 -- | The sessions waiting for a person.
 needsYouSessions :: StreamBroker -> IO (Set SessionId)
-needsYouSessions broker = Map.keysSet <$> readTVarIO (sbNeedsYou broker)
+needsYouSessions broker =
+  Set.union . Map.keysSet <$> readTVarIO (sbNeedsYou broker) <*> readTVarIO (sbLeftAsking broker)
+
+-- | Record the sessions whose question outlived a restart. Each one's next
+-- turn clears its mark ('addLiveTurn').
+setLeftAsking :: StreamBroker -> Set SessionId -> IO ()
+setLeftAsking broker = atomically . writeTVar (sbLeftAsking broker)
 
 -- | Record the sessions whose most recent turn failed.
 setFailedSessions :: StreamBroker -> Set SessionId -> IO ()
@@ -244,7 +254,9 @@ addLiveTurn :: StreamBroker -> SessionId -> Text -> IO LiveTurn
 addLiveTurn broker sid tid = do
   now <- getCurrentTime
   let turn = LiveTurn { _liveTurn_id = tid, _liveTurn_phase = TurnStarting, _liveTurn_startedAt = now }
-  atomically $ modifyTVar' (sbTurns broker) (Map.insertWith (flip (<>)) sid [turn])
+  atomically $ do
+    modifyTVar' (sbTurns broker) (Map.insertWith (flip (<>)) sid [turn])
+    modifyTVar' (sbLeftAsking broker) (Set.delete sid)
   pure turn
 
 -- | Move a live turn to a new phase. Returns the updated turn, or 'Nothing'

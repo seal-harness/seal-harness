@@ -1,6 +1,6 @@
 import { formatAge } from '../time'
 import type { SessionInfo } from '../wire/session'
-import { groupSessions, markFailed, originParts, sessionKind, sessionOrigin } from './list'
+import { groupSessions, markListed, originParts, sessionKind, sessionOrigin, startedText } from './list'
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
@@ -84,8 +84,21 @@ it('gives an age in the four forms', () => {
 it('a listed failed session reads as failed when idle, but working or waiting still shows', () => {
   const lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a'] }
   const idle = { state: { s: 'idle' } as const, waiting: 0, since: null }
-  expect(markFailed(idle, lists, 'a').state).toEqual({ s: 'failed' })
-  expect(markFailed(idle, lists, 'b').state).toEqual({ s: 'idle' })
-  expect(markFailed({ ...idle, state: { s: 'working', turnId: 't' } }, lists, 'a').state.s).toBe('working')
-  expect(markFailed({ ...idle, waiting: 1 }, lists, 'a').state.s).toBe('idle')
+  expect(markListed(idle, lists, 'a').state).toEqual({ s: 'failed' })
+  expect(markListed(idle, lists, 'b').state).toEqual({ s: 'idle' })
+  expect(markListed({ ...idle, state: { s: 'working', turnId: 't' } }, lists, 'a').state.s).toBe('working')
+  expect(markListed({ ...idle, waiting: 1 }, lists, 'a').state.s).toBe('idle')
+})
+
+it('an idle session the server lists as waiting reads as waiting, not failed', () => {
+  const lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: ['a'], failedSessionIds: ['a'] }
+  const idle = { state: { s: 'idle' } as const, waiting: 0, since: null }
+  expect(markListed(idle, lists, 'a')).toMatchObject({ state: { s: 'idle' }, waiting: 1 })
+  expect(markListed({ ...idle, state: { s: 'working', turnId: 't' } }, lists, 'a')).toMatchObject({ state: { s: 'working' }, waiting: 0 })
+})
+
+it('says who started a session: the browser, an agent or a chat channel', () => {
+  expect(startedText(s('a', '', { machine: 'local' }))).toBe('Started in the web app · on local')
+  expect(startedText(s('a', '', { channel: 'agent', agent: 'Coder' }))).toBe('Started by an agent · Coder')
+  expect(startedText(s('a', '', { channel: 'telegram', repoUrl: 'git@github.com:x/seal.git' }))).toBe('Started from Telegram · seal')
 })

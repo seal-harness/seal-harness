@@ -74,6 +74,13 @@ export function sessionOrigin(s: SessionInfo): string {
   return [o.from, o.repo, o.machine && o.machine !== 'local' ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
 }
 
+/** Who started a session, its agent, its repository and its machine, in one line. */
+export function startedText(s: SessionInfo): string {
+  const o = originParts(s)
+  const by = o.web ? 'Started in the web app' : s.channel === 'agent' ? 'Started by an agent' : `Started from ${o.from}`
+  return [by, s.agent, o.repo, o.machine ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
+}
+
 /** True when there isn't a single session yet, archived ones included. */
 export function noSessions(l: Lists): boolean {
   return l.tabSessions.length + l.recentSessions.length + l.archivedSessions.length === 0
@@ -84,8 +91,12 @@ export function isArchived(l: Lists, id: string): boolean {
   return groupSessions(l).archived.some((s) => s.id === id)
 }
 
-/** An idle session the server lists as failed stays marked failed, also after a reload. */
-export function markFailed(status: SessionStatus, l: Lists, id: string): SessionStatus {
-  const listed = l.failedSessionIds?.includes(id) ?? false
-  return listed && status.state.s === 'idle' && status.waiting === 0 ? { ...status, state: { s: 'failed' } } : status
+/**
+ * An idle session shows what the server lists it as, also after a reload:
+ * waiting for a person (a question that outlived a restart of Seal), else failed.
+ */
+export function markListed(status: SessionStatus, l: Lists, id: string): SessionStatus {
+  if (status.state.s !== 'idle' || status.waiting > 0) return status
+  if (l.needsYouSessionIds.includes(id)) return { ...status, waiting: 1 }
+  return l.failedSessionIds?.includes(id) ? { ...status, state: { s: 'failed' } } : status
 }

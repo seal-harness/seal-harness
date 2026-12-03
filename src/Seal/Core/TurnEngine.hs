@@ -93,8 +93,9 @@ import Seal.Core.MessageSource (MessageSource)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
-   broadcastReplyDelivered, broadcastTurnFailure, noteLastTurnOutcome, wrapCapsForAskStatus)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), broadcast, takeNewEntries)
+   broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
+   noteLastTurnOutcome, wrapCapsForAskStatus)
+import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Tab (TabKind (KindAi))
@@ -1679,8 +1680,27 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
     , dwdTopLevel = topLevel
+    , dwdRunStarted = showRunning
     }
   where
+    -- A handoff session's run is not a turn the gateway accepted, so it says
+    -- itself that it works, like the turn engine does for a turn.
+    showRunning childSid = do
+      tid <- ("t_" <>) . harnessIdToText <$> newHarnessId
+      broadcastTurnStarting (tdBroker td) childSid tid
+      broadcastTurnPhase (tdBroker td) childSid tid TurnRunning
+      broadcastHarnessStatus (tdBroker td) childSid "thinking"
+      tellLists
+      pure $ \completed -> do
+        noteLastTurnOutcome (tdBroker td) childSid (sessionDir (tdPaths td) childSid)
+        hasChildren <- hasRunningChildren (bRuntime (tdBaseBackends td)) childSid
+        unless hasChildren (broadcastHarnessStatus (tdBroker td) childSid "idle")
+        stopped <- isAborted =<< lookupOrCreateAbortFlag (tdAbortReg td) childSid
+        broadcastTurnEnded (tdBroker td) childSid tid
+          (if stopped then TurnStopped else if completed then TurnCompleted else TurnFailed)
+        tellLists
+    tellLists = for_ (tdBroker td) $ \broker ->
+      broadcastListsSnapshot broker (tdTabsHandle td) (tdPaths td)
     -- The parent session's front-matter toggle, read from its session.json
     -- (a missing/unreadable meta falls back to the default: front matter
     -- ON, matching every other session).

@@ -55,7 +55,7 @@ import Seal.Channels.Chat.WatchPersist (saveWatchMap, loadWatchMap)
 import Seal.Channels.Config
 import Seal.Core.ChannelKind (ChannelKind (..))
 
-import Seal.Agent.Runtime.Registry (AgentRuntime, hasRunningChildren)
+import Seal.Agent.Runtime.Registry (AgentRuntime, hasRunningChildren, isRunningPeer)
 import Seal.Channel.Cli (Backends (..), newBackends, resolveSessionProvider)
 import Seal.Session.Lock (sessionTurnInFlight)
 import Seal.Channels.Cursor
@@ -117,7 +117,7 @@ import Seal.Providers.OllamaReadinessProbe
   ( ProbesConfig (..), mkOllamaProbes, defaultProbesConfig, defaultTtlMicro, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
-import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceCronWrites, broadcastChanged, restoreFailedLastTurns)
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceCronWrites, broadcastChanged, restoreFailedLastTurns, restoreOpenQuestions)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
 import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking, subscriberCount)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
@@ -571,6 +571,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   restoreFailedLastTurns broker (sessionsRoot paths)
     `catch` (\e -> logIO logger WarningS
                  (ls ("failed sessions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
+  -- Mark the sessions still waiting for an answer to a question the last
+  -- process had open.
+  restoreOpenQuestions broker (sessionsRoot paths)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("open questions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   _ <- (do
           now <- getCurrentTime
           n <- reconcileStaleRuns cronStore now
@@ -962,8 +967,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   _ <- forkIO $ forever $ do
     threadDelay (5 * 60 * 1_000_000)
     void (reconcileStaleThinking broker
-            (\sid -> (||) <$> sessionTurnInFlight (sdLocks sendDeps) sid
-                          <*> hasRunningChildren (bRuntime backends) sid)
+            (\sid -> or <$> sequence
+              [ sessionTurnInFlight (sdLocks sendDeps) sid
+              , hasRunningChildren (bRuntime backends) sid
+              , isRunningPeer (bRuntime backends) sid ])
             (30 * 60))
   -- Fork channel listeners for any configured channel. Each channel gets
   -- its own askReply store; the tab list is shared (passed by the

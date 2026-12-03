@@ -4,7 +4,7 @@ import { AppLink } from '../kit/AppLink'
 import { rowParts, type RowField } from '../../core/sessions/rowFields'
 import { formatAge } from '../../core/time'
 import { findSession, type Lists, type OpenTab } from '../../core/wire/session'
-import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
+import { ChevronDown, ChevronRight, IdleDot, Question, WarnTriangle } from '../kit/icons'
 import { TabBadge } from './ChatAddress'
 
 const Dot = () => <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="4" /></svg>
@@ -19,7 +19,7 @@ const Cross = () => (
 export function HarnessMark({ tab, activity = null }: { tab: OpenTab; activity?: HarnessActivity | null }) {
   const text = statusText(tab)
   if (isDead(tab)) return <span className="srow-icon bad" role="img" aria-label={text}><Cross /></span>
-  if (activity === 'needs-you') return <span className="srow-icon warn" role="img" aria-label="Needs you"><WarnTriangle /></span>
+  if (activity === 'needs-you') return <span className="srow-icon acc" role="img" aria-label="Needs you"><Question /></span>
   if (activity === 'working') return <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
   if (activity === 'failed') return <span className="srow-icon bad" role="img" aria-label="Failed"><Cross /></span>
   if (tab.status === 'running') return <span className="srow-icon ok" role="img" aria-label={text}><Dot /></span>

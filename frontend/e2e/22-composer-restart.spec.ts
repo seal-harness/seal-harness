@@ -57,6 +57,10 @@ test('a question cut off by a restart is still shown, and a choice answers it as
   const card = page.getByRole('region', { name: 'Question' })
   await expect(card).toContainText('Proceed?')
   await expect(card).toContainText('Seal restarted while this question was open.')
+  // It waits for a person; nothing failed.
+  await expect(page.locator('.page-head .pill')).toHaveText('Waiting for you')
+  await expect(page.locator('.srow.is-active [aria-label="Needs you"]')).toBeVisible()
+  await expect(page.getByRole('article', { name: 'Turn failed' })).toHaveCount(0)
   // The box is not held up by it.
   await expect(page.locator('.composer')).not.toContainText('Answer the question above first.')
   await card.getByRole('button', { name: 'Yes' }).click()

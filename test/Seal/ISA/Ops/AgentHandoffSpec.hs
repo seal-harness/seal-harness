@@ -24,6 +24,9 @@ import Seal.Agent.Runtime.Registry
   , newAgentRuntime
   , listAgents
   , aiParentSession
+  , aiStatus
+  , hasRunningChildren
+  , AgentStatus (Running)
   )
 import Seal.Config.Paths (SealPaths (..), sessionDir)
 import Seal.Core.Types (SessionId, mkSystemSessionId)
@@ -448,6 +451,27 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
         case insts of
           [i] -> aiParentSession i `shouldBe` sampleSession
           _   -> expectationFailure "expected exactly one registered instance"
+    it "a running handoff does not keep the caller busy: it is a peer, not a child" $ do
+      withSystemTempDirectory "seal-handoff-idle" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        let wiring = mkWiringAt paths backend rt pauseFlag
+            slowWorker d s t h = threadDelay 2000000 >> recordingWorker ran d s t h
+        r <- runTestApp (opRun (agentManageOp wiring (stubDeps slowWorker)) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                      , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        insts <- listAgents rt
+        map aiStatus insts `shouldBe` [Running]
+        hasRunningChildren rt sampleSession `shouldReturn` False
+
     it "appends the handoff completion to the CALLER's sidecar (visible in the parent transcript)" $ do
       withSystemTempDirectory "seal-handoff-sidecar" $ \tmp -> do
         let paths = samplePathsAt tmp

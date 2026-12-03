@@ -39,6 +39,7 @@ module Seal.Gateway.Broadcast
   , broadcastNeedsYou
   , noteLastTurnOutcome
   , restoreFailedLastTurns
+  , restoreOpenQuestions
   ) where
 
 import Data.Aeson (object, (.=))
@@ -60,6 +61,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (OpName (..), SessionId, mkSessionId, sessionIdText)
+import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
 import Seal.Transcript.LastTurn (sessionLastTurnFailed, sessionsWithFailedLastTurn)
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastMachinesChanged)
@@ -71,7 +73,7 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , failedSessions, needsYouSessions, setFailedSessions, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
+  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
   , workingSessions )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (TabsHandle)
@@ -376,3 +378,10 @@ restoreFailedLastTurns :: StreamBroker -> FilePath -> IO ()
 restoreFailedLastTurns broker root = do
   names <- sessionsWithFailedLastTurn root
   setFailedSessions broker (Set.fromList (rights (map mkSessionId (Set.toList names))))
+
+-- | At start-up, mark the sessions under the sessions folder that still wait
+-- for the answer to a question, without telling anyone.
+restoreOpenQuestions :: StreamBroker -> FilePath -> IO ()
+restoreOpenQuestions broker root = do
+  names <- sessionsWaitingForAnswer root
+  setLeftAsking broker (Set.fromList (rights (map mkSessionId (Set.toList names))))

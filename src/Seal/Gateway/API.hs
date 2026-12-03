@@ -4355,7 +4355,7 @@ handleSessionState deps sid = do
       background <- case adSend deps of
         Just sendDeps -> do
           insts <- listAgents (bRuntime (sdBackends sendDeps))
-          pure (length [ () | i <- insts, aiParentSession i == sid, aiStatus i `elem` [Starting, Running] ])
+          pure (length [ () | i <- insts, aiParentSession i == sid, not (aiPeer i), aiStatus i `elem` [Starting, Running] ])
         Nothing -> pure 0
       let questionsNow = maybe (pure []) (\sd -> pendingForSession (sdAskReply sd) sid) (adSend deps)
           readState broker n = do

@@ -101,7 +101,7 @@ import Seal.Agent.Runtime.Registry
   ( AgentInstance (..), AgentRuntime, AgentStatus (..)
   , agentInstanceBySubagentId
   , interruptAgent, listAgents
-  , registerCompletedAgentResult, registerRunningAgent, stopAgent )
+  , registerCompletedAgentResult, registerRunningAgent, registerRunningPeer, stopAgent )
 import Seal.Agent.Runtime.RunRecord qualified as RunRecord
   ( RunRecordRegistry, shouldDeferDelivery )
 import Seal.Config.Paths (SealPaths)
@@ -1105,12 +1105,11 @@ handleHandoff wiring handoffDeps v = do
                 globalLogIO DebugS (ls ("[handoff] firing onIdleCompletion hook: subagent=" <> subagentIdText (crSubagentId result)))
                 forM_ (aswOnIdleCompletion wiring) id
               spawnCb :: SpawnCallback
-              -- WU-4: register the SPAWNING session as the parent — the
-              -- registry's aiParentSession is what hasRunningChildren
-              -- filters, so a self-parented registration lied about the
-              -- lineage and broke idle gating for the caller.
+              -- WU-4: register the SPAWNING session as the parent. The
+              -- session is a peer though, so it does not keep the caller
+              -- from going idle ('hasRunningChildren').
               spawnCb sid def childSid =
-                registerRunningAgent runtime (adId def) sid parentSid childSid 0
+                registerRunningPeer runtime (adId def) sid parentSid childSid 0
           eSpawnInfos <- liftIO (runDelegateAsync
                                    cfg
                                    (aswPauseFlag wiring)

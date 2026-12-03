@@ -149,6 +149,7 @@ library
         Seal.Transcript.Origin
         Seal.Transcript.ToolPairing
         Seal.Transcript.InFlight
+        Seal.Transcript.OpenQuestion
         Seal.Transcript.LastTurn
         Seal.Transcript.TurnFailure
         Seal.Transcript.Reconstruct
@@ -567,6 +568,7 @@ test-suite tests
         Seal.Transcript.OriginSpec
         Seal.Transcript.ToolPairingSpec
         Seal.Transcript.InFlightSpec
+        Seal.Transcript.OpenQuestionSpec
         Seal.Transcript.LastTurnSpec
         Seal.Transcript.TurnFailureSpec
         Seal.Transcript.ReconstructSpec

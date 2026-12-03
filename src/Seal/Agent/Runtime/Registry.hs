@@ -25,6 +25,7 @@ module Seal.Agent.Runtime.Registry
   , newAgentRuntime
   , startAgent
   , registerRunningAgent
+  , registerRunningPeer
   , registerCompletedAgent
   , registerCompletedAgentResult
   , stopAgent
@@ -33,6 +34,7 @@ module Seal.Agent.Runtime.Registry
   , agentStatus
   , agentInstanceBySubagentId
   , hasRunningChildren
+  , isRunningPeer
   ) where
 
 import Control.Concurrent
@@ -83,6 +85,9 @@ data AgentInstance = AgentInstance
     -- running, 'Just' after completion). Populated by
     -- 'registerCompletedAgentResult'. Allows 'AGENT_STATUS' to return
     -- summary + child_session + exit_reason after the child finishes.
+  , aiPeer       :: Bool
+    -- ^ A handoff session: spawned by 'aiParentSession' but a top-level
+    -- session of its own, so it never keeps that session busy.
   } deriving stock (Eq, Show)
 
 -- | The STM-backed registry of running instances, keyed by 'SubagentId'. No
@@ -102,7 +107,7 @@ hasRunningChildren :: AgentRuntime -> SessionId -> IO Bool
 hasRunningChildren (AgentRuntime tv) parentSid = do
   insts <- readTVarIO tv
   let allInsts = Map.elems insts
-      matching = filter (\i -> aiParentSession i == parentSid) allInsts
+      matching = filter (\i -> aiParentSession i == parentSid && not (aiPeer i)) allInsts
       running = filter (isRunning . aiStatus) matching
       result = not (null running)
   globalLogIO DebugS (ls ("[idle-diag] hasRunningChildren: sid=" <> sessionIdText parentSid
@@ -117,6 +122,12 @@ hasRunningChildren (AgentRuntime tv) parentSid = do
     isRunning Running  = True
     isRunning _        = False
     statusText s = T.pack (show s)
+
+-- | Whether a session is a handoff session whose run has not ended.
+isRunningPeer :: AgentRuntime -> SessionId -> IO Bool
+isRunningPeer (AgentRuntime tv) sid =
+  any (\i -> aiPeer i && aiSession i == sid && aiStatus i `elem` [Starting, Running])
+    . Map.elems <$> readTVarIO tv
 
 -- | Start a new agent instance bound to the given def id + fresh session +
 -- subagent id. The worker action is forked; its 'ThreadId' is recorded.
@@ -142,7 +153,7 @@ startAgent (AgentRuntime tv) aid subagentId parentSession session depth worker =
     if Map.member subagentId insts
       then pure Nothing  -- lost the race; shouldn't happen with random ids
       else do
-        let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing
+        let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing False
         writeTVar tv (Map.insert subagentId inst insts)
         pure (Just inst)
   case mInst of
@@ -162,10 +173,19 @@ startAgent (AgentRuntime tv) aid subagentId parentSession session depth worker =
 -- correct thread. Idempotent: re-registering overwrites.
 registerRunningAgent
   :: AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> ThreadId -> IO ()
-registerRunningAgent (AgentRuntime tv) aid subagentId parentSession session depth tid =
+registerRunningAgent = registerRunning False
+
+-- | 'registerRunningAgent' for a handoff session ('aiPeer').
+registerRunningPeer
+  :: AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> ThreadId -> IO ()
+registerRunningPeer = registerRunning True
+
+registerRunning
+  :: Bool -> AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> ThreadId -> IO ()
+registerRunning peer (AgentRuntime tv) aid subagentId parentSession session depth tid =
   do
     atomically $ do
-      let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing
+      let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing peer
       modifyTVar' tv (Map.insert subagentId inst)
     -- Log outside STM (globalLogIO is IO). This is the critical registration
     -- point: if the bracket cleanup's hasRunningChildren check runs before
@@ -191,7 +211,7 @@ registerCompletedAgent (AgentRuntime tv) aid subagentId parentSession session de
   tid <- myThreadId
   atomically $ do
     insts <- readTVar tv
-    let inst = AgentInstance aid subagentId session Stopped tid depth parentSession Nothing
+    let inst = AgentInstance aid subagentId session Stopped tid depth parentSession Nothing False
     writeTVar tv (Map.insert subagentId inst insts)
 
 -- | Register a completed async child's result in the runtime registry.

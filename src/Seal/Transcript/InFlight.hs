@@ -32,6 +32,7 @@ import Control.Monad (filterM, forM, unless)
 import Data.Aeson (Value (..), toJSON)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -44,6 +45,7 @@ import Seal.Handles.Transcript
   ( IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript )
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+import Seal.Transcript.OpenQuestion (waitsForAnswer)
 import Seal.Transcript.TurnFailure
 
 -- | The in-flight mark of the session whose directory is given.
@@ -101,7 +103,8 @@ recordTurnFailureEntry tHandle entryId now failure = do
   itwRecordAndAck tHandle (IndexedTranscriptWrite (prior <> [renderForModel failure]) entry)
 
 -- | For each session under @root@ still marked in flight, record that its
--- turn was cut off and remove the mark. Returns the sessions repaired, each
+-- turn was cut off and remove the mark. A turn cut off while it waited for
+-- the person's answer only loses its mark. Returns the sessions repaired, each
 -- with the failure's reference. Run once at start-up, before any turn.
 repairInterruptedTurns :: FilePath -> IO [(Text, Text)]
 repairInterruptedTurns root = do
@@ -111,16 +114,20 @@ repairInterruptedTurns root = do
     else do
       names <- listDirectory root
       marked <- filterM (doesFileExist . turnInFlightPath . (root </>)) names
-      forM marked $ \name -> do
+      fmap catMaybes $ forM marked $ \name -> do
         let dir = root </> name
         raw <- BS.readFile (turnInFlightPath dir)
         let stored = T.strip (TE.decodeUtf8With lenientDecode raw)
         entryId <- if T.null stored then harnessIdToText <$> newHarnessId else pure stored
         let failure = interruptedFailure entryId
-        withIndexedTranscript dir $ \tHandle -> do
+        cutOffWaiting <- withIndexedTranscript dir $ \tHandle -> do
           entries <- itwReadEntries tHandle
-          unless (any ((== entryId) . erId) entries) $ do
+          -- A turn that only waited for the person has not failed: its
+          -- question is still there to answer.
+          waiting <- waitsForAnswer <$> itwReadConversation tHandle
+          unless (waiting || any ((== entryId) . erId) entries) $ do
             now <- getCurrentTime
             recordTurnFailureEntry tHandle entryId now failure
+          pure waiting
         clearMark dir
-        pure (T.pack name, tfRef failure)
+        pure (if cutOffWaiting then Nothing else Just (T.pack name, tfRef failure))

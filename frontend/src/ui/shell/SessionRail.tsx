@@ -6,7 +6,7 @@ import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
 import { clockTime } from '../../core/transcript/messages'
 import { sessionTitle, type Lists, type OpenTab, type SessionInfo } from '../../core/wire/session'
-import { ChevronDown, ChevronRight, IdleDot, WarnTriangle } from '../kit/icons'
+import { ChevronDown, ChevronRight, IdleDot, Question } from '../kit/icons'
 import type { Unread } from '../../core/sessions/unread'
 import { usePorts, useStore } from '../bind/core'
 import { RowFieldsChooser } from './RowFieldsChooser'
@@ -50,7 +50,7 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
       aria-current={active ? 'page' : undefined}
     >
       {kind === 'needs-you'
-        ? <span className="srow-icon warn" role="img" aria-label="Needs you"><WarnTriangle /></span>
+        ? <span className="srow-icon acc" role="img" aria-label="Needs you"><Question /></span>
         : kind === 'working'
         ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
         : kind === 'failed'

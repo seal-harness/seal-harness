@@ -30,11 +30,11 @@ module Seal.Agent.Runtime.Delegation.Worker
   ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, catch, mask, onException)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -298,6 +298,11 @@ data DelegationWorkerDeps = DelegationWorkerDeps
     -- becomes @sessions\/\<sid\>@ (visible to @SESSION_LIST@), the
     -- metadata has @smParent = Nothing@, the lineage is @[sid]@ only,
     -- and the delegation depth is 0.
+  , dwdRunStarted :: SessionId -> IO (Bool -> IO ())
+    -- ^ Called when a top-level session's run starts (its meta is saved, its
+    -- checkout and turn follow): shows the session as working. The returned
+    -- action is called once the run ended, however it ended, with whether
+    -- it completed without crashing. Not called for nested children.
   }
 
 -- | The child's prompt capability: children cannot prompt the human —
@@ -359,95 +364,107 @@ mkDelegateWorker deps agentDef childSid task hooks = do
         -- reserved for genuine final answers (the pre-WU-2 conflation a
         -- textual marker taxonomy could never undo).
         terminalReasonRef <- newIORef (Nothing :: Maybe ChildExitReason)
-        summaryRef <- newIORef (Nothing :: Maybe Text)
-        stopFanoutDoneRef <- newIORef False
-        let capturingCaps = def
-              { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
-              , ccStreaming    = False  -- children: capture final summary, no per-delta sends
-              , ccPrompt       = childCcPrompt
-              }
-        -- The child's full lineage, self first: the child's own id
-        -- prepended to the parent's baked chain. Passed into the
-        -- registry seam so the child's session ops get the whole chain.
-        -- For top-level (handoff): lineage is just [childSid] — no parent chain.
-        let childLineage = if topLevel
-                             then [childSid]
-                             else childSid : dwdParentLineage deps
-        childReg <- dwdChildRegistry deps childLineage agentDef childDepth
-                                      (effectiveRole (adRole agentDef) (ctRole task))
-                                      childSid capturingCaps
-        let anchor = if ctIsolateWorkdir task then Nothing else dwdParentWorkdir deps
-        childUioEnv <- dwdMkUIOEnv deps anchor childSid
-        childSystem <- dwdChildSystemPrompt deps agentDef task
-        childAbortFlag <- dwdAbortFlag deps childSid
-        childRepeatTrack <- dwdRepeatTrack deps childSid
-        -- Handoff: materialize the session's repo in its OWN workdir (the
-        -- task set @ctIsolateWorkdir@, so @dwdMkUIOEnv@ above built a fresh
-        -- per-session workdir) through the audited SETUP_REPO opcode — the
-        -- same op the gateway's setup-repo endpoint and @/new -r@ dispatch.
-        -- It gets the same arguments the creating session used (url +
-        -- branch). Runs BEFORE the first turn so the goal sees a checkout.
-        case mRepo of
-          Nothing -> pure ()
-          Just repo -> do
-            cloneDeps <- runUIOWithEnv childUioEnv uioCdCloneDeps
-            runApp (dwdAppEnv deps) $
-              dispatchHandoffRepo childTHandle
-                (handoffRepoRegistry cloneDeps (dwdAutonomy deps)
-                   (rtSelectable (uieMachines childUioEnv)))
-                childUioEnv (dwdToolTimeout deps) childAbortFlag
-                repo (Just (dwdChannel deps))
-        -- Capture the final answer via 'aeOnStop': the loop's
-        -- final-answer path calls 'notifyStop' (the replyFanout hook)
-        -- rather than 'ccSend' — the double-delivery fix. The
-        -- summaryRef-capture hooks BOTH, taking the last write.
-        let childEnvOnStop = Just (\t -> atomicModifyIORef' summaryRef (const (Just t, ())))
-        let env = AgentEnv
-              { aeProvider   = prov
-              , aeProviderLabel = providerLabel agentDef
-              , aeModel      = model
-              , aeSystem     = childSystem
-              , aeRegistry   = childReg
-              , aeTranscript = childTHandle
-              , aeBackend    = localBackend
-              , aeUIOEnv     = childUioEnv
-              , aeCaps       = capturingCaps
-              , aeSession    = childSid
-              , aeMaxTurns   = 90
-              , aeChannel    = dwdChannel deps
-              , aeMessageSource = Nothing
-              , aeAutonomy   = dwdAutonomy deps
-              , aeApprovals  = dwdApprovals deps
-              , aeDebugRequestsPath = Nothing
-                  , aeDebugResponsePath = Nothing
-                  , aeMaxModelRetries = 3
-                  , aeRetryBaseDelayMs = 1000
-              , aeOnEntry    = dwdOnEntry deps childSid
-              , aeOnUserMessage = Nothing
-              , aeOnStop     = childEnvOnStop
-              , aeStopFanoutDone = stopFanoutDoneRef
-              , aeOnToolCall = \_ _ -> pure ()
-              , aeOnTextDelta = Nothing
-              , aeOnDemandSchemas = dwdOnDemand deps
-              , aeLogPath    = Nothing
-               , aeAbortFlag  = childAbortFlag
-               , aeRepeatTrack = childRepeatTrack
-               , aeToolTimeout = dwdToolTimeout deps
-              , aeStreamTimeout = dwdStreamTimeout deps
-              }
-        catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
-          writeIORef terminalReasonRef (Just CerError)
-          reportChildFailure childTHandle childSid e
-        summary <- readIORef summaryRef
-        fanoutDone <- readIORef stopFanoutDoneRef
-        terminalReason <- readIORef terminalReasonRef
-        let exitReason = resolveExitReason summary fanoutDone terminalReason
-        -- Token counts: the child's per-turn usage is recorded in the
-        -- transcript entries; we don't aggregate them here (would require
-        -- reading entries.jsonl). Report 0 for now — a follow-up can sum
-        -- the child's EKResponse entries.
-        pure (ChildWorkerOutcome summary exitReason 0 0 (Just childSid))
+        let started = if topLevel then dwdRunStarted deps childSid else pure (const (pure ()))
+            ended finish exitCase = do
+              crashed <- isJust <$> readIORef terminalReasonRef
+              finish (not crashed && exitCase)
+        generalRun started ended $ do
+          summaryRef <- newIORef (Nothing :: Maybe Text)
+          stopFanoutDoneRef <- newIORef False
+          let capturingCaps = def
+                { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
+                , ccStreaming    = False  -- children: capture final summary, no per-delta sends
+                , ccPrompt       = childCcPrompt
+                }
+          -- The child's full lineage, self first: the child's own id
+          -- prepended to the parent's baked chain. Passed into the
+          -- registry seam so the child's session ops get the whole chain.
+          -- For top-level (handoff): lineage is just [childSid] — no parent chain.
+          let childLineage = if topLevel
+                               then [childSid]
+                               else childSid : dwdParentLineage deps
+          childReg <- dwdChildRegistry deps childLineage agentDef childDepth
+                                        (effectiveRole (adRole agentDef) (ctRole task))
+                                        childSid capturingCaps
+          let anchor = if ctIsolateWorkdir task then Nothing else dwdParentWorkdir deps
+          childUioEnv <- dwdMkUIOEnv deps anchor childSid
+          childSystem <- dwdChildSystemPrompt deps agentDef task
+          childAbortFlag <- dwdAbortFlag deps childSid
+          childRepeatTrack <- dwdRepeatTrack deps childSid
+          -- Handoff: materialize the session's repo in its OWN workdir (the
+          -- task set @ctIsolateWorkdir@, so @dwdMkUIOEnv@ above built a fresh
+          -- per-session workdir) through the audited SETUP_REPO opcode — the
+          -- same op the gateway's setup-repo endpoint and @/new -r@ dispatch.
+          -- It gets the same arguments the creating session used (url +
+          -- branch). Runs BEFORE the first turn so the goal sees a checkout.
+          case mRepo of
+            Nothing -> pure ()
+            Just repo -> do
+              cloneDeps <- runUIOWithEnv childUioEnv uioCdCloneDeps
+              runApp (dwdAppEnv deps) $
+                dispatchHandoffRepo childTHandle
+                  (handoffRepoRegistry cloneDeps (dwdAutonomy deps)
+                     (rtSelectable (uieMachines childUioEnv)))
+                  childUioEnv (dwdToolTimeout deps) childAbortFlag
+                  repo (Just (dwdChannel deps))
+          -- Capture the final answer via 'aeOnStop': the loop's
+          -- final-answer path calls 'notifyStop' (the replyFanout hook)
+          -- rather than 'ccSend' — the double-delivery fix. The
+          -- summaryRef-capture hooks BOTH, taking the last write.
+          let childEnvOnStop = Just (\t -> atomicModifyIORef' summaryRef (const (Just t, ())))
+          let env = AgentEnv
+                { aeProvider   = prov
+                , aeProviderLabel = providerLabel agentDef
+                , aeModel      = model
+                , aeSystem     = childSystem
+                , aeRegistry   = childReg
+                , aeTranscript = childTHandle
+                , aeBackend    = localBackend
+                , aeUIOEnv     = childUioEnv
+                , aeCaps       = capturingCaps
+                , aeSession    = childSid
+                , aeMaxTurns   = 90
+                , aeChannel    = dwdChannel deps
+                , aeMessageSource = Nothing
+                , aeAutonomy   = dwdAutonomy deps
+                , aeApprovals  = dwdApprovals deps
+                , aeDebugRequestsPath = Nothing
+                    , aeDebugResponsePath = Nothing
+                    , aeMaxModelRetries = 3
+                    , aeRetryBaseDelayMs = 1000
+                , aeOnEntry    = dwdOnEntry deps childSid
+                , aeOnUserMessage = Nothing
+                , aeOnStop     = childEnvOnStop
+                , aeStopFanoutDone = stopFanoutDoneRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = dwdOnDemand deps
+                , aeLogPath    = Nothing
+                 , aeAbortFlag  = childAbortFlag
+                 , aeRepeatTrack = childRepeatTrack
+                 , aeToolTimeout = dwdToolTimeout deps
+                , aeStreamTimeout = dwdStreamTimeout deps
+                }
+          catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
+            writeIORef terminalReasonRef (Just CerError)
+            reportChildFailure childTHandle childSid e
+          summary <- readIORef summaryRef
+          fanoutDone <- readIORef stopFanoutDoneRef
+          terminalReason <- readIORef terminalReasonRef
+          let exitReason = resolveExitReason summary fanoutDone terminalReason
+          -- Token counts: the child's per-turn usage is recorded in the
+          -- transcript entries; we don't aggregate them here (would require
+          -- reading entries.jsonl). Report 0 for now — a follow-up can sum
+          -- the child's EKResponse entries.
+          pure (ChildWorkerOutcome summary exitReason 0 0 (Just childSid))
   where
+    -- The end is told on every way out, an async kill included.
+    generalRun :: IO f -> (f -> Bool -> IO ()) -> IO r -> IO r
+    generalRun started ended act = mask $ \restore -> do
+      finish <- started
+      r <- restore act `onException` ended finish False
+      ended finish True
+      pure r
     providerLabel d = if T.null (adProvider d) then "ollama" else adProvider d
 
 -- | The structural exit reason. A crash reason recorded by the catch
