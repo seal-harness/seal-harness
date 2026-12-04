@@ -1,15 +1,17 @@
 import { obj, str } from '../decode'
-import type { Ports } from '../ports'
+import type { HttpRequest, Ports } from '../ports'
 import { perf } from '../perf/perf'
 import { isSettingsUnreadable, isVaultLocked, request, requestFile } from './client'
 
 function portsWith(http: Ports['http']) {
   const timers: (() => void)[] = []
+  // Every request handed to the transport, so a test can look at the signal it carried.
+  const seen: HttpRequest[] = []
   const ports = {
     clock: { now: () => 0, setTimer: (_: number, fn: () => void) => (timers.push(fn), () => {}) },
-    http,
+    http: (req: HttpRequest) => (seen.push(req), http(req)),
   } as unknown as Ports
-  return { ports, fireTimers: () => timers.forEach((fn) => fn()) }
+  return { ports, seen, fireTimers: () => timers.forEach((fn) => fn()) }
 }
 
 const named = obj({ name: str })
@@ -98,4 +100,35 @@ it('while the performance panel is on, a request is timed under its route, with 
   }
   await request(p.ports, { method: 'GET', path: '/api/lists' }, (v) => v)
   expect(perf.get().operations.size).toBe(0)
+})
+
+describe('a caller-supplied signal', () => {
+  it('aborting it aborts the request that is in flight, so a superseded ask is cancelled, not merely ignored', async () => {
+    const hang = portsWith((req) => new Promise((_, reject) => req.signal!.addEventListener('abort', () => reject(new Error('aborted')))))
+    const caller = new AbortController()
+    const pending = request(hang.ports, { method: 'POST', path: '/api/sessions/suggest', body: {} }, named, 15_000, caller.signal)
+    caller.abort()
+    expect(await pending).toMatchObject({ ok: false, error: { kind: 'unknown' } })
+    // The signal the gateway's request carried is the one that was aborted, so the
+    // transport really stopped — not just the answer being thrown away on arrival.
+    expect(hang.seen[0]?.signal?.aborted).toBe(true)
+  })
+
+  it('the deadline still fires on its own when the caller has no signal to give', async () => {
+    const hang = portsWith((req) => new Promise((_, reject) => req.signal!.addEventListener('abort', () => reject(new Error('aborted')))))
+    const late = request(hang.ports, { method: 'GET', path: '/x' }, named, 15_000, undefined)
+    hang.fireTimers()
+    expect(await late).toMatchObject({ ok: false, error: { kind: 'unknown', message: 'No answer in time.' } })
+    expect(hang.seen[0]?.signal?.aborted).toBe(true)
+  })
+
+  it('a signal that is already aborted gives no answer rather than a request nobody wanted', async () => {
+    const p = portsWith(async () => ({ status: 200, body: { name: 'a' } }))
+    const caller = new AbortController()
+    caller.abort()
+    expect(await request(p.ports, { method: 'GET', path: '/x' }, named, 15_000, caller.signal))
+      .toMatchObject({ ok: false, error: { kind: 'unknown' } })
+    // An already-aborted signal sends nothing at all, as the browser's own request would.
+    expect(p.seen).toEqual([])
+  })
 })
