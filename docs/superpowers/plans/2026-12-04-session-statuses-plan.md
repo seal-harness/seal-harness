@@ -196,6 +196,18 @@ per-session `sessionStatus`; `archivedSessions` is **unchanged by this feature**
   `'active'`, and one with no `statusSections` decodes as `[]`, so an older server
   renders rather than failing to decode.
 
+**A test guards the previous app, not just a claim.** "The previous app is
+untouched" is currently an assertion in prose; the plan has to *enforce* it. It
+cannot be fully enforced — WU3 edits `core/wire/session.ts` and `core/sessions/list.ts`,
+files the previous app reads (`SessionPage.tsx:15`, `main.tsx:7`) — so the guard is:
+the three legacy wire fields decode to exactly today's shape, and a legacy-marker
+session still appears in `archivedSessions`. Assert both in `ApiSpec`, and add a
+`core/wire/session.test.ts` case that a payload matching today's server (no
+`sessionStatus`, no `statusSections`) still yields the same `tabSessions` /
+`recentSessions` / `archivedSessions` arrays. What the plan must *not* claim is that
+no shared file changes; it claims instead that no *behaviour* the previous app
+relies on changes, and tests it.
+
 **Verify.** `make check`; existing frontend tests pass untouched.
 
 **Files.** `Partition.hs`, `ListsSnapshot.hs` (both), `SessionJson.hs`, `API.hs`,
@@ -210,6 +222,24 @@ per-session `sessionStatus`; `archivedSessions` is **unchanged by this feature**
 then released, because `handleSend` returns before the forked turn runs. A message
 **with attachments** promotes. An **answer** to a pending question promotes. A
 `/bg` session does not.
+
+**A4 reaches a third entry point the first draft missed.** Amended A4 says *any
+message whose text a person sent* promotes — web, chat channel, **or the answer to
+a pending question**. The web app answers through `POST
+/api/sessions/:id/questions/:qid/answer`, which goes to `handleAnswerDelivery` /
+`handleAnswerTextDelivery` (`API.hs:687,692` → `Send.hs:1367,1386`) and **never
+reaches `startPlainTurnWith` and never returns `SendAnswer`**. Those are chat-channel
+paths only. So the promotion has **three** call sites, not two, and WU4's RED must
+cover all three:
+
+| Entry point | Path | Covered by |
+|---|---|---|
+| Plain text, and plain + attachments | `startPlainTurnWith` | the snippet below |
+| Answer on a chat channel | the `SendAnswer` branch of `handleSendTurnWithAttachments` | same write |
+| **Answer in the web app** | `handleAnswerDelivery` / `handleAnswerTextDelivery` | **same write, separate call site** |
+
+**RED (in addition to the cases above):** answering a question from the web
+endpoint on a parked session promotes it to `active`.
 
 **GREEN.** `Send.hs` — in `startPlainTurnWith`, before `forkIOLogged`:
 `when (shouldAutoTab meta)` (the `/bg` test, reused rather than duplicated), read
@@ -302,10 +332,17 @@ boundaries at local midnight, Monday week start, month start; `visible` —
 identity".
 
 **GREEN.** `core/sessions/history.ts` (`HistoryWindow`, `parseHistoryWindow`,
-`createHistoryWindow`, `withinWindow`, `historyStart`), `visible()` in `list.ts`
-taking a `tabbed` set (tab presence is not on `SessionInfo`), and the rail-foot
-control: a `radiogroup` named `Show history`, persisted under `sharedStore`,
-defaulting to `all`.
+`createHistoryWindow`, `withinWindow`, `historyStart`), `visible()` in
+`list.ts` taking a `tabbed` set — **and only that one extra input**, because the
+needs-you half of "never hides a session that is waiting for you" needs no new data
+path: `SessionGroups` already carries `needsYou`, built from
+`Lists.needsYouSessionIds` (`wire/session.ts:101,113`). Tab presence is the only
+half that is *not* derivable, because it lives on `Lists.tabs` rather than on
+`SessionInfo`. Stating which half needs a parameter and which does not is the
+difference between a signature an implementer can satisfy and one they cannot.
+
+The rail-foot control: a `radiogroup` named `Show history`, persisted under
+`sharedStore`, defaulting to `all`.
 
 **Verify.** `make check`.
 
