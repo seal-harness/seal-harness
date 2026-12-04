@@ -198,8 +198,17 @@ the same `lists` document already carries `tabs[].status` meaning harness
 liveness (`running|idle|exited|orphaned`). Two vocabularies under one key is a
 trap.
 
-`ListsSnapshotWire` gains **`statusSections`**: `[{status, sessions}]` for
-`backlog`, `done`, `canceled`, empty groups omitted, in `settableStatuses` order.
+`ListsSnapshotWire` gains **`statusSections`**: `[{status, sessions}]` for **all
+four** statuses — `active`, `backlog`, `done`, `canceled` — empty groups omitted,
+in `settableStatuses` order.
+
+It carries `active` too, and that is not an afterthought. An earlier draft
+populated it with the three parked statuses only and then said "the rail groups
+from `statusSections` and only from there", which is self-contradictory: Active
+sessions would have had no group to come from, so the completeness claim was
+false at the top of the list. Including `active` makes `statusSections` a
+*total* projection of the session space by status, and the rail has exactly one
+input.
 
 **`archivedSessions` is populated from status `done`, not emptied.** Emptying it
 would leave the field decoding but always empty, silently blanking the previous
@@ -240,10 +249,9 @@ documented invariant ("no tab-backed session is in `recentSessions`") holds.
 
 **The new field is additive and does not come from that partition:**
 
-- `psByStatus` (wire `statusSections`) — `[{status, sessions}]` for `backlog`,
-  `done`, `canceled`, **tab or no tab**, in `settableStatuses` order, empty groups
-  omitted. This is a *projection of the whole input by status*, not a third
-  bucket.
+- `psByStatus` (wire `statusSections`) — `[{status, sessions}]` for **all four**
+  statuses, **tab or no tab**, in `settableStatuses` order, empty groups omitted.
+  This is a *projection of the whole input by status*, not a third bucket.
 
 An earlier draft made `psTabSessions` mean "tabbed **and** active" and
 `psRecentSessions` "status active, tab or not". That was wrong twice over: the
@@ -257,18 +265,21 @@ does the new rail put this row in — and nothing consumes it as a partition.
 `tabSessions` and `recentSessions` are not inputs to the rail's grouping any
 more; a tab is a badge (`sessionTab`), never a section. That is what makes
 "marking a session Done moves it to Done" true even when the session keeps its
-tab, and it is why no session can be in zero sections: every non-`/bg` session
-appears in exactly one status group by construction.
+tab, and — because `statusSections` is a total projection including `active` —
+it is why no session can be in zero sections: every non-`/bg` session appears in
+exactly one status group by construction.
 
-`/bg` sessions (`smChannel == "bg"`) are excluded from `statusSections` and from
-`recentSessions` in the projection the *rail* reads. They remain in
-`recentSessions` on the wire so the previous app is untouched; the rail filters
-them client-side by `channel`. Stating the split matters: the requirement is
-about the rail, not the REST surface.
+`/bg` sessions (`smChannel == "bg"`) are excluded from `statusSections`. That is
+the one hole in the totality above, and it is deliberate: they must never appear
+in the rail (requirement 8). They stay in `tabSessions`/`recentSessions` on the
+wire — unchanged — so the previous app is untouched. The requirement is about the
+rail, not the REST surface, so the difference belongs in the projection, not in
+the legacy fields.
 
 Mutual exclusion and completeness are QuickCheck properties over the three legacy
 buckets (unchanged behaviour, worth pinning), plus a completeness property over
-`statusSections` alone. §6.1 says why the generators are new work.
+`statusSections` alone — over the input minus `/bg` minus harness-held sessions,
+per §3.2. §6.1 says why the generators are new work.
 
 ### 2.5 Route — `PUT /api/sessions/:id/status`
 
@@ -470,6 +481,16 @@ listed under its harness, not under its status, so setting such a session to
 Backlog does not move its row while the harness holds it. The status is stored
 and applies the moment the harness releases it.
 
+**This is a second, narrower hole in the totality claim**, and it must be stated
+or the two sections contradict each other: `harnessSessionIds` removes those
+sessions from the session grouping, so they are not in a status section while a
+harness holds them. They are still reachable — in the `Harnesses` group, which is
+one row per harness and links to `HarnessPage` — so "no session is lost" holds,
+but "exactly one status section" does not for them. The completeness property is
+therefore stated over the input *minus* `/bg` **minus** harness-held sessions, and
+`list.test.ts` asserts the harness-held case explicitly rather than leaving it to
+be discovered as a bug.
+
 **`core/sessions/list.test.ts` needs real rewriting, not a rename.**
 `groupSessions` currently returns `idle` and `archived`, and those are asserted
 directly (`:16-17`, `:45`, `:48`, `:61`). Those assertions must be *replaced* by
@@ -477,6 +498,8 @@ status-based ones, not deleted: the cases they cover — a session that is neith
 tabbed nor busy, and one that was archived — are exactly the cases the new
 grouping must get right. Deleting them would remove coverage of the behaviour
 being changed, which the frontend rules forbid ("tests are not weakened").
+It gains the two cases nothing else covers: a harness-held session (it leaves
+the status grouping and appears under its harness) and a `/bg` session (absent).
 
 ### 3.3 The window — `core/sessions/history.ts` (new)
 
