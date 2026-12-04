@@ -280,6 +280,14 @@ harness works in (they are listed under their harness, as today). Ordering keeps
 today's `RANK` (needs-you → failed → unread → idle → working), which is
 independent of status and still useful inside Active.
 
+**`core/sessions/list.test.ts` needs real rewriting, not a rename.**
+`groupSessions` currently returns `idle` and `archived`, and those are asserted
+directly (`:16-17`, `:45`, `:48`, `:61`). Those assertions must be *replaced* by
+status-based ones, not deleted: the cases they cover — a session that is neither
+tabbed nor busy, and one that was archived — are exactly the cases the new
+grouping must get right. Deleting them would remove coverage of the behaviour
+being changed, which the frontend rules forbid ("tests are not weakened").
+
 ### 3.3 The window — `core/sessions/window.ts` (new)
 
 ```ts
