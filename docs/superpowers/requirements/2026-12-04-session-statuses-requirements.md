@@ -16,8 +16,12 @@ its tab — the tab set is never mutated by a status change; (A2) the window fil
 by `lastActive`, so a session finished today but last touched last month drops out
 at `This week`, accepted as the crude stopgap's cost; (A3) the status control is
 invisible until hover or keyboard focus — touch devices are out of scope; (A4)
-automatic turns (cron, chat channels) are unchanged and a parked session running
-one renders in its own section with its tab badge. **A5 (restored)**: the
+automatic turns are unchanged in *what they run*, and a parked session running one
+renders in its own section with its tab badge. **Amended 2026-12-04**: any message
+whose text a person sent — from the web app, a chat channel, or as the answer to a
+pending question — promotes that session to `Active` (requirement 8 wins over
+A4's original "chat channels unchanged" wording, which was written before the
+promotion point was known to be the funnel every send reaches). **A5 (restored)**: the
 `Harnesses` group stays exactly as it is — it is live, tested code and the only
 in-app link to the harness page.
 
