@@ -297,6 +297,7 @@ library
          Seal.Gateway.OpenApi
          Seal.Gateway.Health
          Seal.Gateway.Stream
+        Seal.Gateway.Suggest
          Seal.Gateway.StreamBroker
          Seal.Gateway.ToolResultPreview
          Seal.Gateway.Transcript
@@ -547,6 +548,7 @@ test-suite tests
         Seal.Gateway.ServerSpec
         Seal.Gateway.StreamBrokerSpec
         Seal.Gateway.StreamSpec
+        Seal.Gateway.SuggestCandidatesSpec
         Seal.Gateway.StreamHealthSpec
         Seal.Gateway.TranscriptSpec
         Seal.Gateway.OpenApiSpec
