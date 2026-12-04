@@ -970,6 +970,12 @@ The `BlockingProvider` helper moving to `test/Seal/TestHelpers/` needs the same
 two test-side entries. `seal-harness.cabal` and `test/Main.hs` are the repo's
 declared merge hotspots: keep edits minimal and rebase before the PR.
 
+`StoreSpec.hs` also carries requirement 10's second clause, which had no named
+test: write a status, discard every in-memory value, read it back from disk. That
+is what "survives a `seal serve` restart" means at this layer — there is no
+server-side cache to outlive — and it is the assertion that fails if anyone later
+"optimises" the read through a memo. The e2e covers reload; this covers restart.
+
 `StoreSpec.hs` (extend): a pre-planted **symlink** at `status` — write, then
 assert the link's target is untouched and `status` is now a regular file, because
 `renameFile` unlinks a symlink at the destination instead of following it (that
@@ -1003,8 +1009,10 @@ the directory first and validated second would satisfy it, which is exactly the
 ordering §2.2 calls load-bearing; mid-turn
 set succeeds and the turn still completes; `GET /api/lists` carries
 `statusSections` and per-session `sessionStatus`; a legacy-marker session appears
-under `done`; `archivedSessions` still carries the `done` group so the previous
-app keeps rendering.
+under `done`; and `archivedSessions` is **unchanged by this feature** — a
+session with a legacy marker still lands there and a session marked `done` in the
+new app does not (§2.4). Assert both directions, since an earlier draft had this
+test demanding the opposite of what §2.4 specifies.
 
 The mid-turn case **cannot** use `SendSpec`'s `BlockingProvider`: it is defined at
 `SendSpec.hs:212-215` and that module exports only `(spec, turnFailureSpec)`. It
@@ -1094,11 +1102,54 @@ under Backlog; **narrow the window to `Today` and it still shows** (the earlier
 draft said "widen", which was vacuous: Backlog is never filtered, so it shows at
 every setting); promote it back to Active; reload and the status holds.
 
+### 6.4.2 Three claims that had no test
+
+1. **Requirement 13's "each of 1–12 fails without the change."** This is a process
+   claim, and the honest way to discharge it is per-item at review time rather than
+   by a test that cannot exist. §6.1's non-vacuity companions cover the QuickCheck
+   properties only. The plan therefore makes each unit's RED step explicit — the
+   test is written and observed failing before the implementation — which is the
+   evidence requirement 13 asks for, and it is checked at the gate rather than
+   asserted in prose.
+2. **Requirement 3's hover half.** It is one `ParkingMenu.browser.test.tsx` case
+   (CI-only, `npm run test:browser`), asserting the trigger paints at `opacity: 1`
+   on row hover and at rest is `opacity: 0` but still in the tab order. Naming the
+   file matters: the earlier text said "browser-project, CI-only" and named nothing.
+3. **Requirements 6 and 7 are absence assertions** — "no Archive button", "no
+   Restore". Each is paired in the *same* case with a presence assertion (the
+   parking control renders; the composer accepts text), because an absence
+   assertion alone passes against an empty render.
+
 ### 6.5 The regression test the reviewers asked for
 
 Mark a **tabbed** Active session Done and assert it appears under Done — not
 nowhere. That single assertion catches the showstopper, and it belongs in both
 `PartitionSpec` (backend) and `SessionRail.test.tsx` (frontend).
+
+---
+
+### 6.6 The unit sequence, and where the invariant holds
+
+The invariant to keep true at **every commit** is: no session is unreachable from
+the rail, and no session tab is unclosable.
+
+| # | Unit | Invariant |
+|---|---|---|
+| 1 | `Seal.Session.Status`, `sessionStatusPath`, read/update, `writeFileAtomic0600`, wiring ×3, `StatusSpec` + `StoreSpec` | **holds** — nothing reads status yet |
+| 2 | `PUT /api/sessions/:id/status`: five edits, `ApiRouteSpec` 93→94, `OpenApiSpec` `{capture0}`, `ApiSpec` | **holds** — endpoint unwired to the UI, touches no tab |
+| 3 | Additive wire: partition signature, `psByStatus` over `listSessions <> listArchivedSessions`, `sessionStatus`, `statusSections`; frontend decodes and ignores | **holds** — legacy three fields keep exact meaning; this is hazard (a) discharged: emit before any reader |
+| 4 | Send promotes: `startPlainTurnWith` + answer branch + `SendSpec` | **holds** — nothing groups by status yet |
+| 5 | **Grouping switch** (one commit): `SessionGroups` reshaped, `parking.ts`, `list.ts`, `navigation.ts` all three sites, `findSession`, `noSessions`, rail's four sections | **holds** — `statusSections` is already populated and total; Harnesses unchanged; tabs untouched |
+| 6 | Window: `history.ts`, `visible()`, `sharedStore`, default `all` = identity | **holds** — identity by default |
+| 7 | **Controls swap and deletions** (one commit): `ParkingMenu` + row control + `ParkingControl` in; `ArchiveControl`, pill, `ArchivedNotice`, `archive.ts`/`createArchive`, `StopArchiveDialog`, `Composer` `readOnly` out | **holds** — every row keeps a menu; tab closing is not a status operation |
+
+**Two units must each be a single commit**, and splitting either breaks the build
+or the invariant:
+
+- **5** — the `SessionGroups` type change, all three `groupSessions` call sites and
+  `SessionRail.tsx` are compile-coupled.
+- **7** — the new control must land in the same commit as the deletions, or there
+  is a window with no parking control at all, or a parked page still read-only.
 
 ---
 
