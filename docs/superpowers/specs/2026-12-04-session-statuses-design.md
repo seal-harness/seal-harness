@@ -347,8 +347,7 @@ is deleted.
 
 `idle` is deleted (requirements: Idle goes away). `archived` is deleted.
 
-`active` is every session whose status is `active`, tab or not, **minus** those a
-harness works in (they are listed under their harness, as today). Ordering keeps
+`active` is every session whose status is `active`, tab or not. Ordering keeps
 today's `RANK` (needs-you → failed → unread → idle → working), which is
 independent of status and still useful inside Active.
 
