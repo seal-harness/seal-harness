@@ -33,7 +33,8 @@ preserves it.
 
 **Baseline facts the plan relies on (verified against `186625d`):**
 
-- `Partition.hs:31-41` takes archived sessions from a **separate input list**;
+- `Partition.hs:44-52` (the body; `:31-41` is the haddock) takes archived sessions
+  from a **separate input list**;
   that is why "the archive flag wins" today, and why `archivedSessions` must not
   become status-derived.
 - `OpenApi.hs` renders every session route through `capture oaSessionId`, which
@@ -45,6 +46,7 @@ preserves it.
   and `A.encode`s; it is **not** touched.
 - `Send.hs` `startPlainTurnWith` is the funnel for plain and plain+attachments;
   the `SendAnswer` branch starts no turn.
+- `ports.sharedStore` is passed at `SessionRail.tsx:174` (not `:173`).
 - `frontend/src/core/sessions/status.ts` **already exists** and owns
   `SessionStatus` (the run state). The new vocabulary is `parking.ts` /
   `ParkingStatus`.
@@ -143,23 +145,34 @@ third). `ApiSpec.hs`:
 
 ## WU3 — Additive wire
 
-**RED.** `PartitionSpec.hs`: mutual exclusion and completeness over the **three
-legacy buckets** (now marker-derived and genuinely unchanged) — with a non-vacuity
-companion, since a property over an empty list passes forever. Plus the examples a
-property cannot state: a `done` + tabbed session is in `tabSessions` **and** its
-status group; a legacy-marker session is in `archivedSessions` *and* its status
-group; a `/bg` session is in no status group.
+**RED.** `PartitionSpec.hs`: mutual exclusion of the **two** buckets the
+partition now returns (`psTabSessions`, `psRecentSessions`) plus `psByStatus`, with
+a non-vacuity companion, since a property over an empty list passes forever. Note
+that the *legacy* mutual-exclusion property already passes today
+(`PartitionSpec.hs:88-98`) — asserting it as new would be a vacuous RED, so it is
+kept as a regression guard, not counted as this unit's failing test. The real RED
+is the new examples: a `done` + tabbed session is in `tabSessions` **and** its
+status group; a `/bg` session is in no status group; and in `ApiSpec`, a
+legacy-marker session is in `archivedSessions` **and** its status group.
 `ApiSpec.hs`: `GET /api/lists` carries `statusSections` (all four statuses) and
 per-session `sessionStatus`; `archivedSessions` is **unchanged by this feature**
 (both directions).
 
 **GREEN.**
 
-- `Seal.Tabs.Partition` — `(TabList, [(SessionStatus, SessionMeta)])`; the three
-  legacy fields keep their exact meaning; `psByStatus` is a **total projection by
-  status over all four statuses**, minus `/bg`, tab or no tab.
-- `ListsSnapshot.hs` — feed it `listSessions <> listArchivedSessions`, build
-  `statusSections`, add `lswStatusSections`.
+- `Seal.Tabs.Partition` — `(TabList, [(SessionStatus, SessionMeta)])` yields
+  **`psTabSessions` and `psRecentSessions` only**, plus `psByStatus` (a **total
+  projection by status over all four statuses**, minus `/bg`, tab or no tab).
+  **`psArchivedSessions` comes out of the partition entirely.** It cannot be
+  derived there: after mapping to `(status, meta)` a legacy-marker session and a
+  status-file-`done` session are both `(StDone, meta)`, and the marker is no longer
+  visible to the pure function. Keeping it in the partition would make the plan's
+  own RED cases unsatisfiable.
+- `ListsSnapshot.hs` — it already holds both `listSessions` and
+  `listArchivedSessions`, so it assembles `lswArchivedSessions` **directly from the
+  `listArchivedSessions` result** (marker-derived, unchanged), feeds the partition
+  `listSessions <> listArchivedSessions` for `statusSections`, and adds
+  `lswStatusSections`.
 - `src-gateway-types/…/ListsSnapshot.hs` — the wire field.
 - `SessionJson.hs` — `sessionInfoJson` / `sessionInfoJsonWithSnippet` gain a
   `SessionStatus` parameter (staying pure). **Six real call sites**, verified by
@@ -171,6 +184,17 @@ per-session `sessionStatus`; `archivedSessions` is **unchanged by this feature**
 - Frontend `core/wire/session.ts` — decode `sessionStatus` (default `'active'`) and
   `statusSections` (default `[]`), and **ignore both**. Legacy three fields
   byte-identical, so the previous app is untouched.
+- Frontend `core/wire/stream.ts` — **required, and easy to miss**: `decodeLists`
+  (`:312-327`) rebuilds the `lists` frame from an explicit key list and
+  `ListsFrame` (`:28-38`) has no `statusSections`, so a frame arriving over the WS
+  would silently drop it. `createLiveLists` then replaces the whole list state from
+  that frame (`liveLists.ts:88`), and a rail grouping from `statusSections` only
+  would render **empty** after the first frame. Add the field to `ListsFrame` and to
+  `decodeLists`, with a decode test in `core/wire/stream.test.ts`. The same unit
+  gains `core/wire/session.test.ts` cases for the **backward-compatibility
+  defaults** design §3.4 requires: a payload with no `sessionStatus` decodes as
+  `'active'`, and one with no `statusSections` decodes as `[]`, so an older server
+  renders rather than failing to decode.
 
 **Verify.** `make check`; existing frontend tests pass untouched.
 
@@ -209,11 +233,21 @@ write, because it starts no turn.
   `parking.test.ts`); a second row changes while the first is pending; a refusal
   rolls back **only that row** and shows copy in the rail's `role="status"` line;
   `listed()` drops the override.
+- **Requirement 5** (the one that was missing): `parkingChoices('active')` is
+  exactly `['backlog','done','canceled']` **and** `parkingChoices('done')` is
+  `['active','backlog','canceled']`. The second half is the load-bearing one: an
+  implementation that never offers `active` on a parked row — precisely #379's
+  model, which the design rejects — passes every other test in this plan. Asserted
+  as a pure function case, not only through the rendered menu.
 - **Requirement 2**: a status-`active` session **with no tab** appears under Active.
 - A **harness-held** session leaves the status grouping and appears under its
   harness; a `/bg` session is absent.
 - Four sections, no Idle, no Archived, Harnesses unchanged; collapsed by default;
   one open at a time; a section holding a needs-you session opens itself.
+- **`findSession` finds a session held only in `statusSections`** (design §3.4:
+  "it gets a test") — otherwise selecting a Backlog row loses its title, agent,
+  model and token count. And **`noSessions` counts `statusSections`**, so a
+  parked-only account is not told "Setup is complete" (design §4.2 trap 3).
 - `listOrder` walks Active then the visible+expanded parked groups;
   `navigation.test.ts`'s three old-order assertions are **replaced**.
 - `list.test.ts`'s `idle`/`archived` assertions are **replaced**, not deleted.
@@ -237,8 +271,24 @@ write, because it starts no turn.
 **Verify.** `make check`. `statusSections` is already populated and total, so no
 session can vanish.
 
-**Files.** `core/sessions/{parking,list,navigation}.ts`, `core/wire/session.ts`,
-`ui/shell/SessionRail.tsx`, the four test files.
+**Files — and this unit's scope is wider than it looks.** Deleting
+`SessionGroups.archived` breaks `isArchived` (`list.ts:90-92`) and its **only**
+consumer, `ui/session/SessionPage.tsx:66`; leaving either out fails `tsc` in
+`make check`, so the unit is not self-contained without them.
+
+- `core/sessions/{parking,list,navigation}.ts`, `core/wire/session.ts`
+- `ui/shell/SessionRail.tsx` — and **`ui/shell/useSessionKeys.ts`**: `listOrder` is
+  reached via `stepSession` (`navigation.ts:34`) → `sessionKeyTarget` (`:57`) from
+  the **outer** `SessionRail` (`:175`), while the view model is computed inside
+  `RailList` (`:198`). The view model must be lifted and the hook given it, or
+  "`listOrder` takes the computed view model" cannot be wired.
+- `ui/session/SessionPage.tsx` — drop `archived`/`isArchived` use (the full
+  removal lands in WU7; here it only has to stop referencing the deleted field).
+- **`ui/shell/SessionRail.browser.test.tsx`** — asserts `button "Archived (12)"`
+  (`:66`) and a `.rail-group` matching `/Idle/` (`:117`), both removed here. It is
+  CI-only, so `make check` will not catch it — rewrite it in this unit.
+- Tests: `parking.test.ts` (new), `list.test.ts`, `navigation.test.ts`,
+  `ui/shell/SessionRail.test.tsx`, `SessionRail.browser.test.tsx`.
 
 ---
 
@@ -264,11 +314,22 @@ defaulting to `all`.
 
 ---
 
-## WU7 — Controls swap and deletions *(one commit)*
+## WU7 — Controls swap and deletions
 
-**RED.** `ui/kit/ParkingMenu.test.tsx` (new), `ui/session/SessionRail.test.tsx`,
-`SessionPage.test.tsx`/`PageHead.test.tsx`, and
-`ParkingMenu.browser.test.tsx` (CI-only):
+**May be split into 7a/7b, and that is the recommended order if the unit is
+large.** An earlier draft claimed a split would leave a window with no parking
+control; that is false — adding `ParkingMenu` and `ParkingControl` **first**,
+then deleting in a later commit, briefly leaves **two** controls, never zero.
+Splitting is a size choice, not a correctness one:
+
+- **7a** — add `ParkingMenu`, the row control and `ParkingControl`; delete nothing.
+- **7b** — delete `ArchiveControl`, the Archived pill, `ArchivedNotice`,
+  `StopArchiveDialog`, `archive.ts`/`createArchive`, and `Composer`'s `readOnly`.
+
+**RED.** `ui/kit/ParkingMenu.test.tsx` (new), `ParkingMenu.browser.test.tsx`
+(new, CI-only), and **new** component tests `ui/session/PageHead.test.tsx` and
+`ui/session/SessionPage.test.tsx` (neither exists today; the rail's own tests live
+at `ui/shell/SessionRail.test.tsx`, **not** `ui/session/`):
 
 - Menu: opens on Enter/Space/ArrowDown, **initial focus on the first item**, arrows,
   Enter selects, Escape closes without acting, outside click closes, focus returns
@@ -279,10 +340,19 @@ defaulting to `all`.
   Active)`.
 - **Hover half (browser project, CI-only)**: `opacity: 0` at rest but in the tab
   order; `opacity: 1` on row hover.
-- Header: the parking control renders and **accepts a change**; **no** Archive
-  button (absence paired with presence in the same case).
-- Page: the composer **accepts text**; **no** Restore copy anywhere.
-- The rail: every session row has a menu; no session id rendered twice.
+- Header (requirement 6): the parking control renders and **accepts a change**;
+  **no** Archive button; **no** `Archived` pill; **no** "This session is archived"
+  notice. Each absence is paired with the presence assertion in the *same* case, or
+  it passes against an empty render.
+- Page (requirement 7), **and this must be non-vacuous**: seed a session with a
+  **legacy `archived` marker**, open it, and assert the composer **accepts text**.
+  Without the marker the assertion passes before the change — a status-`done`
+  session is not marker-archived, so `readOnly` is already `false` today
+  (`SessionPage.tsx:66` → `isArchived` → `list.ts:91` → `Partition.hs`). The marker
+  is what makes it fail without the change. Also assert **no** Restore copy
+  anywhere, and that no `ArchivedNotice` heading renders.
+- The rail: every session row has a menu; **no session id rendered twice**; and
+  a harness or raw-shell row carries **no** status menu (design §5.5).
 - `Idle` labels: `"No activity"` / `"Unread reply"`.
 
 **GREEN.**
@@ -305,8 +375,21 @@ defaulting to `all`.
 - `src/styles/app.css` — one owner for row hover, computed specificity stated;
   reuse the Harnesses header's classes for the fold headers.
 
-**Verify.** `make check`, then `make coverage`, then **`make e2e`** — and reconcile
-the existing specs that assert removed behaviour (`03-new-app.spec.ts` including
+**RED (E2E).** A **new** `frontend/e2e/41-rail-statuses.spec.ts` — design §6.4.1's
+journey, which had no home in any unit: park a session from Active → it leaves
+Active and appears under Backlog; **narrow the window to `Today` and it still
+shows**; promote it back to Active; reload and the status holds. This is the only
+automated browser-level proof of requirement 10's reload clause, and requirement 13
+needs it for items 4, 8 and 10.
+
+**Verify.** `make check`, then `make coverage`, then **`make e2e`**, then
+**`npm run test:visual`** plus `git diff --exit-code --
+frontend/e2e/visual/differences.md` (CI runs both: `gate.yml:243-245`, and
+`CONTRIBUTING.md:365-366` makes the screenshot check a merge gate). The rail
+restructure moves pixels — `.srow-wrap`, hover ownership, fold headers, the portal
+menu — and `e2e/visual/reference/manifest.json:475` carries an "Archived session,
+read-only" reference that this change removes. Also reconcile the existing specs
+that assert removed behaviour (`03-new-app.spec.ts` including
 its archive-read-only journey, `10-same-facts`, `12-claims`,
 `40-rail-status`, `02-capstone`, `07-health`, `09-lifecycle`, `28-shell`).
 `27-harness.spec.ts` stays green unchanged.
@@ -338,6 +421,15 @@ its archive-read-only journey, `10-same-facts`, `12-claims`,
    - Keyboard only: Tab to a row's menu, open, pick, confirm focus returns.
    - Narrow window: open the rail panel, open a row's menu — it is **styled and
      clickable** (the portal-in-dialog check, done by eye).
+   - **Filtered-empty rail**: narrow to `Today` until nothing shows. The copy says
+     "Nothing in this window. Show all history." (not "No sessions yet"), and the
+     window control is **still reachable** to widen it again — the dead end the
+     design flags in §4.2 traps 1–2.
+   - **Needs-you in a collapsed section**: a parked session mid-turn asks a
+     question → its section opens itself (or its collapsed header carries the
+     marker) rather than hiding the question.
+   - **Previous app still works**: `?ui=old` lists sessions as before, and its
+     Archived section still shows a marker-archived session.
 2. `self-reflect`, commit knowledge-base updates.
 3. `make check` green, `make coverage` green, `hlint` clean.
 4. `gh pr ready` with **User impact** written first, `Closes #NN`, and every default
