@@ -107,6 +107,7 @@ openApiMeta = \case
   RouteSessionAskCancel -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ capture oaAskId ./ match "cancel" ./ end) qend bodyless (resp (one ffBody)) M.post
   RouteSessionNew -> api (match "sessions" ./ match "new" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSessionNewFrom -> api (match "sessions" ./ capture oaSessionId ./ match "new" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteSessionSuggest -> api (match "sessions" ./ match "suggest" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteHarnesses -> api (match "harnesses" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteHarnessDiscover -> api (match "harnesses" ./ match "discover" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteAgentsList -> api (match "agents" ./ end) qend bodyless (resp (one ffBody)) M.get

@@ -46,26 +46,49 @@ module Seal.Gateway.Suggest
   , machineCap
   , recentSessionCap
   , tokensOf
+    -- * The route's request handling
+  , AppliedAskDecision
+  , AskDecision
+  , DecisionSetup (..)
+  , SkipReason (..)
+  , Why (..)
+  , SuggestInputs (..)
+  , defaultSuggestInputs
+  , handleSuggest
+  , maxMessageChars
+  , defaultThreshold
   ) where
 
-import Data.Aeson (Value, object, toJSON, (.=))
+import Data.Aeson (Value (..), object, toJSON, (.=))
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Char (isAsciiLower, isDigit)
+import Data.Foldable (toList)
 import Data.List (sortOn)
-import Data.Maybe (catMaybes, mapMaybe)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes, fromMaybe, mapMaybe, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
-import Seal.Agent.Def.Types (AgentDef (..), agentDefIdText)
+import Seal.Agent.Def.Types (AgentDef (..), agentDefIdText, mkAgentDefId)
 import Seal.Config.Machines
   ( MachineRegistry
   , Selectable (..)
+  , emptyRegistry
   , localMachineName
   , machineNameText
   , selectables
   )
+import Seal.ISA.Ops.Repo (validateRepoUrl)
+import Seal.Providers.Decision
+  ( Answer (..), DecisionError (..), DecisionRuntime, OptionKey, Question (..)
+  , QuestionKey, mkOptionKey, mkQuestionKey )
+import Seal.Security.Secrets (ApiKey)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Web.UiState (UiState (..))
 
 -- ---------------------------------------------------------------------------
 -- The candidate
@@ -462,3 +485,427 @@ dedupePairs = go Set.empty
     go seen (p@(v, _) : rest)
       | v `Set.member` seen = go seen rest
       | otherwise           = p : go (Set.insert v seen) rest
+
+-- ---------------------------------------------------------------------------
+-- The route's request handling (design §4, §7)
+-- ---------------------------------------------------------------------------
+
+-- | The longest message the route will consider. A message over this many
+-- characters is not something a decision model can be asked about usefully, and
+-- answering costs a model call — so the route refuses before asking anything.
+-- Exactly this many characters is accepted (the cap is inclusive: @>@, not @>=@).
+maxMessageChars :: Int
+maxMessageChars = 8000
+
+-- | The probability a suggestion must reach to be shown, when the caller has not
+-- resolved a @[decision]@ threshold. Mirrors
+-- 'Seal.Config.File.defaultDecisionThreshold', repeated here so this module needs
+-- no config import.
+defaultThreshold :: Double
+defaultThreshold = 0.6
+
+-- | Why one field got no proposal. A closed set of Seal's own words, never
+-- endpoint text (constraint 4).
+data SkipReason
+  = BelowThreshold
+    -- ^ The endpoint answered, but with less than the configured probability.
+  | OnlyOneMachine
+    -- ^ Fewer than two selectable machines: a picker with one option is not a
+    -- question.
+  | NoControl
+    -- ^ The field is open but the page cannot accept a guess for it — the page
+    -- said so by naming the agent file in @known.agent@.
+  | InvalidCandidate
+    -- ^ The chosen candidate no longer passes the belt-and-braces checks (§7) —
+    -- e.g. a @repo_history@ entry that has rotted into an invalid URL.
+  deriving stock (Eq, Show)
+
+skipReasonText :: SkipReason -> Text
+skipReasonText = \case
+  BelowThreshold   -> "below-threshold"
+  OnlyOneMachine   -> "only-one-machine"
+  NoControl        -> "no-control"
+  InvalidCandidate -> "invalid-candidate"
+
+-- | Why the whole request proposed nothing. Also closed, also Seal's own words.
+-- 'Why' is only ever emitted for a request that asked nothing, never for one
+-- whose single answer fell below the threshold — that case is per-field.
+data Why
+  = NotConfigured
+    -- ^ No @[decision]@ table, @enabled = false@, no @base_url@, or a named key
+    -- with a locked vault: the feature is off, so it asks nothing.
+  | MessageTooLong
+  | NoOpenFields
+  | Unreadable
+    -- ^ The endpoint's reply was not the strict shape: an unknown key, a
+    -- missing @choice@, an out-of-range probability.
+  | NoUsableProvider
+    -- ^ The model field is open and not one provider passed
+    -- @configuredProviders@ (plus readiness), so nothing could be offered.
+  | BadOpen
+    -- ^ @open@ named something that is not a guessable field.
+  | ModelUnreachable
+    -- ^ Transport failure, timeout, or a redirect we refused to follow.
+  | ModelRefused
+    -- ^ The endpoint answered a non-2xx status.
+  deriving stock (Eq, Show)
+
+whyText :: Why -> Text
+whyText = \case
+  NotConfigured     -> "not-configured"
+  MessageTooLong    -> "message-too-long"
+  NoOpenFields      -> "no-open-fields"
+  Unreadable        -> "unreadable"
+  NoUsableProvider  -> "no-usable-provider"
+  BadOpen           -> "bad-open"
+  ModelUnreachable  -> "model-unreachable"
+  ModelRefused      -> "model-refused"
+
+-- | The field's wire name — also its question key, which the charset rule
+-- allows (@[a-z0-9_-]{1,16}@).
+fieldName :: Field -> Text
+fieldName = \case
+  FieldRepo    -> "repo"
+  FieldAgent   -> "agent"
+  FieldModel   -> "model"
+  FieldMachine -> "machine"
+
+-- | The resolved decision-model configuration the route acts on. @Nothing@ in
+-- 'SuggestInputs' means the feature is off, for any of the reasons 'Why' names —
+-- resolving it needs config and vault access, which belongs at the dispatch
+-- site, so this module only sees the answer.
+data DecisionSetup = DecisionSetup
+  { dsThreshold :: !Double
+    -- ^ The inclusive probability gate.
+  , dsApiKey    :: Maybe ApiKey
+    -- ^ The @[decision] key_name@ entry, read once for this request. Held in
+    -- this per-request record and passed as an /argument/ to the asker, never
+    -- stored in a record that outlives the call. 'Nothing' for a keyless local
+    -- endpoint, which then sends no @Authorization@ at all.
+  }
+-- No @Eq@ and no @Show@: this record holds an 'ApiKey'. Every other type in
+-- this repo that carries one is opaque for the same reason -- a derived 'Show'
+-- would put a secret into a log line the first time someone traced it.
+
+-- | The asker seam. In production this is 'Seal.Providers.Decision.askDecision'
+-- closed over a 'Seal.Providers.Decision.DecisionClient'; in tests it is a fake,
+-- so nothing here touches a socket.
+type AskDecision =
+  DecisionRuntime -> Maybe ApiKey -> Value -> [Question]
+    -> IO (Either DecisionError (Map QuestionKey Answer))
+
+-- | The asker after the wiring has closed over its 'DecisionRuntime': what
+-- 'SuggestInputs' carries, so the handler never needs to know the runtime.
+type AppliedAskDecision =
+  Maybe ApiKey -> Value -> [Question]
+    -> IO (Either DecisionError (Map QuestionKey Answer))
+
+-- | Everything the handler needs, gathered by the dispatch site. Every corpus
+-- read already happened, and every failure of one has left its own half empty —
+-- a narrow corpus never blocks a proposal (§4, the failure table).
+data SuggestInputs = SuggestInputs
+  { siRegisteredRepos :: [Text]
+    -- ^ @rrhList (adRepoRegistry deps)@ — @[]@ when the registry could not be
+    -- read. One of the three repository sources.
+  , siSessions        :: [SessionMeta]
+    -- ^ @listSessions@, most recent first.
+  , siUiState         :: UiState
+    -- ^ @getUiState@: @repo_history@, @custom_models@.
+  , siAgentDefs       :: [AgentDef]
+    -- ^ @adbList (adAgentDefs deps)@.
+  , siMachines        :: MachineRegistry
+    -- ^ The resolved registry. 'Seal.Config.Machines.emptyRegistry' when it could
+    -- not be resolved — which then reads as "fewer than two machines", the
+    -- @only-one-machine@ skip, never as an error.
+  , siProviders       :: [(Text, [Text])]
+    -- ^ The providers that are usable right now, each with the model ids to
+    -- offer. Resolved by the dispatch site through
+    -- @'Seal.Providers.Registry.configuredProviders'@ plus a readiness filter
+    -- that drops @not-installed@ Ollama — so a merely-not-running daemon is
+    -- still offered, one command away from working.
+  , siDecision        :: Maybe DecisionSetup
+  , siAskDecision     :: AppliedAskDecision
+  }
+
+-- | A fail-closed 'SuggestInputs': no corpus, no configuration, and an asker
+-- that answers 'DecisionNotConfigured'. A request arriving before the real
+-- inputs are wired therefore proposes nothing and says why, rather than
+-- reaching a network.
+defaultSuggestInputs :: SuggestInputs
+defaultSuggestInputs = SuggestInputs
+  { siRegisteredRepos = []
+  , siSessions = []
+  , siUiState = UiState
+      { usLastOptions = Nothing, usCustomModels = [], usRepoHistory = [] }
+  , siAgentDefs = []
+  , siMachines = emptyRegistry
+  , siProviders = []
+  , siDecision = Nothing
+  , siAskDecision = \_ _ _ -> pure (Left DecisionNotConfigured)
+  }
+
+-- | Answer one @POST \/api\/sessions\/suggest@ body. Always produces a JSON
+-- object; the caller answers @200@ with it, whatever it says, because a failure
+-- is never an error status and never changes the form (constraint 1).
+--
+-- The checks run in the order the design fixes, and each of the first four
+-- makes **no** model call at all:
+--
+--   1. @message@ over 'maxMessageChars' → 'MessageTooLong'.
+--   2. an unrecognised name in @open@ → 'BadOpen'.
+--   3. @open@ empty → 'NoOpenFields'.
+--   4. no resolved @[decision]@ → 'NotConfigured'.
+--   5. the model field open with no usable provider → 'NoUsableProvider'.
+--
+-- Only then are candidates built and one 'AskDecision' made. Each answer is
+-- gated on its own option probability (inclusive) and re-validated; the wire
+-- value is taken from the candidate record, never from the answer's text.
+handleSuggest :: SuggestInputs -> Value -> IO Value
+handleSuggest inputs body
+  | T.length message > maxMessageChars = pure (nothingToSuggest MessageTooLong)
+  | otherwise = case traverse openFieldOf rawOpen of
+      -- An unrecognised name is a protocol error, not a silently ignored field:
+      -- a client that misspells a field would otherwise never learn why it got
+      -- no guess for it.
+      Nothing -> pure (nothingToSuggest BadOpen)
+      Just [] -> pure (nothingToSuggest NoOpenFields)
+      Just openFields -> case siDecision inputs of
+        Nothing -> pure (nothingToSuggest NotConfigured)
+        Just setup
+          | FieldModel `elem` openFields && null (siProviders inputs) ->
+              pure (nothingToSuggest NoUsableProvider)
+          | otherwise -> ask setup openFields
+  where
+    message = fromMaybe "" (textFieldOf "message" body)
+    rawOpen = stringsOf "open" body
+
+    -- The page's own statement that a field cannot take a guess (it holds an
+    -- uploaded agent file). Only @agent@ has such a state today; the server has
+    -- no way to know otherwise, which is why it is stated by the page.
+    agentFileInUse =
+      maybe False (not . T.null . T.strip) (textFieldOf "agent" known)
+
+    mKnownRepo = T.strip <$> textFieldOf "repo" known
+    known = fromMaybe Null (fieldOf "known" body)
+
+    ask setup openFields = do
+      let sets = candidateSets message mKnownRepo inputs
+          -- A field the page cannot accept a guess for, and a field with no
+          -- candidate at all, contribute no question — which is exactly what
+          -- makes @no-control@ and @only-one-machine@ reachable.
+          plan =
+            [ (f, key, cs)
+            | f <- openFields
+            , not (f == FieldAgent && agentFileInUse)
+            , let cs = candidatesOf sets f
+            , not (null cs)
+            , key <- maybeToListText (mkQuestionKey (fieldName f))
+            ]
+          questions =
+            [ ChoiceQ key (instructionsFor f) (optionsOf cs)
+            | (f, key, cs) <- plan
+            ]
+          state = object
+            [ "message" .= message
+              -- The only session data that leaves the process, and an
+              -- allow-list: never a raw 'SessionMeta'.
+            , "recent"  .= recentPayload (siSessions inputs)
+            ]
+      if null questions
+        then pure (finish [] preSkips Nothing)
+        else do
+          answered <- siAskDecision inputs (dsApiKey setup) state questions
+          pure $ case answered of
+            Left err -> nothingToSuggest (whyOfError err)
+            Right answers ->
+              let gated =
+                    [ (f, gatedField (dsThreshold setup) inputs answers f key cs)
+                    | (f, key, cs) <- plan
+                    ]
+                  suggs = [ (fieldName f, v) | (f, Just (Right (v, _))) <- gated ]
+                  skips =
+                    preSkips
+                      <> [ (f, r) | (f, Just (Left r)) <- gated ]
+              in finish suggs skips Nothing
+      where
+        preSkips =
+          [ (FieldMachine, OnlyOneMachine)
+          | FieldMachine `elem` openFields
+          , null (csMachine (candidateSets message mKnownRepo inputs))
+          ]
+            <> [ (FieldAgent, NoControl)
+               | FieldAgent `elem` openFields
+               , agentFileInUse
+               ]
+
+-- | Build the four candidate sets for this request.
+candidateSets :: Text -> Maybe Text -> SuggestInputs -> CandidateSets
+candidateSets message mKnownRepo inputs = CandidateSets
+  { csRepo = trimTo repoCap
+      (rankCandidates registered message
+        (repoCandidates registered history (siSessions inputs)))
+  , csAgent = trimTo agentCap
+      (rankCandidates [] message (agentCandidates (siAgentDefs inputs)))
+  , csModel = trimTo modelCap
+      (rankCandidates [] message
+        (modelCandidates narrowed (usCustomModels (siUiState inputs))))
+  , csMachine = trimTo machineCap
+      (rankCandidates [] message (machineCandidates (siMachines inputs)))
+  }
+  where
+    registered = siRegisteredRepos inputs
+    history = usRepoHistory (siUiState inputs)
+
+    -- @known.repo@ narrows model candidacy to that repository's last-used
+    -- provider, read from the session corpus. The one narrowing the page can
+    -- supply today; when it does not apply the whole set is offered.
+    narrowed = case mKnownRepo of
+      Nothing -> siProviders inputs
+      Just repo
+        | T.null repo -> siProviders inputs
+        | otherwise -> case providerForRepo repo (siSessions inputs) of
+            Nothing -> siProviders inputs
+            Just p  -> [ pair | pair@(name, _) <- siProviders inputs, name == p ]
+
+-- | The provider the most recent session that used this repository ran on.
+providerForRepo :: Text -> [SessionMeta] -> Maybe Text
+providerForRepo repo sessions = case matches of
+  (s : _) -> Just (smProvider s)
+  []      -> Nothing
+  where
+    matches =
+      [ s | s <- sessions, maybe False ((== repo) . T.strip) (smRepoUrl s) ]
+
+candidatesOf :: CandidateSets -> Field -> [Candidate]
+candidatesOf sets = \case
+  FieldRepo    -> csRepo sets
+  FieldAgent   -> csAgent sets
+  FieldModel   -> csModel sets
+  FieldMachine -> csMachine sets
+
+-- | Turn a field's candidates into the option list the endpoint sees. Every key
+-- is one we minted, so the answer is a selection from our own set.
+optionsOf :: [Candidate] -> [(OptionKey, Text)]
+optionsOf cs =
+  [ (key, cLabel c)
+  | c <- cs
+  , key <- maybeToList (eitherToMaybe' (mkOptionKey (cKey c)))
+  ]
+
+-- | Seal-authored instructions. No part of the request is interpolated, so
+-- nothing the person typed can steer the question text.
+instructionsFor :: Field -> Text
+instructionsFor = \case
+  FieldRepo    -> "Which repository does this message most likely belong to?"
+  FieldAgent   -> "Which agent definition does this message best suit?"
+  FieldModel   -> "Which provider and model does this message best suit?"
+  FieldMachine -> "On which machine should this run?"
+
+-- | One field's outcome: the suggestion (with its probability) or the reason it
+-- got none.
+gatedField
+  :: Double -> SuggestInputs -> Map QuestionKey Answer -> Field -> QuestionKey
+  -> [Candidate] -> Maybe (Either SkipReason (Value, Double))
+gatedField threshold inputs answers field key cs = case Map.lookup key answers of
+  Nothing -> Nothing
+  Just (ChosenOption chosen probabilities _) ->
+    case matchingCandidate chosen of
+      Nothing -> Nothing
+        -- The structural gate ('Seal.Providers.Decision.decodeAnswers') has
+        -- already refused an option key we did not supply, so reaching here
+        -- means an internal disagreement, not an endpoint attack: propose
+        -- nothing rather than inventing a value.
+      Just c ->
+        case Map.lookup chosen probabilities of
+          Nothing -> Just (Left BelowThreshold)
+          Just p
+            | p < threshold -> Just (Left BelowThreshold)
+            | not (candidateStillValid inputs field c) ->
+                Just (Left InvalidCandidate)
+            | otherwise ->
+                Just (Right (object ["value" .= cValue c, "probability" .= p], p))
+  where
+    matchingCandidate chosen =
+      case [ c | c <- cs, eitherToMaybe' (mkOptionKey (cKey c)) == Just chosen ] of
+        (c : _) -> Just c
+        []      -> Nothing
+
+-- | §7's belt-and-braces, applied to the /candidate/ at answer time — the half
+-- that is not vacuous, because a stored candidate can have rotted since it was
+-- collected. The value is read from the candidate record, never re-parsed from
+-- the answer.
+candidateStillValid :: SuggestInputs -> Field -> Candidate -> Bool
+candidateStillValid inputs field c = case field of
+  FieldRepo ->
+    -- 'validateRepoUrl' accepts @https:\/\/user:token\@host\/repo@ (it checks
+    -- only the scheme and shell metacharacters), so userinfo is checked
+    -- separately: a URL whose authority still carries it is dropped.
+    either (const False) (const True) (validateRepoUrl v)
+      && stripUserinfo v == v
+  FieldAgent -> either (const False) (const True) (mkAgentDefId v)
+  FieldModel -> T.count "::" v == 1
+  -- "in the resolved registry": the candidates came from there, so this re-reads
+  -- the same source rather than trusting the record it is checking.
+  FieldMachine -> v `elem` map cValue (machineCandidates (siMachines inputs))
+  where
+    v = cValue c
+
+-- | A 'DecisionError' arm's whole-request reason. Every arm has one, so a
+-- failing model call has a defined response: @200@ with @{}@ and a reason.
+whyOfError :: DecisionError -> Why
+whyOfError = \case
+  DecisionNotConfigured -> NotConfigured
+  DecisionUnreachable   -> ModelUnreachable
+  DecisionRefused       -> ModelRefused
+  DecisionUnreadable    -> Unreadable
+
+-- | The answer for a request that proposed nothing.
+nothingToSuggest :: Why -> Value
+nothingToSuggest w = finish [] [] (Just w)
+
+-- | The response object. @why@ appears only alongside an empty @suggestions@ —
+-- a completed ask that came back under the threshold is explained per field.
+finish :: [(Text, Value)] -> [(Field, SkipReason)] -> Maybe Why -> Value
+finish suggs skips mWhy = object $
+  [ "suggestions" .= object [ Key.fromText name .= v | (name, v) <- suggs ]
+  , "skipped" .= object
+      [ Key.fromText (fieldName f) .= skipReasonText r | (f, r) <- skips ]
+  ]
+    <> [ "why" .= whyText w | null suggs, w <- maybeToListValue mWhy ]
+
+-- ---------------------------------------------------------------------------
+-- Body reading
+-- ---------------------------------------------------------------------------
+
+-- | @open@'s field name → 'Field'. 'Nothing' for anything unrecognised, which
+-- the caller turns into @bad-open@.
+openFieldOf :: Text -> Maybe Field
+openFieldOf = \case
+  "repo"    -> Just FieldRepo
+  "agent"   -> Just FieldAgent
+  "model"   -> Just FieldModel
+  "machine" -> Just FieldMachine
+  _         -> Nothing
+
+fieldOf :: Text -> Value -> Maybe Value
+fieldOf name (Object o) = KeyMap.lookup (Key.fromText name) o
+fieldOf _ _ = Nothing
+
+textFieldOf :: Text -> Value -> Maybe Text
+textFieldOf name v = case fieldOf name v of
+  Just (String t) -> Just t
+  _               -> Nothing
+
+stringsOf :: Text -> Value -> [Text]
+stringsOf name v = case fieldOf name v of
+  Just (Array xs) -> [ t | String t <- toList xs ]
+  _               -> []
+
+maybeToListText :: Either a b -> [b]
+maybeToListText = either (const []) pure
+
+maybeToListValue :: Maybe a -> [a]
+maybeToListValue = maybe [] pure
+
+eitherToMaybe' :: Either a b -> Maybe b
+eitherToMaybe' = either (const Nothing) Just

@@ -69,12 +69,14 @@ import System.FilePath (takeDirectory)
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
 import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
+import Seal.Gateway.Suggest (AskDecision)
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
 import Seal.Providers.Class
   ( KeyCheck (..), Provider (checkKey, modelListAsksProvider), SomeProvider (..) )
+import Seal.Providers.Decision (DecisionError (..), DecisionRuntime)
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..), readinessWire)
 import Seal.Providers.Registry
   ( KnownProvider, customProviderNames, listSome, parseProvider
@@ -121,6 +123,14 @@ data SetupDeps = SetupDeps
     -- ^ The branches of a repository and its default one
     -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
     -- when nothing could be sent.
+  , sdDecision        :: Maybe DecisionRuntime
+    -- ^ The decision model the new-session suggestion route asks, or 'Nothing'
+    -- when no @[decision]@ table names one. A /pure/ value: it is startup config
+    -- plus a process-lifetime manager, built once in @Serve.hs@. Not a handle,
+    -- so 'stubSetupDeps' stays a pure CAF.
+  , sdAskDecision     :: AskDecision
+    -- ^ The injectable seam, a plain function so a stub can fail closed with no
+    -- effect system and no 'IORef'. Production closes over 'askDecision'.
   }
 
 -- | Everything the handlers need from the running gateway. Built at the
@@ -163,6 +173,10 @@ stubSetupDeps = SetupDeps
   , sdListedModels = noListedModels
   , sdCheckRepo = \_ -> pure (Left VaultLocked)
   , sdRepoBranches = \_ -> pure (Left VaultLocked)
+  -- Fails closed: with no decision model, the route answers "not-configured"
+  -- and no message leaves the process.
+  , sdDecision = Nothing
+  , sdAskDecision = \_ _ _ _ -> pure (Left DecisionNotConfigured)
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"

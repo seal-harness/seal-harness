@@ -25,7 +25,7 @@ import Data.X509.CertificateStore
 import Network.Connection (TLSSettings (..))
 import Network.HTTP.Client
   ( Manager, ManagerSettings (..), Request (..), defaultManagerSettings
-  , newManager )
+  , managerSetProxy, newManager, noProxy )
 import Network.HTTP.Client.TLS
   ( mkManagerSettings, newTlsManager, tlsManagerSettings )
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
@@ -80,7 +80,9 @@ import Seal.Gateway.Send
   , newSessionWakeMutex )
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
-import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
+import Seal.Config.File
+  ( RuntimeConfig (..), DecisionConfig (..), defaultRuntimeConfig
+  , loadRuntimeConfig, resolveDecision )
 import Seal.Config.Migrate (migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
@@ -116,6 +118,8 @@ import Seal.Gateway.Server (runGateway)
 import Seal.Providers.OllamaReadinessProbe
   ( ProbesConfig (..), mkOllamaProbes, defaultProbesConfig, defaultTtlMicro, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
+import Seal.Providers.Decision
+  ( DecisionRuntime (..), askDecision, runtimeToClient )
 
 import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceCronWrites, broadcastChanged, restoreFailedLastTurns, restoreOpenQuestions)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
@@ -854,6 +858,24 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   iconCache <- newIconCache
   partCache <- newPartCache
   listedModels <- newListedModels
+  -- The decision model's runtime, built ONCE because its inputs are startup
+  -- config and its manager must own a process-lifetime connection pool (a
+  -- per-request pool is never closed). The manager is deliberately proxy-free:
+  -- the destination rule has to govern the connection, not only the URL, or an
+  -- inherited HTTP_PROXY would re-route http://localhost:11434 off this machine
+  -- (design §9). Nothing here touches the vault; the key is read per request.
+  decisionMgr <- newManager (managerSetProxy noProxy tlsManagerSettings)
+  -- One small forward pass, so 5s is generous; per-request, never the manager's
+  -- default (see Seal.Providers.Ollama's own per-request override).
+  let decisionDeadlineMicro = 5_000_000
+  startupCfg <- loadCfg
+  let decisionRt = case resolveDecision startupCfg of
+        Nothing -> Nothing
+        Just dec -> Just DecisionRuntime
+          { drBaseUrl = fromMaybe "" (decBaseUrl dec)
+          , drModel   = fromMaybe "" (decModel dec)
+          , drManager = decisionMgr
+          }
   let deps = ApiDeps
         { adSessionRuntime  = sr
         , adTabsHandle      = tabsH
@@ -897,6 +919,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             , sdListedModels = listedModels
             , sdCheckRepo = checkRepo
             , sdRepoBranches = repoBranches
+            , sdDecision = decisionRt
+            -- The injectable seam. Both fields are PURE values, so
+            -- 'stubSetupDeps' stays a pure CAF and this needs no unsafePerformIO.
+            , sdAskDecision = \runtime mKey state questions ->
+                askDecision (runtimeToClient runtime decisionDeadlineMicro) mKey state questions
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef

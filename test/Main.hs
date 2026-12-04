@@ -39,6 +39,7 @@ import qualified Seal.Gateway.SendSpec
 import qualified Seal.Gateway.ServerSpec
 import qualified Seal.Gateway.StreamBrokerSpec
 import qualified Seal.Gateway.StreamSpec
+import qualified Seal.Gateway.SuggestApiSpec
 import qualified Seal.Gateway.SuggestCandidatesSpec
 import qualified Seal.Gateway.StreamHealthSpec
 import qualified Seal.Gateway.TranscriptSpec
@@ -312,6 +313,7 @@ specs = do
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
   Seal.Gateway.StreamSpec.spec
+  Seal.Gateway.SuggestApiSpec.spec
   Seal.Gateway.SuggestCandidatesSpec.spec
   Seal.Gateway.StreamHealthSpec.spec
   Seal.Gateway.TranscriptSpec.spec

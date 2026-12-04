@@ -549,6 +549,7 @@ test-suite tests
         Seal.Gateway.StreamBrokerSpec
         Seal.Gateway.StreamSpec
         Seal.Gateway.SuggestCandidatesSpec
+        Seal.Gateway.SuggestApiSpec
         Seal.Gateway.StreamHealthSpec
         Seal.Gateway.TranscriptSpec
         Seal.Gateway.OpenApiSpec
