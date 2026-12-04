@@ -184,6 +184,9 @@ missing the fourth is a silent 404:
 4. `src/Seal/Gateway/API.hs` — `dispatchApi` arm
 5. `src/Seal/Gateway/OpenApi.hs` — mirror arm
 
+`test/Seal/Gateway/ApiRouteSpec.hs` asserts the route count, currently **93**;
+this change makes it 94.
+
 `sessionIdCapture` does **not** validate (its decode arm is `Right`
 unconditionally), and WAI splits the path before percent-decoding, so a segment
 can contain `../../`. The handler calls `mkSessionId` itself and returns 400 on
@@ -213,12 +216,30 @@ rail. The status write is unconditional rather than conditional on the current
 status, so a send to an already-Active session costs one `doesFileExist`.
 
 `ensureTabUnlessArchived` (`src/Seal/Tabs.hs`) currently consults the legacy
-marker to decide whether to auto-tab. It is redefined in terms of the status:
-a session auto-tabs unless its status is `backlog`. `done`/`canceled` still get a
-tab from an automatic turn (they record an end state rather than suppressing the
-tab), and `archived` no longer exists as a status. This preserves the
-operator-visible behaviour that parking suppresses auto-tabbing, via the status
-rather than via the marker.
+marker to decide whether to auto-tab. It is redefined in terms of the status and
+becomes `ensureTabForStatus`: no tab when the status is `backlog`. `done` and
+`canceled` still get a tab from an automatic turn — they record an end state
+rather than suppressing the tab — and `archived` no longer exists as a status.
+This keeps the operator-visible behaviour that parking suppresses auto-tabbing,
+via the status rather than via the marker.
+
+**Every auto-tab site must change, not just the send path.** There are five, and
+three of them go through the guard:
+
+| Site | Today | Change |
+|---|---|---|
+| `Send.hs` slash-command branch (`/tab`, `/new`) | `ensureTabUnlessArchived` | `ensureTabForStatus` |
+| `Send.hs` turn-completion branch | `ensureTabUnlessArchived` | `ensureTabForStatus` |
+| `Core/TurnEngine.hs` post-turn | `ensureTabUnlessArchived` | `ensureTabForStatus` |
+| `Core/TurnEngine.hs:888,1405` handoff deps | `ensureTabForSession` **unguarded** | `ensureTabForStatus` |
+| `Ops/Agent.hs:1131` handoff `ahdEnsureTab` | via the deps above | inherits the change |
+
+The handoff rows are the subtle ones: they call `ensureTabForSession` (the
+unguarded version) today, so a sub-agent's session acquires a tab regardless of
+status. Left alone, a handoff started from a Backlog session would drag work
+back into the rail — the exact clobbering Backlog exists to prevent. Since this
+reaches `TurnEngine` and `Ops/Agent`, it is wider than "the send path" and is
+planned as its own work unit.
 
 ---
 
