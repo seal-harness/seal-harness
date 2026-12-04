@@ -53,6 +53,29 @@ debug_model_responses = false
 # models        = ["<model-id>", "<another-model-id>"]  # frequent-model shortcuts
 
 # ---------------------------------------------------------------------------
+# New-session suggestions
+# ---------------------------------------------------------------------------
+
+# A small decision model that guesses a new session's repository, model, agent
+# and machine from the first message you type, so the form opens already
+# filled in. Off unless you name an endpoint here: what you type is sent to
+# that endpoint, so that choice is yours to make.
+#
+# Only the fields the form would otherwise ask you for are sent, and a field
+# you have already filled in is never second-guessed. A guess is shown only at
+# or above `threshold`; a probability is a number from 0 to 1.
+#
+# A local model needs no key: Ollama >= 0.35 serves an OpenAI-compatible API on
+# localhost. A hosted endpoint needs `key_name` to name a vault entry holding
+# its key (`seal vault put seal-decision`).
+# [decision]
+# enabled   = true                  # false turns it off without deleting the rest
+# base_url  = "http://localhost:11434/v1"
+# model     = "<model-id>"
+# key_name  = "seal-decision"      # vault entry; only for a hosted endpoint
+# threshold = 0.6
+
+# ---------------------------------------------------------------------------
 # Web gateway
 # ---------------------------------------------------------------------------
 

@@ -14,6 +14,7 @@ module Seal.Config.File
   ( RuntimeConfig (..)
   , ProviderConfig (..)
   , RetrievalConfig (..)
+  , DecisionConfig (..)
   , DelegationFileConfig (..)
   , WebConfig (..)
   , EmbeddingConfig (..)
@@ -44,6 +45,7 @@ module Seal.Config.File
   , providerDefaultModel
   , providerModels
   , retrievalMaxScanBytes
+  , resolveDecision
   , maxTurnsConfig
   , onDemandSchemas
   , defaultAutoloadSkill
@@ -115,6 +117,10 @@ data RuntimeConfig = RuntimeConfig
   , rcRetrieval :: Maybe RetrievalConfig
     -- ^ Optional @[retrieval]@ section (Dynamic Retrieval tuning). Absent
     -- means 'defaultRetrievalConfig' applies at resolution time.
+  , rcDecision :: Maybe DecisionConfig
+    -- ^ Optional @[decision]@ section (the local decision model that guesses
+    -- a new session's fields from its first message). Absent means the
+    -- feature is off — resolved by 'resolveDecision', never read directly.
   , rcSignal :: Maybe SignalConfig
     -- ^ Optional @[signal]@ section (Signal channel config). Absent means
     -- the Signal channel is not configured.
@@ -282,6 +288,38 @@ newtype RetrievalConfig = RetrievalConfig
     -- (and future retrieval opcodes). Absent → 'defaultRetrievalMaxScanBytes'.
   } deriving stock (Eq, Show)
 
+-- | The @[decision]@ section: where a small local decision model lives, and
+-- how sure it must be before a guess is shown. Every field is optional; a
+-- missing key decodes as 'Nothing' and 'resolveDecision' decides what that
+-- means. Nothing here names a provider: 'decBaseUrl' comes from this table
+-- alone and is never inherited from a provider record, because a provider's
+-- base URL is web-writable and a fallback would let the browser choose where
+-- a person's message text is sent.
+--
+-- The record-field prefix is @dec@ rather than @dc@: 'Seal.Providers.Decision'
+-- already uses @dc@ for 'Seal.Providers.Decision.DecisionClient' (a different
+-- type with a different job — the per-call transport record), and two record
+-- field namespaces that look alike invite a reader to confuse them.
+data DecisionConfig = DecisionConfig
+  { decEnabled :: Maybe Bool
+    -- ^ Explicit off switch. Absent means \"on, if the rest of the table is
+    -- usable\"; @false@ turns the feature off without deleting the config.
+  , decBaseUrl :: Maybe Text
+    -- ^ OpenAI-compatible endpoint, e.g. @http:\/\/localhost:11434\/v1@. A
+    -- local Ollama needs no key. @Nothing@ here means the feature is off:
+    -- there is nowhere to send the text.
+  , decModel :: Maybe Text
+    -- ^ Model id at that endpoint. 'Nothing' is left as-is for the caller to
+    -- reject; the config layer does not invent a default model.
+  , decKeyName :: Maybe Text
+    -- ^ Vault entry holding the endpoint's API key. Only needed for a hosted
+    -- endpoint. Read at the call site and scoped to one continuation, exactly
+    -- as the provider clients read theirs.
+  , decThreshold :: Maybe Double
+    -- ^ Probability a suggestion must reach to be shown. Absent →
+    -- 'defaultDecisionThreshold'; values outside @[0,1]@ are clamped.
+  } deriving stock (Eq, Show)
+
 -- | The @[delegation]@ section (subagent spawning tunables). Every field is
 -- optional; a missing key decodes as 'Nothing' and the resolver falls back to
 -- the compiled-in default. Mirrors Hermes' @delegation.*@ config knobs.
@@ -406,6 +444,7 @@ defaultRuntimeConfig = RuntimeConfig
   , rcDefaultAgent    = Nothing
   , rcProviders       = Map.empty
   , rcRetrieval       = Nothing
+  , rcDecision        = Nothing
   , rcSignal          = Nothing
   , rcTelegram        = Nothing
   , rcDebugSessionTranscript = Nothing
@@ -595,6 +634,7 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.text "default_agent")    .= rcDefaultAgent
   <*> Toml.tableMap Toml._KeyText (Toml.table providerConfigCodec) "providers" .= rcProviders
   <*> Toml.dioptional (Toml.table retrievalConfigCodec "retrieval") .= rcRetrieval
+  <*> Toml.dioptional (Toml.table decisionConfigCodec "decision")   .= rcDecision
   <*> Toml.dioptional (Toml.table signalConfigCodec "signal")       .= rcSignal
   <*> Toml.dioptional (Toml.table telegramConfigCodec "telegram")   .= rcTelegram
   <*> Toml.dioptional (Toml.bool "debug_session_transcript") .= rcDebugSessionTranscript
@@ -658,6 +698,19 @@ streamTimeoutConfigCodec = StreamTimeoutFileConfig
 retrievalConfigCodec :: Toml.TomlCodec RetrievalConfig
 retrievalConfigCodec = RetrievalConfig
   <$> Toml.dioptional (Toml.int "max_scan_bytes") .= rcMaxScanBytes
+
+-- | Bidirectional tomland codec for the @[decision]@ section. Every field is
+-- optional at the TOML layer; a missing key decodes as 'Nothing' and
+-- 'resolveDecision' decides what that means (unlike 'ToolTimeoutFileConfig',
+-- which has a resolver that fills every default — here several absences mean
+-- "the feature is off" and must stay distinguishable).
+decisionConfigCodec :: Toml.TomlCodec DecisionConfig
+decisionConfigCodec = DecisionConfig
+  <$> Toml.dioptional (Toml.bool   "enabled")   .= decEnabled
+  <*> Toml.dioptional (Toml.text   "base_url")  .= decBaseUrl
+  <*> Toml.dioptional (Toml.text   "model")     .= decModel
+  <*> Toml.dioptional (Toml.text   "key_name")  .= decKeyName
+  <*> Toml.dioptional (Toml.double "threshold") .= decThreshold
 
 -- | Bidirectional tomland codec for the @[embedding]@ section.
 embeddingConfigCodec :: Toml.TomlCodec EmbeddingConfig
@@ -897,6 +950,49 @@ providerModels cfg lbl =
 retrievalMaxScanBytes :: RuntimeConfig -> Int
 retrievalMaxScanBytes cfg =
   fromMaybe defaultRetrievalMaxScanBytes (rcRetrieval cfg >>= rcMaxScanBytes)
+
+-- | The probability a suggestion must reach before it is shown, when the
+-- operator has not said otherwise.
+defaultDecisionThreshold :: Double
+defaultDecisionThreshold = 0.6
+
+-- | Resolve the @[decision]@ section into the configuration the caller acts
+-- on, or 'Nothing' for "the feature is off".
+--
+-- Three absences each turn it off, and each for its own reason:
+--
+-- * no @[decision]@ table — the operator has not opted in;
+-- * @enabled = false@ — an explicit off switch that keeps the rest of the
+--   table (and its comments) in place;
+-- * no @base_url@ — there is nowhere to send the message text.
+--
+-- The last is the important one: a half-configuration must not half-work.
+-- Treating "modelled but no endpoint" as usable would leave a code path that
+-- believes it can ask a question and cannot.
+--
+-- Of the fields that survive, 'decThreshold' is the only one this function
+-- rewrites: absent → 'defaultDecisionThreshold', outside @[0,1]@ → clamped to
+-- the nearest boundary (a probability is meaningless outside its range, and a
+-- typo like @1.7@ for @0.7@ should not silently disable the feature).
+-- 'decBaseUrl' and 'decModel' are passed through untouched — the caller
+-- decides whether a model-less configuration is usable, and this module does
+-- not invent a model name.
+resolveDecision :: RuntimeConfig -> Maybe DecisionConfig
+resolveDecision cfg = do
+  dec <- rcDecision cfg
+  case decEnabled dec of
+    Just False -> Nothing
+    _ -> case decBaseUrl dec of
+      Nothing -> Nothing
+      Just _ ->
+        pure dec
+          { decThreshold =
+              Just (clampProbability
+                      (fromMaybe defaultDecisionThreshold (decThreshold dec))) }
+
+-- | Clamp a probability into @[0,1]@.
+clampProbability :: Double -> Double
+clampProbability p = min 1 (max 0 p)
 
 -- | The resolved on-demand-schemas flag. 'True' means the registry should
 -- emit stub @input_schema@s and register the @OPCODE_DESCRIBE@ /

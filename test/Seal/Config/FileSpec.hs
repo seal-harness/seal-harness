@@ -24,7 +24,8 @@ import Seal.Config.File
   , resolvedCredentialToolGuidance
   , maxTurnsConfig
   , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
-  , streamTimeoutConfig )
+  , streamTimeoutConfig
+  , DecisionConfig (..), resolveDecision )
 import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
@@ -44,6 +45,7 @@ spec = describe "Seal.Config.File" $ do
         , rcDefaultAgent    = Nothing
         , rcProviders       = Map.empty
         , rcRetrieval       = Nothing
+        , rcDecision        = Nothing
         , rcSignal          = Nothing
         , rcTelegram        = Nothing
         , rcDebugSessionTranscript = Nothing
@@ -125,6 +127,119 @@ spec = describe "Seal.Config.File" $ do
           Right cfg -> streamTimeoutConfig cfg `shouldBe`
             StreamTimeoutConfig { stcIdleSeconds = 1, stcTotalSeconds = 1800 }
 
+  describe "resolveDecision" $ do
+    -- The feature is off unless the operator both enables it and says where to
+    -- send the text. A half-configuration must not half-work: an endpoint with
+    -- no base_url would send a person's message nowhere, and a table that is
+    -- merely present is not consent.
+    it "is Nothing when the [decision] table is absent" $
+      resolveDecision defaultRuntimeConfig `shouldBe` Nothing
+
+    it "is Nothing when enabled = false, even with a complete configuration" $
+      withTempConfig
+        [ "[decision]"
+        , "enabled = false"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "model = \"nimble\""
+        , "threshold = 0.4"
+        ] $ \cfg ->
+          resolveDecision cfg `shouldBe` Nothing
+
+    it "is Nothing when base_url is absent, whatever else is set" $
+      withTempConfig
+        [ "[decision]"
+        , "enabled = true"
+        , "model = \"nimble\""
+        , "threshold = 0.4"
+        ] $ \cfg ->
+          resolveDecision cfg `shouldBe` Nothing
+
+    it "resolves a complete table, defaulting only the threshold" $
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "model    = \"nimble\""
+        , "key_name = \"seal-decision\""
+        ] $ \cfg ->
+          resolveDecision cfg `shouldBe`
+            Just DecisionConfig
+              { decEnabled   = Nothing
+              , decBaseUrl   = Just "http://localhost:11434/v1"
+              , decModel     = Just "nimble"
+              , decKeyName   = Just "seal-decision"
+              , decThreshold = Just 0.6
+              }
+
+    it "does not invent a model when none is configured" $
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        ] $ \cfg ->
+          fmap decModel (resolveDecision cfg) `shouldBe` Just Nothing
+
+    it "clamps threshold to 1.0 when it exceeds the range" $
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "threshold = 1.7"
+        ] $ \cfg ->
+          fmap decThreshold (resolveDecision cfg) `shouldBe` Just (Just 1.0)
+
+    it "clamps a negative threshold to 0.0" $
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "threshold = -1.0"
+        ] $ \cfg ->
+          fmap decThreshold (resolveDecision cfg) `shouldBe` Just (Just 0.0)
+
+    it "reads an integer threshold as absent, because a double key needs a decimal point" $
+      -- This is the repo-wide consequence of 'Toml.double' (the same reason
+      -- config/templates/config.toml writes `child_timeout_seconds = 600.0`):
+      -- a TOML value with no decimal point is an integer, not a double, so
+      -- @threshold = 1@ does not decode and the default applies. Pinned here
+      -- so the consequence is visible rather than a silent surprise, and so a
+      -- later change to the codec has to come with a decision about it.
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "threshold = 1"
+        ] $ \cfg -> do
+          (rcDecision cfg >>= decThreshold) `shouldBe` Nothing
+          fmap decThreshold (resolveDecision cfg) `shouldBe` Just (Just 0.6)
+
+    it "keeps an in-range threshold as written" $
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "threshold = 0.35"
+        ] $ \cfg ->
+          fmap decThreshold (resolveDecision cfg) `shouldBe` Just (Just 0.35)
+
+    it "keeps the boundaries 0.0 and 1.0" $
+      withTempConfig
+        [ "[decision]"
+        , "base_url = \"http://localhost:11434/v1\""
+        , "threshold = 1.0"
+        ] $ \cfg ->
+          fmap decThreshold (resolveDecision cfg) `shouldBe` Just (Just 1.0)
+
+  describe "[decision] backwards compatibility" $ do
+    it "decodes a config.toml written before the table existed" $
+      -- Every install in the field has a config.toml with no [decision] table.
+      -- Adding the section must not make those files fail to load, and must
+      -- leave the feature off.
+      withTempConfig
+        [ "default_provider = \"anthropic\""
+        , ""
+        , "[retrieval]"
+        , "max_scan_bytes = 4096"
+        ] $ \cfg -> do
+          rcDefaultProvider cfg `shouldBe` Just "anthropic"
+          retrievalMaxScanBytes cfg `shouldBe` 4096
+          rcDecision cfg `shouldBe` Nothing
+          resolveDecision cfg `shouldBe` Nothing
+
   describe "saveRuntimeConfig / loadRuntimeConfig round-trip" $ do
     it "round-trips a fully-populated RuntimeConfig" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
@@ -135,6 +250,7 @@ spec = describe "Seal.Config.File" $ do
               , rcDefaultAgent    = Nothing
               , rcProviders       = Map.empty
               , rcRetrieval       = Nothing
+              , rcDecision        = Just (DecisionConfig (Just True) (Just "http://localhost:11434/v1") (Just "nimble") (Just "seal-decision") (Just 0.75))
               , rcSignal          = Nothing
               , rcTelegram        = Nothing
               , rcDebugSessionTranscript = Nothing
@@ -745,3 +861,16 @@ spec = describe "Seal.Config.File" $ do
     it "is a no-op when the channel is absent" $ do
       deleteChannel (ChannelId "missing") defaultRuntimeConfig
         `shouldBe` defaultRuntimeConfig
+
+-- | Write @lines@ to a throwaway @config.toml@, load it through the real
+-- loader, and hand the decoded 'RuntimeConfig' to @k@. A decode failure is
+-- reported as a test failure rather than a crash in the middle of an assertion.
+withTempConfig :: [T.Text] -> (RuntimeConfig -> IO ()) -> IO ()
+withTempConfig ls k =
+  withSystemTempDirectory "seal-config-test" $ \dir -> do
+    let path = dir </> "config.toml"
+    TIO.writeFile path (T.unlines ls)
+    result <- loadRuntimeConfig path
+    case result of
+      Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+      Right cfg -> k cfg
