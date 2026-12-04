@@ -280,6 +280,19 @@ harness works in (they are listed under their harness, as today). Ordering keeps
 today's `RANK` (needs-you → failed → unread → idle → working), which is
 independent of status and still useful inside Active.
 
+**A session a harness works in stays under its harness, not under its status.**
+`harnessSessionIds` (`core/harness/tabs.ts`) pulls those sessions out of the
+session list and `HarnessGroup` lists them. That precedence is kept: a parked
+session a harness is actively working in is not something to hide, and listing
+it in Backlog as well would break the "exactly one section" constraint. The
+consequence is worth stating plainly: **setting a harness's session to Backlog
+does not move that row**, because the harness owns it. The status is still
+stored and applies the moment the harness releases it, and the row's menu shows
+the current status so the state is not invisible. This is the one place where
+"choosing a status moves the session to that section" (requirement 4) has an
+exception, and it is the same exception the harness grouping already applies to
+Active today.
+
 **`core/sessions/list.test.ts` needs real rewriting, not a rename.**
 `groupSessions` currently returns `idle` and `archived`, and those are asserted
 directly (`:16-17`, `:45`, `:48`, `:61`). Those assertions must be *replaced* by
