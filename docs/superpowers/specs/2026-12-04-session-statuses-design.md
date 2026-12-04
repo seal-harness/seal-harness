@@ -953,7 +953,7 @@ nowhere. That single assertion catches the showstopper, and it belongs in both
 
 | Risk | Mitigation |
 |---|---|
-| A session vanishes from the rail | Status wins over the tab (§2.4), so a parked-but-tabbed session is always in its section; exclusion and completeness are properties with a non-vacuity companion; `all` is the default window; backlog is never filtered; tabbed/needs-you rows are never filtered. |
+| A session vanishes from the rail | `statusSections` is a total projection by status covering all four (§2.3), so a parked-but-tabbed session is in its own group; the two deliberate holes (`/bg`, harness-held) are stated and asserted; completeness has a non-vacuity companion; `all` is the default window; backlog never thins; tabbed/needs-you rows are never filtered. |
 | Marking a session Done hides it | §6.5, asserted in both specs. |
 | Keyboard user cannot change status | Trigger is `opacity:0` at rest but in the tab order; asserted before any removal reasoning. |
 | Keyboard navigation silently truncated | `listOrder` is rewritten with the groups and gets a named test (§3.2). |
