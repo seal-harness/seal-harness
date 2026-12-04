@@ -280,18 +280,25 @@ harness works in (they are listed under their harness, as today). Ordering keeps
 today's `RANK` (needs-you → failed → unread → idle → working), which is
 independent of status and still useful inside Active.
 
-**A session a harness works in stays under its harness, not under its status.**
-`harnessSessionIds` (`core/harness/tabs.ts`) pulls those sessions out of the
-session list and `HarnessGroup` lists them. That precedence is kept: a parked
-session a harness is actively working in is not something to hide, and listing
-it in Backlog as well would break the "exactly one section" constraint. The
-consequence is worth stating plainly: **setting a harness's session to Backlog
-does not move that row**, because the harness owns it. The status is still
-stored and applies the moment the harness releases it, and the row's menu shows
-the current status so the state is not invisible. This is the one place where
-"choosing a status moves the session to that section" (requirement 4) has an
-exception, and it is the same exception the harness grouping already applies to
-Active today.
+**The Harnesses group is removed, and with it the harness-session exclusion.**
+The operator's instruction: the group is not implemented, so it goes. Two edits,
+and they must happen together:
+
+1. `HarnessGroup` is dropped from the rail (`SessionRail.tsx:217`).
+2. The `harnessSessionIds` exclusion in `groupSessions` goes with it
+   (`list.ts:42-43`).
+
+Removing only the first would leave `groupSessions` still filtering out every
+session a harness works in, with nowhere left to list them — those sessions
+would vanish from the rail entirely. Dropping both means such a session is
+listed under its status like any other, which also removes the only exception to
+"choosing a status moves the session to that section" (requirement 4).
+
+`core/harness/tabs.ts` and `core/api/tabs.ts` stay: `sessionTab` and the
+harness control API are used elsewhere, and harness tabs created by the CLI or
+the previous app still arrive on the wire. They are simply no longer listed in
+the rail. That is a deliberate regression on a surface the operator is
+retiring, recorded here rather than left to be discovered.
 
 **`core/sessions/list.test.ts` needs real rewriting, not a rename.**
 `groupSessions` currently returns `idle` and `archived`, and those are asserted

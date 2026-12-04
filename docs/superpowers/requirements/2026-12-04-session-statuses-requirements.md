@@ -38,8 +38,6 @@ A session has exactly one status. There are four:
   ACTIVE
     ●  Fix the login redirect bug          web · seal-harness   ⌄
     ○  Migrate the vault to age            web · seal-harness   ⌄  2m
-  HARNESSES
-    ●  build-watch                         running              ⌄
   BACKLOG (4)                                                     ▸
   DONE (12)                                                       ▸
   CANCELED (2)                                                    ▸
@@ -49,8 +47,9 @@ A session has exactly one status. There are four:
 ```
 
 `Active` replaces today's `Active Tabs` and `Idle` sections, which become one.
-A session sits in the section named by its status. Only `Active` is expanded by
-default.
+There is no `Harnesses` section: it was never implemented, and it is removed
+rather than carried forward. A session sits in the section named by its status.
+Only `Active` is expanded by default.
 
 ### The status control
 
@@ -69,8 +68,9 @@ There is no longer any notion of closing a session, and no `✕`. The status men
 is the only control: a session leaves `Active` when the person gives it another
 status.
 
-Harness rows and raw-shell rows are not sessions. They keep the controls they
-have today and carry no status menu.
+Harness rows and raw-shell rows are not sessions, and with the `Harnesses`
+section gone they are no longer listed in the bar at all. They carry no status
+menu.
 
 ### The session header
 
@@ -127,7 +127,10 @@ Each is a real gap; none is *this* gap.
 - **No status history or timestamps.** The bar does not record when a session
   entered its status.
 - **No custom or user-defined statuses.** The four are fixed.
-- **No status on harness or shell rows.**
+- **No status on harness or shell rows**, which are no longer listed at all.
+- **No harness management in this bar.** Creating, adopting, releasing and
+  destroying harnesses are not part of this change; the group that would have
+  shown them is removed.
 - **No automatic status transitions.** Nothing marks a session Done because a
   turn ended, or Canceled because it failed.
 - **No cascade to child sessions.**
@@ -138,8 +141,8 @@ Each is a real gap; none is *this* gap.
 
 ## Done when
 
-1. The bar shows `Active`, `Harnesses`, `Backlog`, `Done`, `Canceled` — no `Idle`
-   and no `Archived` section.
+1. The bar shows `Active`, `Backlog`, `Done`, `Canceled` — no `Idle`, no
+   `Harnesses`, and no `Archived` section.
 2. `Active` holds a session with status `Active`, whether or not it has a tab.
 3. Every session row offers a status control on hover and on keyboard focus,
    and the menu lists only statuses other than the row's own.
