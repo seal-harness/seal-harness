@@ -162,8 +162,12 @@ per-session `sessionStatus`; `archivedSessions` is **unchanged by this feature**
   `statusSections`, add `lswStatusSections`.
 - `src-gateway-types/…/ListsSnapshot.hs` — the wire field.
 - `SessionJson.hs` — `sessionInfoJson` / `sessionInfoJsonWithSnippet` gain a
-  `SessionStatus` parameter (staying pure); call sites `ListsSnapshot.hs:61-63`,
-  `API.hs:445,453`, and `MachineDisplaySpec.hs`'s five fixtures.
+  `SessionStatus` parameter (staying pure). **Six real call sites**, verified by
+  grep: `ListsSnapshot.hs:61,62,63` and `API.hs:445,453`; plus the import lines at
+  `ListsSnapshot.hs:31` and `API.hs:139`, which are not call sites but must stay
+  in step. `MachineDisplaySpec.hs` has 8 `sessionInfoJson` occurrences (fixtures
+  and helpers) — update all of them, not "five". Grep `sessionInfoJson` and treat
+  every hit as needing a decision.
 - Frontend `core/wire/session.ts` — decode `sessionStatus` (default `'active'`) and
   `statusSections` (default `[]`), and **ignore both**. Legacy three fields
   byte-identical, so the previous app is untouched.
