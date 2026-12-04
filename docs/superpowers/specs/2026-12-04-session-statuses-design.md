@@ -54,9 +54,20 @@ change remain reachable."* Mapping to `Done` rather than a fifth `Archived`
 status is the operator's decision: archived is "unnecessary complexity", and
 `Done` is the closest honest meaning for "I put this away".
 
-A legacy marker is never written again and never deleted. It is shadowed the
-moment a `status` file exists, so the read order is: `status` file → legacy
-marker → `active`.
+A legacy marker is never **written** again. Read order is: `status` file →
+legacy marker → `active`, so a status file shadows a marker without any deletion
+being needed.
+
+**On delete-on-write, the earlier draft contradicted itself** (§1.3 said "never
+deleted", §2.2 steps 2 and 4 both deleted it, and §6 asserted a removal test).
+The resolution is the security reviewer's, and it is the stronger one: **do not
+delete the marker at all.** Shadowing already makes "Active un-parks a
+legacy-archived session" work, and not deleting keeps the marker alive for its
+other two readers that this change promises not to disturb —
+`listArchivedSessions` → `GET /api/sessions/archived` (the previous app) and
+`SESSION_MANAGE`/`SESSION_SEARCH` `archived=true` (the agent's own listing).
+Deleting it would have silently emptied those one session at a time, which is a
+change to two surfaces the requirements freeze.
 
 ### 1.4 Read is total
 
@@ -65,12 +76,27 @@ marker → `active`.
 | On disk | Result |
 |---|---|
 | `status` file, a known word | that status |
-| `status` file, unknown word (`"icebox"`, `"ARCHIVED"`, `""`) | `active` |
+| `status` file, unknown word (`"icebox"`, `"ARCHIVED"`, `""`, `"backlog "`) | `active` |
 | `status` file unreadable (permissions, is a directory, invalid UTF-8) | `active` |
 | no `status` file, legacy `archived` marker | `done` |
 | neither | `active` |
 
 Requirements constraint: *"An unrecognised status on disk never breaks the bar."*
+
+**The write/read contract, stated because getting it wrong silently disables the
+whole feature.** The writer appends a single `` `\n` ``; the reader strips
+trailing whitespace with `T.stripEnd` **before** `parseSessionStatus`, which is
+otherwise exact. Without the strip, every status ever written would read back as
+`active` and the feature would be a no-op that passes a round-trip test which
+never touches the disk. `"backlog\n"` is therefore a *valid* on-disk value and is
+in the table above only as `"backlog "` (with a space) being invalid.
+
+**The catch must cover `UnicodeException`, not only `IOException`.**
+`Data.Text.IO.readFile` throws `UnicodeException` on invalid UTF-8, which is not
+an `IOException`, so an `IOException`-only handler lets exactly the case §1.4
+promises to survive take the sidebar down. `readSessionStatus` reads bytes with
+`ByteString` and decodes leniently, or catches both — the former is preferred
+because it has no throw path at all.
 
 ---
 
@@ -103,9 +129,18 @@ debugging, not serialization).
 `<sessionDir>/status`.
 
 ```haskell
-readSessionStatus   :: SealPaths -> SessionId -> IO SessionStatus   -- total, never throws
-updateSessionStatus :: SealPaths -> SessionId -> SessionStatus -> IO Bool
+readSessionStatus   :: SealPaths -> SessionId -> IO SessionStatus          -- total, never throws
+updateSessionStatus :: SealPaths -> SessionId -> SessionStatus -> IO (Either Text Bool)
 ```
+
+**The write cannot answer `Bool`.** `writeFileAtomic0600` throws
+(`ENOSPC`, `EACCES`, `ENOENT` after a concurrent `rmdir`, `EIO`), and with a bare
+`Bool` the handler has only two bad options: let the exception become a 500 that
+skips the frontend's rollback, or swallow it into `False`, which the handler
+already renders as **404 "session not found"** — fabricating a fact about the
+session in response to a disk error. So the store returns `Right False` for "no
+`session.json` on disk" (→ 404) and `Left e` for a write failure (→ 500 with a
+fixed message). 404 keeps exactly one meaning.
 
 `readSessionStatus` wraps its whole body in `catch` on `IOException`. That is
 deliberate and is the one place this design accepts a broad catch: the function
@@ -117,15 +152,13 @@ not take the sidebar down.
 1. Check `session.json` exists → `False` if not (caller surfaces 404). **Before**
    any `createDirectoryIfMissing`, so an unknown session creates no directory
    and no file.
-2. `StActive` → remove the status file if present. This is the only status that
-   deletes; it also **deletes a legacy marker**, so choosing Active on a
-   legacy-archived session actually un-parks it rather than being re-read as
-   `done` forever.
-3. Any other status → write via a new `writeFileAtomic0600` (0600 file, 0700
-   dir, unique temp, `chmod`, `rename`).
-4. A non-`Active` write also removes any legacy marker. Otherwise a legacy
-   marker would resurface as `done` after a later Active write removed the
-   status file. This is the invariant #379 got right and is worth keeping.
+2. `StActive` → **write the word `active`**; do not delete the file and do not
+   touch any legacy marker. Writing the word rather than deleting is what makes
+   a later read resolve to `active` while leaving the marker intact for its other
+   readers (§1.3). It also means every write is the same code path, so there is
+   no "delete" branch to get wrong.
+3. Any other status → write the word, same path.
+4. No branch deletes anything. The legacy marker is left exactly as found.
 
 **`writeFileAtomic0600` is a new function; `session.json`'s writer is not
 touched.** `writeMetaFileAtomic` is typed `FilePath -> SessionMeta -> IO ()` and
@@ -141,6 +174,15 @@ small helper rather than reopening that decision.
 operator-widened session directory is narrowed on each save. The status writer
 does the same for consistency; the consequence is that a status change narrows
 the session directory, which is already true of every turn.
+
+**Which trust class owns this file.** `<sessionDir>/status` sits under
+`~/.seal/state/sessions/`, which AGENTS.md's headline "no opcode may ever read or
+write files under `~/.seal/`" covers, even though the parenthetical list of
+immutable paths does not name it. It is **gateway session state on exactly the
+footing of `session.json`**: written only by the gateway handler, never by an
+opcode. No ISA opcode gains a status read or write; `Seal.Security.Path`'s
+`blockedNames` (".seal") and `blockedSegment` would refuse one anyway. Stated here
+so the decision is on the record rather than inferred from silence.
 
 **`listSessions` / `listArchivedSessions` are not deleted.** The previous app
 (`?ui=old`) still calls them through `GET /api/sessions` and
@@ -185,34 +227,48 @@ Call sites: `ListsSnapshot.hs:61-63`, `API.hs:445,453`, and the five fixtures in
 Signature changes from `(TabList, [SessionMeta], [SessionMeta])` to
 `(TabList, [(SessionStatus, SessionMeta)])`.
 
-**Status wins; the tab is only a badge.** This reverses today's precedence, and
-it is the single most important rule in the change:
+**The three existing wire fields keep their exact current meaning.** This is the
+correction that matters most, and it is a correction to a correction:
 
-- `psTabSessions` — has a `BoundSession` tab **and** status `active`. Wire key
-  `tabSessions`; feeds the Active section.
-- `psActiveSessions` — status `active` (tab or not, minus `/bg`), so a tab-less
-  active session still lists. Wire key `recentSessions`, so the previous app is
-  unaffected.
-- `psByStatus` — status `backlog`/`done`/`canceled`, **with or without a tab**,
-  in `settableStatuses` order, empty groups omitted. Wire key `statusSections`.
+- `psTabSessions` (wire `tabSessions`) — has a `BoundSession` tab. **Unchanged.**
+- `psRecentSessions` (wire `recentSessions`) — no tab. **Unchanged.**
+- `psArchivedSessions` (wire `archivedSessions`) — populated from status `done`.
 
-The alternative — "tab wins", which is what `partitionSessions` does today via
-archive-wins — sends a parked-but-tabbed session into `tabSessions`, where the
-Active group (status `active` only) will not take it, and `statusSections`
-(which would hold only tab-less parked sessions) cannot either. The session is
-then in **zero** sections. That is not an edge case: every send auto-tabs
-(`Send.hs:852,861,916`) and §2.5 deliberately does not touch tabs, so "Done with
-a tab" is the ordinary path — which is exactly why today's code needs the
-archive-wins rule, and why removing it without a replacement would have hidden
-every session the operator marked Done.
+Those three still partition the space exactly as `Seal.Tabs.Partition` documents
+today, so the previous app's Recent Sessions list is byte-identical and its
+documented invariant ("no tab-backed session is in `recentSessions`") holds.
 
-`/bg` sessions (`smChannel == "bg"`) are excluded from all three buckets. They
-are real sessions on disk but must never surface in the rail (requirement 8).
-No such filter exists today — they currently land in Idle — so this is added
-here rather than assumed.
+**The new field is additive and does not come from that partition:**
 
-Mutual exclusion and completeness are QuickCheck properties; §6.1 says why they
-have to be written from scratch.
+- `psByStatus` (wire `statusSections`) — `[{status, sessions}]` for `backlog`,
+  `done`, `canceled`, **tab or no tab**, in `settableStatuses` order, empty groups
+  omitted. This is a *projection of the whole input by status*, not a third
+  bucket.
+
+An earlier draft made `psTabSessions` mean "tabbed **and** active" and
+`psRecentSessions` "status active, tab or not". That was wrong twice over: the
+two buckets overlapped, so the mutual-exclusion property the same section
+promised could not hold; and `recentSessions` stopped meaning "no open tab",
+which is the invariant the previous app relies on. `statusSections` overlaps the
+other two **by design**, because it answers a different question — which section
+does the new rail put this row in — and nothing consumes it as a partition.
+
+**The rail derives its sections from `statusSections`, and only from there.**
+`tabSessions` and `recentSessions` are not inputs to the rail's grouping any
+more; a tab is a badge (`sessionTab`), never a section. That is what makes
+"marking a session Done moves it to Done" true even when the session keeps its
+tab, and it is why no session can be in zero sections: every non-`/bg` session
+appears in exactly one status group by construction.
+
+`/bg` sessions (`smChannel == "bg"`) are excluded from `statusSections` and from
+`recentSessions` in the projection the *rail* reads. They remain in
+`recentSessions` on the wire so the previous app is untouched; the rail filters
+them client-side by `channel`. Stating the split matters: the requirement is
+about the rail, not the REST surface.
+
+Mutual exclusion and completeness are QuickCheck properties over the three legacy
+buckets (unchanged behaviour, worth pinning), plus a completeness property over
+`statusSections` alone. §6.1 says why the generators are new work.
 
 ### 2.5 Route — `PUT /api/sessions/:id/status`
 
@@ -235,10 +291,34 @@ so a missed `OpenApi.hs` arm passes every count-based test — it gains an
 assertion that `/api/sessions/{id}/status` is present in `paths`.
 
 `sessionIdCapture` does **not** validate (its decode arm is `Right`
-unconditionally), and WAI splits the path before percent-decoding, so a segment
-can contain `../../`. The handler calls `mkSessionId` itself and returns 400 on
-`Left`, exactly as the existing archived arm does. A traversal test pins it:
-`PUT /api/sessions/..%2f..%2fetc/status` is a 400 and writes nothing.
+unconditionally), and WAI splits the path on a literal `/` **before**
+percent-decoding, so `..%2f..%2fetc` arrives as one segment that decodes to
+`../../../etc`. The real defence is the type: `mkSessionId` admits only
+`[A-Za-z0-9_-]` with a non-`.` head (`Core.hs:57-68`), so a `SessionId` cannot
+hold `/`, `.` or `..`. The handler calls `mkSessionId` itself and returns 400 on
+`Left`, exactly as the existing archived arm does.
+
+**The id is validated before the body is read.** The archived arm drains an
+unbounded body first (`collectBody`, `API.hs:1319-1326`, no cap); this route reads
+the id first, so a traversal request touches no body at all and "writes nothing"
+is true by construction rather than by inspection. The body is read with
+`collectBodyLimited` (~256 B, `413` on overflow) — the legitimate body is ~30
+bytes. Both are improvements the archived arm does not have, and both are
+deliberately not retrofitted here.
+
+**Error precedence is id → body → session**, matching the archived arm: a bad id
+is `400`, then a bad/missing `status` field is `400`, then an unknown session is
+`404`. The rejected status word is **never echoed** into the response or the log
+(a body-length arbitrary string reflected back is a log-injection nuisance for no
+benefit); the message is fixed, as the archived arm's is.
+
+**The route inherits the mutation guard by construction.** `apiApp` runs
+`sameOriginVerdict` whenever `guardApplies` (`API.hs:303-318`), and the predicate
+is method-based (`POST`/`PUT`/`DELETE`), so a new `PUT` is covered without
+touching it — the guard runs *before* the route table precisely so no handler,
+present or future, can forget it. The residual is `OriginGuard`'s documented
+accept-without-Origin for non-browser clients, which applies equally to
+`/archived` today.
 
 **The endpoint does not touch tabs.** Under this model a status change is not a
 tab operation. `/archived` today closes the tab; the new route has no such
@@ -266,9 +346,9 @@ variants, so the write goes there, immediately before the `forkIOLogged`:
 
 ```haskell
 when (shouldAutoTab meta) $ do        -- false for /bg: no write, no broadcast
-  st <- readSessionStatus paths sid'
+  st <- readSessionStatus (sdPaths deps) sid'
   when (st /= StActive) $ do          -- already active: no write, no broadcast
-    void (updateSessionStatus paths sid' StActive)
+    void (updateSessionStatus (sdPaths deps) sid' StActive)
     triggerBroadcast deps
 ```
 
@@ -332,10 +412,26 @@ already in") and requirement 5 live, and it is why `settableStatuses` on the
 Haskell side includes `active`: the vocabulary is complete, the filter is one
 pure function, and it is directly testable without a DOM.
 
-`createParking` follows the shape of today's `createArchive`: optimistic, with
-`pending`/`done`/`refused`/`failed`/`unknown` phases and a `listed()` handshake
-that drops the override once the server's list agrees. `core/sessions/archive.ts`
-is deleted.
+`createParking` is **keyed per session**, not a single store: it holds
+`Record<sessionId, ParkingState>` where each entry has the
+`pending`/`done`/`refused`/`failed`/`unknown` phases and a `listed(id)` handshake
+that drops that entry once the server's list agrees.
+
+`createArchive` cannot be copied verbatim, and this matters for the feature's
+main use case. Its `set` returns early while `phase === 'pending'`
+(`archive.ts:23`) — correct for one session on one page, silently wrong for
+bulk triage from the rail, where it would (a) ignore a second row's change
+entirely and (b) let a wholesale rollback discard a change that had actually
+succeeded. Per-session keys make "curate five rows quickly" work, and roll back
+only the row that failed.
+
+`core/sessions/archive.ts` is deleted.
+
+**Effective status.** The rail groups from an *effective status map*: the
+optimistic value while an entry is `pending`/`done`, the server's `sessionStatus`
+otherwise. That map is owned by the rail and passed to `groupSessions`; without
+it "the row moves immediately" (requirement 4) has no mechanism, because
+`groupSessions` takes only `Lists`.
 
 ### 3.2 Grouping — `core/sessions/list.ts`
 
@@ -361,25 +457,18 @@ the rail shows. Collapsed sections are not traversed — that is what collapsed
 means — a deliberate change from today's walking into Archived, and it gets a
 named test.
 
-**The Harnesses group is removed, and with it the harness-session exclusion.**
-The operator's instruction: the group is not implemented, so it goes. Two edits,
-and they must happen together:
+**The Harnesses group is unchanged.** An earlier draft removed it, on the
+mistaken premise that it was never implemented. It is live code —
+`HarnessGroup.tsx`, rendered at `SessionRail.tsx:217`, unit-tested in
+`HarnessPage.test.tsx:88` and e2e-tested in `27-harness.spec.ts:41,67` — and it is
+the **only in-app link to `HarnessPage`**. Removing it would have made Close,
+Destroy and Release for CLI-created harness reachable only by typing a URL. It
+stays, and the `harnessSessionIds` exclusion in `groupSessions` stays with it.
 
-1. `HarnessGroup` is dropped from the rail (`SessionRail.tsx:217`).
-2. The `harnessSessionIds` exclusion in `groupSessions` goes with it
-   (`list.ts:42-43`).
-
-Removing only the first would leave `groupSessions` still filtering out every
-session a harness works in, with nowhere left to list them — those sessions
-would vanish from the rail entirely. Dropping both means such a session is
-listed under its status like any other, which also removes the only exception to
-"choosing a status moves the session to that section" (requirement 4).
-
-`core/harness/tabs.ts` and `core/api/tabs.ts` stay: `sessionTab` and the
-harness control API are used elsewhere, and harness tabs created by the CLI or
-the previous app still arrive on the wire. They are simply no longer listed in
-the rail. That is a deliberate regression on a surface the operator is
-retiring, recorded here rather than left to be discovered.
+Consequence, stated rather than discovered: a session a harness is working in is
+listed under its harness, not under its status, so setting such a session to
+Backlog does not move its row while the harness holds it. The status is stored
+and applies the moment the harness releases it.
 
 **`core/sessions/list.test.ts` needs real rewriting, not a rename.**
 `groupSessions` currently returns `idle` and `archived`, and those are asserted
@@ -389,15 +478,15 @@ tabbed nor busy, and one that was archived — are exactly the cases the new
 grouping must get right. Deleting them would remove coverage of the behaviour
 being changed, which the frontend rules forbid ("tests are not weakened").
 
-### 3.3 The window — `core/sessions/window.ts` (new)
+### 3.3 The window — `core/sessions/history.ts` (new)
 
 ```ts
-export type Window = 'today' | 'week' | 'month' | 'all'
-export const WINDOWS: readonly Window[]                  // control order
-export function parseWindow(raw: string | null): Window   // 'all' when absent/broken
-export function createWindow(storage: SharedKeyValuePort): WritableStore<Window>
-export function withinWindow(w: Window, now: number, lastActive: string): boolean
-export function windowStart(w: Window, now: number): number | null   // null for 'all'
+export type HistoryWindow = 'today' | 'week' | 'month' | 'all'
+export const HISTORY_WINDOWS: readonly HistoryWindow[]                  // control order
+export function parseHistoryWindow(raw: string | null): HistoryWindow   // 'all' when absent/broken
+export function createHistoryWindow(storage: SharedKeyValuePort): WritableStore<HistoryWindow>
+export function withinWindow(w: HistoryWindow, now: number, lastActive: string): boolean
+export function historyStart(w: HistoryWindow, now: number): number | null   // null for 'all'
 ```
 
 **Which timestamp, pinned.** The filter reads **`lastActive`** and nothing else.
@@ -416,9 +505,9 @@ mtime is not available. This is the crude stopgap's honest cost.
 most recent local Monday 00:00; "This month" at local midnight on the 1st.
 `lastActive` is ISO-8601 and `Date.parse` yields an instant; the boundary is
 computed with local `Date` fields, so a person at UTC−4 gets their own midnight.
-`windowStart` returns `null` for `all`, which is the identity.
+`historyStart` returns `null` for `all`, which is the identity.
 
-`withinWindow` and `windowStart` are pure and take `now`, so both are tested
+`withinWindow` and `historyStart` are pure and take `now`, so both are tested
 without freezing the clock. Persistence is a **`SharedKeyValuePort`** write under
 `sharedStore`: the requirement is "remembered per browser", and `sharedStore` is
 the per-browser store that survives a restart, whereas `tabStore` is per tab.
@@ -428,14 +517,16 @@ the per-browser store that survives a restart, whereas `tabStore` is per tab.
 Filtering (requirement 9) is one pure function in `list.ts`:
 
 ```ts
-export function visible(g: SessionGroups, w: Window, now: number, keep: Set<string>): SessionGroups
+export function visible(g: SessionGroups, w: HistoryWindow, now: number): SessionGroups
 ```
 
-`keep` holds the ids shown whatever the window: **tabbed**, plus **waiting for
-you**. The rule is identical in every group, and that uniformity is the point —
-an earlier draft exempted them from `active` only, which contradicted "a session
-with an open tab or waiting for you stays visible at every setting" for `done`
-and `canceled`, and would have failed its own test.
+`visible` takes no needs-you set: `SessionGroups` already carries `needsYou` and
+`sessionKind` derives it from `lists.needsYouSessionIds`, so a second parameter
+would be two sources for one fact. It derives `keep` itself: **tabbed**, plus
+**waiting for you**. The rule is identical in every group, and that uniformity is
+the point — an earlier draft exempted them from `active` only, which contradicted
+"a session with an open tab or waiting for you stays visible at every setting"
+for `done` and `canceled`, and would have failed its own test.
 
 - `active`, `done`, `canceled` — filtered by `withinWindow`, except ids in `keep`.
 - `backlog` — **never** filtered, `keep` or not. Not decaying is what Backlog is
@@ -445,6 +536,13 @@ and `canceled`, and would have failed its own test.
 A tabbed Done session therefore stays listed under Done at every setting, which
 is coherent: its tab badge says it is still open, its section says where it is
 parked.
+
+**A needs-you session inside a collapsed section would be invisible.** Status is
+orthogonal to turns, so a Done session can be mid-turn and ask a question. It
+correctly stays in Done — no duplication — but the section is collapsed by
+default, which defeats the spirit of "it never hides a session that is waiting for
+you". The collapsed header therefore carries the needs-you marker and count, and
+a section holding a needs-you session opens itself.
 
 `all` is the identity and is the default, so requirement 9's "nothing changes for
 anyone who does not touch it" holds by construction rather than by a special case.
@@ -484,9 +582,39 @@ right edge without shifting the row.
 - Escape closes without acting; a `mousedown` outside closes without acting;
   focus returns to the trigger on close.
 - Rendered in a portal with `position: fixed`, because the rail scrolls and a
-  menu inside `overflow-y: auto` would be clipped.
+  menu inside `overflow-y: auto` would be clipped. **The portal container is the
+  active element's closest `dialog[open]` when there is one, else `document.body`.**
+  In the narrow layout the rail renders inside `RailPanel`'s `<dialog>` opened with
+  `showModal()` (`SessionRail.tsx:120-146`); a portal to `body` lands outside the
+  top layer, where it is inert and painted under the backdrop, so on a narrow
+  window the menu could not be clicked or tabbed to at all.
+- Because the menu is portaled it is **not** a descendant of the row wrapper, so
+  `:focus-within` on the wrapper goes false while the user arrows inside the menu
+  and the trigger would fade out mid-interaction. The trigger is pinned to
+  `opacity: 1` whenever `aria-expanded` is true, and Escape/arrows are listened
+  for on the menu root rather than on the wrapper.
+- The trigger sits over the row's right edge, where `.srow-end` already holds the
+  age text, the unread count and `TabBadge`. `opacity: 0` does not remove
+  hit-testing, so it must be `pointer-events: none` at rest and `auto` on
+  wrapper hover/`:focus-within`, with a reserved right gutter on the anchor
+  (`padding-right` ≥ trigger width) so nothing is underneath it, and an opaque
+  background so the age text cannot show through.
+- Closing on rail scroll and window resize: a `position: fixed` menu would
+  otherwise stay anchored to the viewport while its row scrolls away.
 
 Styles go in `src/styles/app.css` (`src/styles/seal.css` is not edited).
+
+**Row hover has one owner.** `.srow:hover` lives in `seal.css:101`, which this
+design does not edit, and moving `:hover` to the wrapper means the row highlight
+would vanish the moment the pointer crosses onto the trigger — a flicker exactly
+when the menu appears. The wrapper carries the hover styling in `app.css`, and
+`seal.css`'s rule is neutralised by the wrapper owning the background; the plan
+must name the precise selector that wins, rather than leaving two rules to fight.
+The same applies to the fold header: the `button.harness-group` styling in
+`app.css:125` exists only because Harnesses uses it, and since that group stays,
+the rule is reused as-is for Backlog/Done/Canceled rather than replaced by a
+plain `button.rail-group`, which has no `width: 100%`/`border: none`/
+`text-align: left` and would produce tiny click targets.
 
 ### 4.2 Rows — `ui/shell/SessionRail.tsx`
 
@@ -516,6 +644,13 @@ last three a collapsible header showing name and count, collapsed by default,
 reusing the `rail-group` button idiom the Harnesses group uses today. Only one
 may be open at a time (accordion), which keeps the rail's height bounded.
 
+**Expanding a section scrolls its heading to the top.** Today's code does this
+for Archived (`archivedHead` effect, `SessionRail.tsx:187-192`) and an earlier
+draft deleted it along with the Archived button. With the window defaulting to
+`All`, the three fold headers sit below the fold, so clicking `DONE (12) ▸`
+would expand twelve rows entirely out of sight and look like nothing happened.
+The effect moves to the accordion's open section.
+
 **The accordion is a stated choice, not an inherited accident.** Today's rail has
 one `archivedOpen` boolean, so one-at-a-time is what it happens to do; the
 requirements say only "collapsed by default". It is kept because four
@@ -523,8 +658,25 @@ independently expanded sections in a narrow rail can push Active off screen — 
 it is a product decision, recorded as one rather than presented as a constraint.
 
 The Archived section, the `archivedOpen` state and the `archived`/`idle` groups
-are deleted. `none` (the empty-state test) drops the deleted groups and adds the
-new ones.
+are deleted. `none` is rebuilt over the four sections plus Harnesses.
+
+**Three empty-state traps, each a dead end if missed:**
+
+1. **`none` is computed *before* the window filter.** After filtering, a rail
+   narrowed to `Today` with 400 older sessions would say "No sessions yet" — a
+   lie for an existing user, and it would hide the control that could undo it.
+2. **The window control is never gated on `none`.** The foot already hides
+   `RowFieldsChooser` when `none` (`SessionRail.tsx:230`); if the same guard
+   covered the window control, a filter that emptied the rail could never be
+   widened again.
+3. **`noSessions()` (`list.ts:85`) must count `statusSections`.** It currently
+   sums `tabSessions + recentSessions + archivedSessions` and drives the start
+   page's first-run copy (`app/main.tsx:69`). A user whose only sessions are
+   parked would be told "Setup is complete. Every session starts here" — false.
+
+Copy for "everything is hidden by the window" is separate from "there are no
+sessions": a filtered-empty rail needs different words. That is user-facing and
+needs sign-off (§5.1).
 
 ### 4.3 The window control
 
@@ -585,15 +737,20 @@ forbids in the visible product.
 ### 5.1 Operator decisions (NEW REQUIREMENTS, approved 2026-12-04)
 
 The reviewers raised behaviour questions the frozen requirements do not answer.
-The operator accepted all four defaults on 2026-12-04; they are now part of the
-baseline, not open questions.
+**1–5 are approved (2026-12-04)** and are part of the baseline. **6–8 were raised by
+the design review and take the stated default**; they are user-facing but small,
+and each is visible in the diff for the operator to reverse.
 
 | # | Question | Decision taken here |
 |---|---|---|
 | 1 | Should marking a session Done also close its tab? (`/archived` does today.) | **No — approved.** §2.5 keeps the tab. A Done row shows its tab badge; the tab set is not silently mutated by a status write. |
 | 2 | The window filters by `lastActive`, so a session finished today but last touched last month disappears at `This week`. Acceptable? | **Yes — approved and documented** (§3.3). The alternative, stamping the status file's mtime, is the status-timestamp feature the requirements put out of scope. |
 | 3 | The trigger is invisible until hover. On a touch device there is no visible affordance. | **Out of scope — approved**, consistent with requirement 3's wording ("hover and keyboard focus"). The rail is a desktop surface today. |
-| 4 | Should a Backlog session still receive automatic turns (cron, chat channel), and would it then be invisible? | **Automatic turns unchanged — approved.** The session renders in Backlog with its tab badge (§2.4); no invisibility, because status wins over the tab. |
+| 4 | Should a Backlog session still receive automatic turns (cron, chat channel), and would it then be invisible? | **Automatic turns unchanged — approved.** The session renders in Backlog with its tab badge (§2.4); no invisibility, because the rail groups from `statusSections`. |
+| 5 | Keep the `Harnesses` group? | **Yes — approved.** It is live, tested code and the only in-app link to `HarnessPage`; an earlier draft removed it on a false premise. |
+| 6 | Is the accordion (one section open at a time) wanted? | **Default: keep it** — four expanded sections can push Active off a narrow rail. Not in the requirements, so recorded as a decision. |
+| 7 | `archivedSessions` is populated from `done`, so the previous app's Archived section will show newly-Done sessions. Acceptable? | **Default: yes** — the alternative (empty it) blanks that section entirely, which is worse. |
+| 8 | Copy for a rail emptied by the window ("Nothing in this window" vs "No sessions yet"). | **Default: separate copy**, because calling a 400-session account "new" is a lie. Wording lands with the UI. |
 
 ---
 
@@ -631,8 +788,27 @@ exact-lowercase rejection (`"Backlog"`, `"backlog "`, `"done "`, `"icebox"`,
 `""`); `settableStatuses` covers every constructor exactly once, in declared
 order.
 
-`StoreSpec.hs` (extend): every read-total row of §1.4; the marker-removal
-invariant of §2.2 step 4; 0600/0700 modes proven by overwriting a pre-existing
+**Module wiring, all three places** (AGENTS.md "Adding a new module"), which an
+earlier draft left to the risk table:
+
+1. `seal-harness.cabal` library `exposed-modules:` — `Seal.Session.Status`.
+2. `seal-harness.cabal` test-suite `other-modules:` — `Seal.Session.StatusSpec`
+   and any new helper module.
+3. `test/Main.hs` — one `import` and one entry in the `spec` list.
+
+The `BlockingProvider` helper moving to `test/Seal/TestHelpers/` needs the same
+two test-side entries. `seal-harness.cabal` and `test/Main.hs` are the repo's
+declared merge hotspots: keep edits minimal and rebase before the PR.
+
+`StoreSpec.hs` (extend): a pre-planted **symlink** at `status` — write, then
+assert the link's target is untouched and `status` is now a regular file, because
+`renameFile` unlinks a symlink at the destination instead of following it (that
+no-follow property, not atomicity, is what stops a planted link redirecting the
+write, and it belongs in `writeFileAtomic0600`'s haddock); every read-total row of
+§1.4 **including the
+`"backlog\n"` round-trip through the real file** (the contract that silently
+disables the feature if broken); the marker-**preservation** invariant of §2.2
+step 4; 0600/0700 modes proven by overwriting a pre-existing
 0644 inode (the existing idiom at `StoreSpec.hs:49`); and "no `session.json` → no
 directory, no file". That last test **must not call `seedSession`**, or it
 asserts against a directory that already exists and passes vacuously.
@@ -643,7 +819,14 @@ bucket; the input is `listSessions <> listArchivedSessions`, so a legacy-marker
 session is present.
 
 `ApiSpec.hs`: each word round-trips; `active`/unknown/missing/wrong-type → 400;
-unknown session → 404; traversal → 400 **and nothing written anywhere**; mid-turn
+unknown session → 404; write failure → 500 with a fixed message (**not** 404);
+traversal → 400 with the seal-home tree **snapshotted byte-identical before and
+after**, covering the percent-encoded form (`..%2f..%2f..%2fetc`), the plain form
+(`../../etc`, which is a 404 at route match — asserted separately so the two
+failure modes stay distinguishable), `..` alone, `.` alone, an absolute-looking
+id, and `%00`. The 400 alone does not pin "writes nothing": a handler that created
+the directory first and validated second would satisfy it, which is exactly the
+ordering §2.2 calls load-bearing; mid-turn
 set succeeds and the turn still completes; `GET /api/lists` carries
 `statusSections` and per-session `sessionStatus`; a legacy-marker session appears
 under `done`; `archivedSessions` still carries the `done` group so the previous
@@ -666,20 +849,47 @@ better instrument where it fits.
 
 ### 6.3 Frontend
 
-Pure functions: `parkingChoices`, `parseWindow`, `windowStart` (local midnight,
+Pure functions: `parkingChoices`, `parseHistoryWindow`, `historyStart` (local midnight,
 Monday-start week, month start), `withinWindow`, `visible` — including "backlog
 never thins", "a tabbed or needs-you `done` stays visible", "`all` is the
 identity" — plus the new grouping and the new `listOrder`.
 
-Components: `ParkingMenu` (keyboard open/arrows/select/Escape, outside-click,
-focus returns to the trigger, no item for the current status, trigger reachable by
-keyboard and never `display: none`); the rail (four sections, no Idle, no
-Archived, no Harnesses, collapsed by default, one open at a time, every session
-row has a menu, **no session id rendered twice**, no harness rows); `SessionPage`
+Components: `ParkingMenu` (keyboard open/arrows/select/Escape, initial focus on
+the first item, outside-click, focus returns to the trigger, no item for the
+current status, trigger reachable by keyboard and never `display: none`, the
+trigger still visible with focus inside the open menu);
+
+**The row's existing `aria-label="Idle"` / `"Idle, unread"` labels are renamed.**
+`SessionRail.tsx:59-60` labels the leading mark *Idle*, which after this change
+sits inside a section called Active — a screen-reader user would hear "Idle" for
+an Active row. The leading mark is **activity** (needs-you / working / failed /
+unread), never status; only section membership and the menu express status. The
+three axes are named once in the UI so they cannot be conflated: **status**
+(section), **activity** (leading mark), **tab presence** (badge); the rail (four sections, no Idle, no
+Archived, **Harnesses unchanged**, collapsed by default, one open at a time,
+every session row has a menu, **no session id rendered twice**, harness rows
+keep their own controls); `SessionPage`
 (no read-only state, no Restore); `PageHead` (parking control, no Archive button).
 `findSession` over `statusSections`.
 
+New core suites, matching what the deleted `archive.test.ts` covered:
+
+- `parking.test.ts` — optimistically moves one row; a second row changes while
+  the first is pending (the bulk-triage case the single-store design broke); a
+  refusal rolls back **only that row**; `listed()` drops the override; two
+  requests are not issued for the same session.
+- `history.test.ts` — `parseHistoryWindow` defaults to `all` for `null`/garbage;
+  `createHistoryWindow` round-trips through a fake `SharedKeyValuePort` (requirement 9's
+  "survives a reload"); `historyStart` boundaries at local midnight, Monday week
+  start and month start.
+
 `list.test.ts` and `navigation.test.ts` are **rewritten**, not trimmed (§3.2).
+
+**Each Done-when item has a named test.** Two were missing from an earlier
+draft: requirement 2 (a status-`active` session with **no tab** still appears
+under Active) gets its own case in `list.test.ts`, and requirement 4 (choosing a
+status moves the row at once) is the first assertion in `parking.test.ts` rather
+than an e2e-only claim.
 
 **What `make check` does not run.** `make check` is build + test + lint +
 `frontend-test`, and `frontend-test` runs `--project core --project ui --project
@@ -688,7 +898,20 @@ CI-only) and does not enforce coverage (that is `make coverage`). Hover-dependen
 and portal/layout assertions are therefore browser-project tests, marked
 **CI-only**, and the coverage claim is tied to `make coverage`, not `make check`.
 
-### 6.4 E2E
+### 6.4 E2E — existing specs must be reconciled, not just added to
+
+`make e2e` is CI-gated, so a spec that still asserts removed behaviour fails in
+CI after the PR looks green locally. These assert the old model and must be
+updated, not deleted (the same "tests are not weakened" rule as `list.test.ts`):
+
+- `03-new-app.spec.ts` — including the full archive-read-only journey (~`:759-786`)
+- `10-same-facts.spec.ts`, `12-claims.spec.ts`, `27-harness.spec.ts`,
+  `40-rail-status.spec.ts` (`'Active tabs'`), `02-capstone.spec.ts`,
+  `07-health.spec.ts`, `09-lifecycle.spec.ts`, `28-shell.spec.ts`
+
+`27-harness.spec.ts` stays green unchanged, because the Harnesses group stays.
+
+### 6.4.1 The new journey
 
 One Playwright journey: park a session from Active → it leaves Active and appears
 under Backlog; **narrow the window to `Today` and it still shows** (the earlier
@@ -716,4 +939,9 @@ nowhere. That single assertion catches the showstopper, and it belongs in both
 | Previous app breaks | Its routes stay; `archivedSessions` is populated from `done`; a test asserts the old shapes still decode. |
 | Silent 404 from a missed dispatch arm | Five named edits (§2.5); `expectedRouteCount` 93 → 94; `OpenApiSpec` asserts the path. |
 | `/bg` sessions newly surfacing in Active | Filtered in the partition (§2.4); tested. |
-| `cabal` / `test/Main.hs` merge hotspots | Keep edits minimal; rebase before the PR. |
+| The write silently disables the feature | The §1.4 writer/reader contract (`\n` appended, `T.stripEnd` before parse) is pinned by a real-file round-trip, not an in-memory one. |
+| A disk error reported as "session not found" | `Either Text Bool` (§2.2): `Left` → 500, `Right False` → 404 only. |
+| Setting Active leaves a session still parked | No branch deletes the marker; `active` is *written*, and shadows it (§1.3), so the previous app and `SESSION_MANAGE archived=true` keep working. |
+| A planted symlink redirects the write | `renameFile` unlinks a symlink at the destination; pinned by a symlink test and stated in the helper's haddock. |
+| Bulk triage loses a change | `createParking` is keyed per session; rollback is per row (§3.1). |
+| `cabal` / `test/Main.hs` merge hotspots | Keep edits minimal; rebase before the PR; the three wiring places are named in §6.2. |
