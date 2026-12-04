@@ -47,7 +47,18 @@ Two rules that follow, both cheap:
 
    **After stashing, assert the tree actually changed** (`git status`,
    `grep` for the new symbol) before drawing a conclusion. For a committed
-   fix, use `git checkout HEAD~1 -- <paths>` instead.
+   fix, check out the known pre-fix SHA instead (see the next point).
+   **`HEAD~1` is not safe either** — I then used it and hit the same trap a
+   second time. Once the fix commit is followed by any other commit (a docs
+   or learnings commit), `HEAD~1` is *after* the fix, so `git checkout
+   HEAD~1 -- <paths>` restores the fix and exits 0. The tests then "pass on
+   unfixed code" and I nearly reported that as a finding about my own tests.
+
+   Use the **known pre-fix SHA**, and verify the symbol is gone
+   (`git grep restore -- <path>` should find nothing) before running
+   anything. Two silent no-ops in one session on the same principle: a
+   version-control command that exits 0 has told you nothing about whether
+   the tree changed.
 
 ## Ordering in an async handler is behaviour, not style
 
