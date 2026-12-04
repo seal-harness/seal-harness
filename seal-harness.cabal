@@ -130,6 +130,7 @@ library
         Seal.Providers.Anthropic.OAuth
         Seal.Providers.Class
         Seal.Providers.ContextWindow
+        Seal.Providers.Decision
         Seal.Providers.Ollama
         Seal.Providers.OllamaReadiness
         Seal.Providers.OllamaReadinessProbe
@@ -753,6 +754,7 @@ test-suite tests
         Seal.Providers.AnthropicSpec
         Seal.Providers.Anthropic.OAuthSpec
         Seal.Providers.ClassSpec
+        Seal.Providers.DecisionSpec
         Seal.Providers.OllamaSpec
         Seal.Providers.OllamaCopySpec
         Seal.Agent.Runtime.Delegation.ProviderIdentitySpec

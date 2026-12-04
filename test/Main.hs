@@ -235,6 +235,7 @@ import qualified Seal.Providers.Anthropic.OAuthSpec
 import qualified Seal.Providers.ClassSpec
 import qualified Seal.Channels.ConfigSpec
 import qualified Seal.Providers.OpenRouterSpec
+import qualified Seal.Providers.DecisionSpec
 import qualified Seal.Providers.OpenAIStreamSpec
 import qualified Seal.Providers.OllamaSpec
 import qualified Seal.Providers.OllamaCopySpec
@@ -506,6 +507,7 @@ specs = do
   Seal.Providers.AnthropicSpec.spec
   Seal.Providers.Anthropic.OAuthSpec.spec
   Seal.Providers.ClassSpec.spec
+  Seal.Providers.DecisionSpec.spec
   Seal.Providers.ContextWindowSpec.spec
   Seal.Providers.OllamaSpec.spec
   Seal.Providers.OllamaCopySpec.spec
