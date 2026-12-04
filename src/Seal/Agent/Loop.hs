@@ -38,8 +38,10 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Images (ImageCache, ImageLoader (..), loadImages, newImageCache)
 import Seal.Attachment (AttachmentRef)
 import Seal.Agent.StreamTimeout
+import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextTruncation
   ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
+
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
   ( MessageSource (..), conversationIdText, userIdText )
@@ -158,10 +160,7 @@ denialReasonText DrChildNoPrompt = "child_no_prompt"
 -- with no tool calls, asking the model to continue exactly where it left off
 -- without repeating prior text. Mirrors Hermes' @_get_continuation_prompt@.
 continuationPrompt :: Text
-continuationPrompt =
-  "[System: Your previous response was truncated by the output length \
-  \limit. Continue exactly where you left off. Do not restart or repeat \
-  \prior text. Finish the answer directly.]"
+continuationPrompt = injectionMarker InContinuation
 
 -- | Record how a response ended (@completed@, @stopped@ or @max_turns@) in
 -- its entry's @erMeta@.

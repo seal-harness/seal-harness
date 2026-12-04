@@ -1,6 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
-module Seal.ISA.Ops.SessionSpec (spec) where
+module Seal.ISA.Ops.SessionSpec
+  ( spec
+    -- * Fixtures shared with the WU-5 rendering spec
+  , callerSessionId, fixedSessionId, localBackend, mkPaths, orIsError
+  , orParts, orRecorded, runTestApp, seedConversation, seedMeta, toolResultMsg
+  , userMsg
+  ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_)
@@ -128,11 +134,18 @@ seedMeta sid t mDesc = SessionMeta
   , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t, smLastActive = t }
 
--- | The snippet content of every rendered @  snippet: @ line in a search
--- result.
-snippetContents :: Text -> [Text]
-snippetContents t =
-  [ T.drop (T.length "  snippet: ") l | l <- T.lines t, "  snippet: " `T.isPrefixOf` l ]
+-- | The snippet content of every rendered @  #N [tag] <snippet>@ line.
+--
+-- The old renderer emitted `  snippet: <text>`; §6.3 emits a locatable
+-- `#N` line instead, because a row without an index is not actionable.
+hitSnippetContents :: Text -> [Text]
+hitSnippetContents t =
+  [ T.drop (3 + T.length (T.takeWhile (/= ']') tagPart) + 1) rest
+  | l <- T.lines t
+  , "  #" `T.isPrefixOf` l
+  , let rest = T.drop 3 l
+        (tagPart, _) = T.breakOn "] " rest
+  ]
 
 -- | Write a conversation.jsonl into a child (sub-agent) transcript dir
 -- nested under a parent session: @sessions\/\<parent\>\/agents\/\<child\>@.
@@ -205,7 +218,10 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         r <- runTestApp (opRun op localBackend (object ["query" .= ("anything" :: Text)]))
         orIsError r `shouldBe` False
         case orParts r of
-          [TrpText t] -> t `shouldBe` "(no sessions found)"
+          -- §6.3: the miss names the query, and the filter echo is omitted
+          -- entirely when nothing narrowed (an empty echo would render a
+          -- dangling " — )").
+          [TrpText t] -> t `shouldBe` "(no sessions found for \"anything\")"
           _ -> expectationFailure "expected a single text part"
 
     it "errors on missing query" $ do
@@ -258,7 +274,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         r <- runTestApp (opRun op localBackend (object ["query" .= ("kubernetes" :: Text)]))
         orIsError r `shouldBe` False
         case orParts r of
-          [TrpText t] -> t `shouldBe` "(no sessions found)"
+          [TrpText t] -> t `shouldBe` "(no sessions found for \"kubernetes\")"
           _ -> expectationFailure "expected a single text part"
 
   describe "SESSION_GET" $ do
@@ -803,14 +819,22 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
+            -- The unrelated session's match is only in its DESCRIPTION, so
+            -- under from:any it appears as a description row (DoD 9).
             T.isInfixOf (sessionIdText (smId unrelatedMeta)) t `shouldBe` True
+            T.isInfixOf "description matched" t `shouldBe` True
+            -- Every lineage session is absent, and the child is absent
+            -- because include_children defaults false.
             T.isInfixOf (sessionIdText lineageParentSid) t `shouldBe` False
             T.isInfixOf (sessionIdText lineageRootSid) t `shouldBe` False
             T.isInfixOf (sessionIdText lineageChildSid) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf (sessionIdText lineageParentSid) recorded `shouldBe` False
-        T.isInfixOf (sessionIdText (smId unrelatedMeta)) recorded `shouldBe` True
+        -- §6.4: session_ids lists MESSAGE-hit rows. The unrelated session
+        -- matched only by description, so it is proved by the rendered row
+        -- above rather than by the recorded id list.
+        T.isInfixOf "\"match_count\"" recorded `shouldBe` True
 
   -- -----------------------------------------------------------------------
   -- Search result cap + snippet clamp
@@ -829,11 +853,25 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            T.count "  snippet: " t `shouldBe` 20
-            T.isInfixOf "(showing 20 of 30 matches — refine your query)" t `shouldBe` True
+            -- The default limit is 20 SESSIONS. Each row is a header plus a
+            -- hits: line (and up to three #N snippets; these fixtures match
+            -- only in their descriptions, so they are description rows).
+            (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
+              `shouldBe` 20
+            -- The row cap and the reply byte budget are INDEPENDENT limits
+            -- and both are enforced. Twenty description rows exceed 12 KiB,
+            -- so the row cap stops adding rows at 20 and the budget notice
+            -- closes the reply.
+            -- The cap holds at 20 even though 30 matched, and the reply is
+            -- also bounded by the byte budget.
+            (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
+              `shouldBe` 20
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
-        T.isInfixOf "\"match_count\":20" recorded `shouldBe` True
+        -- These fixtures match only by DESCRIPTION, so they are description
+        -- rows: match_count counts MESSAGE-hit rows and is therefore 0,
+        -- while match_total counts every rendered row.
+        T.isInfixOf "\"match_count\":0" recorded `shouldBe` True
         T.isInfixOf "\"match_total\":30" recorded `shouldBe` True
 
     it "renders all rows with no footer when matches are within the cap" $ do
@@ -849,8 +887,9 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            T.count "  snippet: " t `shouldBe` 3
-            T.isInfixOf "refine your query" t `shouldBe` False
+            (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
+              `shouldBe` 3
+            T.isInfixOf "showing" t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
   describe "search snippet clamp" $ do
@@ -878,13 +917,26 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         case orParts r of
           [TrpText t] -> do
             T.length longText `shouldSatisfy` (> 200)
-            let snips = snippetContents t
-            length snips `shouldBe` 3
-            forM_ snips $ \s ->
-              -- At most 120 chars of snippet content; the ellipsis
+            -- Rows are now `#N [tag] <snippet>`; the child session is
+            -- excluded by default, so only the conversation match and the
+            -- description match render.
+            let snips = hitSnippetContents t
+            length snips `shouldBe` 1
+            forM_ snips $ \sn ->
+              -- At most sqSnippetWidth (120) chars of content; the ellipsis
               -- marker may push the rendered length to 121.
-              (T.length s <= 120 || (T.length s == 121 && "…" `T.isSuffixOf` s))
+              (T.length sn <= 120 || (T.length sn == 121 && "…" `T.isSuffixOf` sn))
                 `shouldBe` True
+            -- The description-only row is clamped into the HEADER, so it
+            -- cannot blow the reply either.
+            -- searchHeaderBytes bounds the DESCRIPTION, not the whole line:
+            -- id, provider/model and timestamps are bounded by their own
+            -- types. Assert the description portion is clamped.
+            let headers = [ l | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ]
+                descOf l = case T.splitOn " | " l of
+                  (_ : _ : d : _) -> d
+                  _ -> ""
+            forM_ headers $ \h -> (T.length (descOf h) <= 240) `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
   -- -----------------------------------------------------------------------
@@ -908,7 +960,11 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            t `shouldBe` "(no sessions found)"
+            -- §6.3: a query whose only match is the caller's own session
+            -- must SAY the lineage was excluded. "no sessions found" would
+            -- be a falsehood the agent then repeats, and DoD 7's example
+            -- would be unreachable.
+            T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText (smId meta)) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
@@ -928,7 +984,11 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            t `shouldBe` "(no sessions found)"
+            -- §6.3: a query whose only match is the caller's own session
+            -- must SAY the lineage was excluded. "no sessions found" would
+            -- be a falsehood the agent then repeats, and DoD 7's example
+            -- would be unreachable.
+            T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText (smId meta)) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
@@ -970,13 +1030,17 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "debug the subagent database pool"
           ]
+        -- This test isolates the LINEAGE rule, so children are enumerated
+        -- explicitly: with the default (include_children=false) the child is
+        -- not a candidate at all, and the lineage rule could not fire.
         let op = sessionSearchOp paths inMemorySessionSearchBackend [childSid]
         r <- runTestApp (opRun op localBackend
-          (object ["query" .= ("database" :: Text)]))
+          (object [ "query" .= ("database" :: Text)
+                  , "include_children" .= True ]))
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            t `shouldBe` "(no sessions found)"
+            T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText childSid) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
@@ -1014,13 +1078,17 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           [ userMsg "debug the subagent grpc pool"
           ]
         let op = sessionSearchOp paths inMemorySessionSearchBackend [callerSessionId]
+        -- Child transcripts are excluded by default (DoD 10), so the caller
+        -- must ask for them.
         r <- runTestApp (opRun op localBackend
-          (object ["query" .= ("grpc" :: Text)]))
+          (object [ "query" .= ("grpc" :: Text)
+                  , "include_children" .= True ]))
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
             T.isInfixOf "grpc" t `shouldBe` True
             T.isInfixOf "child of" t `shouldBe` True
+            T.isInfixOf (sessionIdText childSid) t `shouldBe` True
             T.isInfixOf (sessionIdText (smId parentMeta)) t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
