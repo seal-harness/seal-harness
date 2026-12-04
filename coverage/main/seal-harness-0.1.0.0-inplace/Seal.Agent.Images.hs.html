@@ -1,0 +1,113 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>-- | Loading attached images into a provider request.
+<span class="lineno">    2 </span>--
+<span class="lineno">    3 </span>-- The transcript keeps only an 'AttachmentRef' per attachment. Just before a
+<span class="lineno">    4 </span>-- request is sent, 'loadImages' reads each image's bytes from the working
+<span class="lineno">    5 </span>-- copy (through the untrusted-side capability, so local and remote mode
+<span class="lineno">    6 </span>-- behave the same) and checks them against the recorded SHA-256. A file that
+<span class="lineno">    7 </span>-- is gone or no longer matches is not sent: the model reads a note saying so
+<span class="lineno">    8 </span>-- instead. A provider that takes no images fails the turn with
+<span class="lineno">    9 </span>-- 'CauseImagesNotSupported'; the image is never silently dropped.
+<span class="lineno">   10 </span>module Seal.Agent.Images
+<span class="lineno">   11 </span>  ( ImageLoader (..)
+<span class="lineno">   12 </span>  , newImageCache
+<span class="lineno">   13 </span>  , ImageCache
+<span class="lineno">   14 </span>  , loadImages
+<span class="lineno">   15 </span>  , hasImages
+<span class="lineno">   16 </span>  ) where
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>import Data.ByteString (ByteString)
+<span class="lineno">   19 </span>import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+<span class="lineno">   20 </span>import Data.Map.Strict (Map)
+<span class="lineno">   21 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   22 </span>import Data.Text (Text)
+<span class="lineno">   23 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), UploadName, maxImageBytes)
+<span class="lineno">   26 </span>import Seal.Providers.Class
+<span class="lineno">   27 </span>import Seal.Security.Crypto (sha256Hash)
+<span class="lineno">   28 </span>import Seal.Transcript.TurnFailure (FailureCause (..))
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>-- | Where 'loadImages' gets its answers.
+<span class="lineno">   31 </span>data ImageLoader = ImageLoader
+<span class="lineno">   32 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_imageLoader_supported</span></span></span> :: IO Bool
+<span class="lineno">   33 </span>    -- ^ does the provider's model take images?
+<span class="lineno">   34 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_imageLoader_read</span></span></span> :: UploadName -&gt; Int -&gt; IO (Either Text ByteString)
+<span class="lineno">   35 </span>    -- ^ read a stored upload, at most the given number of bytes
+<span class="lineno">   36 </span>  }
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>-- | Per-turn memory: the support answer and the bytes already read, keyed
+<span class="lineno">   39 </span>-- by SHA-256, so a turn with several model calls reads each image once.
+<span class="lineno">   40 </span>data ImageCache = ImageCache
+<span class="lineno">   41 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_imageCache_supported</span></span></span> :: IORef (Maybe Bool)
+<span class="lineno">   42 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_imageCache_bytes</span></span></span> :: IORef (Map Text (Maybe ByteString))
+<span class="lineno">   43 </span>  }
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>newImageCache :: IO ImageCache
+<span class="lineno">   46 </span><span class="decl"><span class="istickedoff">newImageCache = ImageCache &lt;$&gt; newIORef Nothing &lt;*&gt; newIORef Map.empty</span></span>
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>-- | Whether any message carries an image attachment.
+<span class="lineno">   49 </span>hasImages :: [Message] -&gt; Bool
+<span class="lineno">   50 </span><span class="decl"><span class="istickedoff">hasImages msgs =</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">not (null [ <span class="nottickedoff">()</span> | m &lt;- msgs, CbAttachment ref _ &lt;- msgContent m, _attachmentRef_kind ref == KindImage ])</span></span>
+<span class="lineno">   52 </span>
+<span class="lineno">   53 </span>-- | Fill in the bytes of every image attachment in the request, or fail
+<span class="lineno">   54 </span>-- with 'CauseImagesNotSupported' when the request has images and the
+<span class="lineno">   55 </span>-- provider takes none.
+<span class="lineno">   56 </span>loadImages :: ImageLoader -&gt; ImageCache -&gt; CompletionRequest -&gt; IO (Either FailureCause CompletionRequest)
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">loadImages loader cache req</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">| not (hasImages (crMessages req)) = pure (Right req)</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">   60 </span><span class="spaces">      </span><span class="istickedoff">supported &lt;- cachedSupport</span>
+<span class="lineno">   61 </span><span class="spaces">      </span><span class="istickedoff">if not supported</span>
+<span class="lineno">   62 </span><span class="spaces">        </span><span class="istickedoff">then pure (Left CauseImagesNotSupported)</span>
+<span class="lineno">   63 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">   64 </span><span class="spaces">          </span><span class="istickedoff">msgs &lt;- mapM loadMessage (crMessages req)</span>
+<span class="lineno">   65 </span><span class="spaces">          </span><span class="istickedoff">pure (Right req { crMessages = msgs })</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   67 </span><span class="spaces">    </span><span class="istickedoff">cachedSupport = readIORef (_imageCache_supported cache) &gt;&gt;= \case</span>
+<span class="lineno">   68 </span><span class="spaces">      </span><span class="istickedoff">Just s -&gt; pure s</span>
+<span class="lineno">   69 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   70 </span><span class="spaces">        </span><span class="istickedoff">s &lt;- _imageLoader_supported loader</span>
+<span class="lineno">   71 </span><span class="spaces">        </span><span class="istickedoff">writeIORef (_imageCache_supported cache) (Just s)</span>
+<span class="lineno">   72 </span><span class="spaces">        </span><span class="istickedoff">pure s</span>
+<span class="lineno">   73 </span><span class="spaces">    </span><span class="istickedoff">loadMessage m = do</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="istickedoff">blocks &lt;- mapM loadBlock (msgContent m)</span>
+<span class="lineno">   75 </span><span class="spaces">      </span><span class="istickedoff">pure m { msgContent = blocks }</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">loadBlock = \case</span>
+<span class="lineno">   77 </span><span class="spaces">      </span><span class="istickedoff">CbAttachment ref _ | <span class="tickonlytrue">_attachmentRef_kind ref == KindImage</span> -&gt;</span>
+<span class="lineno">   78 </span><span class="spaces">        </span><span class="istickedoff">CbAttachment ref . ImageData &lt;$&gt; cachedBytes ref</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">other -&gt; pure <span class="nottickedoff">other</span></span>
+<span class="lineno">   80 </span><span class="spaces">    </span><span class="istickedoff">cachedBytes ref = do</span>
+<span class="lineno">   81 </span><span class="spaces">      </span><span class="istickedoff">known &lt;- readIORef (_imageCache_bytes cache)</span>
+<span class="lineno">   82 </span><span class="spaces">      </span><span class="istickedoff">case Map.lookup (_attachmentRef_sha256 ref) known of</span>
+<span class="lineno">   83 </span><span class="spaces">        </span><span class="istickedoff">Just r -&gt; pure <span class="nottickedoff">r</span></span>
+<span class="lineno">   84 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   85 </span><span class="spaces">          </span><span class="istickedoff">r &lt;- _imageLoader_read loader <span class="nottickedoff">(_attachmentRef_file ref)</span> <span class="nottickedoff">maxImageBytes</span></span>
+<span class="lineno">   86 </span><span class="spaces">          </span><span class="istickedoff">let checked = case r of</span>
+<span class="lineno">   87 </span><span class="spaces">                </span><span class="istickedoff">Right bs | TE.decodeLatin1 (sha256Hash bs) == _attachmentRef_sha256 ref -&gt; Just bs</span>
+<span class="lineno">   88 </span><span class="spaces">                </span><span class="istickedoff">_ -&gt; Nothing</span>
+<span class="lineno">   89 </span><span class="spaces">          </span><span class="istickedoff">modifyIORef' (_imageCache_bytes cache) (Map.insert (_attachmentRef_sha256 ref) checked)</span>
+<span class="lineno">   90 </span><span class="spaces">          </span><span class="istickedoff">pure checked</span></span>
+
+</pre>
+</body>
+</html>

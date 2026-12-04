@@ -1,0 +1,274 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE LambdaCase #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>-- | Pure helpers shared by the eight machine-selectable untrusted opcodes.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- This module holds /only/ pure code: parsing the optional @machine@ property
+<span class="lineno">    6 </span>-- out of a tool-call input 'Value', rendering a 'MachineError' for the model,
+<span class="lineno">    7 </span>-- and rendering the machine property into a tool schema. Resolution and
+<span class="lineno">    8 </span>-- execution live in 'Seal.ISA.Dispatch'.
+<span class="lineno">    9 </span>--
+<span class="lineno">   10 </span>-- == Why the error rendering is here and not in the dispatcher
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- The frozen requirement strings are @\&lt;OP\&gt; failed: \&lt;body\&gt;@, where @\&lt;OP\&gt;@ is
+<span class="lineno">   13 </span>-- the opcode name. A renderer that takes an 'OpName' can produce them; one that
+<span class="lineno">   14 </span>-- does not cannot. Keeping it pure and separate from the dispatch path also
+<span class="lineno">   15 </span>-- makes every frozen string an exact-equality test with no IO in the way.
+<span class="lineno">   16 </span>--
+<span class="lineno">   17 </span>-- == Model-facing vs operator-facing
+<span class="lineno">   18 </span>--
+<span class="lineno">   19 </span>-- Everything this module emits is read by the model. It may therefore name the
+<span class="lineno">   20 </span>-- machine and nothing else about it — no host, user, path, or key. The
+<span class="lineno">   21 </span>-- operator's boot report is a different renderer
+<span class="lineno">   22 </span>-- (@Seal.Session.Machine.renderMachineConfigError@), which may name the
+<span class="lineno">   23 </span>-- configured value because only a human reads it. 'UnusableReason' exists
+<span class="lineno">   24 </span>-- precisely so that split is mechanical rather than two hand-written strings.
+<span class="lineno">   25 </span>module Seal.ISA.Ops.Machine
+<span class="lineno">   26 </span>  ( machineField
+<span class="lineno">   27 </span>  , renderMachineError
+<span class="lineno">   28 </span>  , renderUnusableReason
+<span class="lineno">   29 </span>  , renderSelectableNames
+<span class="lineno">   30 </span>  , machinePropertySchema
+<span class="lineno">   31 </span>  , execErrorToMachineError
+<span class="lineno">   32 </span>  , buildMachinePrompt
+<span class="lineno">   33 </span>  ) where
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>import Data.Aeson
+<span class="lineno">   36 </span>  ( Value (..), object, withObject, (.:?), (.=) )
+<span class="lineno">   37 </span>import Data.Aeson.Types (parseMaybe)
+<span class="lineno">   38 </span>import Data.Text (Text)
+<span class="lineno">   39 </span>import Data.Text qualified as T
+<span class="lineno">   40 </span>
+<span class="lineno">   41 </span>import Seal.Config.Machines (MachineName, Selectable (..), machineNameText)
+<span class="lineno">   42 </span>import Seal.Core.Types (OpName (..))
+<span class="lineno">   43 </span>import Seal.Tools.Exec.Machine
+<span class="lineno">   44 </span>  ( MachineError (..), UnusableReason (..)
+<span class="lineno">   45 </span>  , UnreachableReason (..), renderUnreachableReason )
+<span class="lineno">   46 </span>import Seal.Tools.Exec.Types (ExecError (..))
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   49 </span>-- Input
+<span class="lineno">   50 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>-- | Read the optional @machine@ property from a tool-call input.
+<span class="lineno">   53 </span>--
+<span class="lineno">   54 </span>-- 'Nothing' means the model did not name one, which resolves to the session's
+<span class="lineno">   55 </span>-- machine. A malformed value (not a string) is also 'Nothing' rather than an
+<span class="lineno">   56 </span>-- error: the call then runs on the session machine, which is the
+<span class="lineno">   57 </span>-- documented default, and the schema already narrows the type.
+<span class="lineno">   58 </span>machineField :: Value -&gt; Maybe Text
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">machineField v =</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">case parseMaybe (withObject <span class="nottickedoff">&quot;machine&quot;</span> (.:? &quot;machine&quot;)) v :: Maybe (Maybe Text) of</span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="istickedoff">Just (Just t) | not (T.null (T.strip t)) -&gt; Just t</span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">_                                        -&gt; Nothing</span></span>
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   65 </span>-- Schema
+<span class="lineno">   66 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>-- | The JSON-schema fragment for the @machine@ property, given what may be
+<span class="lineno">   69 </span>-- chosen. Rendered as an enum so the model can see the valid names rather than
+<span class="lineno">   70 </span>-- discovering them by failing.
+<span class="lineno">   71 </span>machinePropertySchema :: [Selectable] -&gt; Value
+<span class="lineno">   72 </span><span class="decl"><span class="istickedoff">machinePropertySchema selectable =</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">let desc = &quot;Execution machine to run this call on. Omit to use the session's \</span>
+<span class="lineno">   74 </span><span class="spaces">             </span><span class="istickedoff">\machine. Each machine has its own filesystem, so a path written \</span>
+<span class="lineno">   75 </span><span class="spaces">             </span><span class="istickedoff">\on one machine is not present on another.&quot;</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">in object</span>
+<span class="lineno">   77 </span><span class="spaces">       </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">   78 </span><span class="spaces">       </span><span class="istickedoff">, &quot;enum&quot; .= map selectableNameText selectable</span>
+<span class="lineno">   79 </span><span class="spaces">       </span><span class="istickedoff">, &quot;description&quot; .= (desc :: Text)</span>
+<span class="lineno">   80 </span><span class="spaces">       </span><span class="istickedoff">]</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>selectableNameText :: Selectable -&gt; Text
+<span class="lineno">   83 </span><span class="decl"><span class="istickedoff">selectableNameText SelLocal         = &quot;local&quot;</span>
+<span class="lineno">   84 </span><span class="spaces"></span><span class="istickedoff">selectableNameText (SelMachine nm)  = machineNameText nm</span></span>
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>-- | Comma-separated machine names, @local@ first (it is the harness machine),
+<span class="lineno">   87 </span>-- for the &quot;Selectable machines:&quot; tail of the unknown-machine error.
+<span class="lineno">   88 </span>renderSelectableNames :: [MachineName] -&gt; Text
+<span class="lineno">   89 </span><span class="decl"><span class="istickedoff">renderSelectableNames [] = &quot;none&quot;</span>
+<span class="lineno">   90 </span><span class="spaces"></span><span class="istickedoff">renderSelectableNames ns = T.intercalate &quot;, &quot; (map machineNameText ns)</span></span>
+<span class="lineno">   91 </span>
+<span class="lineno">   92 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   93 </span>-- Errors
+<span class="lineno">   94 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   95 </span>
+<span class="lineno">   96 </span>-- | Why a machine is unusable, in the model's terms. Payload-free: the operator
+<span class="lineno">   97 </span>-- sees the configured value, the model sees only the condition.
+<span class="lineno">   98 </span>renderUnusableReason :: UnusableReason -&gt; Text
+<span class="lineno">   99 </span><span class="decl"><span class="istickedoff">renderUnusableReason = \case</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">UrrMissingHost      -&gt; &quot;host not configured&quot;</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">UrrMissingUser      -&gt; &quot;user not configured&quot;</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">UrrMissingWorkspace -&gt; &quot;workspace not configured&quot;</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">UrrLoopbackHost     -&gt; &quot;its host is this machine&quot;</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">UrrInvalidHost      -&gt; &quot;invalid host&quot;</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">UrrInvalidWorkspace -&gt; &quot;invalid workspace&quot;</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">UrrInvalidPort      -&gt; &quot;invalid port&quot;</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">UrrReservedName     -&gt; &quot;reserved name&quot;</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">UrrInvalidName      -&gt; &quot;invalid name&quot;</span></span>
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>-- | Render a machine error for the model as @\&lt;OP\&gt; failed: \&lt;body\&gt;@.
+<span class="lineno">  111 </span>--
+<span class="lineno">  112 </span>-- The separator is a single space after the opcode name — @SHELL_EXEC failed:@,
+<span class="lineno">  113 </span>-- not @SHELL_EXEC: failed:@. The repo's own convention inside error bodies is
+<span class="lineno">  114 </span>-- @\&lt;OPNAME\&gt;: \&lt;msg\&gt;@, but the frozen requirement text for these particular
+<span class="lineno">  115 </span>-- messages was written as @\&lt;OP\&gt; failed: \&lt;msg\&gt;@, and a frozen user-facing
+<span class="lineno">  116 </span>-- string is not something a renderer may paraphrase.
+<span class="lineno">  117 </span>renderMachineError :: OpName -&gt; MachineError -&gt; Text
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">renderMachineError (OpName op) err = op &lt;&gt; &quot; failed: &quot; &lt;&gt; machineErrorBody err</span></span>
+<span class="lineno">  119 </span>
+<span class="lineno">  120 </span>machineErrorBody :: MachineError -&gt; Text
+<span class="lineno">  121 </span><span class="decl"><span class="istickedoff">machineErrorBody = \case</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">MachineUnknown requested choices -&gt;</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">&quot;unknown execution machine \&quot;&quot; &lt;&gt; requested &lt;&gt; &quot;\&quot;. Selectable machines: &quot;</span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; renderSelectableNames choices &lt;&gt; &quot;.&quot;</span>
+<span class="lineno">  125 </span><span class="spaces">  </span><span class="istickedoff">MachineUnusable nm reason -&gt;</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">&quot;execution machine \&quot;&quot; &lt;&gt; machineNameText nm &lt;&gt; &quot;\&quot; is unusable: &quot;</span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; renderUnusableReason reason</span>
+<span class="lineno">  128 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;. Fix it in ~/.seal/machines.toml.&quot;</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">MachineGone nm -&gt;</span>
+<span class="lineno">  130 </span><span class="spaces">    </span><span class="istickedoff">&quot;this session runs on execution machine \&quot;&quot; &lt;&gt; machineNameText nm</span>
+<span class="lineno">  131 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;\&quot;, which is no longer configured. Resuming it on another machine &quot;</span>
+<span class="lineno">  132 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;would run its work somewhere it never ran. Add \&quot;&quot;</span>
+<span class="lineno">  133 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; machineNameText nm</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;\&quot; back to ~/.seal/machines.toml, or start a new session.&quot;</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">MachineNotPermitted nm -&gt;</span>
+<span class="lineno">  136 </span><span class="spaces">    </span><span class="istickedoff">&quot;execution machine \&quot;&quot; &lt;&gt; machineNameText nm &lt;&gt; &quot;\&quot; is not permitted: &quot;</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;allow_localhost is false. Set allow_localhost = true in &quot;</span>
+<span class="lineno">  138 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;~/.seal/security.toml to permit local execution.&quot;</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">MachineDefaultUnset -&gt;</span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&quot;no execution machine is configured and no default is set. Add one under &quot;</span></span>
+<span class="lineno">  141 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;[machines.&lt;name&gt;] in ~/.seal/machines.toml, or start a session with &quot;</span></span>
+<span class="lineno">  142 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;/new -x &lt;machine&gt;.&quot;</span></span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">NoMachineSelected -&gt;</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">&quot;allow_localhost is false and no execution machine is configured. Add one &quot;</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;under [machines.&lt;name&gt;] in ~/.seal/machines.toml.&quot;</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">MachineUnreachable nm reason -&gt;</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">&quot;execution machine \&quot;&quot; &lt;&gt; machineNameText nm &lt;&gt; &quot;\&quot; is not reachable: &quot;</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; renderUnreachable reason &lt;&gt; &quot;.&quot;</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">MachineHostKeyChanged nm -&gt;</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">&quot;host key for \&quot;&quot; &lt;&gt; machineNameText nm &lt;&gt; &quot;\&quot; does not match the key &quot;</span>
+<span class="lineno">  151 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;recorded previously. This can mean the machine was rebuilt, or that &quot;</span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;something is intercepting the connection. Seal will not connect.&quot;</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">MachineHostKeyNotTrusted nm -&gt;</span>
+<span class="lineno">  154 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&quot;the host key for execution machine \&quot;&quot; &lt;&gt; machineNameText nm &lt;&gt; &quot;\&quot; was &quot;</span></span>
+<span class="lineno">  155 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;not trusted. The machine is unusable until its key is confirmed.&quot;</span></span></span>
+<span class="lineno">  156 </span>
+<span class="lineno">  157 </span>-- 'renderUnreachableReason' is re-exported by Machine; referenced via the import
+<span class="lineno">  158 </span>-- above so the dependency is visible without widening this module's surface.
+<span class="lineno">  159 </span>renderUnreachable :: UnreachableReason -&gt; Text
+<span class="lineno">  160 </span><span class="decl"><span class="istickedoff">renderUnreachable = renderUnreachableReason</span></span>
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  163 </span>-- ExecError → MachineError
+<span class="lineno">  164 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  165 </span>
+<span class="lineno">  166 </span>-- | Project an 'ExecError' onto the model-facing 'MachineError'.
+<span class="lineno">  167 </span>--
+<span class="lineno">  168 </span>-- __Why a projection and not a reworded string.__ On the remote arm a failed
+<span class="lineno">  169 </span>-- workdir bootstrap fail-closed with a string that rendered the machine's HOST
+<span class="lineno">  170 </span>-- and the local known-hosts PATH, and that string reaches the model as the tool
+<span class="lineno">  171 </span>-- error. The requirements say the model may never see a host, address, key or
+<span class="lineno">  172 </span>-- path. Rewording would fix today's leak and leave the next one possible;
+<span class="lineno">  173 </span>-- 'MachineError' structurally cannot carry a coordinate, so the type is the
+<span class="lineno">  174 </span>-- guarantee.
+<span class="lineno">  175 </span>--
+<span class="lineno">  176 </span>-- The 'ExecNotImplementedReason' arm matters most: it carries free 'Text' that
+<span class="lineno">  177 </span>-- callers populate with a path (the @Workdir.hs@ fail-closed reasons). It maps
+<span class="lineno">  178 </span>-- to a NULLARY reason, so the text is dropped rather than forwarded —
+<span class="lineno">  179 </span>-- deliberately lossy: the detail belongs in the harness log, not the transcript.
+<span class="lineno">  180 </span>--
+<span class="lineno">  181 </span>-- @ExecHostKeyMismatch@ maps to 'MachineHostKeyChanged', whose rendered text
+<span class="lineno">  182 </span>-- states that adoption is never offered. It must not be conflated with
+<span class="lineno">  183 </span>-- @ExecHostKeyUnknown@, which is the TOFU candidate.
+<span class="lineno">  184 </span>execErrorToMachineError :: MachineName -&gt; ExecError -&gt; MachineError
+<span class="lineno">  185 </span><span class="decl"><span class="istickedoff">execErrorToMachineError name = \case</span>
+<span class="lineno">  186 </span><span class="spaces">  </span><span class="istickedoff">ExecHostKeyMismatch            -&gt; MachineHostKeyChanged name</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">ExecHostKeyUnknown             -&gt; MachineUnreachable name UrHostKeyUnknown</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">ExecRemoteUnreachable          -&gt; MachineUnreachable name UrConnectFailed</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="istickedoff">ExecRemoteRequired             -&gt; MachineUnreachable name UrConnectFailed</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">ExecNotAllowed                 -&gt; MachineUnreachable name UrConnectFailed</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">ExecLocalNotPermittedForUntrusted -&gt; MachineNotPermitted name</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">ExecNotImplemented             -&gt; MachineUnreachable name UrBootstrapFailed</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">ExecNotImplementedReason _     -&gt; MachineUnreachable name UrBootstrapFailed</span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  196 </span>-- The TUI session-start picker (T-STR-8)
+<span class="lineno">  197 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  198 </span>
+<span class="lineno">  199 </span>-- | Render the session-start machine picker.
+<span class="lineno">  200 </span>--
+<span class="lineno">  201 </span>-- The frozen layout, with the §0.2 amendments applied — no platform labels
+<span class="lineno">  202 </span>-- (@machines.toml@ defines no @os@ field), and the annotation column carries
+<span class="lineno">  203 </span>-- only @(this machine)@ or @(default)@:
+<span class="lineno">  204 </span>--
+<span class="lineno">  205 </span>-- @
+<span class="lineno">  206 </span>--   execution machine [default: linux-builder]:
+<span class="lineno">  207 </span>--     1. local          (this machine)
+<span class="lineno">  208 </span>--     2. linux-builder  (default)
+<span class="lineno">  209 </span>--     3. mac-mini
+<span class="lineno">  210 </span>--   &gt; _
+<span class="lineno">  211 </span>-- @
+<span class="lineno">  212 </span>--
+<span class="lineno">  213 </span>-- __Takes @[Selectable]@, not @[MachineName]@.__ @local@ is not a constructible
+<span class="lineno">  214 </span>-- 'MachineName' ('mkMachineName' refuses the reserved name), so a name list
+<span class="lineno">  215 </span>-- could not express it; and the @local@ row must be SUPPRESSED entirely when
+<span class="lineno">  216 </span>-- @allow_localhost = false@, which is a property of the selectable set. The same
+<span class="lineno">  217 </span>-- type is what @GET \/api\/machines@ returns, so the TUI and the web picker
+<span class="lineno">  218 </span>-- cannot disagree about whether @local@ is offered.
+<span class="lineno">  219 </span>--
+<span class="lineno">  220 </span>-- Numbering is positional over the rows actually rendered, so suppressing
+<span class="lineno">  221 </span>-- @local@ renumbers rather than leaving a gap.
+<span class="lineno">  222 </span>--
+<span class="lineno">  223 </span>-- The annotation column is padded to a fixed width so the parentheses align; an
+<span class="lineno">  224 </span>-- UNANNOTATED row carries no trailing whitespace at all — invisible padding
+<span class="lineno">  225 </span>-- would make exact-output assertions and terminal wrapping disagree.
+<span class="lineno">  226 </span>buildMachinePrompt :: [Selectable] -&gt; Maybe MachineName -&gt; Text
+<span class="lineno">  227 </span><span class="decl"><span class="istickedoff">buildMachinePrompt selectable mDefault = T.unlines (header : rows &lt;&gt; [&quot;&gt; &quot;])</span>
+<span class="lineno">  228 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  229 </span><span class="spaces">    </span><span class="istickedoff">header = case mDefault of</span>
+<span class="lineno">  230 </span><span class="spaces">      </span><span class="istickedoff">Just d  -&gt; &quot;execution machine [default: &quot; &lt;&gt; machineNameText d &lt;&gt; &quot;]:&quot;</span>
+<span class="lineno">  231 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; &quot;execution machine:&quot;</span>
+<span class="lineno">  232 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  233 </span><span class="spaces">    </span><span class="istickedoff">rows =</span>
+<span class="lineno">  234 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;  &quot; &lt;&gt; T.pack (show i) &lt;&gt; &quot;. &quot;</span>
+<span class="lineno">  235 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; case annotation sel of</span>
+<span class="lineno">  236 </span><span class="spaces">               </span><span class="istickedoff">&quot;&quot;    -&gt; name   -- no trailing padding on an unannotated row</span>
+<span class="lineno">  237 </span><span class="spaces">               </span><span class="istickedoff">ann   -&gt; pad name &lt;&gt; ann</span>
+<span class="lineno">  238 </span><span class="spaces">      </span><span class="istickedoff">| (i, sel) &lt;- zip [(1 :: Int) ..] selectable</span>
+<span class="lineno">  239 </span><span class="spaces">      </span><span class="istickedoff">, let name = selectableNameText sel</span>
+<span class="lineno">  240 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  241 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  242 </span><span class="spaces">    </span><span class="istickedoff">-- Pad the name so the annotation starts at a fixed column. Widest name in</span>
+<span class="lineno">  243 </span><span class="spaces">    </span><span class="istickedoff">-- the set plus two spaces, so no annotation ever touches a name.</span>
+<span class="lineno">  244 </span><span class="spaces">    </span><span class="istickedoff">widest = maximum (0 : map (T.length . selectableNameText) selectable)</span>
+<span class="lineno">  245 </span><span class="spaces">    </span><span class="istickedoff">pad name = name &lt;&gt; T.replicate (widest - T.length name + 2) &quot; &quot;</span>
+<span class="lineno">  246 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  247 </span><span class="spaces">    </span><span class="istickedoff">annotation sel = case sel of</span>
+<span class="lineno">  248 </span><span class="spaces">      </span><span class="istickedoff">SelLocal              -&gt; &quot;(this machine)&quot;</span>
+<span class="lineno">  249 </span><span class="spaces">      </span><span class="istickedoff">SelMachine nm</span>
+<span class="lineno">  250 </span><span class="spaces">        </span><span class="istickedoff">| Just nm == mDefault -&gt; &quot;(default)&quot;</span>
+<span class="lineno">  251 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>           -&gt; &quot;&quot;</span></span>
+
+</pre>
+</body>
+</html>

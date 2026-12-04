@@ -1,0 +1,613 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | One-time, idempotent migration of security-critical fields (vault
+<span class="lineno">    3 </span>-- settings, @[untrusted_execution]@ and @[gateway]@) from
+<span class="lineno">    4 </span>-- @config\/config.toml@ to @~\/.seal\/security.toml@ (design §4 Approach B).
+<span class="lineno">    5 </span>--
+<span class="lineno">    6 </span>-- The migration runs at boot, before 'Seal.Config.Security.loadSecurityConfig' /
+<span class="lineno">    7 </span>-- 'Seal.Config.File.loadRuntimeConfig'. It is idempotent and fail-open (a write
+<span class="lineno">    8 </span>-- failure logs an error and boot proceeds — the legacy values stay where they
+<span class="lineno">    9 </span>-- are, and the next boot retries).
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- Two rules keep it from losing data:
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- * __Strip only after a successful write.__ Re-encoding @config.toml@ (which
+<span class="lineno">   14 </span>--   'cleanConfigToml' does) drops any section the runtime codec does not know,
+<span class="lineno">   15 </span>--   so it only happens once the new copy exists in @security.toml@.
+<span class="lineno">   16 </span>-- * __@security.toml@ wins, except where it has no answer.__ A stale
+<span class="lineno">   17 </span>--   @[untrusted_execution]@ / vault field in @config.toml@ is discarded, as
+<span class="lineno">   18 </span>--   before. The @[gateway]@ table is different: on an upgraded install
+<span class="lineno">   19 </span>--   @security.toml@ exists (seeded on first run) but has never carried a
+<span class="lineno">   20 </span>--   @[gateway]@ table, so &quot;security wins&quot; would reset every operator's bind
+<span class="lineno">   21 </span>--   address to loopback. When security has no table and config has one, the
+<span class="lineno">   22 </span>--   table is moved across first.
+<span class="lineno">   23 </span>--
+<span class="lineno">   24 </span>-- A third rule covers a subtler case: a live @[gateway]@ header whose values do
+<span class="lineno">   25 </span>-- not survive decoding (every key is 'Toml.dioptional', which demotes a type
+<span class="lineno">   26 </span>-- mismatch to &quot;absent&quot;). Moving that would silently drop a value, and stripping
+<span class="lineno">   27 </span>-- it would destroy the table, so the migration does neither and says so.
+<span class="lineno">   28 </span>module Seal.Config.Migrate
+<span class="lineno">   29 </span>  ( migrateSecurityConfig
+<span class="lineno">   30 </span>  , configHasLegacySecurityFields
+<span class="lineno">   31 </span>  , migrateExecutionMachines
+<span class="lineno">   32 </span>  ) where
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>import Control.Exception (try, SomeException)
+<span class="lineno">   35 </span>import Control.Monad (when)
+<span class="lineno">   36 </span>import Data.Maybe (isJust, isNothing)
+<span class="lineno">   37 </span>import Data.Text (Text)
+<span class="lineno">   38 </span>import Data.Text qualified as T
+<span class="lineno">   39 </span>import Data.Text.IO qualified as TIO
+<span class="lineno">   40 </span>import System.Directory (doesFileExist, doesPathExist)
+<span class="lineno">   41 </span>import Data.HashMap.Strict qualified as HashMap
+<span class="lineno">   42 </span>import Data.List.NonEmpty qualified as NonEmpty
+<span class="lineno">   43 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   44 </span>import System.IO (hPutStrLn, stderr)
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>import Toml ((.=))
+<span class="lineno">   47 </span>import Toml qualified
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>import Validation (Validation (..))
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>import Seal.Config.File
+<span class="lineno">   52 </span>  ( loadRuntimeConfig, saveRuntimeConfig )
+<span class="lineno">   53 </span>import Seal.Config.Machines
+<span class="lineno">   54 </span>  ( MachineFileConfig (..), MachinesConfig (..), saveMachinesConfig )
+<span class="lineno">   55 </span>import Seal.Config.Paths
+<span class="lineno">   56 </span>  ( SealPaths, configFilePath, machinesFilePath, securityFilePath )
+<span class="lineno">   57 </span>import Seal.Config.Security
+<span class="lineno">   58 </span>  ( SecurityConfig (..), UntrustedExecFileConfig (..), expandDottedKeys
+<span class="lineno">   59 </span>  , securityConfigCodec, writeSecretFile
+<span class="lineno">   60 </span>  , WriteMode (PreserveCredentials), loadSecurityConfig, saveSecurityConfig
+<span class="lineno">   61 </span>  , tomlKeyPaths )
+<span class="lineno">   62 </span>import Seal.Gateway.Config (gatewayTableCodec)
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>-- | One-time, idempotent migration. Examines both @config.toml@ and
+<span class="lineno">   65 </span>-- @security.toml@ and moves any legacy security fields from @config.toml@ to
+<span class="lineno">   66 </span>-- @security.toml@. Cases (design §4 B):
+<span class="lineno">   67 </span>--
+<span class="lineno">   68 </span>--   1. @security.toml@ absent, @config.toml@ has legacy fields → migrate.
+<span class="lineno">   69 </span>--   2. @security.toml@ exists, @config.toml@ has stale legacy fields →
+<span class="lineno">   70 </span>--      @security.toml@ wins (precedence); clean stale fields from @config.toml@.
+<span class="lineno">   71 </span>--      The @[gateway]@ table is merged across instead when @security.toml@ has
+<span class="lineno">   72 </span>--      none — see 'reconcileWithExisting'.
+<span class="lineno">   73 </span>--   3. @security.toml@ exists, @config.toml@ clean → no-op (idempotent).
+<span class="lineno">   74 </span>--   4. @config.toml@ absent → no-op (defaults apply; @security.toml@ may exist).
+<span class="lineno">   75 </span>--   5. Write fails (permissions) → log a loud error and proceed (fail-open).
+<span class="lineno">   76 </span>--   6. @config.toml@ carries a field but cannot be read, or carries a
+<span class="lineno">   77 </span>--      @[gateway]@ header whose values do not decode → log a loud error and
+<span class="lineno">   78 </span>--      change nothing (never strip what was not moved).
+<span class="lineno">   79 </span>migrateSecurityConfig :: SealPaths -&gt; IO ()
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">migrateSecurityConfig paths = do</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">let cfgPath = configFilePath paths</span>
+<span class="lineno">   82 </span><span class="spaces">      </span><span class="istickedoff">secPath = securityFilePath paths</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">secExists &lt;- doesFileExist secPath</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">cfgExists &lt;- doesFileExist cfgPath</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">case (secExists, cfgExists) of</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff">-- Case 4 (and case 3 with no config.toml): nothing in config.toml to move.</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">(_, False)    -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">(False, True) -&gt; migrateIntoNewFile cfgPath secPath</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">(True, True)  -&gt; reconcileWithExisting cfgPath secPath</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">-- The execution-machine migration runs LAST, on purpose. It writes</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">-- security.toml, and this function chooses its branch by asking whether that</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">-- file already exists — so creating it earlier would send an upgraded install</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">-- down the &quot;security.toml wins&quot; path and leave the vault fields stranded in</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">-- config.toml. Running it after means the legacy move happens against the</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">-- files as the operator left them.</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">migrateExecutionMachines paths</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>-- | Do these @config.toml@ bytes still carry the pre-split security fields?
+<span class="lineno">   99 </span>--
+<span class="lineno">  100 </span>-- The same substring scan 'migrateSecurityConfig' uses, exported because the
+<span class="lineno">  101 </span>-- first-run scaffolder ('Seal.Config.Templates.ensureConfigTemplates') has to
+<span class="lineno">  102 </span>-- know: creating @security.toml@ while these fields are still in @config.toml@
+<span class="lineno">  103 </span>-- would move the install onto the &quot;security.toml wins&quot; branch below.
+<span class="lineno">  104 </span>--
+<span class="lineno">  105 </span>-- The scan is deliberately crude: it also trips on a field name mentioned in a
+<span class="lineno">  106 </span>-- comment, which at worst defers the template and lets the migration run. The
+<span class="lineno">  107 </span>-- reverse mistake — missing a live field — is the one that loses data.
+<span class="lineno">  108 </span>configHasLegacySecurityFields :: Text -&gt; Bool
+<span class="lineno">  109 </span><span class="decl"><span class="istickedoff">configHasLegacySecurityFields contents = any (`T.isInfixOf` contents) legacyMarkers</span></span>
+<span class="lineno">  110 </span>
+<span class="lineno">  111 </span>-- | Lines/tokens that indicate legacy security fields are present in config.toml.
+<span class="lineno">  112 </span>legacyMarkers :: [Text]
+<span class="lineno">  113 </span><span class="decl"><span class="istickedoff">legacyMarkers =</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;vault_path&quot;</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">, &quot;vault_recipient&quot;</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">, &quot;vault_identity&quot;</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">, &quot;vault_unlock&quot;</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">, &quot;vault_key_type&quot;</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">, &quot;[untrusted_execution]&quot;</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">, &quot;[gateway]&quot;</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>-- | The keys the @[gateway]@ codec actually reads. A key outside this set was
+<span class="lineno">  124 </span>-- never gateway configuration — TOML puts every bare key after a table header
+<span class="lineno">  125 </span>-- inside that table, so a stray @default_provider@ under @[gateway]@ is ignored
+<span class="lineno">  126 </span>-- by the loader and loses no setting when it is dropped.
+<span class="lineno">  127 </span>gatewayKeys :: [Text]
+<span class="lineno">  128 </span><span class="decl"><span class="istickedoff">gatewayKeys =</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;port&quot;, &quot;host&quot;, &quot;static_dir&quot;, &quot;allowed_origins&quot;</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">, &quot;tls_cert&quot;, &quot;tls_key&quot;, &quot;tls&quot;, &quot;tls_hosts&quot;</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  132 </span>
+<span class="lineno">  133 </span>-- | Leaf paths of the keys the gateway codec reads, as @gateway.port@.
+<span class="lineno">  134 </span>-- Empty for a commented-out block (it is not a table node at all).
+<span class="lineno">  135 </span>gatewayLeafPaths :: Toml.TOML -&gt; [Text]
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">gatewayLeafPaths toml =</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">[ T.intercalate &quot;.&quot; pieces</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">| path &lt;- tomlKeyPaths toml</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">, let pieces = map Toml.unPiece path</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">, startsWithGateway pieces</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">, <span class="tickonlytrue">readsKey pieces</span></span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">startsWithGateway (&quot;gateway&quot; : _) = True</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">startsWithGateway _               = False</span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="istickedoff">readsKey pieces = case reverse pieces of</span>
+<span class="lineno">  147 </span><span class="spaces">      </span><span class="istickedoff">(key : _) -&gt; key `elem` gatewayKeys</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">[]        -&gt; <span class="nottickedoff">False</span></span></span>
+<span class="lineno">  149 </span>
+<span class="lineno">  150 </span>-- | Can every key of @config.toml@'s @[gateway]@ table be written back out?
+<span class="lineno">  151 </span>--
+<span class="lineno">  152 </span>-- Every gateway key is optional at the codec layer, and @Toml.dioptional@
+<span class="lineno">  153 </span>-- demotes a value it cannot read to &quot;absent&quot;: @port = &quot;8443&quot;@ reads as no port
+<span class="lineno">  154 </span>-- at all. Moving such a table would silently drop the key, and stripping
+<span class="lineno">  155 </span>-- @config.toml@ would destroy it, so the migration does neither and says why.
+<span class="lineno">  156 </span>-- A commented-out block has no leaf paths, so it never blocks the migration.
+<span class="lineno">  157 </span>gatewayTableSurvives :: Text -&gt; SecurityConfig -&gt; Bool
+<span class="lineno">  158 </span><span class="decl"><span class="istickedoff">gatewayTableSurvives contents secCfg = case Toml.parse contents of</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">Left _     -&gt; <span class="nottickedoff">True</span>     -- a parse failure is reported by its own branch</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">Right raw  -&gt; all (`elem` reEncoded) (gatewayLeafPaths raw)</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  162 </span><span class="spaces">    </span><span class="istickedoff">reEncoded = case scGateway secCfg of</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">[]</span></span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="istickedoff">Just gw -&gt; case Toml.parse (Toml.encode gatewayTableCodec (Just gw)) of</span>
+<span class="lineno">  165 </span><span class="spaces">        </span><span class="istickedoff">Left _     -&gt; <span class="nottickedoff">[]</span></span>
+<span class="lineno">  166 </span><span class="spaces">        </span><span class="istickedoff">Right toml -&gt; gatewayLeafPaths toml</span></span>
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>-- | Case 1: no @security.toml@. Everything the security codec understands is
+<span class="lineno">  169 </span>-- written to a new one, then stripped from @config.toml@.
+<span class="lineno">  170 </span>migrateIntoNewFile :: FilePath -&gt; FilePath -&gt; IO ()
+<span class="lineno">  171 </span><span class="decl"><span class="istickedoff">migrateIntoNewFile cfgPath secPath = do</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">contents &lt;- TIO.readFile cfgPath</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not (configHasLegacySecurityFields contents)</span></span>
+<span class="lineno">  174 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  175 </span><span class="spaces">    </span><span class="istickedoff">else case decodeSecurityFields contents of</span>
+<span class="lineno">  176 </span><span class="spaces">      </span><span class="istickedoff">Left err -&gt; warnUndecodable cfgPath err</span>
+<span class="lineno">  177 </span><span class="spaces">      </span><span class="istickedoff">Right secCfg</span>
+<span class="lineno">  178 </span><span class="spaces">        </span><span class="istickedoff">| not (gatewayTableSurvives contents secCfg) -&gt;</span>
+<span class="lineno">  179 </span><span class="spaces">            </span><span class="istickedoff">warnUndecodableGateway cfgPath</span>
+<span class="lineno">  180 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  181 </span><span class="spaces">            </span><span class="istickedoff">written &lt;- tryWriteSecurityConfig secPath secCfg</span>
+<span class="lineno">  182 </span><span class="spaces">            </span><span class="istickedoff">case written of</span>
+<span class="lineno">  183 </span><span class="spaces">              </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">warnWriteFailed secPath err</span></span>
+<span class="lineno">  184 </span><span class="spaces">              </span><span class="istickedoff">Right () -&gt; do</span>
+<span class="lineno">  185 </span><span class="spaces">                </span><span class="istickedoff">cleanConfigToml cfgPath</span>
+<span class="lineno">  186 </span><span class="spaces">                </span><span class="istickedoff">say (&quot;[seal] migrated security settings from &quot; &lt;&gt; T.pack cfgPath</span>
+<span class="lineno">  187 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; &quot; to &quot; &lt;&gt; T.pack secPath</span>
+<span class="lineno">  188 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; &quot; (one-time). Edit &quot; &lt;&gt; T.pack secPath &lt;&gt; &quot; for future changes.&quot;)</span></span>
+<span class="lineno">  189 </span>
+<span class="lineno">  190 </span>-- | Case 2: @security.toml@ exists. Strip the stale fields from @config.toml@,
+<span class="lineno">  191 </span>-- moving the @[gateway]@ table across first when security has none of its own.
+<span class="lineno">  192 </span>reconcileWithExisting :: FilePath -&gt; FilePath -&gt; IO ()
+<span class="lineno">  193 </span><span class="decl"><span class="istickedoff">reconcileWithExisting cfgPath secPath = do</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">contents &lt;- TIO.readFile cfgPath</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">if not (configHasLegacySecurityFields contents)</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">then pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">else case decodeSecurityFields contents of</span>
+<span class="lineno">  198 </span><span class="spaces">      </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">warnUndecodable cfgPath err</span></span>
+<span class="lineno">  199 </span><span class="spaces">      </span><span class="istickedoff">Right fromCfg</span>
+<span class="lineno">  200 </span><span class="spaces">        </span><span class="istickedoff">| not (gatewayTableSurvives contents fromCfg) -&gt;</span>
+<span class="lineno">  201 </span><span class="spaces">            </span><span class="istickedoff">warnUndecodableGateway cfgPath</span>
+<span class="lineno">  202 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  203 </span><span class="spaces">            </span><span class="istickedoff">loaded &lt;- loadSecurityConfig secPath</span>
+<span class="lineno">  204 </span><span class="spaces">            </span><span class="istickedoff">case loaded of</span>
+<span class="lineno">  205 </span><span class="spaces">              </span><span class="istickedoff">Left err -&gt;</span>
+<span class="lineno">  206 </span><span class="spaces">                </span><span class="istickedoff">-- Never rewrite a file we could not read: the merge would start</span>
+<span class="lineno">  207 </span><span class="spaces">                </span><span class="istickedoff">-- from defaults and drop whatever else the operator has there.</span>
+<span class="lineno">  208 </span><span class="spaces">                </span><span class="istickedoff">say (&quot;[seal] WARNING: &quot; &lt;&gt; T.pack secPath &lt;&gt; &quot; could not be read (&quot;</span>
+<span class="lineno">  209 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; err &lt;&gt; &quot;). Leaving &quot; &lt;&gt; T.pack cfgPath &lt;&gt; &quot; untouched; fix &quot;</span>
+<span class="lineno">  210 </span><span class="spaces">                      </span><span class="istickedoff">&lt;&gt; T.pack secPath &lt;&gt; &quot; and restart.&quot;)</span>
+<span class="lineno">  211 </span><span class="spaces">              </span><span class="istickedoff">Right sec</span>
+<span class="lineno">  212 </span><span class="spaces">                </span><span class="istickedoff">| isJust (scGateway fromCfg) &amp;&amp; isNothing (scGateway sec) -&gt; do</span>
+<span class="lineno">  213 </span><span class="spaces">                    </span><span class="istickedoff">written &lt;- saveSecurityConfig secPath</span>
+<span class="lineno">  214 </span><span class="spaces">                                 </span><span class="istickedoff">(sec { scGateway = scGateway fromCfg })</span>
+<span class="lineno">  215 </span><span class="spaces">                                 </span><span class="istickedoff">PreserveCredentials</span>
+<span class="lineno">  216 </span><span class="spaces">                    </span><span class="istickedoff">case written of</span>
+<span class="lineno">  217 </span><span class="spaces">                      </span><span class="istickedoff">Left err -&gt; warnWriteFailed secPath err</span>
+<span class="lineno">  218 </span><span class="spaces">                      </span><span class="istickedoff">Right () -&gt; do</span>
+<span class="lineno">  219 </span><span class="spaces">                        </span><span class="istickedoff">cleanConfigToml cfgPath</span>
+<span class="lineno">  220 </span><span class="spaces">                        </span><span class="istickedoff">say (&quot;[seal] moved [gateway] from &quot; &lt;&gt; T.pack cfgPath &lt;&gt; &quot; to &quot;</span>
+<span class="lineno">  221 </span><span class="spaces">                              </span><span class="istickedoff">&lt;&gt; T.pack secPath &lt;&gt; &quot; (one-time). Edit &quot; &lt;&gt; T.pack secPath</span>
+<span class="lineno">  222 </span><span class="spaces">                              </span><span class="istickedoff">&lt;&gt; &quot; for future changes.&quot;)</span>
+<span class="lineno">  223 </span><span class="spaces">                </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  224 </span><span class="spaces">                    </span><span class="istickedoff">cleanConfigToml cfgPath</span>
+<span class="lineno">  225 </span><span class="spaces">                    </span><span class="istickedoff">say (&quot;[seal] removed stale [untrusted_execution]/vault_*/[gateway] from &quot;</span>
+<span class="lineno">  226 </span><span class="spaces">                          </span><span class="istickedoff">&lt;&gt; T.pack cfgPath &lt;&gt; &quot; (security.toml takes precedence)&quot;)</span></span>
+<span class="lineno">  227 </span>
+<span class="lineno">  228 </span>-- | Decode the security-shaped subset of a @config.toml@ document.
+<span class="lineno">  229 </span>decodeSecurityFields :: Text -&gt; Either Text SecurityConfig
+<span class="lineno">  230 </span><span class="decl"><span class="istickedoff">decodeSecurityFields contents = case Toml.parse contents of</span>
+<span class="lineno">  231 </span><span class="spaces">  </span><span class="istickedoff">Left err     -&gt; Left (Toml.unTomlParseError err)</span>
+<span class="lineno">  232 </span><span class="spaces">  </span><span class="istickedoff">Right toml   -&gt; case Toml.runTomlCodec securityConfigCodec</span>
+<span class="lineno">  233 </span><span class="spaces">                       </span><span class="istickedoff">(translateRetiredMode toml) of</span>
+<span class="lineno">  234 </span><span class="spaces">    </span><span class="istickedoff">Success cfg  -&gt; Right cfg</span>
+<span class="lineno">  235 </span><span class="spaces">    </span><span class="istickedoff">Failure errs -&gt; <span class="nottickedoff">Left (Toml.prettyTomlDecodeErrors errs)</span></span></span>
+<span class="lineno">  236 </span>
+<span class="lineno">  237 </span>-- | Rewrite the retired @[untrusted_execution] mode@ key as its replacement,
+<span class="lineno">  238 </span>-- @allow_localhost@, before decoding.
+<span class="lineno">  239 </span>--
+<span class="lineno">  240 </span>-- __This is what keeps an upgraded install from silently downgrading.__ Deleting
+<span class="lineno">  241 </span>-- @mode@ from the codec is what makes the translation necessary: without it, a
+<span class="lineno">  242 </span>-- @config.toml@ carrying @mode = \&quot;remote\&quot;@ would present a
+<span class="lineno">  243 </span>-- @[untrusted_execution]@ table the new codec cannot read, the migration would
+<span class="lineno">  244 </span>-- refuse to touch it (correctly — it never strips what it could not move), and
+<span class="lineno">  245 </span>-- the next 'loadSecurityConfig' would find no @security.toml@ and fall back to
+<span class="lineno">  246 </span>-- the default @allow_localhost = true@. A remote-only install would quietly
+<span class="lineno">  247 </span>-- start running untrusted code on the harness machine.
+<span class="lineno">  248 </span>--
+<span class="lineno">  249 </span>-- The mapping is the one the frozen requirements pin: @mode = \&quot;remote\&quot;@ becomes
+<span class="lineno">  250 </span>-- @allow_localhost = false@; @mode = \&quot;local\&quot;@ (or an absent @mode@) becomes
+<span class="lineno">  251 </span>-- @allow_localhost = true@. An unrecognised value maps to @false@ — the
+<span class="lineno">  252 </span>-- restrictive direction, so a typo cannot turn local execution on.
+<span class="lineno">  253 </span>translateRetiredMode :: Toml.TOML -&gt; Toml.TOML
+<span class="lineno">  254 </span><span class="decl"><span class="istickedoff">translateRetiredMode toml = case Toml.runTomlCodec legacyUntrustedExecCodec toml of</span>
+<span class="lineno">  255 </span><span class="spaces">  </span><span class="istickedoff">Success Nothing -&gt; toml   -- no [untrusted_execution] table at all</span>
+<span class="lineno">  256 </span><span class="spaces">  </span><span class="istickedoff">Failure _       -&gt; <span class="nottickedoff">toml</span>   -- not the legacy shape; leave it for the real codec</span>
+<span class="lineno">  257 </span><span class="spaces">  </span><span class="istickedoff">-- A table with no `mode` key: the retired shape does not apply.</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="istickedoff">Success (Just Nothing) -&gt; toml</span>
+<span class="lineno">  259 </span><span class="spaces">  </span><span class="istickedoff">Success (Just (Just mode)) -&gt;</span>
+<span class="lineno">  260 </span><span class="spaces">    </span><span class="istickedoff">-- &quot;Already decodes under the new shape&quot; cannot be tested with the whole</span>
+<span class="lineno">  261 </span><span class="spaces">    </span><span class="istickedoff">-- config codec: `Toml.dioptional` reports a table whose contents fail to</span>
+<span class="lineno">  262 </span><span class="spaces">    </span><span class="istickedoff">-- decode as `Nothing`, so that codec *succeeds* on exactly the document we</span>
+<span class="lineno">  263 </span><span class="spaces">    </span><span class="istickedoff">-- need to translate. Presence has to be asked at the AST level.</span>
+<span class="lineno">  264 </span><span class="spaces">    </span><span class="istickedoff">case Toml.runTomlCodec (Toml.table allowLocalhostCodec &quot;untrusted_execution&quot;) toml of</span>
+<span class="lineno">  265 </span><span class="spaces">      </span><span class="istickedoff">Success _ -&gt; <span class="nottickedoff">toml</span></span>
+<span class="lineno">  266 </span><span class="spaces">      </span><span class="istickedoff">Failure _ -&gt;</span>
+<span class="lineno">  267 </span><span class="spaces">        </span><span class="istickedoff">let allow = mode == &quot;local&quot;</span>
+<span class="lineno">  268 </span><span class="spaces">        </span><span class="istickedoff">in toml { Toml.tomlTables = HashMap.insert (Toml.Piece &quot;untrusted_execution&quot;)</span>
+<span class="lineno">  269 </span><span class="spaces">                     </span><span class="istickedoff">(Toml.Leaf (Toml.Piece &quot;untrusted_execution&quot; Toml.:|| [])</span>
+<span class="lineno">  270 </span><span class="spaces">                        </span><span class="istickedoff">(mempty { Toml.tomlPairs = HashMap.fromList</span>
+<span class="lineno">  271 </span><span class="spaces">                                    </span><span class="istickedoff">[ (Toml.Piece &quot;allow_localhost&quot; Toml.:|| []</span>
+<span class="lineno">  272 </span><span class="spaces">                                      </span><span class="istickedoff">, Toml.AnyValue (Toml.Bool allow)) ] }))</span>
+<span class="lineno">  273 </span><span class="spaces">                     </span><span class="istickedoff">(Toml.tomlTables toml) }</span></span>
+<span class="lineno">  274 </span>
+<span class="lineno">  275 </span>-- | Just the @allow_localhost@ key, used only to ask &quot;does this table already
+<span class="lineno">  276 </span>-- carry the new shape?&quot;.
+<span class="lineno">  277 </span>allowLocalhostCodec :: Toml.TomlCodec Bool
+<span class="lineno">  278 </span><span class="decl"><span class="istickedoff">allowLocalhostCodec = Toml.bool &quot;allow_localhost&quot;</span></span>
+<span class="lineno">  279 </span>
+<span class="lineno">  280 </span>-- | Just the retired @mode@ key, read leniently so a table that also carries
+<span class="lineno">  281 </span>-- other (ignored) keys still answers.
+<span class="lineno">  282 </span>legacyUntrustedExecCodec :: Toml.TomlCodec (Maybe (Maybe Text))
+<span class="lineno">  283 </span><span class="decl"><span class="istickedoff">legacyUntrustedExecCodec =</span>
+<span class="lineno">  284 </span><span class="spaces">  </span><span class="istickedoff">Toml.dioptional (Toml.table (Toml.dioptional (Toml.text &quot;mode&quot;)) &quot;untrusted_execution&quot;)</span></span>
+<span class="lineno">  285 </span>
+<span class="lineno">  286 </span>-- | A field is present but does not decode. Changing nothing is the only safe
+<span class="lineno">  287 </span>-- outcome: stripping it would destroy the value, and the migration is a move,
+<span class="lineno">  288 </span>-- not a validation.
+<span class="lineno">  289 </span>warnUndecodable :: FilePath -&gt; Text -&gt; IO ()
+<span class="lineno">  290 </span><span class="decl"><span class="istickedoff">warnUndecodable cfgPath err =</span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">say (&quot;[seal] WARNING: &quot; &lt;&gt; T.pack cfgPath &lt;&gt; &quot; carries security settings that could &quot;</span>
+<span class="lineno">  292 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;not be read, so nothing was moved or removed:\n  &quot; &lt;&gt; err</span>
+<span class="lineno">  293 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\n  Fix the value, or move the table to ~/.seal/security.toml by hand. &quot;</span>
+<span class="lineno">  294 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;The gateway uses its defaults until then.&quot;)</span></span>
+<span class="lineno">  295 </span>
+<span class="lineno">  296 </span>-- | A live @[gateway]@ header whose values decode to &quot;absent&quot;.
+<span class="lineno">  297 </span>--
+<span class="lineno">  298 </span>-- Every gateway key is optional at the codec layer, and @Toml.dioptional@
+<span class="lineno">  299 </span>-- demotes a type mismatch to &quot;absent&quot;: @port = &quot;8443&quot;@ (quoted) reads as no
+<span class="lineno">  300 </span>-- port at all. Moving that would drop the value silently; stripping it would
+<span class="lineno">  301 </span>-- destroy the table. Do neither and say why.
+<span class="lineno">  302 </span>warnUndecodableGateway :: FilePath -&gt; IO ()
+<span class="lineno">  303 </span><span class="decl"><span class="istickedoff">warnUndecodableGateway cfgPath =</span>
+<span class="lineno">  304 </span><span class="spaces">  </span><span class="istickedoff">say (&quot;[seal] WARNING: &quot; &lt;&gt; T.pack cfgPath &lt;&gt; &quot; has a [gateway] table whose values could &quot;</span>
+<span class="lineno">  305 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;not all be read (every gateway key is optional, so a quoted number or an &quot;</span>
+<span class="lineno">  306 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;unexpected spelling reads as absent). Nothing was moved or removed.\n&quot;</span>
+<span class="lineno">  307 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;  Fix the value, or move the table to ~/.seal/security.toml by hand. &quot;</span>
+<span class="lineno">  308 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;The gateway uses its defaults until then.&quot;)</span></span>
+<span class="lineno">  309 </span>
+<span class="lineno">  310 </span>-- | Clean config.toml: re-save the loaded RuntimeConfig, which drops the
+<span class="lineno">  311 </span>-- legacy fields (the RuntimeConfig codec no longer parses them).
+<span class="lineno">  312 </span>--
+<span class="lineno">  313 </span>-- Only ever called after the corresponding write to @security.toml@ succeeded.
+<span class="lineno">  314 </span>cleanConfigToml :: FilePath -&gt; IO ()
+<span class="lineno">  315 </span><span class="decl"><span class="istickedoff">cleanConfigToml cfgPath = do</span>
+<span class="lineno">  316 </span><span class="spaces">  </span><span class="istickedoff">eCfg &lt;- loadRuntimeConfig cfgPath</span>
+<span class="lineno">  317 </span><span class="spaces">  </span><span class="istickedoff">case eCfg of</span>
+<span class="lineno">  318 </span><span class="spaces">    </span><span class="istickedoff">Right cfg -&gt; saveRuntimeConfig cfgPath cfg</span>
+<span class="lineno">  319 </span><span class="spaces">    </span><span class="istickedoff">Left _    -&gt; <span class="nottickedoff">pure ()</span></span></span>
+<span class="lineno">  320 </span>
+<span class="lineno">  321 </span>-- | Try to write the security config (fail-open on error).
+<span class="lineno">  322 </span>tryWriteSecurityConfig :: FilePath -&gt; SecurityConfig -&gt; IO (Either Text ())
+<span class="lineno">  323 </span><span class="decl"><span class="istickedoff">tryWriteSecurityConfig path cfg = do</span>
+<span class="lineno">  324 </span><span class="spaces">  </span><span class="istickedoff">-- Two layers now: the write can throw, and it can refuse. Both are failures</span>
+<span class="lineno">  325 </span><span class="spaces">  </span><span class="istickedoff">-- the caller reports the same way, so they are flattened here rather than</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">-- letting a nested Either escape.</span>
+<span class="lineno">  327 </span><span class="spaces">  </span><span class="istickedoff">result &lt;- try @SomeException (saveSecurityConfig path cfg PreserveCredentials)</span>
+<span class="lineno">  328 </span><span class="spaces">  </span><span class="istickedoff">pure $ case result of</span>
+<span class="lineno">  329 </span><span class="spaces">    </span><span class="istickedoff">Left err         -&gt; <span class="nottickedoff">Left (T.pack (show err))</span></span>
+<span class="lineno">  330 </span><span class="spaces">    </span><span class="istickedoff">Right (Left err) -&gt; <span class="nottickedoff">Left err</span></span>
+<span class="lineno">  331 </span><span class="spaces">    </span><span class="istickedoff">Right (Right ()) -&gt; Right ()</span></span>
+<span class="lineno">  332 </span>
+<span class="lineno">  333 </span>-- | A failed write leaves @config.toml@ alone, so the settings survive to the
+<span class="lineno">  334 </span>-- next boot. Say that, because &quot;your settings were not moved&quot; is very different
+<span class="lineno">  335 </span>-- from &quot;your settings are gone&quot;.
+<span class="lineno">  336 </span>warnWriteFailed :: FilePath -&gt; Text -&gt; IO ()
+<span class="lineno">  337 </span><span class="decl"><span class="istickedoff">warnWriteFailed secPath err =</span>
+<span class="lineno">  338 </span><span class="spaces">  </span><span class="istickedoff">say (&quot;[seal] WARNING: could not write &quot; &lt;&gt; T.pack secPath &lt;&gt; &quot; — &quot; &lt;&gt; err</span>
+<span class="lineno">  339 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\n  Your settings are still in config.toml and nothing was removed. &quot;</span>
+<span class="lineno">  340 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;Boot continues on defaults; the next boot retries. &quot;</span>
+<span class="lineno">  341 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;Fix permissions at ~/.seal/ and restart.&quot;)</span></span>
+<span class="lineno">  342 </span>
+<span class="lineno">  343 </span>say :: Text -&gt; IO ()
+<span class="lineno">  344 </span><span class="decl"><span class="istickedoff">say = hPutStrLn stderr . T.unpack</span></span>
+<span class="lineno">  345 </span>
+<span class="lineno">  346 </span>--------------------------------------------------------------------------------
+<span class="lineno">  347 </span>-- The execution-machine migration (design 4)
+<span class="lineno">  348 </span>--------------------------------------------------------------------------------
+<span class="lineno">  349 </span>
+<span class="lineno">  350 </span>-- | Move an install's single remote execution target into @machines.toml@, and
+<span class="lineno">  351 </span>-- replace @[untrusted_execution] mode@ with @allow_localhost@.
+<span class="lineno">  352 </span>--
+<span class="lineno">  353 </span>-- Runs from 'migrateSecurityConfig', so every boot path that already migrates
+<span class="lineno">  354 </span>-- gets it, and it needs no separate call.
+<span class="lineno">  355 </span>--
+<span class="lineno">  356 </span>-- == The five rows, and why each one is what it is
+<span class="lineno">  357 </span>--
+<span class="lineno">  358 </span>--   * __No @[untrusted_execution]@, no machine@ — leave both alone. The absent
+<span class="lineno">  359 </span>--     section already resolves to @allow_localhost = true@, and writing an
+<span class="lineno">  360 </span>--     explicit @true@ would look like a decision the operator made.
+<span class="lineno">  361 </span>--   * __@mode = \&quot;remote\&quot;@ with a complete remote block__ — write
+<span class="lineno">  362 </span>--     @[machines.default]@ named @default@, point @default@ at it, set
+<span class="lineno">  363 </span>--     @allow_localhost = false@, drop the block. @known_hosts@ is /dropped/,
+<span class="lineno">  364 </span>--     not migrated: the pin file is harness-owned now and no machines.toml field
+<span class="lineno">  365 </span>--     names it, so carrying the path across would add a key nothing reads.
+<span class="lineno">  366 </span>--   * __@mode = \&quot;remote\&quot;@ with an incomplete block__ — set the flag, write no
+<span class="lineno">  367 </span>--     machine, and say so loudly. A machine missing @host@/@user@/@workspace@
+<span class="lineno">  368 </span>--     would resolve to a rejection, and making it the @default@ would then make
+<span class="lineno">  369 </span>--     every session fail; and guessing the missing fields is not the migration's
+<span class="lineno">  370 </span>--     job.
+<span class="lineno">  371 </span>--   * __@mode = \&quot;local\&quot;@ or absent__ — @allow_localhost = true@.
+<span class="lineno">  372 </span>--   * __@machines.toml@ exists__ — it wins. Only the strip happens, so an
+<span class="lineno">  373 </span>--     operator who already wrote machines by hand keeps exactly them. The flag
+<span class="lineno">  374 </span>--     is still set from the old @mode@, because &quot;local execution is off&quot; is a
+<span class="lineno">  375 </span>--     fact about the install that the new file cannot express.
+<span class="lineno">  376 </span>--
+<span class="lineno">  377 </span>-- == Ordering: the flag first, the machine second
+<span class="lineno">  378 </span>--
+<span class="lineno">  379 </span>-- The flag write is what makes a remote-only install stop permitting local
+<span class="lineno">  380 </span>-- execution, and it is the write that must not be lost. So it happens first, and
+<span class="lineno">  381 </span>-- a later failure leaves @allow_localhost = false@ with no machine: the harness
+<span class="lineno">  382 </span>-- refuses to run anything and says so, which is the fail-closed direction. The
+<span class="lineno">  383 </span>-- opposite order would leave a permissive flag on a machine-less install.
+<span class="lineno">  384 </span>--
+<span class="lineno">  385 </span>-- Idempotent: after the first successful run the section no longer carries a
+<span class="lineno">  386 </span>-- @mode@, so every branch below is a no-op.
+<span class="lineno">  387 </span>migrateExecutionMachines :: SealPaths -&gt; IO ()
+<span class="lineno">  388 </span><span class="decl"><span class="istickedoff">migrateExecutionMachines paths = do</span>
+<span class="lineno">  389 </span><span class="spaces">  </span><span class="istickedoff">let secPath = securityFilePath paths</span>
+<span class="lineno">  390 </span><span class="spaces">      </span><span class="istickedoff">cfgPath = configFilePath paths</span>
+<span class="lineno">  391 </span><span class="spaces">  </span><span class="istickedoff">-- The block may be in either file: an install that never completed the</span>
+<span class="lineno">  392 </span><span class="spaces">  </span><span class="istickedoff">-- earlier config.toml -&gt; security.toml move still has it in config.toml.</span>
+<span class="lineno">  393 </span><span class="spaces">  </span><span class="istickedoff">secRaw &lt;- readIfPresent secPath</span>
+<span class="lineno">  394 </span><span class="spaces">  </span><span class="istickedoff">cfgRaw &lt;- readIfPresent cfgPath</span>
+<span class="lineno">  395 </span><span class="spaces">  </span><span class="istickedoff">case pickSource secPath <span class="nottickedoff">cfgPath</span> secRaw cfgRaw of</span>
+<span class="lineno">  396 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  397 </span><span class="spaces">    </span><span class="istickedoff">Just (sourcePath, raw) -&gt; case retiredMode raw of</span>
+<span class="lineno">  398 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure ()</span>   -- no retired mode: already new-shape, or none at all</span>
+<span class="lineno">  399 </span><span class="spaces">      </span><span class="istickedoff">Just mode -&gt; do</span>
+<span class="lineno">  400 </span><span class="spaces">        </span><span class="istickedoff">machineWritten &lt;- case (mode, completeRemoteBlock raw) of</span>
+<span class="lineno">  401 </span><span class="spaces">          </span><span class="istickedoff">(&quot;remote&quot;, Just block) -&gt; writeMigratedMachine paths block</span>
+<span class="lineno">  402 </span><span class="spaces">          </span><span class="istickedoff">(&quot;remote&quot;, Nothing)    -&gt; do</span>
+<span class="lineno">  403 </span><span class="spaces">            </span><span class="istickedoff">say (&quot;[seal] WARNING: &quot; &lt;&gt; T.pack sourcePath &lt;&gt; &quot; had [untrusted_execution] &quot;</span>
+<span class="lineno">  404 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot;mode = \&quot;remote\&quot; with an incomplete [untrusted_execution.remote] &quot;</span>
+<span class="lineno">  405 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot;block, so no machine was written. allow_localhost is now false, so &quot;</span>
+<span class="lineno">  406 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot;nothing will run until you add a machine under [machines.&lt;name&gt;] in &quot;</span>
+<span class="lineno">  407 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; T.pack (machinesFilePath paths) &lt;&gt; &quot;.&quot;)</span>
+<span class="lineno">  408 </span><span class="spaces">            </span><span class="istickedoff">pure True   -- &quot;no machine needed&quot; — do not block the strip</span>
+<span class="lineno">  409 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; pure True</span>
+<span class="lineno">  410 </span><span class="spaces">        </span><span class="istickedoff">when machineWritten $ do</span>
+<span class="lineno">  411 </span><span class="spaces">          </span><span class="istickedoff">stripRetiredSection sourcePath secPath</span>
+<span class="lineno">  412 </span><span class="spaces">          </span><span class="istickedoff">when (mode == &quot;remote&quot;) $</span>
+<span class="lineno">  413 </span><span class="spaces">            </span><span class="istickedoff">say (&quot;[seal] migrated [untrusted_execution] from &quot; &lt;&gt; T.pack sourcePath</span>
+<span class="lineno">  414 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot; to allow_localhost = false in &quot; &lt;&gt; T.pack secPath</span>
+<span class="lineno">  415 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot; (one-time). Edit &quot; &lt;&gt; T.pack secPath &lt;&gt; &quot; for future changes.&quot;)</span></span>
+<span class="lineno">  416 </span>
+<span class="lineno">  417 </span>-- | Read a file, or 'Nothing' when it is absent or unreadable. A read failure
+<span class="lineno">  418 </span>-- must not be mistaken for &quot;no legacy block&quot; in a way that strips something, so
+<span class="lineno">  419 </span>-- unreadable files simply do not participate.
+<span class="lineno">  420 </span>readIfPresent :: FilePath -&gt; IO (Maybe Text)
+<span class="lineno">  421 </span><span class="decl"><span class="istickedoff">readIfPresent path = do</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  423 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  424 </span><span class="spaces">    </span><span class="istickedoff">then pure Nothing</span>
+<span class="lineno">  425 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  426 </span><span class="spaces">      </span><span class="istickedoff">result &lt;- try @SomeException (TIO.readFile path)</span>
+<span class="lineno">  427 </span><span class="spaces">      </span><span class="istickedoff">pure (either <span class="nottickedoff">(const Nothing)</span> Just result)</span></span>
+<span class="lineno">  428 </span>
+<span class="lineno">  429 </span>-- | Which file's @[untrusted_execution]@ block wins. @security.toml@ is the
+<span class="lineno">  430 </span>-- authoritative one (the same precedence the rest of the migration uses), so it
+<span class="lineno">  431 </span>-- is consulted first; @config.toml@ only if security has no retired block.
+<span class="lineno">  432 </span>pickSource :: FilePath -&gt; FilePath -&gt; Maybe Text -&gt; Maybe Text -&gt; Maybe (FilePath, Text)
+<span class="lineno">  433 </span><span class="decl"><span class="istickedoff">pickSource secPath cfgPath secRaw cfgRaw =</span>
+<span class="lineno">  434 </span><span class="spaces">  </span><span class="istickedoff">case secRaw of</span>
+<span class="lineno">  435 </span><span class="spaces">    </span><span class="istickedoff">Just raw | hasRetiredMode raw -&gt; Just (secPath, raw)</span>
+<span class="lineno">  436 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; case cfgRaw of</span>
+<span class="lineno">  437 </span><span class="spaces">      </span><span class="istickedoff">Just raw | <span class="tickonlyfalse">hasRetiredMode raw</span> -&gt; <span class="nottickedoff">Just (cfgPath, raw)</span></span>
+<span class="lineno">  438 </span><span class="spaces">      </span><span class="istickedoff">_                             -&gt; Nothing</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  440 </span><span class="spaces">    </span><span class="istickedoff">-- A file &quot;has&quot; the retired shape if it carries mode=, in either spelling.</span>
+<span class="lineno">  441 </span><span class="spaces">    </span><span class="istickedoff">hasRetiredMode raw = case retiredMode raw of</span>
+<span class="lineno">  442 </span><span class="spaces">      </span><span class="istickedoff">Just _  -&gt; True</span>
+<span class="lineno">  443 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; False</span></span>
+<span class="lineno">  444 </span>
+<span class="lineno">  445 </span>-- | The value of the retired @mode@ key, in either spelling.
+<span class="lineno">  446 </span>retiredMode :: Text -&gt; Maybe Text
+<span class="lineno">  447 </span><span class="decl"><span class="istickedoff">retiredMode raw = case Toml.parse raw of</span>
+<span class="lineno">  448 </span><span class="spaces">  </span><span class="istickedoff">Left _     -&gt; Nothing</span>
+<span class="lineno">  449 </span><span class="spaces">  </span><span class="istickedoff">Right toml -&gt; case Toml.runTomlCodec retiredModeCodec (expandDotted toml) of</span>
+<span class="lineno">  450 </span><span class="spaces">    </span><span class="istickedoff">Success (Just (Just m)) -&gt; Just m</span>
+<span class="lineno">  451 </span><span class="spaces">    </span><span class="istickedoff">_                       -&gt; Nothing</span>
+<span class="lineno">  452 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  453 </span><span class="spaces">    </span><span class="istickedoff">-- A dotted key (`untrusted_execution.mode = &quot;remote&quot;`) never becomes a table</span>
+<span class="lineno">  454 </span><span class="spaces">    </span><span class="istickedoff">-- node, so the table codec would miss it. Reuse the same expansion the</span>
+<span class="lineno">  455 </span><span class="spaces">    </span><span class="istickedoff">-- security loader uses.</span>
+<span class="lineno">  456 </span><span class="spaces">    </span><span class="istickedoff">expandDotted = expandDottedKeys</span></span>
+<span class="lineno">  457 </span>
+<span class="lineno">  458 </span>-- | The retired @mode@ key, read leniently (a table carrying other keys still
+<span class="lineno">  459 </span>-- answers).
+<span class="lineno">  460 </span>retiredModeCodec :: Toml.TomlCodec (Maybe (Maybe Text))
+<span class="lineno">  461 </span><span class="decl"><span class="istickedoff">retiredModeCodec =</span>
+<span class="lineno">  462 </span><span class="spaces">  </span><span class="istickedoff">Toml.dioptional (Toml.table (Toml.dioptional (Toml.text &quot;mode&quot;)) &quot;untrusted_execution&quot;)</span></span>
+<span class="lineno">  463 </span>
+<span class="lineno">  464 </span>-- | The legacy @[untrusted_execution.remote]@ block, when every field a machine
+<span class="lineno">  465 </span>-- needs is present. 'Nothing' means incomplete.
+<span class="lineno">  466 </span>completeRemoteBlock :: Text -&gt; Maybe MachineFileConfig
+<span class="lineno">  467 </span><span class="decl"><span class="istickedoff">completeRemoteBlock raw = case Toml.parse raw of</span>
+<span class="lineno">  468 </span><span class="spaces">  </span><span class="istickedoff">Left _     -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  469 </span><span class="spaces">  </span><span class="istickedoff">Right toml -&gt; case Toml.runTomlCodec remoteBlockCodec (expandDottedKeys toml) of</span>
+<span class="lineno">  470 </span><span class="spaces">    </span><span class="istickedoff">Success (Just (Just block))</span>
+<span class="lineno">  471 </span><span class="spaces">      </span><span class="istickedoff">| Just _ &lt;- mfcHost block</span>
+<span class="lineno">  472 </span><span class="spaces">      </span><span class="istickedoff">, Just _ &lt;- mfcUser block</span>
+<span class="lineno">  473 </span><span class="spaces">      </span><span class="istickedoff">, Just _ &lt;- mfcWorkspace block -&gt; Just block</span>
+<span class="lineno">  474 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  475 </span>
+<span class="lineno">  476 </span>-- | The legacy remote block, read out of @[untrusted_execution.remote]@.
+<span class="lineno">  477 </span>--
+<span class="lineno">  478 </span>-- The nesting matters: the sub-table's codec is a complete codec, and
+<span class="lineno">  479 </span>-- @Toml.table … \&quot;remote\&quot;@ finds it inside the section.
+<span class="lineno">  480 </span>remoteBlockCodec :: Toml.TomlCodec (Maybe (Maybe MachineFileConfig))
+<span class="lineno">  481 </span><span class="decl"><span class="istickedoff">remoteBlockCodec =</span>
+<span class="lineno">  482 </span><span class="spaces">  </span><span class="istickedoff">Toml.dioptional (Toml.table remoteFields &quot;untrusted_execution&quot;)</span>
+<span class="lineno">  483 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  484 </span><span class="spaces">    </span><span class="istickedoff">remoteFields = Toml.dioptional (Toml.table machineFields &quot;remote&quot;)</span>
+<span class="lineno">  485 </span><span class="spaces">    </span><span class="istickedoff">machineFields = MachineFileConfig</span>
+<span class="lineno">  486 </span><span class="spaces">      </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;host&quot;)       .= <span class="nottickedoff">mfcHost</span></span>
+<span class="lineno">  487 </span><span class="spaces">      </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;user&quot;)       .= <span class="nottickedoff">mfcUser</span></span>
+<span class="lineno">  488 </span><span class="spaces">      </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;port&quot;)        .= <span class="nottickedoff">mfcPort</span></span>
+<span class="lineno">  489 </span><span class="spaces">      </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.string &quot;identity&quot;) .= <span class="nottickedoff">mfcIdentity</span></span>
+<span class="lineno">  490 </span><span class="spaces">      </span><span class="istickedoff">-- known_hosts is deliberately NOT read: it is dropped. Leaving it out of</span>
+<span class="lineno">  491 </span><span class="spaces">      </span><span class="istickedoff">-- the codec is what makes &quot;we drop it&quot; a property rather than a comment.</span>
+<span class="lineno">  492 </span><span class="spaces">      </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;workspace&quot;)  .= <span class="nottickedoff">mfcWorkspace</span></span></span>
+<span class="lineno">  493 </span>
+<span class="lineno">  494 </span>-- | Write the migrated machine, unless @machines.toml@ already has an answer.
+<span class="lineno">  495 </span>writeMigratedMachine :: SealPaths -&gt; MachineFileConfig -&gt; IO Bool
+<span class="lineno">  496 </span><span class="decl"><span class="istickedoff">writeMigratedMachine paths block = do</span>
+<span class="lineno">  497 </span><span class="spaces">  </span><span class="istickedoff">-- &quot;Something is already at this path&quot; — a regular file, a directory, a</span>
+<span class="lineno">  498 </span><span class="spaces">  </span><span class="istickedoff">-- symlink. Anything at all means the operator (or another tool) has an answer</span>
+<span class="lineno">  499 </span><span class="spaces">  </span><span class="istickedoff">-- there, and it wins (design §4 row 5): overwriting a document we cannot see</span>
+<span class="lineno">  500 </span><span class="spaces">  </span><span class="istickedoff">-- is not a migration. 'doesPathExist' rather than 'doesFileExist' so a</span>
+<span class="lineno">  501 </span><span class="spaces">  </span><span class="istickedoff">-- directory also counts, and the write below fails loudly instead of quietly</span>
+<span class="lineno">  502 </span><span class="spaces">  </span><span class="istickedoff">-- replacing a file someone else owns.</span>
+<span class="lineno">  503 </span><span class="spaces">  </span><span class="istickedoff">occupied &lt;- doesPathExist (machinesFilePath paths)</span>
+<span class="lineno">  504 </span><span class="spaces">  </span><span class="istickedoff">if occupied</span>
+<span class="lineno">  505 </span><span class="spaces">    </span><span class="istickedoff">then pure True</span>
+<span class="lineno">  506 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  507 </span><span class="spaces">      </span><span class="istickedoff">written &lt;- saveMachinesConfig paths MachinesConfig</span>
+<span class="lineno">  508 </span><span class="spaces">        </span><span class="istickedoff">{ mcDefault = Just &quot;default&quot;</span>
+<span class="lineno">  509 </span><span class="spaces">        </span><span class="istickedoff">, mcMachines = Map.fromList [(&quot;default&quot;, block)]</span>
+<span class="lineno">  510 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  511 </span><span class="spaces">      </span><span class="istickedoff">case written of</span>
+<span class="lineno">  512 </span><span class="spaces">        </span><span class="istickedoff">Right () -&gt; pure True</span>
+<span class="lineno">  513 </span><span class="spaces">        </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  514 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">say (&quot;[seal] WARNING: could not write &quot; &lt;&gt; T.pack (machinesFilePath paths)</span></span>
+<span class="lineno">  515 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; - &quot; &lt;&gt; err</span></span>
+<span class="lineno">  516 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;\n  allow_localhost has been set to false, so nothing will run &quot;</span></span>
+<span class="lineno">  517 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;until a machine is added. Fix permissions and restart.&quot;)</span></span>
+<span class="lineno">  518 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">pure False</span></span></span>
+<span class="lineno">  519 </span>
+<span class="lineno">  520 </span>-- | Remove the retired @[untrusted_execution]@ table (and its @.remote@
+<span class="lineno">  521 </span>-- sub-table) from whichever file carried it, setting @allow_localhost@ to the
+<span class="lineno">  522 </span>-- value the old mode implied.
+<span class="lineno">  523 </span>--
+<span class="lineno">  524 </span>-- __@mode@ is removed, not retained.__ The frozen requirements say the install
+<span class="lineno">  525 </span>-- &quot;loses @[untrusted_execution] mode@&quot;, and Done-when 2 asserts the old block is
+<span class="lineno">  526 </span>-- gone. Retaining it for rollback convenience is the hazard the CHANGELOG
+<span class="lineno">  527 </span>-- documents instead (WU-17): reverting the binary after this leaves no section,
+<span class="lineno">  528 </span>-- and the old codec reads that as @mode = \&quot;local\&quot;@.
+<span class="lineno">  529 </span>stripRetiredSection :: FilePath -&gt; FilePath -&gt; IO ()
+<span class="lineno">  530 </span><span class="decl"><span class="istickedoff">stripRetiredSection sourcePath secPath = do</span>
+<span class="lineno">  531 </span><span class="spaces">  </span><span class="istickedoff">raw &lt;- TIO.readFile sourcePath</span>
+<span class="lineno">  532 </span><span class="spaces">  </span><span class="istickedoff">case Toml.parse raw of</span>
+<span class="lineno">  533 </span><span class="spaces">    </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  534 </span><span class="spaces">    </span><span class="istickedoff">Right toml -&gt; do</span>
+<span class="lineno">  535 </span><span class="spaces">      </span><span class="istickedoff">let withoutBlock = dropSection toml</span>
+<span class="lineno">  536 </span><span class="spaces">          </span><span class="istickedoff">flag = retiredMode raw == Just &quot;remote&quot; -- remote =&gt; false</span>
+<span class="lineno">  537 </span><span class="spaces">      </span><span class="istickedoff">if <span class="tickonlytrue">sourcePath == secPath</span></span>
+<span class="lineno">  538 </span><span class="spaces">        </span><span class="istickedoff">then do</span>
+<span class="lineno">  539 </span><span class="spaces">          </span><span class="istickedoff">-- Rewrite security.toml with the flag and without the old table, in</span>
+<span class="lineno">  540 </span><span class="spaces">          </span><span class="istickedoff">-- one write, so there is no window where the mode is gone and the flag</span>
+<span class="lineno">  541 </span><span class="spaces">          </span><span class="istickedoff">-- is not yet there.</span>
+<span class="lineno">  542 </span><span class="spaces">          </span><span class="istickedoff">let rewritten = setAllowLocalhost (not flag) withoutBlock</span>
+<span class="lineno">  543 </span><span class="spaces">          </span><span class="istickedoff">outcome &lt;- try @SomeException</span>
+<span class="lineno">  544 </span><span class="spaces">            </span><span class="istickedoff">(writeSecretFile secPath</span>
+<span class="lineno">  545 </span><span class="spaces">               </span><span class="istickedoff">(Toml.prettyOptions Toml.defaultOptions rewritten))</span>
+<span class="lineno">  546 </span><span class="spaces">          </span><span class="istickedoff">case outcome of</span>
+<span class="lineno">  547 </span><span class="spaces">            </span><span class="istickedoff">Right () -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  548 </span><span class="spaces">            </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">warnStripFailed secPath (T.pack (show err))</span></span>
+<span class="lineno">  549 </span><span class="spaces">        </span><span class="istickedoff">else <span class="nottickedoff">do</span></span>
+<span class="lineno">  550 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">-- The block lived in config.toml: set the flag in security.toml, then</span></span>
+<span class="lineno">  551 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">-- clean config.toml through the same path the other legacy fields use.</span></span>
+<span class="lineno">  552 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">loaded &lt;- loadSecurityConfig secPath</span></span>
+<span class="lineno">  553 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">case loaded of</span></span>
+<span class="lineno">  554 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Left _ -&gt; pure ()   -- unreadable: change nothing</span></span>
+<span class="lineno">  555 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Right sec -&gt; do</span></span>
+<span class="lineno">  556 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">written &lt;- saveSecurityConfig secPath</span></span>
+<span class="lineno">  557 </span><span class="spaces">                           </span><span class="istickedoff"><span class="nottickedoff">(sec { scUntrustedExec =</span></span>
+<span class="lineno">  558 </span><span class="spaces">                                    </span><span class="istickedoff"><span class="nottickedoff">Just (UntrustedExecFileConfig (not flag)) })</span></span>
+<span class="lineno">  559 </span><span class="spaces">                           </span><span class="istickedoff"><span class="nottickedoff">PreserveCredentials</span></span>
+<span class="lineno">  560 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">case written of</span></span>
+<span class="lineno">  561 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Left err -&gt; warnStripFailed secPath err</span></span>
+<span class="lineno">  562 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Right () -&gt; pure ()</span></span></span>
+<span class="lineno">  563 </span>
+<span class="lineno">  564 </span>-- | Drop the whole @[untrusted_execution]@ subtree from a parsed document.
+<span class="lineno">  565 </span>dropSection :: Toml.TOML -&gt; Toml.TOML
+<span class="lineno">  566 </span><span class="decl"><span class="istickedoff">dropSection toml =</span>
+<span class="lineno">  567 </span><span class="spaces">  </span><span class="istickedoff">toml { Toml.tomlTables = HashMap.delete (Toml.Piece &quot;untrusted_execution&quot;)</span>
+<span class="lineno">  568 </span><span class="spaces">                                  </span><span class="istickedoff">(Toml.tomlTables toml)</span>
+<span class="lineno">  569 </span><span class="spaces">       </span><span class="istickedoff">, Toml.tomlPairs = HashMap.filterWithKey</span>
+<span class="lineno">  570 </span><span class="spaces">           </span><span class="istickedoff"><span class="nottickedoff">(\k _ -&gt; case map Toml.unPiece (NonEmpty.toList (Toml.unKey k)) of</span></span>
+<span class="lineno">  571 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">(&quot;untrusted_execution&quot; : _) -&gt; False</span></span>
+<span class="lineno">  572 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">_                           -&gt; True)</span></span>
+<span class="lineno">  573 </span><span class="spaces">           </span><span class="istickedoff">(Toml.tomlPairs toml)</span>
+<span class="lineno">  574 </span><span class="spaces">       </span><span class="istickedoff">}</span></span>
+<span class="lineno">  575 </span>
+<span class="lineno">  576 </span>-- | Set @allow_localhost@ in a parsed document, replacing any existing value.
+<span class="lineno">  577 </span>setAllowLocalhost :: Bool -&gt; Toml.TOML -&gt; Toml.TOML
+<span class="lineno">  578 </span><span class="decl"><span class="istickedoff">setAllowLocalhost allow toml =</span>
+<span class="lineno">  579 </span><span class="spaces">  </span><span class="istickedoff">toml { Toml.tomlTables = HashMap.insert (Toml.Piece &quot;untrusted_execution&quot;)</span>
+<span class="lineno">  580 </span><span class="spaces">           </span><span class="istickedoff">(Toml.Leaf (Toml.Piece &quot;untrusted_execution&quot; Toml.:|| [])</span>
+<span class="lineno">  581 </span><span class="spaces">              </span><span class="istickedoff">(mempty { Toml.tomlPairs = HashMap.fromList</span>
+<span class="lineno">  582 </span><span class="spaces">                          </span><span class="istickedoff">[ (Toml.Piece &quot;allow_localhost&quot; Toml.:|| []</span>
+<span class="lineno">  583 </span><span class="spaces">                            </span><span class="istickedoff">, Toml.AnyValue (Toml.Bool allow)) ] }))</span>
+<span class="lineno">  584 </span><span class="spaces">           </span><span class="istickedoff">(Toml.tomlTables toml) }</span></span>
+<span class="lineno">  585 </span>
+<span class="lineno">  586 </span>warnStripFailed :: FilePath -&gt; Text -&gt; IO ()
+<span class="lineno">  587 </span><span class="decl"><span class="nottickedoff">warnStripFailed path err =</span>
+<span class="lineno">  588 </span><span class="spaces">  </span><span class="nottickedoff">say (&quot;[seal] WARNING: could not rewrite &quot; &lt;&gt; T.pack path &lt;&gt; &quot; - &quot; &lt;&gt; err</span>
+<span class="lineno">  589 </span><span class="spaces">        </span><span class="nottickedoff">&lt;&gt; &quot;\n  The old [untrusted_execution] block is still there. Fix permissions &quot;</span>
+<span class="lineno">  590 </span><span class="spaces">        </span><span class="nottickedoff">&lt;&gt; &quot;at ~/.seal/ and restart; the next boot retries.&quot;)</span></span>
+
+</pre>
+</body>
+</html>

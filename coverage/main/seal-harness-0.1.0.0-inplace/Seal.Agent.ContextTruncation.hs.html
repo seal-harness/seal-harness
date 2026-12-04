@@ -1,0 +1,275 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Pure context window management: token estimation and message truncation.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- The agent loop ('Seal.Agent.Loop') calls these functions before building a
+<span class="lineno">    5 </span>-- 'CompletionRequest' to ensure the conversation fits within the model's
+<span class="lineno">    6 </span>-- context window. All functions are pure — no IO, no 'AgentEnv' dependency —
+<span class="lineno">    7 </span>-- so they can be tested independently.
+<span class="lineno">    8 </span>module Seal.Agent.ContextTruncation
+<span class="lineno">    9 </span>  ( estimateTokenCount
+<span class="lineno">   10 </span>  , ImageCostModel (..)
+<span class="lineno">   11 </span>  , imageCostModelFor
+<span class="lineno">   12 </span>  , imageTokenEstimate
+<span class="lineno">   13 </span>  , legacyImageTokens
+<span class="lineno">   14 </span>  , truncateMessages
+<span class="lineno">   15 </span>  , aggressiveTruncate
+<span class="lineno">   16 </span>  , TruncationConfig (..)
+<span class="lineno">   17 </span>  , defaultTruncationConfig
+<span class="lineno">   18 </span>  , aggressiveKeepCount
+<span class="lineno">   19 </span>  , truncationNotice
+<span class="lineno">   20 </span>  ) where
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>import Data.Aeson qualified as A
+<span class="lineno">   23 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   24 </span>import Data.Text (Text)
+<span class="lineno">   25 </span>import Data.Text qualified as T
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>import Seal.Attachment (AttachmentRef (..), ImageSize (..))
+<span class="lineno">   28 </span>import Seal.Providers.Class
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>-- | Configuration for the truncation strategy.
+<span class="lineno">   31 </span>data TruncationConfig = TruncationConfig
+<span class="lineno">   32 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tcKeepRecent</span></span></span> :: Int
+<span class="lineno">   33 </span>    -- ^ The number of most-recent messages to always preserve (the &quot;active
+<span class="lineno">   34 </span>    -- context window&quot;). Default: 20.
+<span class="lineno">   35 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tcMinKeep</span></span></span> :: Int
+<span class="lineno">   36 </span>    -- ^ The minimum number of messages to keep, even if they exceed the
+<span class="lineno">   37 </span>    -- budget. Prevents pathological cases where even the last few messages
+<span class="lineno">   38 </span>    -- are too large. Default: 2.
+<span class="lineno">   39 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">tcImageCost</span></span></span> :: ImageCostModel
+<span class="lineno">   40 </span>    -- ^ How the model in use counts an image. Default: 'ImageCostUnknown'.
+<span class="lineno">   41 </span>  }
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>-- | Default truncation config: keep 20 recent messages, minimum 2.
+<span class="lineno">   44 </span>defaultTruncationConfig :: TruncationConfig
+<span class="lineno">   45 </span><span class="decl"><span class="istickedoff">defaultTruncationConfig = TruncationConfig</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">{ tcKeepRecent = 20</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">, tcMinKeep = 2</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">, tcImageCost = <span class="nottickedoff">ImageCostUnknown</span></span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>-- | How a provider's model counts an attached image in its context.
+<span class="lineno">   52 </span>data ImageCostModel
+<span class="lineno">   53 </span>  = ImageCostAnthropic
+<span class="lineno">   54 </span>  | ImageCostOpenAI
+<span class="lineno">   55 </span>  | ImageCostUnknown
+<span class="lineno">   56 </span>    -- ^ the larger of the two estimates, so trimming does not undercount
+<span class="lineno">   57 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   58 </span>
+<span class="lineno">   59 </span>-- | The cost model for a provider label and model id. Claude models (also
+<span class="lineno">   60 </span>-- through a router, e.g. @anthropic/claude-...@) count like Anthropic; GPT
+<span class="lineno">   61 </span>-- and o-series models like OpenAI; anything else is unknown.
+<span class="lineno">   62 </span>imageCostModelFor :: Text -&gt; Text -&gt; ImageCostModel
+<span class="lineno">   63 </span><span class="decl"><span class="istickedoff">imageCostModelFor provider model</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">| T.toLower provider == &quot;anthropic&quot; || &quot;claude&quot; `T.isInfixOf` m = ImageCostAnthropic</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">| &quot;openai/&quot; `T.isPrefixOf` m || &quot;gpt-&quot; `T.isInfixOf` m</span>
+<span class="lineno">   66 </span><span class="spaces">    </span><span class="istickedoff">|| any (`T.isPrefixOf` bare) [&quot;o1&quot;, &quot;o3&quot;, &quot;o4&quot;] = ImageCostOpenAI</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = ImageCostUnknown</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff">m = T.toLower model</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">bare = T.takeWhileEnd (/= '/') m</span></span>
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>-- | The fixed cost counted for an image whose size is not known (a
+<span class="lineno">   73 </span>-- reference recorded before sizes were kept).
+<span class="lineno">   74 </span>legacyImageTokens :: Int
+<span class="lineno">   75 </span><span class="decl"><span class="istickedoff">legacyImageTokens = 1600</span></span>
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>-- | Estimated tokens for one image. These are estimates from each
+<span class="lineno">   78 </span>-- provider's published sizing rules as understood here, not exact counts:
+<span class="lineno">   79 </span>--
+<span class="lineno">   80 </span>-- * Anthropic: the image is scaled down to at most 1568 px on its long side,
+<span class="lineno">   81 </span>--   then costs about width × height / 750 tokens, capped near 1600.
+<span class="lineno">   82 </span>-- * OpenAI (high detail): fit within 2048 × 2048, scale the short side down
+<span class="lineno">   83 </span>--   to 768 px, then 170 tokens per 512 px tile plus 85.
+<span class="lineno">   84 </span>-- * Unknown: the larger of the two.
+<span class="lineno">   85 </span>imageTokenEstimate :: ImageCostModel -&gt; Maybe ImageSize -&gt; Int
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">imageTokenEstimate _ Nothing = legacyImageTokens</span>
+<span class="lineno">   87 </span><span class="spaces"></span><span class="istickedoff">imageTokenEstimate costModel (Just (ImageSize w0 h0)) = case costModel of</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">ImageCostAnthropic -&gt; anthropic</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">ImageCostOpenAI -&gt; openai</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">ImageCostUnknown -&gt; max anthropic openai</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff">w = max 1 w0</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">h = max 1 h0</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">scaled :: Double -&gt; (Double, Double) -&gt; (Double, Double)</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">scaled f (a, b) = if f &lt; 1 then (a * f, b * f) else (a, b)</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">dims = (fromIntegral w, fromIntegral h) :: (Double, Double)</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">anthropic =</span>
+<span class="lineno">   98 </span><span class="spaces">      </span><span class="istickedoff">let (aw, ah) = scaled (1568 / uncurry max dims) dims</span>
+<span class="lineno">   99 </span><span class="spaces">      </span><span class="istickedoff">in max 1 (min legacyImageTokens (ceiling (aw * ah / 750)))</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">openai =</span>
+<span class="lineno">  101 </span><span class="spaces">      </span><span class="istickedoff">let fitted = scaled (2048 / uncurry max dims) dims</span>
+<span class="lineno">  102 </span><span class="spaces">          </span><span class="istickedoff">(ow, oh) = scaled (768 / uncurry min fitted) fitted</span>
+<span class="lineno">  103 </span><span class="spaces">          </span><span class="istickedoff">tiles = (ceiling (ow / 512) :: Int) * ceiling (oh / 512)</span>
+<span class="lineno">  104 </span><span class="spaces">      </span><span class="istickedoff">in 85 + 170 * tiles</span></span>
+<span class="lineno">  105 </span>
+<span class="lineno">  106 </span>-- | The number of messages to keep in aggressive truncation mode (used
+<span class="lineno">  107 </span>-- for prompt-too-long error recovery).
+<span class="lineno">  108 </span>aggressiveKeepCount :: Int
+<span class="lineno">  109 </span><span class="decl"><span class="istickedoff">aggressiveKeepCount = 5</span></span>
+<span class="lineno">  110 </span>
+<span class="lineno">  111 </span>-- | The synthetic message inserted when older context is truncated, so the
+<span class="lineno">  112 </span>-- model knows history is missing. Uses 'User' role because the provider-
+<span class="lineno">  113 </span>-- agnostic 'Message' type has no @System@ role (system prompt is a separate
+<span class="lineno">  114 </span>-- 'crSystem' field).
+<span class="lineno">  115 </span>truncationNotice :: Text
+<span class="lineno">  116 </span><span class="decl"><span class="istickedoff">truncationNotice =</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">&quot;[System: Older conversation context was truncated to fit the model's \</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">\context window. Some earlier messages are no longer available.]&quot;</span></span>
+<span class="lineno">  119 </span>
+<span class="lineno">  120 </span>-- | Estimate the token count for a completion request's components: system
+<span class="lineno">  121 </span>-- prompt + tool definitions + messages. Uses the chars/4 approximation
+<span class="lineno">  122 </span>-- (the standard rough estimate; a proper tokenizer is out of scope for MVP);
+<span class="lineno">  123 </span>-- images count by 'imageTokenEstimate'.
+<span class="lineno">  124 </span>estimateTokenCount :: ImageCostModel -&gt; Maybe Text -&gt; [Message] -&gt; [ToolDefinition] -&gt; Int
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">estimateTokenCount imageCost mSystem msgs tools =</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">systemTokens + toolTokens + messageTokens</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">systemTokens = maybe 0 textTokens mSystem</span>
+<span class="lineno">  129 </span><span class="spaces">    </span><span class="istickedoff">toolTokens = sum (map toolTokens' tools)</span>
+<span class="lineno">  130 </span><span class="spaces">    </span><span class="istickedoff">messageTokens = sum (map messageTokens' msgs)</span>
+<span class="lineno">  131 </span><span class="spaces">    </span><span class="istickedoff">-- chars / 4, minimum 1 for non-empty text</span>
+<span class="lineno">  132 </span><span class="spaces">    </span><span class="istickedoff">textTokens t = if T.null t then 0 else max 1 (T.length t `div` 4)</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">-- Estimate tool tokens from JSON encoding (tool definitions are already</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">-- ToJSON; their wire size is what the provider sees).</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="istickedoff">toolTokens' td =</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">let bs = A.encode td</span>
+<span class="lineno">  137 </span><span class="spaces">          </span><span class="istickedoff">charLen = BL.length bs</span>
+<span class="lineno">  138 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">charLen == 0</span> then <span class="nottickedoff">0</span> else max 1 (fromIntegral charLen `div` 4)</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">-- Sum the text/thinking/tool content of a message.</span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">messageTokens' (Message _ blocks) =</span>
+<span class="lineno">  141 </span><span class="spaces">      </span><span class="istickedoff">sum (map blockTokens' blocks)</span>
+<span class="lineno">  142 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbText t) = textTokens t</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbThinking t) = <span class="nottickedoff">textTokens t</span></span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbToolUse _ _ v) =</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">let bs = A.encode v</span>
+<span class="lineno">  146 </span><span class="spaces">          </span><span class="istickedoff">charLen = BL.length bs</span>
+<span class="lineno">  147 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">charLen == 0</span> then <span class="nottickedoff">0</span> else max 1 (fromIntegral charLen `div` 4)</span>
+<span class="lineno">  148 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbToolResult _ parts _) =</span>
+<span class="lineno">  149 </span><span class="spaces">      </span><span class="istickedoff">sum (map partTokens' parts)</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">-- An image costs by its size; a file is only its note.</span>
+<span class="lineno">  151 </span><span class="spaces">    </span><span class="istickedoff">blockTokens' (CbAttachment ref d) = case attachmentPart ref d of</span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">PartImage _ _ -&gt; imageTokenEstimate imageCost (_attachmentRef_pixels ref)</span>
+<span class="lineno">  153 </span><span class="spaces">      </span><span class="istickedoff">PartText t -&gt; textTokens t</span>
+<span class="lineno">  154 </span><span class="spaces">    </span><span class="istickedoff">partTokens' (TrpText t) = textTokens t</span></span>
+<span class="lineno">  155 </span>
+<span class="lineno">  156 </span>-- | Truncate the message list to fit within the given token budget (for
+<span class="lineno">  157 </span>-- the message portion only — system and tools are accounted for separately
+<span class="lineno">  158 </span>-- by the caller). When messages fit, they are returned unchanged. When they
+<span class="lineno">  159 </span>-- don't, the oldest messages are dropped from the middle, a synthetic
+<span class="lineno">  160 </span>-- truncation notice is inserted, and the most recent messages are preserved.
+<span class="lineno">  161 </span>-- The last tool-use + tool-result pair is never split (if the tool-result
+<span class="lineno">  162 </span>-- is kept, the preceding tool-use is also kept).
+<span class="lineno">  163 </span>truncateMessages :: TruncationConfig -&gt; Int -&gt; [Message] -&gt; [Message]
+<span class="lineno">  164 </span><span class="decl"><span class="istickedoff">truncateMessages cfg budget msgs</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">| currentTokens &lt;= budget = msgs</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = truncated</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff">currentTokens = estimateTokenCount <span class="nottickedoff">(tcImageCost cfg)</span> Nothing msgs []</span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff">-- Take the last tcKeepRecent messages, but ensure we don't split a</span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">-- tool-use/tool-result pair. If the first kept message is a tool-result</span>
+<span class="lineno">  171 </span><span class="spaces">    </span><span class="istickedoff">-- (User with CbToolResult), include the preceding message too.</span>
+<span class="lineno">  172 </span><span class="spaces">    </span><span class="istickedoff">keepN = tcKeepRecent cfg</span>
+<span class="lineno">  173 </span><span class="spaces">    </span><span class="istickedoff">rawKept = takeEnd keepN msgs</span>
+<span class="lineno">  174 </span><span class="spaces">    </span><span class="istickedoff">kept = alignToolPair (dropEnd keepN msgs) rawKept</span>
+<span class="lineno">  175 </span><span class="spaces">    </span><span class="istickedoff">-- Check if the kept messages fit; if not, progressively drop from front</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">keptTokens = estimateTokenCount <span class="nottickedoff">(tcImageCost cfg)</span> Nothing kept []</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">finalKept = if keptTokens &lt;= budget</span>
+<span class="lineno">  178 </span><span class="spaces">                  </span><span class="istickedoff">then kept</span>
+<span class="lineno">  179 </span><span class="spaces">                  </span><span class="istickedoff">else shrinkToFit <span class="nottickedoff">(tcImageCost cfg)</span> budget (tcMinKeep cfg) kept</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff">-- Insert the truncation notice before the kept messages</span>
+<span class="lineno">  181 </span><span class="spaces">    </span><span class="istickedoff">truncated = truncationNoticeMsg : finalKept</span></span>
+<span class="lineno">  182 </span>
+<span class="lineno">  183 </span>-- | Aggressively truncate: keep only the last 'aggressiveKeepCount' messages.
+<span class="lineno">  184 </span>-- Used for prompt-too-long error recovery, where we need to shrink the
+<span class="lineno">  185 </span>-- context as much as possible in one shot. No truncation notice is inserted
+<span class="lineno">  186 </span>-- (the caller handles messaging).
+<span class="lineno">  187 </span>aggressiveTruncate :: [Message] -&gt; [Message]
+<span class="lineno">  188 </span><span class="decl"><span class="istickedoff">aggressiveTruncate msgs</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="istickedoff">| length msgs &lt;= aggressiveKeepCount = msgs</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = alignToolPair <span class="nottickedoff">dropped</span> (takeEnd aggressiveKeepCount msgs)</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  192 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">dropped = dropEnd aggressiveKeepCount msgs</span></span></span>
+<span class="lineno">  193 </span>
+<span class="lineno">  194 </span>-- | If the first message in @kept@ is a tool-result (User role with
+<span class="lineno">  195 </span>-- CbToolResult blocks), include the preceding message from @dropped@ (the
+<span class="lineno">  196 </span>-- Assistant message with the matching tool-use). This prevents splitting a
+<span class="lineno">  197 </span>-- tool-use/tool-result pair across the truncation boundary.
+<span class="lineno">  198 </span>alignToolPair :: [Message] -&gt; [Message] -&gt; [Message]
+<span class="lineno">  199 </span><span class="decl"><span class="istickedoff">alignToolPair dropped kept =</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">case kept of</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">(m : _) | isToolResult m -&gt;</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">case takeEnd 1 dropped of</span>
+<span class="lineno">  203 </span><span class="spaces">        </span><span class="istickedoff">(prev : _) | <span class="tickonlytrue">isToolUse prev</span> -&gt; prev : kept</span>
+<span class="lineno">  204 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">kept</span></span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; kept</span></span>
+<span class="lineno">  206 </span>
+<span class="lineno">  207 </span>-- | Shrink the message list from the front until it fits within the budget,
+<span class="lineno">  208 </span>-- but never below minKeep messages.
+<span class="lineno">  209 </span>shrinkToFit :: ImageCostModel -&gt; Int -&gt; Int -&gt; [Message] -&gt; [Message]
+<span class="lineno">  210 </span><span class="decl"><span class="istickedoff">shrinkToFit imageCost budget minKeep = go</span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  212 </span><span class="spaces">    </span><span class="istickedoff">go ms</span>
+<span class="lineno">  213 </span><span class="spaces">      </span><span class="istickedoff">| length ms &lt;= minKeep = ms</span>
+<span class="lineno">  214 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">estimateTokenCount <span class="nottickedoff">imageCost</span> Nothing ms [] &lt;= budget</span> = <span class="nottickedoff">ms</span></span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go (dropOne ms)</span></span>
+<span class="lineno">  216 </span>
+<span class="lineno">  217 </span>-- | Drop one message from the front. If the dropped message was a tool-use
+<span class="lineno">  218 </span>-- whose matching tool-result is the next message, drop both to avoid
+<span class="lineno">  219 </span>-- leaving an orphaned tool-result.
+<span class="lineno">  220 </span>dropOne :: [Message] -&gt; [Message]
+<span class="lineno">  221 </span><span class="decl"><span class="istickedoff">dropOne [] = <span class="nottickedoff">[]</span></span>
+<span class="lineno">  222 </span><span class="spaces"></span><span class="istickedoff">dropOne (m : rest)</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">| isToolUse m = case rest of</span>
+<span class="lineno">  224 </span><span class="spaces">      </span><span class="istickedoff">(m2 : _) | <span class="tickonlytrue">isToolResult m2</span> -&gt; drop 1 rest</span>
+<span class="lineno">  225 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">rest</span></span>
+<span class="lineno">  226 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = rest</span></span>
+<span class="lineno">  227 </span>
+<span class="lineno">  228 </span>-- | The truncation notice as a 'Message' (User role).
+<span class="lineno">  229 </span>truncationNoticeMsg :: Message
+<span class="lineno">  230 </span><span class="decl"><span class="istickedoff">truncationNoticeMsg = textMsg User truncationNotice</span></span>
+<span class="lineno">  231 </span>
+<span class="lineno">  232 </span>-- | Check if a message is a tool-result (User role with CbToolResult blocks).
+<span class="lineno">  233 </span>isToolResult :: Message -&gt; Bool
+<span class="lineno">  234 </span><span class="decl"><span class="istickedoff">isToolResult (Message User blocks) = any isResultBlock blocks</span>
+<span class="lineno">  235 </span><span class="spaces">  </span><span class="istickedoff">where isResultBlock CbToolResult{} = True</span>
+<span class="lineno">  236 </span><span class="spaces">        </span><span class="istickedoff">isResultBlock _ = False</span>
+<span class="lineno">  237 </span><span class="spaces"></span><span class="istickedoff">isToolResult _ = False</span></span>
+<span class="lineno">  238 </span>
+<span class="lineno">  239 </span>-- | Check if a message is a tool-use (Assistant role with CbToolUse blocks).
+<span class="lineno">  240 </span>isToolUse :: Message -&gt; Bool
+<span class="lineno">  241 </span><span class="decl"><span class="istickedoff">isToolUse (Message Assistant blocks) = any isUseBlock blocks</span>
+<span class="lineno">  242 </span><span class="spaces">  </span><span class="istickedoff">where isUseBlock CbToolUse{} = True</span>
+<span class="lineno">  243 </span><span class="spaces">        </span><span class="istickedoff">isUseBlock _ = False</span>
+<span class="lineno">  244 </span><span class="spaces"></span><span class="istickedoff">isToolUse _ = False</span></span>
+<span class="lineno">  245 </span>
+<span class="lineno">  246 </span>-- | Take the last @n@ elements of a list.
+<span class="lineno">  247 </span>takeEnd :: Int -&gt; [a] -&gt; [a]
+<span class="lineno">  248 </span><span class="decl"><span class="istickedoff">takeEnd n xs = drop (max 0 (length xs - n)) xs</span></span>
+<span class="lineno">  249 </span>
+<span class="lineno">  250 </span>-- | Drop the last @n@ elements of a list.
+<span class="lineno">  251 </span>dropEnd :: Int -&gt; [a] -&gt; [a]
+<span class="lineno">  252 </span><span class="decl"><span class="istickedoff">dropEnd n xs = take (max 0 (length xs - n)) xs</span></span>
+
+</pre>
+</body>
+</html>

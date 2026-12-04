@@ -1,0 +1,640 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The WebSocket stream endpoint. Mounted INSIDE the REST + static WARP
+<span class="lineno">    3 </span>-- server, so the stream shares the gateway's port. Every connection is
+<span class="lineno">    4 </span>-- gated by the
+<span class="lineno">    5 </span>-- Origin allowlist + the broker's global cap. The wire protocol: on
+<span class="lineno">    6 </span>-- connect, a one-shot @hello@ (carrying @protocolVersion@ +
+<span class="lineno">    7 </span>-- @serverStartedAt@ so the client can detect server restarts); then a
+<span class="lineno">    8 </span>-- reader/writer race forwards 'BrokerEvent's from the broker to the WS
+<span class="lineno">    9 </span>-- peer while accepting @focus@ ops from the client.
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- When a @focus@ op carries a @since@ field (an entry id), the server
+<span class="lineno">   12 </span>-- replays all transcript entries after that id from disk, sends them as
+<span class="lineno">   13 </span>-- @entry@ events, then sends a @replay-end@ event so the client transitions
+<span class="lineno">   14 </span>-- from @replaying@ back to @live@. This closes the gap: entries broadcast
+<span class="lineno">   15 </span>-- while the WS was disconnected are no longer permanently lost.
+<span class="lineno">   16 </span>--
+<span class="lineno">   17 </span>-- Every connection also carries two keep-alives at the same interval: a
+<span class="lineno">   18 </span>-- protocol-level PING (invisible to browser JavaScript) and an
+<span class="lineno">   19 </span>-- application-level @heartbeat@ data frame (see 'heartbeatLoop').
+<span class="lineno">   20 </span>module Seal.Gateway.Stream
+<span class="lineno">   21 </span>  ( streamMiddleware
+<span class="lineno">   22 </span>  , StreamGuard (..)
+<span class="lineno">   23 </span>  , StreamHealth (..)
+<span class="lineno">   24 </span>  , streamHealthStatus
+<span class="lineno">   25 </span>  , streamHealthMessage
+<span class="lineno">   26 </span>  , FocusOp (..)
+<span class="lineno">   27 </span>  , handleRequestEntries
+<span class="lineno">   28 </span>  , RequestEntriesOp (..)
+<span class="lineno">   29 </span>  , ClientMessage (..)
+<span class="lineno">   30 </span>  , filterAfterId
+<span class="lineno">   31 </span>  , replayAfterId
+<span class="lineno">   32 </span>  , replayEndFrameJson
+<span class="lineno">   33 </span>  , extractId
+<span class="lineno">   34 </span>  , entriesBeforeId
+<span class="lineno">   35 </span>  , clampLimit
+<span class="lineno">   36 </span>  , readLimitFor
+<span class="lineno">   37 </span>  , shapeChunk
+<span class="lineno">   38 </span>  , handleRequestEntriesCore
+<span class="lineno">   39 </span>  , sendErrorFrame
+<span class="lineno">   40 </span>  , errorFrameJson
+<span class="lineno">   41 </span>  , gatewayFeatures
+<span class="lineno">   42 </span>  , syncFrameJson
+<span class="lineno">   43 </span>  , focusPreviewBytes
+<span class="lineno">   44 </span>  ) where
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>import Control.Concurrent (threadDelay)
+<span class="lineno">   47 </span>import Control.Concurrent.Async (race_)
+<span class="lineno">   48 </span>import Control.Exception (SomeException, catch, finally)
+<span class="lineno">   49 </span>import Control.Monad (forM_, forever)
+<span class="lineno">   50 </span>import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+<span class="lineno">   51 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   52 </span>import Data.Aeson (object, (.=))
+<span class="lineno">   53 </span>import Data.Aeson qualified as A
+<span class="lineno">   54 </span>import Data.Aeson.Types (parseMaybe, (.:), (.:?))
+<span class="lineno">   55 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   56 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   57 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   58 </span>import Data.CaseInsensitive qualified as CI
+<span class="lineno">   59 </span>import Data.Text (Text)
+<span class="lineno">   60 </span>import Data.Text qualified as T
+<span class="lineno">   61 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   62 </span>import Data.Time (getCurrentTime)
+<span class="lineno">   63 </span>import Network.HTTP.Types (status401)
+<span class="lineno">   64 </span>import Network.Wai
+<span class="lineno">   65 </span>  ( Application, responseLBS )
+<span class="lineno">   66 </span>import Network.Wai.Handler.WebSockets (isWebSocketsReq, websocketsOr)
+<span class="lineno">   67 </span>import Network.WebSockets
+<span class="lineno">   68 </span>  ( PendingConnection, acceptRequest, receiveData, sendTextData
+<span class="lineno">   69 </span>  , withPingThread, sendClose, Connection, defaultConnectionOptions )
+<span class="lineno">   70 </span>import Network.WebSockets qualified as WS
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>import Katip (Severity (..), ls)
+<span class="lineno">   73 </span>import Seal.Config.Paths (SealPaths)
+<span class="lineno">   74 </span>import Seal.Core.Types (mkSessionId, sessionIdText, SessionId)
+<span class="lineno">   75 </span>import Seal.Core.TurnEngine (loadSessionMeta)
+<span class="lineno">   76 </span>import Seal.Gateway.Broadcast (broadcastListsSnapshot)
+<span class="lineno">   77 </span>import Seal.Gateway.StreamBroker
+<span class="lineno">   78 </span>  ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession
+<span class="lineno">   79 </span>  , withSessionSendLock )
+<span class="lineno">   80 </span>import Seal.Gateway.ToolResultPreview (clampPreviewBytes, previewEntry)
+<span class="lineno">   81 </span>import Seal.Gateway.Transcript (readTranscriptEntriesTimed, ttEntryCount, showIso, ReadLimit (..))
+<span class="lineno">   82 </span>import Seal.Gateway.AccessControl
+<span class="lineno">   83 </span>  ( AccessControlHandle, AuthDecision (..), accessControlAuthorize )
+<span class="lineno">   84 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   85 </span>import Seal.Session.Meta (smModel, smCreatedAt)
+<span class="lineno">   86 </span>import Seal.Tabs (TabsHandle)
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>import Seal.Gateway.Types.Stream (changedFrameType, FocusOp (..), RequestEntriesOp (..), ClientMessage (..), StreamErrorCode (..))
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>-- | The liveness of the WebSocket stream server, as reported by
+<span class="lineno">   91 </span>-- @\/api\/health@. The health endpoint used to report the CONFIGURED
+<span class="lineno">   92 </span>-- @ws_port@ unconditionally, so a server whose WS had failed to bind
+<span class="lineno">   93 </span>-- (port already in use) still advertised the dead port and the frontend
+<span class="lineno">   94 </span>-- connected to a non-WebSocket port and froze. The status is now derived
+<span class="lineno">   95 </span>-- from what actually happened at bind time.
+<span class="lineno">   96 </span>data StreamHealth = StreamHealth
+<span class="lineno">   97 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">shStatus</span></span></span> :: Text
+<span class="lineno">   98 </span>    -- ^ @\&quot;starting\&quot;@ (bind not yet attempted), @\&quot;up\&quot;@ (bound and
+<span class="lineno">   99 </span>    -- accepting), @\&quot;failed\&quot;@ (the bind failed).
+<span class="lineno">  100 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">shPort</span></span></span>  :: Int
+<span class="lineno">  101 </span>    -- ^ The port the server was asked to bind.
+<span class="lineno">  102 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  103 </span>
+<span class="lineno">  104 </span>-- | The status string of a 'StreamHealth', as surfaced in @\/api\/health@.
+<span class="lineno">  105 </span>streamHealthStatus :: StreamHealth -&gt; Text
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">streamHealthStatus = shStatus</span></span>
+<span class="lineno">  107 </span>
+<span class="lineno">  108 </span>-- | A human-readable, actionable description of a 'StreamHealth'. For a
+<span class="lineno">  109 </span>-- failed bind this names the port so the operator can see WHICH port
+<span class="lineno">  110 </span>-- collided — the whole point of reporting the failure.
+<span class="lineno">  111 </span>streamHealthMessage :: StreamHealth -&gt; Text
+<span class="lineno">  112 </span><span class="decl"><span class="istickedoff">streamHealthMessage h =</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">case shStatus h of</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">&quot;up&quot;      -&gt; &quot;WebSocket stream server listening on port &quot; &lt;&gt; tshow (shPort h)</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">&quot;failed&quot;  -&gt; &quot;WebSocket stream server FAILED to bind port &quot; &lt;&gt; tshow (shPort h)</span>
+<span class="lineno">  116 </span><span class="spaces">                  </span><span class="istickedoff">&lt;&gt; &quot; (port already in use?) — live transcript updates are unavailable&quot;</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">&quot;down&quot;    -&gt; <span class="nottickedoff">&quot;WebSocket stream server is not running&quot;</span></span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">_         -&gt; <span class="nottickedoff">&quot;WebSocket stream server is starting on port &quot; &lt;&gt; tshow (shPort h)</span></span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">tshow :: Int -&gt; Text</span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">tshow = T.pack . show</span></span>
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>-- | The per-connection guard: the Origin allowlist + the global cap.
+<span class="lineno">  124 </span>-- Also carries the TabsHandle + SealPaths so the stream can send an
+<span class="lineno">  125 </span>-- initial @lists@ snapshot on connect (the frontend's @wsListsReceived@
+<span class="lineno">  126 </span>-- flag requires at least one @lists@ frame to switch from polling to WS).
+<span class="lineno">  127 </span>data StreamGuard = StreamGuard
+<span class="lineno">  128 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sgAllowedOrigins</span></span></span> :: [Text]
+<span class="lineno">  129 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sgGlobalCap</span></span></span> :: Int
+<span class="lineno">  130 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sgTabsHandle</span></span></span> :: TabsHandle
+<span class="lineno">  131 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sgPaths</span></span></span> :: SealPaths
+<span class="lineno">  132 </span>  -- | Interval in SECONDS for the connection keep-alives: the protocol-level
+<span class="lineno">  133 </span>  -- PING ('withPingThread') and the application-level @{&quot;type&quot;:&quot;heartbeat&quot;}@
+<span class="lineno">  134 </span>  -- data frame. The protocol ping keeps intermediaries and dead-peer
+<span class="lineno">  135 </span>  -- detection honest; the data frame is the only one a browser's JavaScript
+<span class="lineno">  136 </span>  -- can observe (see 'heartbeatLoop'). Production uses 30s — comfortably
+<span class="lineno">  137 </span>  -- inside the frontend's 90s watchdog. Tests override it to keep the suite
+<span class="lineno">  138 </span>  -- fast, or raise it to keep heartbeat frames out of unrelated assertions.
+<span class="lineno">  139 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sgHeartbeatSeconds</span></span></span> :: Int
+<span class="lineno">  140 </span>  -- | The access-control handle, when the gateway has one. A handshake is
+<span class="lineno">  141 </span>  -- rejected before the upgrade when 'accessControlAuthorize' says no, so a
+<span class="lineno">  142 </span>  -- browser without a session never gets a live transcript stream (design §7
+<span class="lineno">  143 </span>  -- &quot;WebSocket&quot;). 'Nothing' (tests, access control unwired) skips the check.
+<span class="lineno">  144 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sgAccessControl</span></span></span> :: Maybe AccessControlHandle
+<span class="lineno">  145 </span>  }
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>-- | The WebSocket stream endpoint, as a WAI middleware.
+<span class="lineno">  148 </span>--
+<span class="lineno">  149 </span>-- The WS server is mounted INSIDE the HTTP server, so the stream shares
+<span class="lineno">  150 </span>-- the gateway's port. This removes the second listener entirely: the old
+<span class="lineno">  151 </span>-- two-port split existed only because @wai-app-websockets@ (now
+<span class="lineno">  152 </span>-- @wai-websockets@) was missing from the nix snapshot when the split was
+<span class="lineno">  153 </span>-- chosen in 2026-07. With the bridge available, one port means one bind,
+<span class="lineno">  154 </span>-- one thing to go wrong -- and no chance of the WS silently dying while
+<span class="lineno">  155 </span>-- HTTP kept serving.
+<span class="lineno">  156 </span>--
+<span class="lineno">  157 </span>-- Non-WebSocket requests fall through to the supplied backup application,
+<span class="lineno">  158 </span>-- so this can wrap the whole gateway app.
+<span class="lineno">  159 </span>streamMiddleware
+<span class="lineno">  160 </span>  :: StreamGuard
+<span class="lineno">  161 </span>  -&gt; StreamBroker
+<span class="lineno">  162 </span>  -&gt; Application
+<span class="lineno">  163 </span>  -&gt; Application
+<span class="lineno">  164 </span><span class="decl"><span class="istickedoff">streamMiddleware guard broker backup = \req respond -&gt;</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">if isWebSocketsReq req</span>
+<span class="lineno">  166 </span><span class="spaces">    </span><span class="istickedoff">then case sgAccessControl guard of</span>
+<span class="lineno">  167 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; wsApp req respond</span>
+<span class="lineno">  168 </span><span class="spaces">      </span><span class="istickedoff">Just access -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  169 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">decision &lt;- accessControlAuthorize access req</span></span>
+<span class="lineno">  170 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">if decision == AuthAllow</span></span>
+<span class="lineno">  171 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">then wsApp req respond</span></span>
+<span class="lineno">  172 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">else do</span></span>
+<span class="lineno">  173 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">globalLogIO InfoS &quot;[ws] rejected handshake: access control&quot;</span></span>
+<span class="lineno">  174 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">respond (responseLBS status401</span></span>
+<span class="lineno">  175 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">[(&quot;Content-Type&quot;, &quot;application/json&quot;), (&quot;Cache-Control&quot;, &quot;no-store&quot;)]</span></span>
+<span class="lineno">  176 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">&quot;{\&quot;error\&quot;:\&quot;a passkey session is required\&quot;,\&quot;code\&quot;:\&quot;unauthenticated\&quot;}&quot;)</span></span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">else backup <span class="nottickedoff">req</span> respond</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">wsApp = websocketsOr defaultConnectionOptions (streamApp guard broker) <span class="nottickedoff">backup</span></span></span>
+<span class="lineno">  180 </span>
+<span class="lineno">  181 </span>-- | The reply identity of a streaming entry (its response id, turn id and
+<span class="lineno">  182 </span>-- update number), repeated at the top of its @entry-update@ frame.
+<span class="lineno">  183 </span>responseFields :: A.Value -&gt; [(Key.Key, A.Value)]
+<span class="lineno">  184 </span><span class="decl"><span class="istickedoff">responseFields = \case</span>
+<span class="lineno">  185 </span><span class="spaces">  </span><span class="istickedoff">A.Object o -&gt; [ (k, x) | k &lt;- map Key.fromText [&quot;responseId&quot;, &quot;turnId&quot;, &quot;rev&quot;]</span>
+<span class="lineno">  186 </span><span class="spaces">                         </span><span class="istickedoff">, Just x &lt;- [KeyMap.lookup k o], <span class="tickonlytrue">x /= A.Null</span> ]</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">[]</span></span></span>
+<span class="lineno">  188 </span>
+<span class="lineno">  189 </span>-- | The per-connection WS app: check the Origin, accept, send hello, then
+<span class="lineno">  190 </span>-- race the broker-forwarder against the focus-reader.
+<span class="lineno">  191 </span>streamApp :: StreamGuard -&gt; StreamBroker -&gt; PendingConnection -&gt; IO ()
+<span class="lineno">  192 </span><span class="decl"><span class="istickedoff">streamApp guard broker pending = do</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">let reqHead = WS.pendingRequest pending</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="istickedoff">origin = lookupHeader &quot;origin&quot; reqHead</span>
+<span class="lineno">  195 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">allowed = map T.unpack (sgAllowedOrigins guard)</span></span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">case origin of</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">Nothing                   -&gt; acceptConn  -- no Origin header (local dev client); accept</span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">Just _  | <span class="nottickedoff">null allowed</span>    -&gt; <span class="nottickedoff">acceptConn</span>  -- wildcard mode (host=0.0.0.0); accept any</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">Just o | <span class="nottickedoff">o `elem` allowed</span> -&gt; <span class="nottickedoff">acceptConn</span></span>
+<span class="lineno">  200 </span><span class="spaces">    </span><span class="istickedoff">Just o                    -&gt; <span class="nottickedoff">globalLogIO InfoS (&quot;ws: rejected Origin &quot; &lt;&gt; ls (T.pack (show o)))</span></span>
+<span class="lineno">  201 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  202 </span><span class="spaces">    </span><span class="istickedoff">acceptConn = do</span>
+<span class="lineno">  203 </span><span class="spaces">      </span><span class="istickedoff">conn &lt;- acceptRequest pending</span>
+<span class="lineno">  204 </span><span class="spaces">      </span><span class="istickedoff">startedAt &lt;- getCurrentTime</span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff">-- How many bytes of each tool-result part this connection's last focus</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">-- asked for; 'Nothing' sends them whole.</span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff">previewRef &lt;- newIORef Nothing</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">sendTextData conn (A.encode (object</span>
+<span class="lineno">  209 </span><span class="spaces">        </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;hello&quot; :: Text)</span>
+<span class="lineno">  210 </span><span class="spaces">        </span><span class="istickedoff">, &quot;protocolVersion&quot; .= (&quot;v1&quot; :: Text)</span>
+<span class="lineno">  211 </span><span class="spaces">        </span><span class="istickedoff">, &quot;serverStartedAt&quot; .= T.pack (showIso startedAt)</span>
+<span class="lineno">  212 </span><span class="spaces">        </span><span class="istickedoff">, &quot;bootId&quot; .= sbBootId broker</span>
+<span class="lineno">  213 </span><span class="spaces">        </span><span class="istickedoff">, &quot;features&quot; .= gatewayFeatures</span>
+<span class="lineno">  214 </span><span class="spaces">        </span><span class="istickedoff">]))</span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">let frameOf (BeEntryRecorded sid v) =</span>
+<span class="lineno">  216 </span><span class="spaces">            </span><span class="istickedoff">object</span>
+<span class="lineno">  217 </span><span class="spaces">              </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;entry&quot; :: Text)</span>
+<span class="lineno">  218 </span><span class="spaces">              </span><span class="istickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span>
+<span class="lineno">  219 </span><span class="spaces">              </span><span class="istickedoff">, &quot;entry&quot; .= v</span>
+<span class="lineno">  220 </span><span class="spaces">              </span><span class="istickedoff">]</span>
+<span class="lineno">  221 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeEntryUpdate sid v) =</span>
+<span class="lineno">  222 </span><span class="spaces">            </span><span class="istickedoff">object</span>
+<span class="lineno">  223 </span><span class="spaces">              </span><span class="istickedoff">([ &quot;type&quot; .= (&quot;entry-update&quot; :: Text)</span>
+<span class="lineno">  224 </span><span class="spaces">               </span><span class="istickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span>
+<span class="lineno">  225 </span><span class="spaces">               </span><span class="istickedoff">, &quot;entry&quot; .= v</span>
+<span class="lineno">  226 </span><span class="spaces">               </span><span class="istickedoff">] &lt;&gt; responseFields v)</span>
+<span class="lineno">  227 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeHarnessStatus v)    = <span class="nottickedoff">v</span></span>
+<span class="lineno">  228 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeListsSnapshot v)    = v</span>
+<span class="lineno">  229 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeActivity sid v)     =</span>
+<span class="lineno">  230 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  231 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;activity&quot; :: Text)</span></span>
+<span class="lineno">  232 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span></span>
+<span class="lineno">  233 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">, &quot;activity&quot; .= v</span></span>
+<span class="lineno">  234 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  235 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeAsk sid v)          =</span>
+<span class="lineno">  236 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  237 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;ask&quot; :: Text)</span></span>
+<span class="lineno">  238 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span></span>
+<span class="lineno">  239 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">, &quot;ask&quot; .= v</span></span>
+<span class="lineno">  240 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  241 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeAskResolved sid v)  =</span>
+<span class="lineno">  242 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  243 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;ask_resolved&quot; :: Text)</span></span>
+<span class="lineno">  244 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span></span>
+<span class="lineno">  245 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">, &quot;ask&quot; .= v</span></span>
+<span class="lineno">  246 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  247 </span><span class="spaces">          </span><span class="istickedoff">frameOf BeAgentDefsChanged =</span>
+<span class="lineno">  248 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  249 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;agent-defs-changed&quot; :: Text)</span></span>
+<span class="lineno">  250 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  251 </span><span class="spaces">          </span><span class="istickedoff">frameOf BeSkillsChanged =</span>
+<span class="lineno">  252 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  253 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;skills-changed&quot; :: Text)</span></span>
+<span class="lineno">  254 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  255 </span><span class="spaces">          </span><span class="istickedoff">frameOf BeReposChanged =</span>
+<span class="lineno">  256 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  257 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;repos-changed&quot; :: Text)</span></span>
+<span class="lineno">  258 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  259 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeChanged area) =</span>
+<span class="lineno">  260 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  261 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= changedFrameType area</span></span>
+<span class="lineno">  262 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  263 </span><span class="spaces">          </span><span class="istickedoff">frameOf (BeHealth v) = <span class="nottickedoff">v</span></span>
+<span class="lineno">  264 </span><span class="spaces">          </span><span class="istickedoff">frameOf BeMachinesChanged =</span>
+<span class="lineno">  265 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">object</span></span>
+<span class="lineno">  266 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">[ &quot;type&quot; .= (&quot;machines-changed&quot; :: Text)</span></span>
+<span class="lineno">  267 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">]</span></span>
+<span class="lineno">  268 </span><span class="spaces">          </span><span class="istickedoff">-- A session event carries its session's event number.</span>
+<span class="lineno">  269 </span><span class="spaces">          </span><span class="istickedoff">sendEvent mSeq ev = do</span>
+<span class="lineno">  270 </span><span class="spaces">            </span><span class="istickedoff">shorten &lt;- previewWith previewRef</span>
+<span class="lineno">  271 </span><span class="spaces">            </span><span class="istickedoff">sendTextData conn (A.encode (case (mSeq, frameOf (shortenEvent shorten ev)) of</span>
+<span class="lineno">  272 </span><span class="spaces">              </span><span class="istickedoff">(Just n, A.Object o) -&gt; A.Object (KeyMap.insert (Key.fromText &quot;seq&quot;) (A.toJSON n) o)</span>
+<span class="lineno">  273 </span><span class="spaces">              </span><span class="istickedoff">(_, frame) -&gt; frame))</span>
+<span class="lineno">  274 </span><span class="spaces">      </span><span class="istickedoff">let defaultSid = case mkSessionId &quot;default&quot; of Right s -&gt; s; Left _ -&gt; <span class="nottickedoff">error &quot;sid&quot;</span></span>
+<span class="lineno">  275 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">closeConn = sendClose conn (&quot;subscriber evicted&quot; :: Text)</span></span>
+<span class="lineno">  276 </span><span class="spaces">      </span><span class="istickedoff">subSessionRef &lt;- subscribeSeq broker defaultSid sendEvent <span class="nottickedoff">closeConn</span></span>
+<span class="lineno">  277 </span><span class="spaces">      </span><span class="istickedoff">globalLogIO <span class="nottickedoff">InfoS</span> <span class="nottickedoff">&quot;[ws] connected, initial focus=default&quot;</span></span>
+<span class="lineno">  278 </span><span class="spaces">      </span><span class="istickedoff">-- Send an initial lists snapshot AFTER subscribing so this connection</span>
+<span class="lineno">  279 </span><span class="spaces">      </span><span class="istickedoff">-- is in the broker's subscriber list and actually receives the frame.</span>
+<span class="lineno">  280 </span><span class="spaces">      </span><span class="istickedoff">-- Without this, the snapshot is broadcast to zero subscribers, the</span>
+<span class="lineno">  281 </span><span class="spaces">      </span><span class="istickedoff">-- frontend never flips wsLive, and REST /api/lists polling stays on.</span>
+<span class="lineno">  282 </span><span class="spaces">      </span><span class="istickedoff">(do</span>
+<span class="lineno">  283 </span><span class="spaces">        </span><span class="istickedoff">broadcastListsSnapshot broker (sgTabsHandle guard) (sgPaths guard)</span>
+<span class="lineno">  284 </span><span class="spaces">        </span><span class="istickedoff">-- Keep-alives, at one interval: the protocol-level PING ('withPingThread')</span>
+<span class="lineno">  285 </span><span class="spaces">        </span><span class="istickedoff">-- so intermediaries and dead-peer detection stay honest, and the</span>
+<span class="lineno">  286 </span><span class="spaces">        </span><span class="istickedoff">-- application-level heartbeat frame ('heartbeatLoop') because that is</span>
+<span class="lineno">  287 </span><span class="spaces">        </span><span class="istickedoff">-- the only one a browser's JavaScript can observe. The heartbeat is</span>
+<span class="lineno">  288 </span><span class="spaces">        </span><span class="istickedoff">-- cancelled as soon as the reader loop ends (peer closed), so it never</span>
+<span class="lineno">  289 </span><span class="spaces">        </span><span class="istickedoff">-- outlives the connection.</span>
+<span class="lineno">  290 </span><span class="spaces">        </span><span class="istickedoff">let hbSeconds = sgHeartbeatSeconds guard</span>
+<span class="lineno">  291 </span><span class="spaces">        </span><span class="istickedoff">withPingThread conn hbSeconds (pure <span class="nottickedoff">()</span>) $ do</span>
+<span class="lineno">  292 </span><span class="spaces">          </span><span class="istickedoff">let readerLoop = forever $ do</span>
+<span class="lineno">  293 </span><span class="spaces">                </span><span class="istickedoff">msg &lt;- receiveData conn</span>
+<span class="lineno">  294 </span><span class="spaces">                </span><span class="istickedoff">case A.decode msg :: Maybe ClientMessage of</span>
+<span class="lineno">  295 </span><span class="spaces">                  </span><span class="istickedoff">Just (CmFocus focusOp) -&gt;</span>
+<span class="lineno">  296 </span><span class="spaces">                    </span><span class="istickedoff">case mkSessionId (foSession focusOp) of</span>
+<span class="lineno">  297 </span><span class="spaces">                      </span><span class="istickedoff">Right s  -&gt; do</span>
+<span class="lineno">  298 </span><span class="spaces">                        </span><span class="istickedoff">globalLogIO <span class="nottickedoff">InfoS</span> <span class="nottickedoff">(&quot;[ws] focus → &quot; &lt;&gt; ls (sessionIdText s))</span></span>
+<span class="lineno">  299 </span><span class="spaces">                        </span><span class="istickedoff">writeIORef previewRef (focusPreviewBytes msg)</span>
+<span class="lineno">  300 </span><span class="spaces">                        </span><span class="istickedoff">updateSubscriberSession subSessionRef s</span>
+<span class="lineno">  301 </span><span class="spaces">                        </span><span class="istickedoff">shorten &lt;- previewWith previewRef</span>
+<span class="lineno">  302 </span><span class="spaces">                        </span><span class="istickedoff">-- When the client sends a `since` entry id, replay</span>
+<span class="lineno">  303 </span><span class="spaces">                        </span><span class="istickedoff">-- all transcript entries after that id from disk so</span>
+<span class="lineno">  304 </span><span class="spaces">                        </span><span class="istickedoff">-- entries broadcast during the WS gap are recovered.</span>
+<span class="lineno">  305 </span><span class="spaces">                        </span><span class="istickedoff">forM_ (foSince focusOp) $ <span class="nottickedoff">\sinceId -&gt;</span></span>
+<span class="lineno">  306 </span><span class="spaces">                          </span><span class="istickedoff"><span class="nottickedoff">replayEntriesSince conn (sgPaths guard) shorten s sinceId</span></span>
+<span class="lineno">  307 </span><span class="spaces">                        </span><span class="istickedoff">-- A client that already holds this session up to</span>
+<span class="lineno">  308 </span><span class="spaces">                        </span><span class="istickedoff">-- event @afterSeq@ learns whether it missed any. The</span>
+<span class="lineno">  309 </span><span class="spaces">                        </span><span class="istickedoff">-- reply is sent under the session's send lock, so it</span>
+<span class="lineno">  310 </span><span class="spaces">                        </span><span class="istickedoff">-- comes before the session's next event.</span>
+<span class="lineno">  311 </span><span class="spaces">                        </span><span class="istickedoff">forM_ (focusSyncRequest msg) $ \(mBoot, afterSeq) -&gt;</span>
+<span class="lineno">  312 </span><span class="spaces">                          </span><span class="istickedoff">withSessionSendLock broker s $ \current -&gt;</span>
+<span class="lineno">  313 </span><span class="spaces">                            </span><span class="istickedoff">sendTextData conn (A.encode</span>
+<span class="lineno">  314 </span><span class="spaces">                              </span><span class="istickedoff">(syncFrameJson (sbBootId broker) s current mBoot afterSeq))</span>
+<span class="lineno">  315 </span><span class="spaces">                      </span><span class="istickedoff">Left _e  -&gt; <span class="nottickedoff">sendErrorFrame conn SecInvalidFrame &quot;invalid session id&quot;</span></span>
+<span class="lineno">  316 </span><span class="spaces">                  </span><span class="istickedoff">Just (CmRequestEntries reqOp) -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  317 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">shorten &lt;- previewWith previewRef</span></span>
+<span class="lineno">  318 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">handleRequestEntries conn (sgPaths guard) shorten reqOp</span></span>
+<span class="lineno">  319 </span><span class="spaces">                  </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">sendErrorFrame conn SecInvalidOp &quot;unknown op&quot;</span></span>
+<span class="lineno">  320 </span><span class="spaces">          </span><span class="istickedoff">-- 'race_', not 'concurrently_'. The reader loop catches its own</span>
+<span class="lineno">  321 </span><span class="spaces">          </span><span class="istickedoff">-- exception and returns normally when the peer goes away, so</span>
+<span class="lineno">  322 </span><span class="spaces">          </span><span class="istickedoff">-- 'concurrently_' would keep waiting on 'heartbeatLoop' forever:</span>
+<span class="lineno">  323 </span><span class="spaces">          </span><span class="istickedoff">-- the handler thread (and its broker subscriber) would outlive</span>
+<span class="lineno">  324 </span><span class="spaces">          </span><span class="istickedoff">-- every disconnected client. 'race_' cancels the loser.</span>
+<span class="lineno">  325 </span><span class="spaces">          </span><span class="istickedoff">race_</span>
+<span class="lineno">  326 </span><span class="spaces">            </span><span class="istickedoff">(heartbeatLoop conn hbSeconds)</span>
+<span class="lineno">  327 </span><span class="spaces">            </span><span class="istickedoff">(readerLoop `catch` \(_e :: SomeException) -&gt; pure <span class="nottickedoff">()</span>))</span>
+<span class="lineno">  328 </span><span class="spaces">        </span><span class="istickedoff">-- Remove the subscriber however this ends: clean close, reader</span>
+<span class="lineno">  329 </span><span class="spaces">        </span><span class="istickedoff">-- exception, or a throw from the connect-side work above</span>
+<span class="lineno">  330 </span><span class="spaces">        </span><span class="istickedoff">-- ('broadcastListsSnapshot' walks every subscriber and reads the</span>
+<span class="lineno">  331 </span><span class="spaces">        </span><span class="istickedoff">-- session tree, so it can throw). Scoping 'finally' to just the</span>
+<span class="lineno">  332 </span><span class="spaces">        </span><span class="istickedoff">-- 'withPingThread' block would leak on any of those.</span>
+<span class="lineno">  333 </span><span class="spaces">        </span><span class="istickedoff">`finally` unsubscribe broker subSessionRef</span></span>
+<span class="lineno">  334 </span>
+<span class="lineno">  335 </span>-- | Push a content-free @{&quot;type&quot;:&quot;heartbeat&quot;}@ frame every
+<span class="lineno">  336 </span>-- @intervalSeconds@ for as long as the connection lives.
+<span class="lineno">  337 </span>--
+<span class="lineno">  338 </span>-- WebSocket PING frames ('withPingThread') are answered below the browser's
+<span class="lineno">  339 </span>-- JavaScript API: `WebSocket.onmessage` never fires for them. A client that
+<span class="lineno">  340 </span>-- watches data frames — as ours does — therefore cannot distinguish a
+<span class="lineno">  341 </span>-- healthy idle connection from a dead one, and tears it down once its
+<span class="lineno">  342 </span>-- watchdog expires. On the web that showed up as a periodic redraw of the
+<span class="lineno">  343 </span>-- transcript view: the &quot;reconnecting&quot; banner appearing, the chat
+<span class="lineno">  344 </span>-- re-rendering, and the sidebar refreshing, roughly every 90 seconds of
+<span class="lineno">  345 </span>-- idleness. This frame is the keep-alive the browser can actually observe.
+<span class="lineno">  346 </span>-- It carries no state, so clients must not re-render on it.
+<span class="lineno">  347 </span>--
+<span class="lineno">  348 </span>-- A failed send (peer went away) is swallowed: the reader loop notices the
+<span class="lineno">  349 </span>-- closed connection promptly and cancels this thread.
+<span class="lineno">  350 </span>heartbeatLoop :: Connection -&gt; Int -&gt; IO ()
+<span class="lineno">  351 </span><span class="decl"><span class="istickedoff">heartbeatLoop conn intervalSeconds = forever $ do</span>
+<span class="lineno">  352 </span><span class="spaces">  </span><span class="istickedoff">threadDelay (max 1 intervalSeconds * 1_000_000)</span>
+<span class="lineno">  353 </span><span class="spaces">  </span><span class="istickedoff">sendTextData conn (A.encode (object [ &quot;type&quot; .= (&quot;heartbeat&quot; :: Text) ]))</span>
+<span class="lineno">  354 </span><span class="spaces">    </span><span class="istickedoff">`catch` <span class="nottickedoff">\(_e :: SomeException) -&gt; pure ()</span></span></span>
+<span class="lineno">  355 </span>
+<span class="lineno">  356 </span>-- | Replay transcript entries after the given entry id, then send a
+<span class="lineno">  357 </span>-- @replay-end@ event so the client transitions from @replaying@ to @live@.
+<span class="lineno">  358 </span>-- Reads the newest entries from disk and sends those after @sinceId@ (by
+<span class="lineno">  359 </span>-- position, not by comparing ids). The frontend dedupes by id so any overlap with entries the
+<span class="lineno">  360 </span>-- client already has is harmless. Errors during replay are logged and
+<span class="lineno">  361 </span>-- swallowed (the client will still receive @replay-end@ and transition to
+<span class="lineno">  362 </span>-- @live@, falling back to the HTTP seed for any missing entries).
+<span class="lineno">  363 </span>--
+<span class="lineno">  364 </span>-- Entry ids are either the on-disk @teId@ (a Text) or a synthetic index
+<span class="lineno">  365 </span>-- (@\&quot;0\&quot;@, @\&quot;1\&quot;@, ...) when the indexed transcript format has no per-entry id. We
+<span class="lineno">  366 </span>-- compare by the @id@ field in the frontend JSON shape, which is the same
+<span class="lineno">  367 </span>-- shape @readTranscriptEntries@ returns.
+<span class="lineno">  368 </span>replayEntriesSince
+<span class="lineno">  369 </span>  :: Connection -&gt; SealPaths -&gt; (A.Value -&gt; A.Value) -&gt; SessionId -&gt; Text -&gt; IO ()
+<span class="lineno">  370 </span><span class="decl"><span class="nottickedoff">replayEntriesSince conn paths shorten sid sinceId = do</span>
+<span class="lineno">  371 </span><span class="spaces">  </span><span class="nottickedoff">let go = do</span>
+<span class="lineno">  372 </span><span class="spaces">        </span><span class="nottickedoff">mMeta &lt;- loadSessionMeta paths sid</span>
+<span class="lineno">  373 </span><span class="spaces">        </span><span class="nottickedoff">let model = maybe &quot;&quot; smModel mMeta</span>
+<span class="lineno">  374 </span><span class="spaces">            </span><span class="nottickedoff">fallbackTs = maybe &quot;&quot; (showIso . smCreatedAt) mMeta</span>
+<span class="lineno">  375 </span><span class="spaces">        </span><span class="nottickedoff">-- Read only the last 50 entries, to avoid flooding the frontend</span>
+<span class="lineno">  376 </span><span class="spaces">        </span><span class="nottickedoff">-- with thousands of entry events on large sessions. When the</span>
+<span class="lineno">  377 </span><span class="spaces">        </span><span class="nottickedoff">-- client's since entry is older than that, the replay-end says</span>
+<span class="lineno">  378 </span><span class="spaces">        </span><span class="nottickedoff">-- resync, so the client reloads instead of trusting the replay.</span>
+<span class="lineno">  379 </span><span class="spaces">        </span><span class="nottickedoff">globalLogIO DebugS &quot;[ws] replayEntriesSince: calling readTranscriptEntriesTimed (ReadLastN 50)&quot;</span>
+<span class="lineno">  380 </span><span class="spaces">        </span><span class="nottickedoff">(entries, _tt) &lt;- readTranscriptEntriesTimed paths model fallbackTs sid (ReadLastN 50)</span>
+<span class="lineno">  381 </span><span class="spaces">        </span><span class="nottickedoff">let (after, resync) = replayAfterId sinceId entries</span>
+<span class="lineno">  382 </span><span class="spaces">        </span><span class="nottickedoff">forM_ after $ \entry -&gt; do</span>
+<span class="lineno">  383 </span><span class="spaces">          </span><span class="nottickedoff">sendTextData conn (A.encode (object</span>
+<span class="lineno">  384 </span><span class="spaces">            </span><span class="nottickedoff">[ &quot;type&quot; .= (&quot;entry&quot; :: Text)</span>
+<span class="lineno">  385 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span>
+<span class="lineno">  386 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;entry&quot; .= shorten entry</span>
+<span class="lineno">  387 </span><span class="spaces">            </span><span class="nottickedoff">]))</span>
+<span class="lineno">  388 </span><span class="spaces">        </span><span class="nottickedoff">-- The last replayed entry id is null when no entries were</span>
+<span class="lineno">  389 </span><span class="spaces">        </span><span class="nottickedoff">-- replayed: the client keeps its current lastEntryId then.</span>
+<span class="lineno">  390 </span><span class="spaces">        </span><span class="nottickedoff">let mLastId = case reverse after of</span>
+<span class="lineno">  391 </span><span class="spaces">              </span><span class="nottickedoff">[] -&gt; Nothing</span>
+<span class="lineno">  392 </span><span class="spaces">              </span><span class="nottickedoff">(last_ : _) -&gt; Just (extractId last_)</span>
+<span class="lineno">  393 </span><span class="spaces">        </span><span class="nottickedoff">sendTextData conn (A.encode (replayEndFrameJson sid mLastId resync))</span>
+<span class="lineno">  394 </span><span class="spaces">  </span><span class="nottickedoff">go `catch` \(e :: SomeException) -&gt; do</span>
+<span class="lineno">  395 </span><span class="spaces">    </span><span class="nottickedoff">globalLogIO InfoS (&quot;[ws] replay error: &quot; &lt;&gt; ls (T.pack (show e)))</span>
+<span class="lineno">  396 </span><span class="spaces">    </span><span class="nottickedoff">-- Even on error, send replay-end so the client isn't stuck in</span>
+<span class="lineno">  397 </span><span class="spaces">    </span><span class="nottickedoff">-- replaying status. Nothing was replayed, so the client must resync.</span>
+<span class="lineno">  398 </span><span class="spaces">    </span><span class="nottickedoff">sendTextData conn (A.encode (replayEndFrameJson sid Nothing True))</span></span>
+<span class="lineno">  399 </span>
+<span class="lineno">  400 </span>-- | Filter the frontend-shaped transcript entries to those whose @id@
+<span class="lineno">  401 </span>-- field is strictly after @sinceId@. Entry ids from the indexed transcript format
+<span class="lineno">  402 </span>-- are synthetic line indices (@\&quot;0\&quot;@, @\&quot;1\&quot;@, ...) which sort
+<span class="lineno">  403 </span>-- lexicographically the same as numerically for single-digit counts but
+<span class="lineno">  404 </span>-- diverge for multi-digit (e.g. @\&quot;10\&quot;@ &lt; @\&quot;2\&quot;@ lexically). To be
+<span class="lineno">  405 </span>-- robust, we find the position of @sinceId@ in the list and take everything
+<span class="lineno">  406 </span>-- after it; if not found, we fall back to sending all entries (the
+<span class="lineno">  407 </span>-- frontend dedupes by id, so overlap is harmless — and this handles the
+<span class="lineno">  408 </span>-- case where the client's @lastEntryId@ is from a different transcript
+<span class="lineno">  409 </span>-- shape or the session was rebuilt).
+<span class="lineno">  410 </span>filterAfterId :: Text -&gt; [A.Value] -&gt; [A.Value]
+<span class="lineno">  411 </span><span class="decl"><span class="istickedoff">filterAfterId sinceId entries =</span>
+<span class="lineno">  412 </span><span class="spaces">  </span><span class="istickedoff">fromMaybe entries (breakOnId sinceId entries)</span></span>
+<span class="lineno">  413 </span>
+<span class="lineno">  414 </span>-- | The entries to replay after @sinceId@, and whether the client must
+<span class="lineno">  415 </span>-- resync. When @sinceId@ is not among the entries read, entries between it
+<span class="lineno">  416 </span>-- and the first one read may be missing, so the replay is not complete:
+<span class="lineno">  417 </span>-- the entries read are still sent (the client dedupes by id) and resync is
+<span class="lineno">  418 </span>-- 'True'.
+<span class="lineno">  419 </span>replayAfterId :: Text -&gt; [A.Value] -&gt; ([A.Value], Bool)
+<span class="lineno">  420 </span><span class="decl"><span class="istickedoff">replayAfterId sinceId entries = case breakOnId sinceId entries of</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">Just after -&gt; (after, False)</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; (entries, True)</span></span>
+<span class="lineno">  423 </span>
+<span class="lineno">  424 </span>-- | The @replay-end@ frame: the last replayed entry id, and @resync@ when
+<span class="lineno">  425 </span>-- the replay may have left entries out.
+<span class="lineno">  426 </span>replayEndFrameJson :: SessionId -&gt; Maybe Text -&gt; Bool -&gt; A.Value
+<span class="lineno">  427 </span><span class="decl"><span class="istickedoff">replayEndFrameJson sid mLastId resync = object</span>
+<span class="lineno">  428 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;replay-end&quot; :: Text)</span>
+<span class="lineno">  429 </span><span class="spaces">  </span><span class="istickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span>
+<span class="lineno">  430 </span><span class="spaces">  </span><span class="istickedoff">, &quot;lastReplayedEntryId&quot; .= mLastId</span>
+<span class="lineno">  431 </span><span class="spaces">  </span><span class="istickedoff">, &quot;resync&quot; .= resync</span>
+<span class="lineno">  432 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  433 </span>
+<span class="lineno">  434 </span>-- | Find the position of the entry whose @id@ matches @sinceId@ and
+<span class="lineno">  435 </span>-- return everything after it. Returns 'Nothing' when the id is not found.
+<span class="lineno">  436 </span>breakOnId :: Text -&gt; [A.Value] -&gt; Maybe [A.Value]
+<span class="lineno">  437 </span><span class="decl"><span class="istickedoff">breakOnId sinceId = go</span>
+<span class="lineno">  438 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  439 </span><span class="spaces">    </span><span class="istickedoff">go [] = Nothing</span>
+<span class="lineno">  440 </span><span class="spaces">    </span><span class="istickedoff">go (v : vs) =</span>
+<span class="lineno">  441 </span><span class="spaces">      </span><span class="istickedoff">if extractId v == sinceId</span>
+<span class="lineno">  442 </span><span class="spaces">        </span><span class="istickedoff">then Just vs</span>
+<span class="lineno">  443 </span><span class="spaces">        </span><span class="istickedoff">else go vs</span></span>
+<span class="lineno">  444 </span>
+<span class="lineno">  445 </span>-- | Extract the @id@ field from a frontend-shaped transcript entry JSON.
+<span class="lineno">  446 </span>extractId :: A.Value -&gt; Text
+<span class="lineno">  447 </span><span class="decl"><span class="istickedoff">extractId v = case v of</span>
+<span class="lineno">  448 </span><span class="spaces">  </span><span class="istickedoff">A.Object o -&gt; case KeyMap.lookup (Key.fromText &quot;id&quot;) o of</span>
+<span class="lineno">  449 </span><span class="spaces">    </span><span class="istickedoff">Just (A.String t) -&gt; t</span>
+<span class="lineno">  450 </span><span class="spaces">    </span><span class="istickedoff">_                 -&gt; &quot;&quot;</span>
+<span class="lineno">  451 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">&quot;&quot;</span></span></span>
+<span class="lineno">  452 </span>
+<span class="lineno">  453 </span>-- | How much of the transcript to read for a request-entries op.
+<span class="lineno">  454 </span>--
+<span class="lineno">  455 </span>-- A @before@ cursor must read the WHOLE transcript: the cursor can be
+<span class="lineno">  456 </span>-- arbitrarily far from the tail, and truncating the read makes
+<span class="lineno">  457 </span>-- 'entriesBeforeId' miss the cursor (empty chunk) or makes 'hasMore' lie
+<span class="lineno">  458 </span>-- (a partial page reports &quot;no entries before me&quot;). That lie is what
+<span class="lineno">  459 </span>-- stranded the frontend's scroll-to-top button. The initial and
+<span class="lineno">  460 </span>-- @__beginning__@ requests keep their bounded reads.
+<span class="lineno">  461 </span>readLimitFor :: Maybe Text -&gt; Int -&gt; ReadLimit
+<span class="lineno">  462 </span><span class="decl"><span class="istickedoff">readLimitFor mBefore limit = case mBefore of</span>
+<span class="lineno">  463 </span><span class="spaces">  </span><span class="istickedoff">Nothing              -&gt; ReadLastN limit</span>
+<span class="lineno">  464 </span><span class="spaces">  </span><span class="istickedoff">Just &quot;__beginning__&quot; -&gt; ReadFirstN limit</span>
+<span class="lineno">  465 </span><span class="spaces">  </span><span class="istickedoff">Just _               -&gt; ReadAll</span></span>
+<span class="lineno">  466 </span>
+<span class="lineno">  467 </span>-- | Shape the read window into the chunk to send.
+<span class="lineno">  468 </span>--
+<span class="lineno">  469 </span>-- For a @before@ cursor the window must be the full transcript (see
+<span class="lineno">  470 </span>-- 'readLimitFor'); 'hasMore' then means &quot;entries exist before this chunk&quot;
+<span class="lineno">  471 </span>-- and is independent of any count. For the initial and @__beginning__@
+<span class="lineno">  472 </span>-- requests the bounded window is already the chunk, and 'totalCount' (a
+<span class="lineno">  473 </span>-- conservative upper bound) decides whether anything remains.
+<span class="lineno">  474 </span>shapeChunk :: Maybe Text -&gt; Int -&gt; Int -&gt; [A.Value] -&gt; ([A.Value], Bool)
+<span class="lineno">  475 </span><span class="decl"><span class="istickedoff">shapeChunk mBefore limit totalCount window = case mBefore of</span>
+<span class="lineno">  476 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; (window, totalCount &gt; limit)</span>
+<span class="lineno">  477 </span><span class="spaces">  </span><span class="istickedoff">Just before</span>
+<span class="lineno">  478 </span><span class="spaces">    </span><span class="istickedoff">| before == &quot;__beginning__&quot; -&gt; (take limit window, totalCount &gt; limit)</span>
+<span class="lineno">  479 </span><span class="spaces">    </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; case entriesBeforeId before window of</span>
+<span class="lineno">  480 </span><span class="spaces">        </span><span class="istickedoff">Just beforeEntries -&gt;</span>
+<span class="lineno">  481 </span><span class="spaces">          </span><span class="istickedoff">( drop (max 0 (length beforeEntries - limit)) beforeEntries</span>
+<span class="lineno">  482 </span><span class="spaces">          </span><span class="istickedoff">, length beforeEntries &gt; limit</span>
+<span class="lineno">  483 </span><span class="spaces">          </span><span class="istickedoff">)</span>
+<span class="lineno">  484 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; ([], False)</span></span>
+<span class="lineno">  485 </span>
+<span class="lineno">  486 </span>-- | Testable core of 'handleRequestEntries'. The caller supplies the reader
+<span class="lineno">  487 </span>-- (which must honour the 'ReadLimit') and the frame sink, so the production
+<span class="lineno">  488 </span>-- decision path — read mode plus chunk shaping — is exercised by tests
+<span class="lineno">  489 </span>-- without a live WebSocket connection.
+<span class="lineno">  490 </span>handleRequestEntriesCore
+<span class="lineno">  491 </span>  :: (ReadLimit -&gt; IO ([A.Value], Int))
+<span class="lineno">  492 </span>  -&gt; ([A.Value] -&gt; Bool -&gt; Int -&gt; Maybe Text -&gt; IO ())
+<span class="lineno">  493 </span>  -&gt; Maybe Text
+<span class="lineno">  494 </span>  -&gt; Int
+<span class="lineno">  495 </span>  -&gt; IO ()
+<span class="lineno">  496 </span><span class="decl"><span class="istickedoff">handleRequestEntriesCore readEntries sendChunk mBefore limit = do</span>
+<span class="lineno">  497 </span><span class="spaces">  </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> $ <span class="nottickedoff">ls $ &quot;[ws] request-entries: limit=&quot; &lt;&gt; show limit &lt;&gt; &quot; mBefore=&quot; &lt;&gt; show mBefore</span></span>
+<span class="lineno">  498 </span><span class="spaces">  </span><span class="istickedoff">(window, totalCount) &lt;- readEntries (readLimitFor mBefore limit)</span>
+<span class="lineno">  499 </span><span class="spaces">  </span><span class="istickedoff">let (chunk, hasMore) = shapeChunk mBefore limit totalCount window</span>
+<span class="lineno">  500 </span><span class="spaces">  </span><span class="istickedoff">sendChunk chunk hasMore totalCount mBefore</span></span>
+<span class="lineno">  501 </span>
+<span class="lineno">  502 </span>-- | Handle a @request-entries@ op: read the transcript from disk, slice it
+<span class="lineno">  503 </span>-- to the requested chunk, and send an @entries-chunk@ event. Includes a
+<span class="lineno">  504 </span>-- catch handler so a corrupt/missing transcript sends an error frame
+<span class="lineno">  505 </span>-- instead of propagating to the readerLoop's top-level catch and
+<span class="lineno">  506 </span>-- disconnecting the entire WS connection.
+<span class="lineno">  507 </span>handleRequestEntries :: Connection -&gt; SealPaths -&gt; (A.Value -&gt; A.Value) -&gt; RequestEntriesOp -&gt; IO ()
+<span class="lineno">  508 </span><span class="decl"><span class="nottickedoff">handleRequestEntries conn paths shorten (RequestEntriesOp sidTxt mBefore mLimit) =</span>
+<span class="lineno">  509 </span><span class="spaces">  </span><span class="nottickedoff">case mkSessionId sidTxt of</span>
+<span class="lineno">  510 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; sendErrorFrame conn SecInvalidFrame &quot;invalid session id&quot;</span>
+<span class="lineno">  511 </span><span class="spaces">    </span><span class="nottickedoff">Right sid -&gt;</span>
+<span class="lineno">  512 </span><span class="spaces">      </span><span class="nottickedoff">handleRequestEntriesCore (readEntries sid) sendChunk</span>
+<span class="lineno">  513 </span><span class="spaces">        </span><span class="nottickedoff">mBefore (clampLimit mLimit)</span>
+<span class="lineno">  514 </span><span class="spaces">        </span><span class="nottickedoff">`catch` \(e :: SomeException) -&gt; do</span>
+<span class="lineno">  515 </span><span class="spaces">          </span><span class="nottickedoff">globalLogIO InfoS (&quot;[ws] request-entries error: &quot; &lt;&gt; ls (T.pack (show e)))</span>
+<span class="lineno">  516 </span><span class="spaces">          </span><span class="nottickedoff">sendTextData conn (A.encode (A.object</span>
+<span class="lineno">  517 </span><span class="spaces">            </span><span class="nottickedoff">[ &quot;type&quot; A..= (&quot;entries-chunk&quot; :: Text)</span>
+<span class="lineno">  518 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;sessionId&quot; A..= sidTxt</span>
+<span class="lineno">  519 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;entries&quot; A..= ([] :: [A.Value])</span>
+<span class="lineno">  520 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;requestBefore&quot; A..= mBefore</span>
+<span class="lineno">  521 </span><span class="spaces">            </span><span class="nottickedoff">]))</span>
+<span class="lineno">  522 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  523 </span><span class="spaces">    </span><span class="nottickedoff">readEntries sid rlim = do</span>
+<span class="lineno">  524 </span><span class="spaces">      </span><span class="nottickedoff">mMeta &lt;- loadSessionMeta paths sid</span>
+<span class="lineno">  525 </span><span class="spaces">      </span><span class="nottickedoff">let model = maybe &quot;&quot; smModel mMeta</span>
+<span class="lineno">  526 </span><span class="spaces">          </span><span class="nottickedoff">fallbackTs = maybe &quot;&quot; (showIso . smCreatedAt) mMeta</span>
+<span class="lineno">  527 </span><span class="spaces">      </span><span class="nottickedoff">(entries, tt) &lt;- readTranscriptEntriesTimed paths model fallbackTs sid rlim</span>
+<span class="lineno">  528 </span><span class="spaces">      </span><span class="nottickedoff">pure (entries, ttEntryCount tt)</span>
+<span class="lineno">  529 </span><span class="spaces"></span><span class="nottickedoff"></span>
+<span class="lineno">  530 </span><span class="spaces">    </span><span class="nottickedoff">sendChunk chunk hasMore totalCount before =</span>
+<span class="lineno">  531 </span><span class="spaces">      </span><span class="nottickedoff">sendTextData conn (A.encode (A.object</span>
+<span class="lineno">  532 </span><span class="spaces">        </span><span class="nottickedoff">[ &quot;type&quot; A..= (&quot;entries-chunk&quot; :: Text)</span>
+<span class="lineno">  533 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;sessionId&quot; A..= sidTxt</span>
+<span class="lineno">  534 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;entries&quot; A..= map shorten chunk</span>
+<span class="lineno">  535 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;hasMore&quot; A..= hasMore</span>
+<span class="lineno">  536 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;totalCount&quot; A..= totalCount</span>
+<span class="lineno">  537 </span><span class="spaces">        </span><span class="nottickedoff">, &quot;requestBefore&quot; A..= before</span>
+<span class="lineno">  538 </span><span class="spaces">        </span><span class="nottickedoff">]))</span></span>
+<span class="lineno">  539 </span>
+<span class="lineno">  540 </span>-- | Return entries before the entry with id @before@ (exclusive).
+<span class="lineno">  541 </span>-- Returns 'Nothing' when the id is not found (distinct from
+<span class="lineno">  542 </span>-- 'filterAfterId' which falls back to all entries on a miss).
+<span class="lineno">  543 </span>entriesBeforeId :: Text -&gt; [A.Value] -&gt; Maybe [A.Value]
+<span class="lineno">  544 </span><span class="decl"><span class="istickedoff">entriesBeforeId beforeId = go</span>
+<span class="lineno">  545 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  546 </span><span class="spaces">    </span><span class="istickedoff">go [] = Nothing</span>
+<span class="lineno">  547 </span><span class="spaces">    </span><span class="istickedoff">go (v : vs) =</span>
+<span class="lineno">  548 </span><span class="spaces">      </span><span class="istickedoff">if extractId v == beforeId</span>
+<span class="lineno">  549 </span><span class="spaces">        </span><span class="istickedoff">then Just []</span>
+<span class="lineno">  550 </span><span class="spaces">        </span><span class="istickedoff">else case go vs of</span>
+<span class="lineno">  551 </span><span class="spaces">          </span><span class="istickedoff">Just rest -&gt; Just (v : rest)</span>
+<span class="lineno">  552 </span><span class="spaces">          </span><span class="istickedoff">Nothing   -&gt; Nothing</span></span>
+<span class="lineno">  553 </span>
+<span class="lineno">  554 </span>-- | Clamp the limit to [1, 200], defaulting to 50.
+<span class="lineno">  555 </span>clampLimit :: Maybe Int -&gt; Int
+<span class="lineno">  556 </span><span class="decl"><span class="istickedoff">clampLimit = min 200 . max 1 . fromMaybe 50</span></span>
+<span class="lineno">  557 </span>
+<span class="lineno">  558 </span>-- | What the server can do, for a client to decide what to show. The same
+<span class="lineno">  559 </span>-- list is in the @hello@ frame and @GET /api/health@.
+<span class="lineno">  560 </span>gatewayFeatures :: [Text]
+<span class="lineno">  561 </span><span class="decl"><span class="istickedoff">gatewayFeatures = [&quot;seq&quot;, &quot;response-ids&quot;, &quot;state&quot;, &quot;previews&quot;, &quot;fork&quot;, &quot;versions&quot;, &quot;repo-signin-safe&quot;, &quot;tools&quot;, &quot;machines&quot;]</span></span>
+<span class="lineno">  562 </span>
+<span class="lineno">  563 </span>-- | The preview size a @focus@ op asks for (@previewBytes@), clamped;
+<span class="lineno">  564 </span>-- 'Nothing' when it asks for none, so tool results go whole.
+<span class="lineno">  565 </span>focusPreviewBytes :: BL.ByteString -&gt; Maybe Int
+<span class="lineno">  566 </span><span class="decl"><span class="istickedoff">focusPreviewBytes raw = do</span>
+<span class="lineno">  567 </span><span class="spaces">  </span><span class="istickedoff">o &lt;- A.decode raw</span>
+<span class="lineno">  568 </span><span class="spaces">  </span><span class="istickedoff">n &lt;- parseMaybe (.: &quot;previewBytes&quot;) o</span>
+<span class="lineno">  569 </span><span class="spaces">  </span><span class="istickedoff">clampPreviewBytes n</span></span>
+<span class="lineno">  570 </span>
+<span class="lineno">  571 </span>-- | How this connection shortens an entry right now.
+<span class="lineno">  572 </span>previewWith :: IORef (Maybe Int) -&gt; IO (A.Value -&gt; A.Value)
+<span class="lineno">  573 </span><span class="decl"><span class="istickedoff">previewWith ref = maybe id previewEntry &lt;$&gt; readIORef ref</span></span>
+<span class="lineno">  574 </span>
+<span class="lineno">  575 </span>-- | A transcript entry event with its long tool results shortened.
+<span class="lineno">  576 </span>shortenEvent :: (A.Value -&gt; A.Value) -&gt; BrokerEvent -&gt; BrokerEvent
+<span class="lineno">  577 </span><span class="decl"><span class="istickedoff">shortenEvent shorten = \case</span>
+<span class="lineno">  578 </span><span class="spaces">  </span><span class="istickedoff">BeEntryRecorded sid v -&gt; BeEntryRecorded sid (shorten v)</span>
+<span class="lineno">  579 </span><span class="spaces">  </span><span class="istickedoff">BeEntryUpdate sid v -&gt; BeEntryUpdate sid (shorten v)</span>
+<span class="lineno">  580 </span><span class="spaces">  </span><span class="istickedoff">ev -&gt; ev</span></span>
+<span class="lineno">  581 </span>
+<span class="lineno">  582 </span>-- | The restart id and @afterSeq@ a @focus@ op may carry; 'Nothing' when it
+<span class="lineno">  583 </span>-- has no @afterSeq@.
+<span class="lineno">  584 </span>focusSyncRequest :: BL.ByteString -&gt; Maybe (Maybe Text, Int)
+<span class="lineno">  585 </span><span class="decl"><span class="istickedoff">focusSyncRequest raw = do</span>
+<span class="lineno">  586 </span><span class="spaces">  </span><span class="istickedoff">o &lt;- A.decode raw</span>
+<span class="lineno">  587 </span><span class="spaces">  </span><span class="istickedoff">parseMaybe (\obj -&gt; (,) &lt;$&gt; obj .:? &quot;bootId&quot; &lt;*&gt; obj .: &quot;afterSeq&quot;) o</span></span>
+<span class="lineno">  588 </span>
+<span class="lineno">  589 </span>-- | The @sync@ reply to a @focus@ with @afterSeq@. @resync@ is false only
+<span class="lineno">  590 </span>-- when the client's restart id is this server's and it has every event up
+<span class="lineno">  591 </span>-- to the session's current @seq@; otherwise the client reloads the
+<span class="lineno">  592 </span>-- session's state.
+<span class="lineno">  593 </span>syncFrameJson :: Text -&gt; SessionId -&gt; Int -&gt; Maybe Text -&gt; Int -&gt; A.Value
+<span class="lineno">  594 </span><span class="decl"><span class="istickedoff">syncFrameJson bootId sid current mClientBoot afterSeq = object</span>
+<span class="lineno">  595 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;sync&quot; :: Text)</span>
+<span class="lineno">  596 </span><span class="spaces">  </span><span class="istickedoff">, &quot;sessionId&quot; .= sessionIdText sid</span>
+<span class="lineno">  597 </span><span class="spaces">  </span><span class="istickedoff">, &quot;bootId&quot; .= bootId</span>
+<span class="lineno">  598 </span><span class="spaces">  </span><span class="istickedoff">, &quot;seq&quot; .= current</span>
+<span class="lineno">  599 </span><span class="spaces">  </span><span class="istickedoff">, &quot;resync&quot; .= not (mClientBoot == Just bootId &amp;&amp; afterSeq == current)</span>
+<span class="lineno">  600 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  601 </span>
+<span class="lineno">  602 </span>-- | Send an error frame to the WS peer: its stable code and a message.
+<span class="lineno">  603 </span>-- Extracted from the inline pattern in 'readerLoop' for reuse.
+<span class="lineno">  604 </span>sendErrorFrame :: Connection -&gt; StreamErrorCode -&gt; Text -&gt; IO ()
+<span class="lineno">  605 </span><span class="decl"><span class="nottickedoff">sendErrorFrame conn code msg = sendTextData conn (A.encode (errorFrameJson code msg))</span></span>
+<span class="lineno">  606 </span>
+<span class="lineno">  607 </span>-- | The WS @error@ frame: @{&quot;type&quot;: &quot;error&quot;, &quot;code&quot;: …, &quot;message&quot;: …}@.
+<span class="lineno">  608 </span>errorFrameJson :: StreamErrorCode -&gt; Text -&gt; A.Value
+<span class="lineno">  609 </span><span class="decl"><span class="istickedoff">errorFrameJson code msg = object</span>
+<span class="lineno">  610 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;error&quot; :: Text), &quot;code&quot; .= code, &quot;message&quot; .= msg ]</span></span>
+<span class="lineno">  611 </span>
+<span class="lineno">  612 </span>-- | Look up a header value from the pending request headers (case-insensitive).
+<span class="lineno">  613 </span>lookupHeader :: Text -&gt; WS.RequestHead -&gt; Maybe String
+<span class="lineno">  614 </span><span class="decl"><span class="istickedoff">lookupHeader name req =</span>
+<span class="lineno">  615 </span><span class="spaces">  </span><span class="istickedoff">case lookup (CI.mk (TE.encodeUtf8 $ T.toLower name)) (WS.requestHeaders req) of</span>
+<span class="lineno">  616 </span><span class="spaces">    </span><span class="istickedoff">Just v  -&gt; <span class="nottickedoff">Just (T.unpack (TE.decodeUtf8 v))</span></span>
+<span class="lineno">  617 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Nothing</span></span>
+
+</pre>
+</body>
+</html>

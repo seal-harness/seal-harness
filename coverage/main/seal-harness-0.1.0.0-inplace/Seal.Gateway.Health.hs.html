@@ -1,0 +1,281 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | System health for the status page: @GET /api/health/checks@.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- Every check reads what the gateway already knows. None of them runs
+<span class="lineno">    5 </span>-- anything, calls a provider or touches the network, and the vault check
+<span class="lineno">    6 </span>-- only looks at whether a vault handle is held: it never reads or decrypts,
+<span class="lineno">    7 </span>-- so it can't cause a hardware-key prompt.
+<span class="lineno">    8 </span>module Seal.Gateway.Health
+<span class="lineno">    9 </span>  ( CheckStatus (..)
+<span class="lineno">   10 </span>  , checkStatusWire
+<span class="lineno">   11 </span>  , Check (..)
+<span class="lineno">   12 </span>  , ProviderOutcome (..)
+<span class="lineno">   13 </span>  , HealthSources (..)
+<span class="lineno">   14 </span>  , HealthDeps (..)
+<span class="lineno">   15 </span>  , accessCheck
+<span class="lineno">   16 </span>  , vaultCheck
+<span class="lineno">   17 </span>  , providerCheck
+<span class="lineno">   18 </span>  , schedulesCheck
+<span class="lineno">   19 </span>  , channelsCheck
+<span class="lineno">   20 </span>  , overallOf
+<span class="lineno">   21 </span>  , healthJson
+<span class="lineno">   22 </span>  , runHealthChecks
+<span class="lineno">   23 </span>  , providerOutcomeOf
+<span class="lineno">   24 </span>  , vaultHeld
+<span class="lineno">   25 </span>  , HealthNotifier
+<span class="lineno">   26 </span>  , newHealthNotifier
+<span class="lineno">   27 </span>  , announceHealthIfChanged
+<span class="lineno">   28 </span>  , healthSummaryJson
+<span class="lineno">   29 </span>  ) where
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>import Control.Exception (SomeException, catch)
+<span class="lineno">   32 </span>import Data.Aeson (Value, object, (.=))
+<span class="lineno">   33 </span>import Data.Aeson.Types (Pair)
+<span class="lineno">   34 </span>import Data.Text (Text)
+<span class="lineno">   35 </span>import Control.Concurrent.STM (TVar, atomically, newTVarIO, swapTVar)
+<span class="lineno">   36 </span>import Control.Monad (when)
+<span class="lineno">   37 </span>import Data.IORef (IORef, readIORef)
+<span class="lineno">   38 </span>import Data.Maybe (isJust)
+<span class="lineno">   39 </span>import Data.Time (NominalDiffTime, UTCTime, diffUTCTime)
+<span class="lineno">   40 </span>import System.Directory (doesFileExist)
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>import Seal.Gateway.StreamBroker (StreamBroker, broadcast)
+<span class="lineno">   43 </span>import Seal.Gateway.Types.Stream (BrokerEvent (..))
+<span class="lineno">   44 </span>import Seal.Security.Vault (VaultHandle)
+<span class="lineno">   45 </span>import Seal.Security.WebAuthn.Types (AccessMode (..), accessModeText)
+<span class="lineno">   46 </span>import Seal.Transcript.TurnFailure (FailureCause (..), causeWire)
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>-- | What a check found.
+<span class="lineno">   49 </span>data CheckStatus
+<span class="lineno">   50 </span>  = CheckOk
+<span class="lineno">   51 </span>  | CheckAttention
+<span class="lineno">   52 </span>  | CheckFailed
+<span class="lineno">   53 </span>  | CheckNotChecked
+<span class="lineno">   54 </span>  | CheckUnknown
+<span class="lineno">   55 </span>  | CheckNotApplicable
+<span class="lineno">   56 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>checkStatusWire :: CheckStatus -&gt; Text
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">checkStatusWire = \case</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">CheckOk -&gt; &quot;ok&quot;</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">CheckAttention -&gt; <span class="nottickedoff">&quot;attention&quot;</span></span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">CheckFailed -&gt; <span class="nottickedoff">&quot;failed&quot;</span></span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">CheckNotChecked -&gt; &quot;not_checked&quot;</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">CheckUnknown -&gt; &quot;unknown&quot;</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">CheckNotApplicable -&gt; &quot;not_applicable&quot;</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>-- | One check's result. @code@ is from a fixed list; @data@ holds counts and
+<span class="lineno">   68 </span>-- times only.
+<span class="lineno">   69 </span>data Check = Check
+<span class="lineno">   70 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_check_id</span></span></span> :: !Text
+<span class="lineno">   71 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_check_status</span></span></span> :: !CheckStatus
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_check_code</span></span></span> :: !Text
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_check_checkedAt</span></span></span> :: !(Maybe UTCTime)
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_check_data</span></span></span> :: ![Pair]
+<span class="lineno">   75 </span>  }
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>-- | The outcome of the last real provider call, from finished turns.
+<span class="lineno">   78 </span>data ProviderOutcome
+<span class="lineno">   79 </span>  = ProviderAnswered !UTCTime
+<span class="lineno">   80 </span>  | ProviderFailedWith !Text !UTCTime
+<span class="lineno">   81 </span>    -- ^ The failure's cause code.
+<span class="lineno">   82 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>-- | What the checks read, all from memory or local settings.
+<span class="lineno">   85 </span>data HealthSources = HealthSources
+<span class="lineno">   86 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthSources_now</span></span></span> :: IO UTCTime
+<span class="lineno">   87 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthSources_access</span></span></span> :: IO (Maybe (AccessMode, Int))
+<span class="lineno">   88 </span>    -- ^ The access mode and the number of passkeys; 'Nothing' when this
+<span class="lineno">   89 </span>    -- gateway runs without access control.
+<span class="lineno">   90 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthSources_vault</span></span></span> :: IO (Bool, Bool)
+<span class="lineno">   91 </span>    -- ^ Whether a vault handle is held, and whether a vault file exists.
+<span class="lineno">   92 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthSources_provider</span></span></span> :: IO (Maybe ProviderOutcome)
+<span class="lineno">   93 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthSources_scheduler</span></span></span> :: IO (Maybe UTCTime, NominalDiffTime, Int, Maybe UTCTime)
+<span class="lineno">   94 </span>    -- ^ The scheduler's last tick, its tick interval, how many schedules
+<span class="lineno">   95 </span>    -- are on, and the next run.
+<span class="lineno">   96 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthSources_channels</span></span></span> :: IO (Maybe Int)
+<span class="lineno">   97 </span>    -- ^ How many channels are configured; 'Nothing' when the settings
+<span class="lineno">   98 </span>    -- can't be read.
+<span class="lineno">   99 </span>  }
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>-- | What the gateway's health route needs: the sources the checks read, and
+<span class="lineno">  102 </span>-- what to call after something they read changed.
+<span class="lineno">  103 </span>data HealthDeps = HealthDeps
+<span class="lineno">  104 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthDeps_sources</span></span></span> :: HealthSources
+<span class="lineno">  105 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthDeps_changed</span></span></span> :: IO ()
+<span class="lineno">  106 </span>    -- ^ Sends the @health@ frame if the summary is different.
+<span class="lineno">  107 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthDeps_providerTested</span></span></span> :: ProviderOutcome -&gt; IO ()
+<span class="lineno">  108 </span>    -- ^ A provider test really called a provider: record how it went.
+<span class="lineno">  109 </span>  }
+<span class="lineno">  110 </span>
+<span class="lineno">  111 </span>accessCheck :: Maybe (AccessMode, Int) -&gt; Check
+<span class="lineno">  112 </span><span class="decl"><span class="istickedoff">accessCheck = \case</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; mk CheckOk &quot;access_open&quot; []</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">Just (mode, passkeys) -&gt;</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">let d = [ <span class="nottickedoff">&quot;mode&quot; .= accessModeText mode</span>, <span class="nottickedoff">&quot;passkeys&quot; .= passkeys</span> ]</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">in case mode of</span>
+<span class="lineno">  117 </span><span class="spaces">      </span><span class="istickedoff">AccessPasskey | <span class="tickonlytrue">passkeys &gt; 0</span> -&gt; mk CheckOk &quot;passkey_required&quot; d</span>
+<span class="lineno">  118 </span><span class="spaces">                    </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt; <span class="nottickedoff">mk CheckAttention &quot;no_passkeys&quot; d</span></span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">AccessOpen -&gt; mk CheckOk &quot;access_open&quot; d</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">AccessUnconfigured -&gt; <span class="nottickedoff">mk CheckAttention &quot;access_not_set_up&quot; d</span></span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">mk s c = Check &quot;access&quot; s c Nothing</span></span>
+<span class="lineno">  123 </span>
+<span class="lineno">  124 </span>vaultCheck :: (Bool, Bool) -&gt; Check
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">vaultCheck (held, fileExists)</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">| held = mk CheckOk &quot;vault_available&quot;</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">fileExists</span> = <span class="nottickedoff">mk CheckAttention &quot;vault_locked&quot;</span></span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = mk CheckNotApplicable &quot;vault_not_set_up&quot;</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  130 </span><span class="spaces">    </span><span class="istickedoff">mk s c = Check &quot;vault&quot; s c Nothing []</span></span>
+<span class="lineno">  131 </span>
+<span class="lineno">  132 </span>providerCheck :: Maybe ProviderOutcome -&gt; Check
+<span class="lineno">  133 </span><span class="decl"><span class="istickedoff">providerCheck = \case</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; Check &quot;provider&quot; CheckNotChecked &quot;provider_not_used_yet&quot; Nothing []</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">Just (ProviderAnswered at) -&gt; Check &quot;provider&quot; CheckOk &quot;provider_answered&quot; (Just <span class="nottickedoff">at</span>) []</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">Just (ProviderFailedWith code at) -&gt; Check &quot;provider&quot; CheckFailed code (Just <span class="nottickedoff">at</span>) []</span></span>
+<span class="lineno">  137 </span>
+<span class="lineno">  138 </span>-- | The scheduler counts as running when it ticked within two intervals.
+<span class="lineno">  139 </span>schedulesCheck :: UTCTime -&gt; (Maybe UTCTime, NominalDiffTime, Int, Maybe UTCTime) -&gt; Check
+<span class="lineno">  140 </span><span class="decl"><span class="istickedoff">schedulesCheck now (lastTick, interval, on, nextRun)</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">| on == 0 = mk CheckNotApplicable &quot;no_schedules_on&quot;</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">| maybe <span class="nottickedoff">True</span> (\t -&gt; diffUTCTime now t &gt; 2 * interval) lastTick = mk CheckFailed &quot;scheduler_not_running&quot;</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = mk CheckOk &quot;scheduler_running&quot;</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">mk s c = Check &quot;schedules&quot; s c lastTick [ &quot;on&quot; .= on, &quot;nextRunAt&quot; .= nextRun ]</span></span>
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>-- | Channels can't be checked yet: a configured channel reads as not
+<span class="lineno">  148 </span>-- checked, never as ready.
+<span class="lineno">  149 </span>channelsCheck :: Maybe Int -&gt; Check
+<span class="lineno">  150 </span><span class="decl"><span class="istickedoff">channelsCheck = \case</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; mk CheckUnknown &quot;settings_unreadable&quot; []</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">Just 0 -&gt; mk CheckNotApplicable &quot;no_channels&quot; []</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">Just n -&gt; mk CheckNotChecked &quot;channels_not_checked&quot; [ <span class="nottickedoff">&quot;configured&quot; .= n</span> ]</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">mk s c = Check &quot;channels&quot; s c Nothing</span></span>
+<span class="lineno">  156 </span>
+<span class="lineno">  157 </span>-- | The overall state and its reasons. @ok@ only when every check that
+<span class="lineno">  158 </span>-- applies is ok; any @failed@ or @attention@ makes it @attention@; otherwise
+<span class="lineno">  159 </span>-- a check not checked or unknown makes it @unknown@. Not-applicable checks
+<span class="lineno">  160 </span>-- don't count.
+<span class="lineno">  161 </span>overallOf :: [Check] -&gt; (Text, [Text])
+<span class="lineno">  162 </span><span class="decl"><span class="istickedoff">overallOf checks</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">| not (null bad) = (&quot;attention&quot;, map _check_code bad)</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">| not (null unsure) = (&quot;unknown&quot;, map _check_code unsure)</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = (&quot;ok&quot;, [])</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  167 </span><span class="spaces">    </span><span class="istickedoff">statusIn ss c = _check_status c `elem` ss</span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff">bad = filter (statusIn [CheckFailed, CheckAttention]) checks</span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff">unsure = filter (statusIn [CheckNotChecked, CheckUnknown]) checks</span></span>
+<span class="lineno">  170 </span>
+<span class="lineno">  171 </span>healthJson :: [Check] -&gt; Value
+<span class="lineno">  172 </span><span class="decl"><span class="istickedoff">healthJson checks = object</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;overall&quot; .= overall</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">, &quot;reasons&quot; .= reasons</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">, &quot;checks&quot; .= map checkJson checks</span>
+<span class="lineno">  176 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff">(overall, reasons) = overallOf checks</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">checkJson c = object</span>
+<span class="lineno">  180 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;id&quot; .= _check_id c</span>
+<span class="lineno">  181 </span><span class="spaces">      </span><span class="istickedoff">, &quot;status&quot; .= checkStatusWire (_check_status c)</span>
+<span class="lineno">  182 </span><span class="spaces">      </span><span class="istickedoff">, &quot;code&quot; .= _check_code c</span>
+<span class="lineno">  183 </span><span class="spaces">      </span><span class="istickedoff">, &quot;checkedAt&quot; .= _check_checkedAt c</span>
+<span class="lineno">  184 </span><span class="spaces">      </span><span class="istickedoff">, &quot;data&quot; .= object (_check_data c)</span>
+<span class="lineno">  185 </span><span class="spaces">      </span><span class="istickedoff">]</span></span>
+<span class="lineno">  186 </span>
+<span class="lineno">  187 </span>-- | Read every source and build the checks. One source that throws doesn't
+<span class="lineno">  188 </span>-- stop the others: its check reads as unknown.
+<span class="lineno">  189 </span>runHealthChecks :: HealthSources -&gt; IO [Check]
+<span class="lineno">  190 </span><span class="decl"><span class="istickedoff">runHealthChecks src = do</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">now &lt;- _healthSources_now src</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">sequence</span>
+<span class="lineno">  193 </span><span class="spaces">    </span><span class="istickedoff">[ guarded <span class="nottickedoff">&quot;access&quot;</span> (accessCheck &lt;$&gt; _healthSources_access src)</span>
+<span class="lineno">  194 </span><span class="spaces">    </span><span class="istickedoff">, guarded <span class="nottickedoff">&quot;vault&quot;</span> (vaultCheck &lt;$&gt; _healthSources_vault src)</span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">, guarded &quot;provider&quot; (providerCheck &lt;$&gt; _healthSources_provider src)</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">, guarded <span class="nottickedoff">&quot;schedules&quot;</span> (schedulesCheck now &lt;$&gt; _healthSources_scheduler src)</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">, guarded <span class="nottickedoff">&quot;channels&quot;</span> (channelsCheck &lt;$&gt; _healthSources_channels src)</span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">]</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  200 </span><span class="spaces">    </span><span class="istickedoff">guarded cid act = act `catchAny` \_ -&gt; pure (Check cid CheckUnknown &quot;check_failed&quot; Nothing [])</span></span>
+<span class="lineno">  201 </span>
+<span class="lineno">  202 </span>catchAny :: IO a -&gt; (SomeException -&gt; IO a) -&gt; IO a
+<span class="lineno">  203 </span><span class="decl"><span class="istickedoff">catchAny = catch</span></span>
+<span class="lineno">  204 </span>
+<span class="lineno">  205 </span>-- | What a turn failure says about the provider: a provider failure is the
+<span class="lineno">  206 </span>-- provider's last outcome; any other failure says nothing about it.
+<span class="lineno">  207 </span>providerOutcomeOf :: FailureCause -&gt; UTCTime -&gt; Maybe ProviderOutcome
+<span class="lineno">  208 </span><span class="decl"><span class="istickedoff">providerOutcomeOf cause at</span>
+<span class="lineno">  209 </span><span class="spaces">  </span><span class="istickedoff">| isProviderCause = Just (ProviderFailedWith (causeWire cause) at)</span>
+<span class="lineno">  210 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  212 </span><span class="spaces">    </span><span class="istickedoff">isProviderCause = case cause of</span>
+<span class="lineno">  213 </span><span class="spaces">      </span><span class="istickedoff">CauseProviderUnresolved -&gt; True</span>
+<span class="lineno">  214 </span><span class="spaces">      </span><span class="istickedoff">CauseProviderRateLimited -&gt; True</span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">CauseProviderKeyRejected -&gt; True</span>
+<span class="lineno">  216 </span><span class="spaces">      </span><span class="istickedoff">CauseProviderTimeout -&gt; True</span>
+<span class="lineno">  217 </span><span class="spaces">      </span><span class="istickedoff">CauseProviderUnreachable -&gt; True</span>
+<span class="lineno">  218 </span><span class="spaces">      </span><span class="istickedoff">CauseReplyBrokeOff -&gt; True</span>
+<span class="lineno">  219 </span><span class="spaces">      </span><span class="istickedoff">CauseProviderError -&gt; True</span>
+<span class="lineno">  220 </span><span class="spaces">      </span><span class="istickedoff">CauseUnusableResponse -&gt; True</span>
+<span class="lineno">  221 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; False</span></span>
+<span class="lineno">  222 </span>
+<span class="lineno">  223 </span>-- | The vault source: whether a handle is held, and whether the vault file
+<span class="lineno">  224 </span>-- exists. It never calls the handle, so no check can read or decrypt the
+<span class="lineno">  225 </span>-- vault or cause a hardware-key prompt.
+<span class="lineno">  226 </span>vaultHeld :: IORef (Maybe VaultHandle) -&gt; FilePath -&gt; IO (Bool, Bool)
+<span class="lineno">  227 </span><span class="decl"><span class="istickedoff">vaultHeld ref vaultFile = (,) . isJust &lt;$&gt; readIORef ref &lt;*&gt; doesFileExist vaultFile</span></span>
+<span class="lineno">  228 </span>
+<span class="lineno">  229 </span>-- | Sends the @health@ frame when the summary changes.
+<span class="lineno">  230 </span>data HealthNotifier = HealthNotifier
+<span class="lineno">  231 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthNotifier_sources</span></span></span> :: HealthSources
+<span class="lineno">  232 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthNotifier_broker</span></span></span> :: StreamBroker
+<span class="lineno">  233 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_healthNotifier_last</span></span></span> :: TVar (Maybe Value)
+<span class="lineno">  234 </span>  }
+<span class="lineno">  235 </span>
+<span class="lineno">  236 </span>newHealthNotifier :: HealthSources -&gt; StreamBroker -&gt; IO HealthNotifier
+<span class="lineno">  237 </span><span class="decl"><span class="istickedoff">newHealthNotifier src broker = HealthNotifier src broker &lt;$&gt; newTVarIO Nothing</span></span>
+<span class="lineno">  238 </span>
+<span class="lineno">  239 </span>-- | The summary frame: the overall state, how many checks need attention,
+<span class="lineno">  240 </span>-- and the reasons. Codes and counts only.
+<span class="lineno">  241 </span>healthSummaryJson :: [Check] -&gt; Value
+<span class="lineno">  242 </span><span class="decl"><span class="istickedoff">healthSummaryJson checks = object</span>
+<span class="lineno">  243 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;health&quot; :: Text)</span>
+<span class="lineno">  244 </span><span class="spaces">  </span><span class="istickedoff">, &quot;overall&quot; .= overall</span>
+<span class="lineno">  245 </span><span class="spaces">  </span><span class="istickedoff">, &quot;attention&quot; .= length (filter ((`elem` [CheckFailed, CheckAttention]) . _check_status) checks)</span>
+<span class="lineno">  246 </span><span class="spaces">  </span><span class="istickedoff">, &quot;reasons&quot; .= reasons</span>
+<span class="lineno">  247 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  249 </span><span class="spaces">    </span><span class="istickedoff">(overall, reasons) = overallOf checks</span></span>
+<span class="lineno">  250 </span>
+<span class="lineno">  251 </span>-- | Re-read the checks after something they depend on changed, and tell
+<span class="lineno">  252 </span>-- every browser when the summary is different from the last one sent.
+<span class="lineno">  253 </span>announceHealthIfChanged :: HealthNotifier -&gt; IO ()
+<span class="lineno">  254 </span><span class="decl"><span class="istickedoff">announceHealthIfChanged n = do</span>
+<span class="lineno">  255 </span><span class="spaces">  </span><span class="istickedoff">frame &lt;- healthSummaryJson &lt;$&gt; runHealthChecks (_healthNotifier_sources n)</span>
+<span class="lineno">  256 </span><span class="spaces">  </span><span class="istickedoff">previous &lt;- atomically (swapTVar (_healthNotifier_last n) (Just frame))</span>
+<span class="lineno">  257 </span><span class="spaces">  </span><span class="istickedoff">when (previous /= Just frame) $</span>
+<span class="lineno">  258 </span><span class="spaces">    </span><span class="istickedoff">broadcast (_healthNotifier_broker n) (BeHealth frame)</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,131 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The memory path model. 'MemoryPath' is a smart-constructed newtype that
+<span class="lineno">    3 </span>-- validates directory-hierarchy paths for memory files under
+<span class="lineno">    4 </span>-- @~\/.seal\/memory\/active\/@. Paths are relative, @\/@-separated, and use
+<span class="lineno">    5 </span>-- the charset @[A-Za-z0-9_-]+@ per segment (the same charset as the former
+<span class="lineno">    6 </span>-- 'MemoryId', extended to allow @\/@ as a directory separator).
+<span class="lineno">    7 </span>--
+<span class="lineno">    8 </span>-- The path the agent provides does NOT include the @.md@ extension — the
+<span class="lineno">    9 </span>-- store appends it. So @&quot;projects\/pureclaw\/architecture&quot;@ maps to
+<span class="lineno">   10 </span>-- @active\/projects\/pureclaw\/architecture.md@ on disk. Because that
+<span class="lineno">   11 </span>-- convention is easy to miss, a /single/ trailing @.md@ is accepted and
+<span class="lineno">   12 </span>-- stripped (@&quot;notes\/bar.md&quot;@ is the same path as @&quot;notes\/bar&quot;@); only the
+<span class="lineno">   13 </span>-- final @.md@ is stripped, so @&quot;foo.tar.md&quot;@ is still rejected — @.tar@ is
+<span class="lineno">   14 </span>-- not a valid segment. See issue #373.
+<span class="lineno">   15 </span>--
+<span class="lineno">   16 </span>-- Validation rejects:
+<span class="lineno">   17 </span>--   * empty paths
+<span class="lineno">   18 </span>--   * leading or trailing slashes
+<span class="lineno">   19 </span>--   * @..@ or @.@ segments (path traversal)
+<span class="lineno">   20 </span>--   * segments with leading dots (e.g. @.hidden@)
+<span class="lineno">   21 </span>--   * segments with characters outside @[A-Za-z0-9_-]+@
+<span class="lineno">   22 </span>--   * double slashes (empty segments)
+<span class="lineno">   23 </span>--   * anything with a non-@.md@ extension (only one trailing @.md@ is
+<span class="lineno">   24 </span>--     stripped; @\&quot;foo.tar.md\&quot;@ fails because of the remaining @.tar@)
+<span class="lineno">   25 </span>module Seal.Memory.Path
+<span class="lineno">   26 </span>  ( MemoryPath (..)
+<span class="lineno">   27 </span>  , mkMemoryPath
+<span class="lineno">   28 </span>  , isValidMemoryPath
+<span class="lineno">   29 </span>  , memoryPathText
+<span class="lineno">   30 </span>  , memoryPathSegments
+<span class="lineno">   31 </span>  ) where
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   34 </span>import Data.Text (Text)
+<span class="lineno">   35 </span>import Data.Text qualified as T
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>-- | Opaque memory path. Smart-constructed via 'mkMemoryPath'; the charset
+<span class="lineno">   38 </span>-- predicate guards every segment.
+<span class="lineno">   39 </span>newtype MemoryPath = MemoryPath Text
+<span class="lineno">   40 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>-- | The file extension the store appends itself. A single trailing instance
+<span class="lineno">   43 </span>-- of this is accepted-and-stripped by 'mkMemoryPath'.
+<span class="lineno">   44 </span>mdExtension :: Text
+<span class="lineno">   45 </span><span class="decl"><span class="istickedoff">mdExtension = &quot;.md&quot;</span></span>
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>-- | The valid character set for each path segment (same as the former
+<span class="lineno">   48 </span>-- 'MemoryId' charset).
+<span class="lineno">   49 </span>segmentChars :: [Char]
+<span class="lineno">   50 </span><span class="decl"><span class="istickedoff">segmentChars = ['A' .. 'Z'] &lt;&gt; ['a' .. 'z'] &lt;&gt; ['0' .. '9'] &lt;&gt; &quot;_-&quot;</span></span>
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>-- | Strip one trailing @.md@, if present. Only the final suffix is removed:
+<span class="lineno">   53 </span>-- @&quot;foo.tar.md&quot;@ becomes @&quot;foo.tar&quot;@, which then fails segment validation.
+<span class="lineno">   54 </span>stripMdSuffix :: Text -&gt; Text
+<span class="lineno">   55 </span><span class="decl"><span class="istickedoff">stripMdSuffix t = fromMaybe t (T.stripSuffix mdExtension t)</span></span>
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>-- | Validate a segment: non-empty, no leading dot, only allowed chars.
+<span class="lineno">   58 </span>isValidSegment :: Text -&gt; Bool
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">isValidSegment seg =</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">not (T.null seg)</span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; T.head seg /= '.'</span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; T.all (`elem` segmentChars) seg</span></span>
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>-- | The rules, spelled out for a rejection message. Names the charset and
+<span class="lineno">   65 </span>-- the extension convention, so a denial explains itself (#373).
+<span class="lineno">   66 </span>validationRules :: Text
+<span class="lineno">   67 </span><span class="decl"><span class="istickedoff">validationRules =</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">&quot;memory paths are extension-less and '/'-separated, relative to active/;&quot;</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; each segment must be non-empty and use only letters, digits,&quot;</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; underscore or hyphen (charset: A-Z a-z 0-9 _ -), with no leading dot&quot;</span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; and no \&quot;.\&quot; or \&quot;..\&quot; segment. A single trailing \&quot;.md\&quot; is accepted&quot;</span>
+<span class="lineno">   72 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; and stripped — the store appends \&quot;.md\&quot; itself, so omit it.&quot;</span></span>
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>-- | Whether a path is acceptable after the @.md@ convention is applied.
+<span class="lineno">   75 </span>-- See module docs for the rules.
+<span class="lineno">   76 </span>isValidMemoryPath :: Text -&gt; Bool
+<span class="lineno">   77 </span><span class="decl"><span class="nottickedoff">isValidMemoryPath = isValidCanonical . stripMdSuffix</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>-- | The canonical (extension-less) validator. Internal: callers go through
+<span class="lineno">   80 </span>-- 'isValidMemoryPath' / 'mkMemoryPath' so the @.md@ stripping stays in one
+<span class="lineno">   81 </span>-- place.
+<span class="lineno">   82 </span>isValidCanonical :: Text -&gt; Bool
+<span class="lineno">   83 </span><span class="decl"><span class="istickedoff">isValidCanonical t =</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">not (T.null t)</span>
+<span class="lineno">   85 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; not (T.isPrefixOf &quot;/&quot; t)</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; not (T.isSuffixOf &quot;/&quot; t)</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; not (&quot;//&quot; `T.isInfixOf` t)</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; all isValidSegment segments</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; not (any (\seg -&gt; seg == &quot;..&quot; || seg == &quot;.&quot;) segments)</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">segments = T.splitOn &quot;/&quot; t</span></span>
+<span class="lineno">   92 </span>
+<span class="lineno">   93 </span>-- | Smart constructor for 'MemoryPath'. Accepts a single trailing @.md@ and
+<span class="lineno">   94 </span>-- stores the extension-less form; the rejection text states the rules.
+<span class="lineno">   95 </span>mkMemoryPath :: Text -&gt; Either Text MemoryPath
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">mkMemoryPath raw</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">| isValidCanonical canonical = Right (MemoryPath canonical)</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Left (&quot;invalid memory path: &quot; &lt;&gt; raw &lt;&gt; &quot; — &quot; &lt;&gt; validationRules)</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">canonical = stripMdSuffix raw</span></span>
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>-- | Extract the raw 'Text' from a 'MemoryPath'.
+<span class="lineno">  103 </span>memoryPathText :: MemoryPath -&gt; Text
+<span class="lineno">  104 </span><span class="decl"><span class="istickedoff">memoryPathText (MemoryPath t) = t</span></span>
+<span class="lineno">  105 </span>
+<span class="lineno">  106 </span>-- | Split a 'MemoryPath' into its directory segments.
+<span class="lineno">  107 </span>memoryPathSegments :: MemoryPath -&gt; [Text]
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">memoryPathSegments (MemoryPath t) = T.splitOn &quot;/&quot; t</span></span>
+
+</pre>
+</body>
+</html>

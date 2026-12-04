@@ -1,0 +1,173 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The untrusted LOCAL executor (the 'EbLocal' arm of 'ExecBackend').
+<span class="lineno">    3 </span>-- Behind the 'BackendExec' seam, the Untrusted opcode implementations
+<span class="lineno">    4 </span>-- call 'lehExecShell'/'lehExecBin' on this handle. The real
+<span class="lineno">    5 </span>-- implementation uses 'System.Process' (mirrors
+<span class="lineno">    6 </span>-- 'Seal.Harness.Tmux.readTmuxNoInput': fixed argv, no shell interpreter
+<span class="lineno">    7 </span>-- for the program path; @/bin/sh -c@ ONLY for 'SHELL_EXEC' with a validated
+<span class="lineno">    8 </span>-- 'ShellCommand'). 'SafePath' cwd confinement: the cwd is the workspace
+<span class="lineno">    9 </span>-- root; @..@/absolute rejected at the call site.
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- This module imports the 'LocalExecHandle' TYPE+CONSTRUCTOR from
+<span class="lineno">   12 </span>-- 'Seal.Tools.Exec.Types' (Haskell requires them co-located) and provides
+<span class="lineno">   13 </span>-- the smart constructor 'mkLocalExecHandle' that wires the real
+<span class="lineno">   14 </span>-- 'System.Process'-backed IO actions.
+<span class="lineno">   15 </span>--
+<span class="lineno">   16 </span>-- = Process-group killing + bounded output (Task 3 + Task 4)
+<span class="lineno">   17 </span>--
+<span class="lineno">   18 </span>-- 'runFixedArgv' uses 'withManagedProcess' instead of 'withCreateProcess'.
+<span class="lineno">   19 </span>-- 'withManagedProcess' spawns the child with @create_group = True@ (so the
+<span class="lineno">   20 </span>-- child is in its own POSIX process group), and on cleanup kills the whole
+<span class="lineno">   21 </span>-- group: SIGTERM → grace period → SIGKILL. This ensures that when the
+<span class="lineno">   22 </span>-- dispatch wrapper ('Seal.Tools.Exec.Timeout.runWithTimeoutAbortRetry')
+<span class="lineno">   23 </span>-- cancels the Haskell worker thread (via 'async'\'s 'cancel'), the bracket
+<span class="lineno">   24 </span>-- cleanup runs and kills the OS process group — no orphans. The zombie reap
+<span class="lineno">   25 </span>-- is bounded (a non-blocking 'getProcessExitCode' poll with a 1s deadline)
+<span class="lineno">   26 </span>-- so cleanup never hangs. Output capture is bounded via 'readBounded'
+<span class="lineno">   27 </span>-- (default 50KB) with a truncation marker.
+<span class="lineno">   28 </span>module Seal.Tools.Exec.Local
+<span class="lineno">   29 </span>  ( mkLocalExecHandle
+<span class="lineno">   30 </span>  , mkLocalExecHandleFromFns
+<span class="lineno">   31 </span>  , LocalExecHandle (..)
+<span class="lineno">   32 </span>  , withManagedProcess
+<span class="lineno">   33 </span>  , killProcessGroup
+<span class="lineno">   34 </span>  , readBounded
+<span class="lineno">   35 </span>  , readBoundedBytes
+<span class="lineno">   36 </span>  ) where
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>import Control.Exception (try)
+<span class="lineno">   39 </span>import Data.Text (Text)
+<span class="lineno">   40 </span>import Data.Text qualified as T
+<span class="lineno">   41 </span>import System.Exit (ExitCode (..))
+<span class="lineno">   42 </span>import System.Process
+<span class="lineno">   43 </span>  ( CreateProcess (..), StdStream (..), proc, waitForProcess )
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>import Seal.Security.Path (WorkspaceRoot (..), mkSafePath, getSafePath)
+<span class="lineno">   46 </span>import Seal.Tools.Args
+<span class="lineno">   47 </span>  (BinName, BinArg, ShellCommand, textBinName, textBinArg, textShellCommand)
+<span class="lineno">   48 </span>import Seal.Tools.Exec.Types
+<span class="lineno">   49 </span>import Seal.Tools.Exec.Proc
+<span class="lineno">   50 </span>  ( killProcessGroup, readBounded, readBoundedBytes, withManagedProcess )
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>-- | The default bounded-output cap (50KB). Matches
+<span class="lineno">   53 </span>-- 'Seal.Tools.Timeout.ttcMaxOutputBytes'.
+<span class="lineno">   54 </span>defaultMaxOutputBytes :: Int
+<span class="lineno">   55 </span><span class="decl"><span class="istickedoff">defaultMaxOutputBytes = 50_000</span></span>
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>-- ('defaultKillGraceMicros' lives in &quot;Seal.Tools.Exec.Proc&quot; with the
+<span class="lineno">   58 </span>-- process-group helpers it belongs to.)
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>-- | The real 'LocalExecHandle': wires 'System.Process' behind the two IO
+<span class="lineno">   61 </span>-- actions. The 'WorkspaceRoot' anchors cwd confinement for the shell exec.
+<span class="lineno">   62 </span>mkLocalExecHandle :: WorkspaceRoot -&gt; LocalExecHandle
+<span class="lineno">   63 </span><span class="decl"><span class="istickedoff">mkLocalExecHandle wsRoot = LocalExecHandle</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">{ lehExecShell = \cmd mCwd -&gt; do</span>
+<span class="lineno">   65 </span><span class="spaces">      </span><span class="istickedoff">let argv = [&quot;/bin/sh&quot;, &quot;-c&quot;, T.unpack (textShellCommand cmd)]</span>
+<span class="lineno">   66 </span><span class="spaces">      </span><span class="istickedoff">case mCwd of</span>
+<span class="lineno">   67 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; runShell argv Nothing</span>
+<span class="lineno">   68 </span><span class="spaces">        </span><span class="istickedoff">Just rp -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">   69 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">e &lt;- mkSafePath wsRoot (T.unpack (getRemotePath rp))</span></span>
+<span class="lineno">   70 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">case e of</span></span>
+<span class="lineno">   71 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Left _err -&gt; pure (Left ExecNotImplemented)</span></span>
+<span class="lineno">   72 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Right sp  -&gt; runShell argv (Just (getSafePath sp))</span></span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">, lehExecBin = \bin bargs mCwd -&gt;</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="istickedoff">let binName  = T.unpack (textBinName bin)</span>
+<span class="lineno">   75 </span><span class="spaces">          </span><span class="istickedoff">argTexts = map (T.unpack . textBinArg) bargs</span>
+<span class="lineno">   76 </span><span class="spaces">          </span><span class="istickedoff">argv     = binName : argTexts</span>
+<span class="lineno">   77 </span><span class="spaces">      </span><span class="istickedoff">in case mCwd of</span>
+<span class="lineno">   78 </span><span class="spaces">           </span><span class="istickedoff">Nothing  -&gt; runProgram argv Nothing</span>
+<span class="lineno">   79 </span><span class="spaces">           </span><span class="istickedoff">Just rp  -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">   80 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">e &lt;- mkSafePath wsRoot (T.unpack (getRemotePath rp))</span></span>
+<span class="lineno">   81 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">case e of</span></span>
+<span class="lineno">   82 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">Left _err -&gt; pure (Left ExecNotImplemented)</span></span>
+<span class="lineno">   83 </span><span class="spaces">               </span><span class="istickedoff"><span class="nottickedoff">Right sp  -&gt; runProgram argv (Just (getSafePath sp))</span></span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>-- | A 'LocalExecHandle' built from explicit IO action functions — the form
+<span class="lineno">   87 </span>-- the opcode tests use (mirrors the 'TmuxRunner' fake pattern). Real
+<span class="lineno">   88 </span>-- callers use 'mkLocalExecHandle'.
+<span class="lineno">   89 </span>mkLocalExecHandleFromFns
+<span class="lineno">   90 </span>  :: (ShellCommand -&gt; Maybe RemotePath -&gt; IO (Either ExecError Text))
+<span class="lineno">   91 </span>  -&gt; (BinName -&gt; [BinArg] -&gt; Maybe RemotePath -&gt; IO (Either ExecError Text))
+<span class="lineno">   92 </span>  -&gt; LocalExecHandle
+<span class="lineno">   93 </span><span class="decl"><span class="nottickedoff">mkLocalExecHandleFromFns shellFn binFn = LocalExecHandle</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="nottickedoff">{ lehExecShell = shellFn</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="nottickedoff">, lehExecBin = binFn</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="nottickedoff">}</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>-- | Run a shell command via @/bin/sh -c@. The shell itself always launches
+<span class="lineno">   99 </span>-- (it's at a fixed path), so a non-zero exit — including 127 (&quot;command not
+<span class="lineno">  100 </span>-- found&quot; inside the shell) — is a normal command failure, returned via
+<span class="lineno">  101 </span>-- 'Right' with the output + exit code annotation. Only an IOError (the shell
+<span class="lineno">  102 </span>-- binary itself couldn't launch) becomes 'Left ExecNotImplemented'.
+<span class="lineno">  103 </span>runShell :: [String] -&gt; Maybe String -&gt; IO (Either ExecError Text)
+<span class="lineno">  104 </span><span class="decl"><span class="istickedoff">runShell = runFixedArgv False</span></span>
+<span class="lineno">  105 </span>
+<span class="lineno">  106 </span>-- | Run a named binary (resolved on PATH or by path). A 127 exit
+<span class="lineno">  107 </span>-- here means the binary itself is not on PATH, so it's mapped to
+<span class="lineno">  108 </span>-- 'Left ExecNotImplemented' (the executor is not available). Other non-zero
+<span class="lineno">  109 </span>-- exits are normal failures, returned via 'Right' with the output + exit code.
+<span class="lineno">  110 </span>runProgram :: [String] -&gt; Maybe String -&gt; IO (Either ExecError Text)
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">runProgram = runFixedArgv <span class="nottickedoff">True</span></span></span>
+<span class="lineno">  112 </span>
+<span class="lineno">  113 </span>-- | Run a fixed-argv program, capturing stdout and stderr as Text. An optional
+<span class="lineno">  114 </span>-- cwd (already 'SafePath'-validated). When @treat127AsMissing@ is True, a 127
+<span class="lineno">  115 </span>-- exit is mapped to 'Left ExecNotImplemented' (the binary is not on PATH).
+<span class="lineno">  116 </span>-- Otherwise (shell mode), 127 is a normal command-not-found failure, returned
+<span class="lineno">  117 </span>-- via 'Right' with the exit code annotation. Any IOError becomes 'Left
+<span class="lineno">  118 </span>-- ExecNotImplemented'.
+<span class="lineno">  119 </span>--
+<span class="lineno">  120 </span>-- Uses 'withManagedProcess' (process-group spawning + kill-on-cleanup) and
+<span class="lineno">  121 </span>-- 'readBounded' (bounded output capture, default 50KB).
+<span class="lineno">  122 </span>runFixedArgv :: Bool -&gt; [String] -&gt; Maybe String -&gt; IO (Either ExecError Text)
+<span class="lineno">  123 </span><span class="decl"><span class="istickedoff">runFixedArgv treat127AsMissing argv mCwd = do</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">let (program, args) = case argv of</span>
+<span class="lineno">  125 </span><span class="spaces">        </span><span class="istickedoff">(p : as) -&gt; (p, as)</span>
+<span class="lineno">  126 </span><span class="spaces">        </span><span class="istickedoff">[]       -&gt; <span class="nottickedoff">error &quot;runFixedArgv: empty argv (unreachable)&quot;</span></span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">cp = (proc program args)</span>
+<span class="lineno">  128 </span><span class="spaces">             </span><span class="istickedoff">{ std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe</span>
+<span class="lineno">  129 </span><span class="spaces">             </span><span class="istickedoff">, cwd = mCwd</span>
+<span class="lineno">  130 </span><span class="spaces">             </span><span class="istickedoff">, create_group = <span class="nottickedoff">True</span></span>
+<span class="lineno">  131 </span><span class="spaces">             </span><span class="istickedoff">}</span>
+<span class="lineno">  132 </span><span class="spaces">      </span><span class="istickedoff">-- ^ @create_group = True@ puts the child in its own POSIX process</span>
+<span class="lineno">  133 </span><span class="spaces">      </span><span class="istickedoff">-- group so 'withManagedProcess' can kill the whole group on cleanup</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">-- (SIGTERM → grace → SIGKILL). This prevents orphans when the</span>
+<span class="lineno">  135 </span><span class="spaces">      </span><span class="istickedoff">-- dispatch wrapper cancels the Haskell worker thread.</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">res &lt;- try @IOError</span>
+<span class="lineno">  137 </span><span class="spaces">         </span><span class="istickedoff">(withManagedProcess cp $ \ph _mIn hOut hErr -&gt; do</span>
+<span class="lineno">  138 </span><span class="spaces">            </span><span class="istickedoff">out &lt;- readBounded hOut defaultMaxOutputBytes</span>
+<span class="lineno">  139 </span><span class="spaces">            </span><span class="istickedoff">err &lt;- readBounded hErr defaultMaxOutputBytes</span>
+<span class="lineno">  140 </span><span class="spaces">            </span><span class="istickedoff">ec  &lt;- waitForProcess ph</span>
+<span class="lineno">  141 </span><span class="spaces">            </span><span class="istickedoff">pure (ec, out, err))</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">case res of</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">Left _ioErr                     -&gt; pure (Left ExecNotImplemented)  -- binary missing/launch fail</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">Right (ExitSuccess, out, _)     -&gt; pure (Right out)</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">Right (ExitFailure 127, _, _)</span>
+<span class="lineno">  146 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">treat127AsMissing</span>            -&gt; <span class="nottickedoff">pure (Left ExecNotImplemented)</span>  -- binary not on PATH</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">Right (ExitFailure n, out, err)  -&gt; pure (Right (formatExitResult n out err))</span></span>
+<span class="lineno">  148 </span>
+<span class="lineno">  149 </span>-- | Subprocess primitives — re-exported from &quot;Seal.Tools.Exec.Proc&quot;.
+<span class="lineno">  150 </span>--
+
+</pre>
+</body>
+</html>

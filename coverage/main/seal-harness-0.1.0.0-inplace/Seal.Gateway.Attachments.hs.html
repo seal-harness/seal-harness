@@ -1,0 +1,324 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Files and images a person attaches to a chat message, on the gateway
+<span class="lineno">    3 </span>-- side: the upload route's work and the store of uploaded-but-unsent
+<span class="lineno">    4 </span>-- attachments.
+<span class="lineno">    5 </span>--
+<span class="lineno">    6 </span>-- An upload is stored in the session's working copy through the
+<span class="lineno">    7 </span>-- untrusted-side capability ('uioWriteUpload'), so it works the same in local
+<span class="lineno">    8 </span>-- and remote mode and never touches the seal home. The store remembers, per
+<span class="lineno">    9 </span>-- session, which attachments exist and whether they were sent: an attachment
+<span class="lineno">   10 </span>-- belongs to the session it was uploaded to and can be sent once. A repeated
+<span class="lineno">   11 </span>-- client @uploadId@ gets the first upload's answer and stores nothing twice.
+<span class="lineno">   12 </span>-- The limits (largest file, files per message, unsent bytes per session)
+<span class="lineno">   13 </span>-- come from the settings, read at request time ('loadAttachmentLimits'), so
+<span class="lineno">   14 </span>-- a change applies without a restart. A session's unsent uploads count
+<span class="lineno">   15 </span>-- uploads still being stored; sent ones do not count.
+<span class="lineno">   16 </span>--
+<span class="lineno">   17 </span>-- The store lives in memory. After a restart, unsent uploads are forgotten
+<span class="lineno">   18 </span>-- (the files stay in the working copy); sent ones live on in the transcript,
+<span class="lineno">   19 </span>-- which is the source of truth for showing them.
+<span class="lineno">   20 </span>module Seal.Gateway.Attachments
+<span class="lineno">   21 </span>  ( AttachmentStore
+<span class="lineno">   22 </span>  , newAttachmentStore
+<span class="lineno">   23 </span>  , loadAttachmentLimits
+<span class="lineno">   24 </span>  , AttachmentError (..)
+<span class="lineno">   25 </span>  , attachmentErrorStatus
+<span class="lineno">   26 </span>  , attachmentErrorJson
+<span class="lineno">   27 </span>  , UploadRequest (..)
+<span class="lineno">   28 </span>  , handleUpload
+<span class="lineno">   29 </span>  , takeAttachments
+<span class="lineno">   30 </span>  , lookupAttachment
+<span class="lineno">   31 </span>  , attachmentJson
+<span class="lineno">   32 </span>  ) where
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>import Control.Concurrent.STM
+<span class="lineno">   35 </span>import Data.Aeson (Value (..), object, (.=))
+<span class="lineno">   36 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   37 </span>import Data.ByteString (ByteString)
+<span class="lineno">   38 </span>import Data.ByteString qualified as BS
+<span class="lineno">   39 </span>import Data.List (nub)
+<span class="lineno">   40 </span>import Data.Map.Strict (Map)
+<span class="lineno">   41 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   42 </span>import Data.Text (Text)
+<span class="lineno">   43 </span>import Data.Text qualified as T
+<span class="lineno">   44 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   45 </span>import Network.HTTP.Types (Status, status400, status404, status409, status413, status502)
+<span class="lineno">   46 </span>import Katip (Severity (..), ls)
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>import Seal.Attachment
+<span class="lineno">   49 </span>import Seal.Config.File (loadRuntimeConfig, resolveAttachmentLimits)
+<span class="lineno">   50 </span>import Seal.Core.Types (SessionId)
+<span class="lineno">   51 </span>import Seal.Gateway.ApiError (apiErrorJson, codeForStatus)
+<span class="lineno">   52 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   53 </span>import Seal.Security.Crypto (generateToken, sha256Hash)
+<span class="lineno">   54 </span>import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), renderUntrustedErr)
+<span class="lineno">   55 </span>
+<span class="lineno">   56 </span>-- | One uploaded attachment and whether it was sent.
+<span class="lineno">   57 </span>data Stored = Stored
+<span class="lineno">   58 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_stored_session</span></span></span> :: !SessionId
+<span class="lineno">   59 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_stored_ref</span></span></span> :: !AttachmentRef
+<span class="lineno">   60 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_stored_sent</span></span></span> :: !Bool
+<span class="lineno">   61 </span>  }
+<span class="lineno">   62 </span>
+<span class="lineno">   63 </span>-- | A client upload id is either still being stored (with the bytes it has
+<span class="lineno">   64 </span>-- reserved against the session's limit) or answered.
+<span class="lineno">   65 </span>data Slot = SlotBusy !Int | SlotDone !Text
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>data StoreState = StoreState
+<span class="lineno">   68 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_storeState_byId</span></span></span> :: !(Map Text Stored)
+<span class="lineno">   69 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_storeState_byUpload</span></span></span> :: !(Map (SessionId, UploadId) Slot)
+<span class="lineno">   70 </span>  }
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>newtype AttachmentStore = AttachmentStore (TVar StoreState)
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>newAttachmentStore :: IO AttachmentStore
+<span class="lineno">   75 </span><span class="decl"><span class="istickedoff">newAttachmentStore = AttachmentStore &lt;$&gt; newTVarIO (StoreState Map.empty Map.empty)</span></span>
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>-- | The attachment limits from the settings file at @cfgPath@. A file that
+<span class="lineno">   78 </span>-- cannot be read, or a value out of range, gives the built-in default for
+<span class="lineno">   79 </span>-- that limit and a log line.
+<span class="lineno">   80 </span>loadAttachmentLimits :: FilePath -&gt; IO AttachmentLimits
+<span class="lineno">   81 </span><span class="decl"><span class="istickedoff">loadAttachmentLimits cfgPath = do</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">eCfg &lt;- loadRuntimeConfig cfgPath</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">case eCfg of</span>
+<span class="lineno">   84 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">   85 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">globalLogIO WarningS (ls (&quot;attachments: settings unreadable, using the default limits: &quot; &lt;&gt; err))</span></span>
+<span class="lineno">   86 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">pure defaultAttachmentLimits</span></span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">Right cfg -&gt; do</span>
+<span class="lineno">   88 </span><span class="spaces">      </span><span class="istickedoff">let (limits, warnings) = resolveAttachmentLimits cfg</span>
+<span class="lineno">   89 </span><span class="spaces">      </span><span class="istickedoff">mapM_ (globalLogIO <span class="nottickedoff">WarningS</span> . <span class="nottickedoff">ls</span>) warnings</span>
+<span class="lineno">   90 </span><span class="spaces">      </span><span class="istickedoff">pure limits</span></span>
+<span class="lineno">   91 </span>
+<span class="lineno">   92 </span>-- | The bytes a session holds in unsent uploads, including the bytes
+<span class="lineno">   93 </span>-- reserved by uploads still being stored, leaving out one upload id.
+<span class="lineno">   94 </span>unsentBytes :: SessionId -&gt; (SessionId, UploadId) -&gt; StoreState -&gt; Int
+<span class="lineno">   95 </span><span class="decl"><span class="istickedoff">unsentBytes sid skip st =</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">sum [ _attachmentRef_size (_stored_ref s)</span>
+<span class="lineno">   97 </span><span class="spaces">      </span><span class="istickedoff">| s &lt;- Map.elems (_storeState_byId st), <span class="tickonlytrue">_stored_session s == sid</span>, not (_stored_sent s) ]</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">+ sum [ <span class="nottickedoff">n</span> | (key@(ksid, _), SlotBusy n) &lt;- Map.toList (_storeState_byUpload st), <span class="tickonlytrue">ksid == sid</span>, <span class="tickonlyfalse">key /= skip</span> ]</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>-- | Why an attachment request was refused. Each has a fixed wire reason.
+<span class="lineno">  101 </span>data AttachmentError
+<span class="lineno">  102 </span>  = AttBadRequest Text      -- ^ a missing or malformed field
+<span class="lineno">  103 </span>  | AttTooLarge !Int        -- ^ the file is over the largest file (bytes)
+<span class="lineno">  104 </span>  | AttTooMany !Int         -- ^ more than the most files per message
+<span class="lineno">  105 </span>  | AttSessionLimit !Int    -- ^ the session's unsent uploads would pass this many bytes
+<span class="lineno">  106 </span>  | AttInProgress           -- ^ the same uploadId is still being stored
+<span class="lineno">  107 </span>  | AttUnknown              -- ^ no such attachment for this session
+<span class="lineno">  108 </span>  | AttAlreadySent          -- ^ the attachment was already sent once
+<span class="lineno">  109 </span>  | AttStoreFailed Text     -- ^ the working copy refused the file
+<span class="lineno">  110 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>attachmentErrorStatus :: AttachmentError -&gt; Status
+<span class="lineno">  113 </span><span class="decl"><span class="istickedoff">attachmentErrorStatus = \case</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">AttBadRequest _ -&gt; status400</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">AttTooLarge _ -&gt; status413</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">AttTooMany _ -&gt; status400</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">AttSessionLimit _ -&gt; status413</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">AttInProgress -&gt; <span class="nottickedoff">status409</span></span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">AttUnknown -&gt; status404</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">AttAlreadySent -&gt; status409</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">AttStoreFailed _ -&gt; <span class="nottickedoff">status502</span></span></span>
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>-- | The wire reason: a fixed word the frontend can switch on.
+<span class="lineno">  124 </span>attachmentErrorReason :: AttachmentError -&gt; Text
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">attachmentErrorReason = \case</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">AttBadRequest _ -&gt; <span class="nottickedoff">&quot;invalid-request&quot;</span></span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">AttTooLarge _ -&gt; &quot;too-large&quot;</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">AttTooMany _ -&gt; &quot;too-many&quot;</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">AttSessionLimit _ -&gt; &quot;session-upload-limit&quot;</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">AttInProgress -&gt; <span class="nottickedoff">&quot;upload-in-progress&quot;</span></span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">AttUnknown -&gt; &quot;unknown-attachment&quot;</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">AttAlreadySent -&gt; &quot;already-sent&quot;</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">AttStoreFailed _ -&gt; <span class="nottickedoff">&quot;store-failed&quot;</span></span></span>
+<span class="lineno">  134 </span>
+<span class="lineno">  135 </span>attachmentErrorMessage :: AttachmentError -&gt; Text
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">attachmentErrorMessage = \case</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">AttBadRequest m -&gt; <span class="nottickedoff">m</span></span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">AttTooLarge n -&gt; &quot;the file is larger than &quot; &lt;&gt; megabytes n</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">AttTooMany n -&gt; &quot;a message can carry at most &quot; &lt;&gt; T.pack (show n) &lt;&gt; &quot; attachments&quot;</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">AttSessionLimit n -&gt; &quot;this session's files that were not sent yet would pass &quot;</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; megabytes n &lt;&gt; &quot;; send some first&quot;</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">AttInProgress -&gt; <span class="nottickedoff">&quot;this upload is still being stored&quot;</span></span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">AttUnknown -&gt; &quot;no such attachment in this session&quot;</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">AttAlreadySent -&gt; &quot;this attachment was already sent&quot;</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">AttStoreFailed _ -&gt; <span class="nottickedoff">&quot;the file could not be stored in the working copy&quot;</span></span></span>
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>-- | A byte count as whole megabytes, for messages.
+<span class="lineno">  148 </span>megabytes :: Int -&gt; Text
+<span class="lineno">  149 </span><span class="decl"><span class="istickedoff">megabytes n = T.pack (show (n `div` (1024 * 1024))) &lt;&gt; &quot; MB&quot;</span></span>
+<span class="lineno">  150 </span>
+<span class="lineno">  151 </span>-- | @{error, code, reason}@: the usual error shape plus the fixed reason.
+<span class="lineno">  152 </span>attachmentErrorJson :: AttachmentError -&gt; Value
+<span class="lineno">  153 </span><span class="decl"><span class="istickedoff">attachmentErrorJson e = case apiErrorJson (codeForStatus (attachmentErrorStatus e)) (attachmentErrorMessage e) of</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">Object o -&gt; Object (KeyMap.insert &quot;reason&quot; (String (attachmentErrorReason e)) o)</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="istickedoff">other -&gt; <span class="nottickedoff">other</span></span></span>
+<span class="lineno">  156 </span>
+<span class="lineno">  157 </span>-- | What the upload route read from the request.
+<span class="lineno">  158 </span>data UploadRequest = UploadRequest
+<span class="lineno">  159 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_uploadRequest_name</span></span></span> :: !(Maybe Text)
+<span class="lineno">  160 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_uploadRequest_uploadId</span></span></span> :: !(Maybe Text)
+<span class="lineno">  161 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_uploadRequest_declaredType</span></span></span> :: !Text
+<span class="lineno">  162 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_uploadRequest_declaredLength</span></span></span> :: !(Maybe Int)
+<span class="lineno">  163 </span>  }
+<span class="lineno">  164 </span>
+<span class="lineno">  165 </span>-- | The reply for one attachment:
+<span class="lineno">  166 </span>-- @{attachmentId, name, size, kind, mediaType, path}@.
+<span class="lineno">  167 </span>attachmentJson :: AttachmentRef -&gt; Value
+<span class="lineno">  168 </span><span class="decl"><span class="istickedoff">attachmentJson r = object</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;attachmentId&quot; .= _attachmentRef_id r</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">, &quot;name&quot; .= _attachmentRef_name r</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">, &quot;size&quot; .= _attachmentRef_size r</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">, &quot;kind&quot; .= _attachmentRef_kind r</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">, &quot;mediaType&quot; .= _attachmentRef_mediaType r</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">, &quot;path&quot; .= uploadRelPath (_attachmentRef_file r)</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  176 </span>
+<span class="lineno">  177 </span>-- | Store one upload under the given limits. @readBody@ reads the request
+<span class="lineno">  178 </span>-- body up to the given number of bytes ('Left' when it is longer); @uio@ is
+<span class="lineno">  179 </span>-- the session's untrusted-side capability.
+<span class="lineno">  180 </span>handleUpload
+<span class="lineno">  181 </span>  :: AttachmentStore -&gt; AttachmentLimits -&gt; UntrustedIO -&gt; SessionId -&gt; UploadRequest
+<span class="lineno">  182 </span>  -&gt; (Int -&gt; IO (Either () ByteString))
+<span class="lineno">  183 </span>  -&gt; IO (Either AttachmentError AttachmentRef)
+<span class="lineno">  184 </span><span class="decl"><span class="istickedoff">handleUpload (AttachmentStore tv) limits uio sid req readBody =</span>
+<span class="lineno">  185 </span><span class="spaces">  </span><span class="istickedoff">case (_uploadRequest_uploadId req, _uploadRequest_name req) of</span>
+<span class="lineno">  186 </span><span class="spaces">    </span><span class="istickedoff">(Nothing, _) -&gt; pure (Left (AttBadRequest <span class="nottickedoff">&quot;uploadId is required&quot;</span>))</span>
+<span class="lineno">  187 </span><span class="spaces">    </span><span class="istickedoff">(_, Nothing) -&gt; <span class="nottickedoff">pure (Left (AttBadRequest &quot;name is required&quot;))</span></span>
+<span class="lineno">  188 </span><span class="spaces">    </span><span class="istickedoff">(Just rawId, Just rawName)</span>
+<span class="lineno">  189 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">T.null (T.strip rawName)</span> -&gt; <span class="nottickedoff">pure (Left (AttBadRequest &quot;name is required&quot;))</span></span>
+<span class="lineno">  190 </span><span class="spaces">      </span><span class="istickedoff">| maybe <span class="nottickedoff">False</span> (&gt; maxFile) (_uploadRequest_declaredLength req) -&gt; pure (Left (AttTooLarge maxFile))</span>
+<span class="lineno">  191 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; case mkUploadId rawId of</span>
+<span class="lineno">  192 </span><span class="spaces">          </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left (AttBadRequest e))</span></span>
+<span class="lineno">  193 </span><span class="spaces">          </span><span class="istickedoff">Right uid -&gt; do</span>
+<span class="lineno">  194 </span><span class="spaces">            </span><span class="istickedoff">claim &lt;- atomically (claimSlot (sid, uid))</span>
+<span class="lineno">  195 </span><span class="spaces">            </span><span class="istickedoff">case claim of</span>
+<span class="lineno">  196 </span><span class="spaces">              </span><span class="istickedoff">Left err -&gt; pure (Left err)</span>
+<span class="lineno">  197 </span><span class="spaces">              </span><span class="istickedoff">Right (Just ref) -&gt; pure (Right ref)</span>
+<span class="lineno">  198 </span><span class="spaces">              </span><span class="istickedoff">Right Nothing -&gt; do</span>
+<span class="lineno">  199 </span><span class="spaces">                </span><span class="istickedoff">r &lt;- storeUpload (sid, uid) rawName</span>
+<span class="lineno">  200 </span><span class="spaces">                </span><span class="istickedoff">atomically (finishSlot (sid, uid) r)</span>
+<span class="lineno">  201 </span><span class="spaces">                </span><span class="istickedoff">pure r</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  203 </span><span class="spaces">    </span><span class="istickedoff">maxFile = min attachmentBytesCeiling (_attachmentLimits_maxFileBytes limits)</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">limit = _attachmentLimits_maxUnsentBytesPerSession limits</span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">claimSlot key = do</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">st &lt;- readTVar tv</span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff">case Map.lookup key (_storeState_byUpload st) of</span>
+<span class="lineno">  208 </span><span class="spaces">        </span><span class="istickedoff">Just (SlotBusy _) -&gt; <span class="nottickedoff">pure (Left AttInProgress)</span></span>
+<span class="lineno">  209 </span><span class="spaces">        </span><span class="istickedoff">Just (SlotDone aid) -&gt; pure (Right (_stored_ref &lt;$&gt; Map.lookup aid (_storeState_byId st)))</span>
+<span class="lineno">  210 </span><span class="spaces">        </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  211 </span><span class="spaces">          </span><span class="istickedoff">| Just n &lt;- _uploadRequest_declaredLength req</span>
+<span class="lineno">  212 </span><span class="spaces">          </span><span class="istickedoff">, unsentBytes sid <span class="nottickedoff">key</span> st + n &gt; limit -&gt; pure (Left (AttSessionLimit limit))</span>
+<span class="lineno">  213 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  214 </span><span class="spaces">              </span><span class="istickedoff">writeTVar tv st { _storeState_byUpload = Map.insert key (SlotBusy 0) (_storeState_byUpload st) }</span>
+<span class="lineno">  215 </span><span class="spaces">              </span><span class="istickedoff">pure (Right Nothing)</span>
+<span class="lineno">  216 </span><span class="spaces">    </span><span class="istickedoff">-- Reserve the read bytes against the session's limit, or give the slot</span>
+<span class="lineno">  217 </span><span class="spaces">    </span><span class="istickedoff">-- up when they do not fit.</span>
+<span class="lineno">  218 </span><span class="spaces">    </span><span class="istickedoff">reserve key n = do</span>
+<span class="lineno">  219 </span><span class="spaces">      </span><span class="istickedoff">st &lt;- readTVar tv</span>
+<span class="lineno">  220 </span><span class="spaces">      </span><span class="istickedoff">if unsentBytes sid key st + n &gt; limit</span>
+<span class="lineno">  221 </span><span class="spaces">        </span><span class="istickedoff">then do</span>
+<span class="lineno">  222 </span><span class="spaces">          </span><span class="istickedoff">writeTVar tv st { _storeState_byUpload = Map.delete key (_storeState_byUpload st) }</span>
+<span class="lineno">  223 </span><span class="spaces">          </span><span class="istickedoff">pure False</span>
+<span class="lineno">  224 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  225 </span><span class="spaces">          </span><span class="istickedoff">writeTVar tv st { _storeState_byUpload = Map.insert key (SlotBusy n) (_storeState_byUpload st) }</span>
+<span class="lineno">  226 </span><span class="spaces">          </span><span class="istickedoff">pure True</span>
+<span class="lineno">  227 </span><span class="spaces">    </span><span class="istickedoff">finishSlot key = \case</span>
+<span class="lineno">  228 </span><span class="spaces">      </span><span class="istickedoff">Left _ -&gt; modifyTVar' tv $ \st -&gt;</span>
+<span class="lineno">  229 </span><span class="spaces">        </span><span class="istickedoff">st { _storeState_byUpload = Map.delete key (_storeState_byUpload st) }</span>
+<span class="lineno">  230 </span><span class="spaces">      </span><span class="istickedoff">Right ref -&gt; modifyTVar' tv $ \st -&gt; st</span>
+<span class="lineno">  231 </span><span class="spaces">        </span><span class="istickedoff">{ _storeState_byUpload = Map.insert key (SlotDone (_attachmentRef_id ref)) (_storeState_byUpload st)</span>
+<span class="lineno">  232 </span><span class="spaces">        </span><span class="istickedoff">, _storeState_byId = Map.insert (_attachmentRef_id ref) (Stored sid ref False) (_storeState_byId st)</span>
+<span class="lineno">  233 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  234 </span><span class="spaces">    </span><span class="istickedoff">storeUpload key rawName = do</span>
+<span class="lineno">  235 </span><span class="spaces">      </span><span class="istickedoff">eBody &lt;- readBody maxFile</span>
+<span class="lineno">  236 </span><span class="spaces">      </span><span class="istickedoff">case eBody of</span>
+<span class="lineno">  237 </span><span class="spaces">        </span><span class="istickedoff">Left () -&gt; pure (Left (AttTooLarge maxFile))</span>
+<span class="lineno">  238 </span><span class="spaces">        </span><span class="istickedoff">Right bytes -&gt; do</span>
+<span class="lineno">  239 </span><span class="spaces">          </span><span class="istickedoff">fits &lt;- atomically (reserve key (BS.length bytes))</span>
+<span class="lineno">  240 </span><span class="spaces">          </span><span class="istickedoff">if fits then writeUpload rawName bytes else pure (Left (AttSessionLimit limit))</span>
+<span class="lineno">  241 </span><span class="spaces">    </span><span class="istickedoff">writeUpload rawName bytes = do</span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="istickedoff">let digest = TE.decodeLatin1 (sha256Hash bytes)</span>
+<span class="lineno">  243 </span><span class="spaces">          </span><span class="istickedoff">(kind, mediaType) = classifyUpload (_uploadRequest_declaredType req) bytes</span>
+<span class="lineno">  244 </span><span class="spaces">          </span><span class="istickedoff">fmt = case (kind, sniffImage bytes) of</span>
+<span class="lineno">  245 </span><span class="spaces">            </span><span class="istickedoff">(KindImage, Just (f, _, _)) -&gt; Just f</span>
+<span class="lineno">  246 </span><span class="spaces">            </span><span class="istickedoff">_ -&gt; Nothing</span>
+<span class="lineno">  247 </span><span class="spaces">          </span><span class="istickedoff">name = uploadNameFor digest rawName fmt</span>
+<span class="lineno">  248 </span><span class="spaces">      </span><span class="istickedoff">stored &lt;- uioWriteUpload uio name bytes</span>
+<span class="lineno">  249 </span><span class="spaces">      </span><span class="istickedoff">ok &lt;- case stored of</span>
+<span class="lineno">  250 </span><span class="spaces">        </span><span class="istickedoff">Right _ -&gt; pure (Right ())</span>
+<span class="lineno">  251 </span><span class="spaces">        </span><span class="istickedoff">Left err -&gt; do</span>
+<span class="lineno">  252 </span><span class="spaces">          </span><span class="istickedoff">-- The stored name starts with the content hash, so the same</span>
+<span class="lineno">  253 </span><span class="spaces">          </span><span class="istickedoff">-- file uploaded again under a new uploadId lands on the same</span>
+<span class="lineno">  254 </span><span class="spaces">          </span><span class="istickedoff">-- name. That is fine when the file there is the same.</span>
+<span class="lineno">  255 </span><span class="spaces">          </span><span class="istickedoff">back &lt;- uioReadUpload uio name attachmentBytesCeiling</span>
+<span class="lineno">  256 </span><span class="spaces">          </span><span class="istickedoff">pure $ case back of</span>
+<span class="lineno">  257 </span><span class="spaces">            </span><span class="istickedoff">Right existing | <span class="tickonlytrue">sha256Hash existing == sha256Hash bytes</span> -&gt; Right ()</span>
+<span class="lineno">  258 </span><span class="spaces">            </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left (AttStoreFailed (renderUntrustedErr err))</span></span>
+<span class="lineno">  259 </span><span class="spaces">      </span><span class="istickedoff">case ok of</span>
+<span class="lineno">  260 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno">  261 </span><span class="spaces">        </span><span class="istickedoff">Right () -&gt; do</span>
+<span class="lineno">  262 </span><span class="spaces">          </span><span class="istickedoff">token &lt;- generateToken 12</span>
+<span class="lineno">  263 </span><span class="spaces">          </span><span class="istickedoff">pure (Right AttachmentRef</span>
+<span class="lineno">  264 </span><span class="spaces">            </span><span class="istickedoff">{ _attachmentRef_id = &quot;att_&quot; &lt;&gt; token</span>
+<span class="lineno">  265 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_name = displayName rawName</span>
+<span class="lineno">  266 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_file = name</span>
+<span class="lineno">  267 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_kind = kind</span>
+<span class="lineno">  268 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_mediaType = mediaType</span>
+<span class="lineno">  269 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_size = BS.length bytes</span>
+<span class="lineno">  270 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_sha256 = digest</span>
+<span class="lineno">  271 </span><span class="spaces">            </span><span class="istickedoff">, _attachmentRef_pixels = imageSizeOf <span class="nottickedoff">(_uploadRequest_declaredType req)</span> bytes</span>
+<span class="lineno">  272 </span><span class="spaces">            </span><span class="istickedoff">})</span></span>
+<span class="lineno">  273 </span>
+<span class="lineno">  274 </span>-- | Mark the given attachments as sent with a message to @sid@ and return
+<span class="lineno">  275 </span>-- them, or refuse the whole set: at most @maxFiles@, each uploaded to this
+<span class="lineno">  276 </span>-- session, none sent before, no id twice.
+<span class="lineno">  277 </span>takeAttachments :: AttachmentStore -&gt; Int -&gt; SessionId -&gt; [Text] -&gt; IO (Either AttachmentError [AttachmentRef])
+<span class="lineno">  278 </span><span class="decl"><span class="istickedoff">takeAttachments (AttachmentStore tv) maxFiles sid ids</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">| length ids &gt; maxFiles = pure (Left (AttTooMany maxFiles))</span>
+<span class="lineno">  280 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">nub ids /= ids</span> = <span class="nottickedoff">pure (Left (AttBadRequest &quot;an attachment is listed twice&quot;))</span></span>
+<span class="lineno">  281 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = atomically $ do</span>
+<span class="lineno">  282 </span><span class="spaces">      </span><span class="istickedoff">st &lt;- readTVar tv</span>
+<span class="lineno">  283 </span><span class="spaces">      </span><span class="istickedoff">let checkOne aid = case Map.lookup aid (_storeState_byId st) of</span>
+<span class="lineno">  284 </span><span class="spaces">            </span><span class="istickedoff">Just s | _stored_session s /= sid -&gt; Left AttUnknown</span>
+<span class="lineno">  285 </span><span class="spaces">                   </span><span class="istickedoff">| _stored_sent s -&gt; Left AttAlreadySent</span>
+<span class="lineno">  286 </span><span class="spaces">                   </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Right (_stored_ref s)</span>
+<span class="lineno">  287 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Left AttUnknown</span></span>
+<span class="lineno">  288 </span><span class="spaces">      </span><span class="istickedoff">case traverse checkOne ids of</span>
+<span class="lineno">  289 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  290 </span><span class="spaces">        </span><span class="istickedoff">Right refs -&gt; do</span>
+<span class="lineno">  291 </span><span class="spaces">          </span><span class="istickedoff">writeTVar tv st</span>
+<span class="lineno">  292 </span><span class="spaces">            </span><span class="istickedoff">{ _storeState_byId = foldr (Map.adjust (\s -&gt; s { _stored_sent = True })) (_storeState_byId st) ids }</span>
+<span class="lineno">  293 </span><span class="spaces">          </span><span class="istickedoff">pure (Right refs)</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span>-- | An attachment uploaded to @sid@ (sent or not), if the store knows it.
+<span class="lineno">  296 </span>lookupAttachment :: AttachmentStore -&gt; SessionId -&gt; Text -&gt; IO (Maybe AttachmentRef)
+<span class="lineno">  297 </span><span class="decl"><span class="istickedoff">lookupAttachment (AttachmentStore tv) sid aid = do</span>
+<span class="lineno">  298 </span><span class="spaces">  </span><span class="istickedoff">st &lt;- readTVarIO tv</span>
+<span class="lineno">  299 </span><span class="spaces">  </span><span class="istickedoff">pure $ case Map.lookup aid (_storeState_byId st) of</span>
+<span class="lineno">  300 </span><span class="spaces">    </span><span class="istickedoff">Just s | <span class="tickonlytrue">_stored_session s == sid</span> -&gt; Just (_stored_ref s)</span>
+<span class="lineno">  301 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+
+</pre>
+</body>
+</html>

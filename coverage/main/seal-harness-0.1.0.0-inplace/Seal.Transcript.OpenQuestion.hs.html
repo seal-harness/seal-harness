@@ -1,0 +1,83 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE PatternSynonyms #-}
+<span class="lineno">    3 </span>-- | Whether a conversation stands at a question the agent asked the person.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- An @ASK_HUMAN@ call's result is recorded only once it is answered, so a
+<span class="lineno">    6 </span>-- conversation whose newest message is the agent's call still waits for the
+<span class="lineno">    7 </span>-- answer. That is so after a restart too, when the gateway's own list of
+<span class="lineno">    8 </span>-- open questions is gone.
+<span class="lineno">    9 </span>module Seal.Transcript.OpenQuestion
+<span class="lineno">   10 </span>  ( waitsForAnswer
+<span class="lineno">   11 </span>  , sessionsWaitingForAnswer
+<span class="lineno">   12 </span>  ) where
+<span class="lineno">   13 </span>
+<span class="lineno">   14 </span>import Control.Exception (SomeException, catch)
+<span class="lineno">   15 </span>import Control.Monad (filterM)
+<span class="lineno">   16 </span>import Data.Set (Set)
+<span class="lineno">   17 </span>import Data.Set qualified as Set
+<span class="lineno">   18 </span>import Data.Text (Text)
+<span class="lineno">   19 </span>import Data.Text qualified as T
+<span class="lineno">   20 </span>import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+<span class="lineno">   21 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Seal.Core.Types (OpName (..))
+<span class="lineno">   24 </span>import Seal.Providers.Class (ContentBlock (..), Message, pattern Message, Role (..))
+<span class="lineno">   25 </span>import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvLines)
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>-- | Whether the newest message (the last one) is the agent asking.
+<span class="lineno">   28 </span>waitsForAnswer :: [Message] -&gt; Bool
+<span class="lineno">   29 </span><span class="decl"><span class="istickedoff">waitsForAnswer msgs = case reverse msgs of</span>
+<span class="lineno">   30 </span><span class="spaces">  </span><span class="istickedoff">(Message Assistant blocks : _) -&gt; any asks blocks</span>
+<span class="lineno">   31 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; False</span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   33 </span><span class="spaces">    </span><span class="istickedoff">asks (CbToolUse _ (OpName name) _) = name == &quot;ASK_HUMAN&quot;</span>
+<span class="lineno">   34 </span><span class="spaces">    </span><span class="istickedoff">asks _ = False</span></span>
+<span class="lineno">   35 </span>
+<span class="lineno">   36 </span>-- | The sessions under @root@ that wait for an answer, by directory name.
+<span class="lineno">   37 </span>-- Only each conversation's last line is decoded. A session that cannot be
+<span class="lineno">   38 </span>-- read is left out; it must not hide the others.
+<span class="lineno">   39 </span>sessionsWaitingForAnswer :: FilePath -&gt; IO (Set Text)
+<span class="lineno">   40 </span><span class="decl"><span class="istickedoff">sessionsWaitingForAnswer root = do</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">rootExists &lt;- doesDirectoryExist root</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">if not rootExists</span>
+<span class="lineno">   43 </span><span class="spaces">    </span><span class="istickedoff">then pure Set.empty</span>
+<span class="lineno">   44 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">   45 </span><span class="spaces">      </span><span class="istickedoff">names &lt;- listDirectory root</span>
+<span class="lineno">   46 </span><span class="spaces">      </span><span class="istickedoff">Set.fromList . map T.pack &lt;$&gt; filterM (waits . (root &lt;/&gt;)) names</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   48 </span><span class="spaces">    </span><span class="istickedoff">waits dir = readsAsWaiting dir `catch` <span class="nottickedoff">\(_ :: SomeException) -&gt; pure False</span></span>
+<span class="lineno">   49 </span><span class="spaces">    </span><span class="istickedoff">readsAsWaiting dir = do</span>
+<span class="lineno">   50 </span><span class="spaces">      </span><span class="istickedoff">let conv = dir &lt;/&gt; &quot;conversation.jsonl&quot;</span>
+<span class="lineno">   51 </span><span class="spaces">          </span><span class="istickedoff">idx = dir &lt;/&gt; &quot;conversation.idx&quot;</span>
+<span class="lineno">   52 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesFileExist conv</span>
+<span class="lineno">   53 </span><span class="spaces">      </span><span class="istickedoff">if not exists</span>
+<span class="lineno">   54 </span><span class="spaces">        </span><span class="istickedoff">then pure False</span>
+<span class="lineno">   55 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">   56 </span><span class="spaces">          </span><span class="istickedoff">_ &lt;- ensureIndex conv idx</span>
+<span class="lineno">   57 </span><span class="spaces">          </span><span class="istickedoff">n &lt;- convLineCount idx</span>
+<span class="lineno">   58 </span><span class="spaces">          </span><span class="istickedoff">if <span class="tickonlyfalse">n &lt;= 0</span></span>
+<span class="lineno">   59 </span><span class="spaces">            </span><span class="istickedoff">then <span class="nottickedoff">pure False</span></span>
+<span class="lineno">   60 </span><span class="spaces">            </span><span class="istickedoff">else either <span class="nottickedoff">(const False)</span> waitsForAnswer &lt;$&gt; readConvLines conv idx (n - 1) n</span></span>
+
+</pre>
+</body>
+</html>

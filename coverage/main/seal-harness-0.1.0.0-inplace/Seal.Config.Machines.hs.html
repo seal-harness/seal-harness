@@ -1,0 +1,518 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE PatternSynonyms #-}
+<span class="lineno">    3 </span>-- | The @machines.toml@ execution-machine registry: the named machines
+<span class="lineno">    4 </span>-- untrusted opcodes may run on, plus the pure resolution from the file's
+<span class="lineno">    5 </span>-- (mostly-optional) shape to a validated 'MachineRegistry'.
+<span class="lineno">    6 </span>--
+<span class="lineno">    7 </span>-- __Boot-only and agent-immutable.__ The file is a sibling of @security.toml@
+<span class="lineno">    8 </span>-- under @~\/.seal/@, created @0600@, and no opcode may read or write it. This
+<span class="lineno">    9 </span>-- module is therefore imported by boot, migration and the human-driven
+<span class="lineno">   10 </span>-- @seal machine@ command — never by @Seal.ISA.Ops.*@. The
+<span class="lineno">   11 </span>-- @CapabilityScopingWorkdirFsFailSpec@ guard asserts that mechanically.
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- == Why resolution is pure
+<span class="lineno">   14 </span>--
+<span class="lineno">   15 </span>-- 'resolveMachines' takes @allow_localhost@, the 'SealPaths' and the decoded
+<span class="lineno">   16 </span>-- 'MachinesConfig' as arguments and performs no IO. That keeps two config files
+<span class="lineno">   17 </span>-- ('security.toml' for the flag, 'machines.toml' for the machines) independently
+<span class="lineno">   18 </span>-- testable, and makes every refusal directly assertable without a boot.
+<span class="lineno">   19 </span>--
+<span class="lineno">   20 </span>-- == &quot;Configured but unusable&quot;
+<span class="lineno">   21 </span>--
+<span class="lineno">   22 </span>-- A machine may be present in the file and still not selectable (a missing
+<span class="lineno">   23 </span>-- field, a loopback host, a reserved name). Those land in 'regRejected' with a
+<span class="lineno">   24 </span>-- typed reason rather than being dropped silently, because the operator must be
+<span class="lineno">   25 </span>-- able to see why — and because the model-facing and operator-facing renderings
+<span class="lineno">   26 </span>-- of that reason differ (model sees the field name only, operator sees the
+<span class="lineno">   27 </span>-- value; see @Seal.ISA.Ops.Machine.renderMachineError@).
+<span class="lineno">   28 </span>module Seal.Config.Machines
+<span class="lineno">   29 </span>  ( MachineName
+<span class="lineno">   30 </span>  , mkMachineName
+<span class="lineno">   31 </span>  , machineNameText
+<span class="lineno">   32 </span>  , MachinesConfig (..)
+<span class="lineno">   33 </span>  , MachineFileConfig (..)
+<span class="lineno">   34 </span>  , defaultMachinesConfig
+<span class="lineno">   35 </span>  , MachinesConfigError (..)
+<span class="lineno">   36 </span>  , decodeMachinesConfig
+<span class="lineno">   37 </span>  , loadMachinesConfig
+<span class="lineno">   38 </span>  , saveMachinesConfig
+<span class="lineno">   39 </span>  , resolveMachinesForBoot
+<span class="lineno">   40 </span>  , resolveRegistryForSecurity
+<span class="lineno">   41 </span>  , machinesConfigCodec
+<span class="lineno">   42 </span>  , Selectable (..)
+<span class="lineno">   43 </span>  , selectables
+<span class="lineno">   44 </span>  , MachineTarget (..)
+<span class="lineno">   45 </span>  , MissingField (..)
+<span class="lineno">   46 </span>  , RejectReason (..)
+<span class="lineno">   47 </span>  , MachineRegistry (..)
+<span class="lineno">   48 </span>  , emptyRegistry
+<span class="lineno">   49 </span>  , resolveMachines
+<span class="lineno">   50 </span>  , isLoopbackHost
+<span class="lineno">   51 </span>  , localMachineName
+<span class="lineno">   52 </span>  ) where
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>import Control.Exception (IOException, try)
+<span class="lineno">   55 </span>import Data.Char (isAscii, isAlphaNum, isControl, isDigit)
+<span class="lineno">   56 </span>import Data.HashMap.Strict qualified as HashMap
+<span class="lineno">   57 </span>import Toml.Type.Key (pattern (:||))
+<span class="lineno">   58 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   59 </span>import Data.Map.Strict (Map)
+<span class="lineno">   60 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   61 </span>import Validation (Validation (..))
+<span class="lineno">   62 </span>import Data.Text (Text)
+<span class="lineno">   63 </span>import Data.Text qualified as T
+<span class="lineno">   64 </span>import Data.Text.IO qualified as TIO
+<span class="lineno">   65 </span>import System.Directory (doesFileExist)
+<span class="lineno">   66 </span>import Toml (TomlCodec, (.=))
+<span class="lineno">   67 </span>import Toml qualified
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>import Seal.Config.Paths (SealPaths, execKnownHostsPath, machinesFilePath)
+<span class="lineno">   70 </span>import Seal.Config.Security
+<span class="lineno">   71 </span>  ( SecurityConfig, allowLocalhostFromSecurity, writeSecretFile )
+<span class="lineno">   72 </span>import Seal.Tools.Exec.Types
+<span class="lineno">   73 </span>  ( SshConfig (..), mkSshHost, mkSshUser, mkRemotePath )
+<span class="lineno">   74 </span>
+<span class="lineno">   75 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   76 </span>-- MachineName
+<span class="lineno">   77 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>-- | A validated execution-machine name. Smart-constructed: the constructor is
+<span class="lineno">   80 </span>-- not exported, so a name from the model or from the TOML file can only become
+<span class="lineno">   81 </span>-- a 'MachineName' by passing 'mkMachineName'.
+<span class="lineno">   82 </span>--
+<span class="lineno">   83 </span>-- The charset is deliberately conservative — ASCII alphanumerics plus @-@, @_@
+<span class="lineno">   84 </span>-- and @.@ — because a name is simultaneously a TOML key, a @\/new -x@ value, a
+<span class="lineno">   85 </span>-- JSON-schema enum member, transcript metadata and a field in @session.json@.
+<span class="lineno">   86 </span>-- ASCII-only also removes any NFC-normalisation mismatch between the file and a
+<span class="lineno">   87 </span>-- model-supplied string.
+<span class="lineno">   88 </span>newtype MachineName = MachineName Text
+<span class="lineno">   89 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>-- | The reserved name for the harness machine itself. Never constructible via
+<span class="lineno">   92 </span>-- 'mkMachineName' — the implicit local machine is injected by resolution
+<span class="lineno">   93 </span>-- ('resolveMachines'), so no file can shadow it.
+<span class="lineno">   94 </span>localMachineName :: MachineName
+<span class="lineno">   95 </span><span class="decl"><span class="istickedoff">localMachineName = MachineName &quot;local&quot;</span></span>
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>machineNameText :: MachineName -&gt; Text
+<span class="lineno">   98 </span><span class="decl"><span class="istickedoff">machineNameText (MachineName t) = t</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>-- | Maximum name length. Long enough for any real host-derived label, short
+<span class="lineno">  101 </span>-- enough that a name is unambiguous in a schema enum.
+<span class="lineno">  102 </span>maxMachineNameLength :: Int
+<span class="lineno">  103 </span><span class="decl"><span class="istickedoff">maxMachineNameLength = 64</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>mkMachineName :: Text -&gt; Either Text MachineName
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">mkMachineName t</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">| T.null t =</span>
+<span class="lineno">  108 </span><span class="spaces">      </span><span class="istickedoff">Left <span class="nottickedoff">&quot;machine name is empty&quot;</span></span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">| T.length t &gt; maxMachineNameLength =</span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">Left <span class="nottickedoff">(&quot;machine name is longer than &quot; &lt;&gt; T.pack (show maxMachineNameLength) &lt;&gt; &quot; characters&quot;)</span></span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">| t == &quot;local&quot; =</span>
+<span class="lineno">  112 </span><span class="spaces">      </span><span class="istickedoff">Left &quot;machine name \&quot;local\&quot; is reserved for the harness machine&quot;</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">| t == &quot;.&quot; || t == &quot;..&quot; =</span>
+<span class="lineno">  114 </span><span class="spaces">      </span><span class="istickedoff">Left <span class="nottickedoff">&quot;machine name must not be \&quot;.\&quot; or \&quot;..\&quot;&quot;</span></span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">| T.head t == '-' =</span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff">Left <span class="nottickedoff">&quot;machine name must not start with '-'&quot;</span></span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">| T.head t == '.' =</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">Left <span class="nottickedoff">&quot;machine name must not start with '.'&quot;</span></span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">| T.any isBad t =</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">Left <span class="nottickedoff">&quot;machine name has invalid characters&quot;</span></span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">Right (MachineName t)</span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">-- Reject anything outside [A-Za-z0-9._-]. isControl covers \t,\n; the</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">-- isAscii/isAlphaNum test plus the explicit punctuation set rejects spaces,</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">-- slashes and non-ASCII.</span>
+<span class="lineno">  127 </span><span class="spaces">    </span><span class="istickedoff">isBad c = isControl c || not (isAscii c) || not (ok c)</span>
+<span class="lineno">  128 </span><span class="spaces">    </span><span class="istickedoff">ok c = isAlphaNum c || c == '-' || c == '_' || c == '.'</span></span>
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  131 </span>-- The file's shape
+<span class="lineno">  132 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>-- | The whole @machines.toml@ document. Both fields are optional, so an absent
+<span class="lineno">  135 </span>-- or empty file decodes to an empty registry rather than an error.
+<span class="lineno">  136 </span>data MachinesConfig = MachinesConfig
+<span class="lineno">  137 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">mcDefault</span></span></span>  :: !(Maybe Text)
+<span class="lineno">  138 </span>    -- ^ Name of the machine used when the operator does not choose one.
+<span class="lineno">  139 </span>    -- Deliberately 'Text', not 'MachineName': validation happens during
+<span class="lineno">  140 </span>    -- resolution so a bad default is a reported warning rather than a decode
+<span class="lineno">  141 </span>    -- failure that would make the whole file unusable.
+<span class="lineno">  142 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mcMachines</span></span></span> :: !(Map Text MachineFileConfig)
+<span class="lineno">  143 </span>    -- ^ Keyed by raw text for the same reason — 'mkMachineName' runs in
+<span class="lineno">  144 </span>    -- resolution, so one bad key does not discard the other machines.
+<span class="lineno">  145 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>defaultMachinesConfig :: MachinesConfig
+<span class="lineno">  148 </span><span class="decl"><span class="istickedoff">defaultMachinesConfig = MachinesConfig Nothing Map.empty</span></span>
+<span class="lineno">  149 </span>
+<span class="lineno">  150 </span>-- | One @[machines.\&lt;name\&gt;]@ table. Every field is optional at the TOML layer;
+<span class="lineno">  151 </span>-- resolution reports which required ones are missing. Fields stay lazy 'Maybe's
+<span class="lineno">  152 </span>-- to match the sibling codec records in this tree (e.g. the pre-split
+<span class="lineno">  153 </span>-- @[untrusted_execution.remote]@ table).
+<span class="lineno">  154 </span>data MachineFileConfig = MachineFileConfig
+<span class="lineno">  155 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">mfcHost</span></span></span>      :: Maybe Text
+<span class="lineno">  156 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mfcUser</span></span></span>      :: Maybe Text
+<span class="lineno">  157 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mfcPort</span></span></span>      :: Maybe Int
+<span class="lineno">  158 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mfcIdentity</span></span></span>  :: Maybe FilePath
+<span class="lineno">  159 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">mfcWorkspace</span></span></span> :: Maybe Text
+<span class="lineno">  160 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  161 </span>
+<span class="lineno">  162 </span>-- | A decode failure. Kept as a small ADT so the caller can render the
+<span class="lineno">  163 </span>-- tomland diagnostics verbatim (the security config does the same).
+<span class="lineno">  164 </span>newtype MachinesConfigError
+<span class="lineno">  165 </span>  = MceParse Text
+<span class="lineno">  166 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>-- | Decode @machines.toml@ contents. An empty document yields
+<span class="lineno">  169 </span>-- 'defaultMachinesConfig'.
+<span class="lineno">  170 </span>decodeMachinesConfig :: Text -&gt; Either MachinesConfigError MachinesConfig
+<span class="lineno">  171 </span><span class="decl"><span class="istickedoff">decodeMachinesConfig input =</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">case Toml.parse input of</span>
+<span class="lineno">  173 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; Left (MceParse (T.pack (show err)))</span>
+<span class="lineno">  174 </span><span class="spaces">    </span><span class="istickedoff">Right toml -&gt;</span>
+<span class="lineno">  175 </span><span class="spaces">      </span><span class="istickedoff">case Toml.runTomlCodec machinesConfigCodec (normalizeMachinesTable toml) of</span>
+<span class="lineno">  176 </span><span class="spaces">        </span><span class="istickedoff">Failure errs -&gt; <span class="nottickedoff">Left (MceParse (T.pack (show errs)))</span></span>
+<span class="lineno">  177 </span><span class="spaces">        </span><span class="istickedoff">Success cfg  -&gt; Right cfg</span></span>
+<span class="lineno">  178 </span>
+<span class="lineno">  179 </span>-- | Make the @machines@ node explicit before decoding.
+<span class="lineno">  180 </span>--
+<span class="lineno">  181 </span>-- tomland's 'Toml.tableMap' looks the @machines@ node up by requiring it to
+<span class="lineno">  182 </span>-- carry an explicit value in the parsed AST. A file that declares only
+<span class="lineno">  183 </span>-- @[machines.\&lt;name\&gt;]@ sub-tables — the idiomatic style, and the only style the
+<span class="lineno">  184 </span>-- shipped template and every hand-written file use — never writes a bare
+<span class="lineno">  185 </span>-- @[machines]@ header, so that node is /implicit/ in tomland's prefix tree and
+<span class="lineno">  186 </span>-- the lookup silently returns an /empty map/ instead of the sub-tables'
+<span class="lineno">  187 </span>-- contents.
+<span class="lineno">  188 </span>--
+<span class="lineno">  189 </span>-- That failure mode is quiet enough to be dangerous here: an empty machine map
+<span class="lineno">  190 </span>-- reads as &quot;no machines configured&quot;, which with @allow_localhost = false@ is
+<span class="lineno">  191 </span>-- the state that refuses to run anything. A file full of correct machines would
+<span class="lineno">  192 </span>-- be silently ignored. ('Seal.Config.File' normalizes @providers@ and
+<span class="lineno">  193 </span>-- @channels@ for exactly this reason.)
+<span class="lineno">  194 </span>--
+<span class="lineno">  195 </span>-- Round-tripped files (written by 'saveMachinesConfig') already carry the
+<span class="lineno">  196 </span>-- explicit node and pass through unchanged.
+<span class="lineno">  197 </span>normalizeMachinesTable :: Toml.TOML -&gt; Toml.TOML
+<span class="lineno">  198 </span><span class="decl"><span class="istickedoff">normalizeMachinesTable t =</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">t { Toml.tomlTables = HashMap.adjust explicitNode &quot;machines&quot; (Toml.tomlTables t) }</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">-- Collapse an implicit @machines@ 'Toml.Branch' into a single 'Toml.Leaf'</span>
+<span class="lineno">  202 </span><span class="spaces">    </span><span class="istickedoff">-- whose value embeds those children as its own tables, mirroring what a</span>
+<span class="lineno">  203 </span><span class="spaces">    </span><span class="istickedoff">-- bare @[machines]@ header would have produced.</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">explicitNode :: Toml.PrefixTree Toml.TOML -&gt; Toml.PrefixTree Toml.TOML</span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">explicitNode tree = case tree of</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">Toml.Branch pref Nothing children -&gt;</span>
+<span class="lineno">  207 </span><span class="spaces">        </span><span class="istickedoff">Toml.Leaf pref (mempty { Toml.tomlTables = children })</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">Toml.Branch _ (Just _) _ -&gt; <span class="nottickedoff">tree</span></span>
+<span class="lineno">  209 </span><span class="spaces">      </span><span class="istickedoff">Toml.Leaf (_ :|| [])  _  -&gt; tree</span>
+<span class="lineno">  210 </span><span class="spaces">      </span><span class="istickedoff">Toml.Leaf (_ :|| (p : ps)) v -&gt;</span>
+<span class="lineno">  211 </span><span class="spaces">        </span><span class="istickedoff">Toml.Leaf (&quot;machines&quot; :|| []) (mempty { Toml.tomlTables = Toml.single (p :|| ps) v })</span></span>
+<span class="lineno">  212 </span>
+<span class="lineno">  213 </span>machinesConfigCodec :: TomlCodec MachinesConfig
+<span class="lineno">  214 </span><span class="decl"><span class="istickedoff">machinesConfigCodec = MachinesConfig</span>
+<span class="lineno">  215 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;default&quot;) .= mcDefault</span>
+<span class="lineno">  216 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.tableMap Toml._KeyText (Toml.table machineFileCodec) &quot;machines&quot;</span>
+<span class="lineno">  217 </span><span class="spaces">        </span><span class="istickedoff">.= mcMachines</span></span>
+<span class="lineno">  218 </span>
+<span class="lineno">  219 </span>machineFileCodec :: TomlCodec MachineFileConfig
+<span class="lineno">  220 </span><span class="decl"><span class="istickedoff">machineFileCodec = MachineFileConfig</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="istickedoff">&lt;$&gt; Toml.dioptional (Toml.text &quot;host&quot;)       .= mfcHost</span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;user&quot;)       .= mfcUser</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.int &quot;port&quot;)        .= mfcPort</span>
+<span class="lineno">  224 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.string &quot;identity&quot;) .= mfcIdentity</span>
+<span class="lineno">  225 </span><span class="spaces">  </span><span class="istickedoff">&lt;*&gt; Toml.dioptional (Toml.text &quot;workspace&quot;)  .= mfcWorkspace</span></span>
+<span class="lineno">  226 </span>
+<span class="lineno">  227 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  228 </span>-- Resolution
+<span class="lineno">  229 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  230 </span>
+<span class="lineno">  231 </span>-- | What the user (and the model, via the tool schema) may choose. A separate
+<span class="lineno">  232 </span>-- type from 'MachineTarget' because @local@ is not a constructible
+<span class="lineno">  233 </span>-- 'MachineName' — 'mkMachineName' reserves it — so the choosable set cannot be
+<span class="lineno">  234 </span>-- a @[MachineName]@ without either hardcoding the local row (and being unable
+<span class="lineno">  235 </span>-- to suppress it when the flag is off) or offering a machine the selector then
+<span class="lineno">  236 </span>-- rejects.
+<span class="lineno">  237 </span>data Selectable
+<span class="lineno">  238 </span>  = SelLocal
+<span class="lineno">  239 </span>  | SelMachine !MachineName
+<span class="lineno">  240 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  241 </span>
+<span class="lineno">  242 </span>-- | The choosable set, in a stable order: local first (it is the harness
+<span class="lineno">  243 </span>-- machine), then the rest by name. The order is the order the TUI prompt and
+<span class="lineno">  244 </span>-- the schema enum present, so it is pinned here rather than left to Map's
+<span class="lineno">  245 </span>-- internal ordering.
+<span class="lineno">  246 </span>selectables :: MachineRegistry -&gt; [Selectable]
+<span class="lineno">  247 </span><span class="decl"><span class="nottickedoff">selectables reg =</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="nottickedoff">let names = Map.keys (regMachines reg)</span>
+<span class="lineno">  249 </span><span class="spaces">      </span><span class="nottickedoff">hasLocal = localMachineName `elem` names</span>
+<span class="lineno">  250 </span><span class="spaces">      </span><span class="nottickedoff">others = filter (/= localMachineName) names</span>
+<span class="lineno">  251 </span><span class="spaces">  </span><span class="nottickedoff">in [SelLocal | hasLocal]</span>
+<span class="lineno">  252 </span><span class="spaces">       </span><span class="nottickedoff">&lt;&gt; map SelMachine others</span></span>
+<span class="lineno">  253 </span>
+<span class="lineno">  254 </span>-- | A selectable machine. 'MtSsh' carries no name — the name is the key of the
+<span class="lineno">  255 </span>-- 'regMachines' map, so a target cannot disagree with the key it was found
+<span class="lineno">  256 </span>-- under.
+<span class="lineno">  257 </span>data MachineTarget
+<span class="lineno">  258 </span>  = MtLocal
+<span class="lineno">  259 </span>  | MtSsh !SshConfig
+<span class="lineno">  260 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  261 </span>
+<span class="lineno">  262 </span>-- | Which required field a machine is missing.
+<span class="lineno">  263 </span>data MissingField
+<span class="lineno">  264 </span>  = MissingHost
+<span class="lineno">  265 </span>  | MissingUser
+<span class="lineno">  266 </span>  | MissingWorkspace
+<span class="lineno">  267 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  268 </span>
+<span class="lineno">  269 </span>-- | Why a configured machine is not selectable. Typed rather than 'Text' so the
+<span class="lineno">  270 </span>-- operator-facing rendering (which may name the value) and the model-facing
+<span class="lineno">  271 </span>-- rendering (which may name only the field) are two mechanical projections of
+<span class="lineno">  272 </span>-- one value instead of two hand-written strings that can drift.
+<span class="lineno">  273 </span>data RejectReason
+<span class="lineno">  274 </span>  = RrMissingField !MissingField
+<span class="lineno">  275 </span>  | RrLoopbackHost !Text
+<span class="lineno">  276 </span>    -- ^ Carries the host the operator actually wrote, so @127.0.0.1@ renders as
+<span class="lineno">  277 </span>    -- @127.0.0.1@ rather than a hardcoded @localhost@.
+<span class="lineno">  278 </span>  | RrInvalidHost !Text
+<span class="lineno">  279 </span>  | RrInvalidWorkspace !Text
+<span class="lineno">  280 </span>  | RrInvalidPort
+<span class="lineno">  281 </span>  | RrReservedName
+<span class="lineno">  282 </span>  | RrInvalidName !Text
+<span class="lineno">  283 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  284 </span>
+<span class="lineno">  285 </span>data MachineRegistry = MachineRegistry
+<span class="lineno">  286 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">regMachines</span></span></span> :: !(Map MachineName MachineTarget)
+<span class="lineno">  287 </span>    -- ^ Selectable machines. Includes the implicit local when permitted.
+<span class="lineno">  288 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">regRejected</span></span></span> :: !(Map MachineName RejectReason)
+<span class="lineno">  289 </span>    -- ^ Configured but unusable, with the reason.
+<span class="lineno">  290 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">regDefault</span></span></span>  :: !(Maybe MachineName)
+<span class="lineno">  291 </span>    -- ^ The configured default, only when it names a selectable machine.
+<span class="lineno">  292 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">regWarnings</span></span></span> :: ![Text]
+<span class="lineno">  293 </span>    -- ^ Diagnostics a pure resolver cannot log. The boot path prints them;
+<span class="lineno">  294 </span>    -- tests assert on them.
+<span class="lineno">  295 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  296 </span>
+<span class="lineno">  297 </span>emptyRegistry :: MachineRegistry
+<span class="lineno">  298 </span><span class="decl"><span class="nottickedoff">emptyRegistry = MachineRegistry Map.empty Map.empty Nothing []</span></span>
+<span class="lineno">  299 </span>
+<span class="lineno">  300 </span>-- | Resolve the decoded file plus @allow_localhost@ into the registry the
+<span class="lineno">  301 </span>-- dispatcher and session layer consume. Pure.
+<span class="lineno">  302 </span>--
+<span class="lineno">  303 </span>-- Rules, in order (the order matters for the operator's error message):
+<span class="lineno">  304 </span>--
+<span class="lineno">  305 </span>--   1. Validate the name. A name that fails 'mkMachineName' — or that is the
+<span class="lineno">  306 </span>--      reserved @local@ — is rejected with 'RrInvalidName' / 'RrReservedName'.
+<span class="lineno">  307 </span>--   2. __Loopback guard before host validation.__ A loopback @host@ yields
+<span class="lineno">  308 </span>--      'RrLoopbackHost' carrying the configured text, so the operator sees
+<span class="lineno">  309 </span>--      &quot;host \&quot;localhost\&quot; is this machine&quot; rather than the generic
+<span class="lineno">  310 </span>--      &quot;invalid characters&quot; that 'mkSshHost' would produce.
+<span class="lineno">  311 </span>--   3. Field validation: required @host@/@user@/@workspace@, then @port@ range,
+<span class="lineno">  312 </span>--      then the smart constructors.
+<span class="lineno">  313 </span>--   4. Inject the implicit local machine iff @allow_localhost@.
+<span class="lineno">  314 </span>--   5. Resolve @default@; a default naming no selectable machine is dropped with
+<span class="lineno">  315 </span>--      a warning rather than failing the boot.
+<span class="lineno">  316 </span>resolveMachines
+<span class="lineno">  317 </span>  :: Bool               -- ^ @allow_localhost@
+<span class="lineno">  318 </span>  -&gt; SealPaths          -- ^ for the harness-owned @exec-known-hosts@ path
+<span class="lineno">  319 </span>  -&gt; MachinesConfig
+<span class="lineno">  320 </span>  -&gt; MachineRegistry
+<span class="lineno">  321 </span><span class="decl"><span class="istickedoff">resolveMachines allowLocalhost paths cfg =</span>
+<span class="lineno">  322 </span><span class="spaces">  </span><span class="istickedoff">let (machines, rejected) = foldl' step (Map.empty, Map.empty)</span>
+<span class="lineno">  323 </span><span class="spaces">                               </span><span class="istickedoff">(Map.toList (mcMachines cfg))</span>
+<span class="lineno">  324 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  325 </span><span class="spaces">      </span><span class="istickedoff">-- The implicit local machine. Injected AFTER the file's entries so a</span>
+<span class="lineno">  326 </span><span class="spaces">      </span><span class="istickedoff">-- [machines.local] table cannot shadow it (it is rejected above).</span>
+<span class="lineno">  327 </span><span class="spaces">      </span><span class="istickedoff">machinesWithLocal</span>
+<span class="lineno">  328 </span><span class="spaces">        </span><span class="istickedoff">| allowLocalhost = Map.insert localMachineName MtLocal machines</span>
+<span class="lineno">  329 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>      = machines</span>
+<span class="lineno">  330 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  331 </span><span class="spaces">      </span><span class="istickedoff">localWarnings</span>
+<span class="lineno">  332 </span><span class="spaces">        </span><span class="istickedoff">| Map.member localMachineName rejected =</span>
+<span class="lineno">  333 </span><span class="spaces">            </span><span class="istickedoff">[ &quot;machines.toml: the \&quot;local\&quot; machine is implicit; the &quot;</span>
+<span class="lineno">  334 </span><span class="spaces">                </span><span class="istickedoff">&lt;&gt; &quot;[machines.local] table was ignored. Use allow_localhost in &quot;</span>
+<span class="lineno">  335 </span><span class="spaces">                </span><span class="istickedoff">&lt;&gt; &quot;security.toml to permit local execution.&quot; ]</span>
+<span class="lineno">  336 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = []</span>
+<span class="lineno">  337 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  338 </span><span class="spaces">      </span><span class="istickedoff">(mDef, defWarnings) = resolveDefault (mcDefault cfg) machinesWithLocal rejected</span>
+<span class="lineno">  339 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  340 </span><span class="spaces">      </span><span class="istickedoff">step (ok, bad) (rawName, mfc) =</span>
+<span class="lineno">  341 </span><span class="spaces">        </span><span class="istickedoff">case mkMachineName rawName of</span>
+<span class="lineno">  342 </span><span class="spaces">          </span><span class="istickedoff">Left why -&gt; (ok, Map.insert (MachineName rawName) (RrInvalidName why) bad)</span>
+<span class="lineno">  343 </span><span class="spaces">          </span><span class="istickedoff">Right name -&gt;</span>
+<span class="lineno">  344 </span><span class="spaces">            </span><span class="istickedoff">case resolveMachine paths <span class="nottickedoff">name</span> mfc of</span>
+<span class="lineno">  345 </span><span class="spaces">              </span><span class="istickedoff">Right target -&gt; (Map.insert name target ok, bad)</span>
+<span class="lineno">  346 </span><span class="spaces">              </span><span class="istickedoff">Left reason  -&gt; (ok, Map.insert name reason bad)</span>
+<span class="lineno">  347 </span><span class="spaces">  </span><span class="istickedoff">in MachineRegistry</span>
+<span class="lineno">  348 </span><span class="spaces">       </span><span class="istickedoff">{ regMachines = machinesWithLocal</span>
+<span class="lineno">  349 </span><span class="spaces">       </span><span class="istickedoff">, regRejected = rejected</span>
+<span class="lineno">  350 </span><span class="spaces">       </span><span class="istickedoff">, regDefault  = mDef</span>
+<span class="lineno">  351 </span><span class="spaces">       </span><span class="istickedoff">, regWarnings = localWarnings &lt;&gt; defWarnings</span>
+<span class="lineno">  352 </span><span class="spaces">       </span><span class="istickedoff">}</span></span>
+<span class="lineno">  353 </span>
+<span class="lineno">  354 </span>-- | Resolve one machine's fields. 'Left' is a rejection reason, not a failure.
+<span class="lineno">  355 </span>resolveMachine :: SealPaths -&gt; MachineName -&gt; MachineFileConfig -&gt; Either RejectReason MachineTarget
+<span class="lineno">  356 </span><span class="decl"><span class="istickedoff">resolveMachine paths _name mfc =</span>
+<span class="lineno">  357 </span><span class="spaces">  </span><span class="istickedoff">case mfcHost mfc of</span>
+<span class="lineno">  358 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Left (RrMissingField MissingHost)</span>
+<span class="lineno">  359 </span><span class="spaces">    </span><span class="istickedoff">Just hostText</span>
+<span class="lineno">  360 </span><span class="spaces">      </span><span class="istickedoff">-- Rule 2: loopback BEFORE any host validation, so the message names the</span>
+<span class="lineno">  361 </span><span class="spaces">      </span><span class="istickedoff">-- condition the operator can act on.</span>
+<span class="lineno">  362 </span><span class="spaces">      </span><span class="istickedoff">| isLoopbackHost hostText -&gt; Left (RrLoopbackHost hostText)</span>
+<span class="lineno">  363 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; case mfcUser mfc of</span>
+<span class="lineno">  364 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; Left (RrMissingField MissingUser)</span>
+<span class="lineno">  365 </span><span class="spaces">          </span><span class="istickedoff">Just userText -&gt; case mfcWorkspace mfc of</span>
+<span class="lineno">  366 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; Left (RrMissingField MissingWorkspace)</span>
+<span class="lineno">  367 </span><span class="spaces">            </span><span class="istickedoff">Just wsText -&gt;</span>
+<span class="lineno">  368 </span><span class="spaces">              </span><span class="istickedoff">let port = fromMaybe 22 (mfcPort mfc)</span>
+<span class="lineno">  369 </span><span class="spaces">              </span><span class="istickedoff">in if port &lt; 1 || port &gt; 65535</span>
+<span class="lineno">  370 </span><span class="spaces">                   </span><span class="istickedoff">then Left RrInvalidPort</span>
+<span class="lineno">  371 </span><span class="spaces">                   </span><span class="istickedoff">else case (mkSshHost hostText, mkSshUser userText, mkRemotePath wsText) of</span>
+<span class="lineno">  372 </span><span class="spaces">                     </span><span class="istickedoff">(Left why, _, _) -&gt; <span class="nottickedoff">Left (RrInvalidHost why)</span></span>
+<span class="lineno">  373 </span><span class="spaces">                     </span><span class="istickedoff">(_, Left why, _) -&gt; <span class="nottickedoff">Left (RrInvalidHost why)</span></span>
+<span class="lineno">  374 </span><span class="spaces">                     </span><span class="istickedoff">(_, _, Left why) -&gt; <span class="nottickedoff">Left (RrInvalidWorkspace why)</span></span>
+<span class="lineno">  375 </span><span class="spaces">                     </span><span class="istickedoff">(Right host, Right user, Right ws) -&gt;</span>
+<span class="lineno">  376 </span><span class="spaces">                       </span><span class="istickedoff">Right (MtSsh SshConfig</span>
+<span class="lineno">  377 </span><span class="spaces">                         </span><span class="istickedoff">{ scHost       = host</span>
+<span class="lineno">  378 </span><span class="spaces">                         </span><span class="istickedoff">, scUser       = user</span>
+<span class="lineno">  379 </span><span class="spaces">                         </span><span class="istickedoff">, scPort       = port</span>
+<span class="lineno">  380 </span><span class="spaces">                         </span><span class="istickedoff">, scIdentity   = mfcIdentity mfc</span>
+<span class="lineno">  381 </span><span class="spaces">                         </span><span class="istickedoff">, scKnownHosts = execKnownHostsPath paths</span>
+<span class="lineno">  382 </span><span class="spaces">                         </span><span class="istickedoff">, scWorkspace  = ws</span>
+<span class="lineno">  383 </span><span class="spaces">                         </span><span class="istickedoff">})</span></span>
+<span class="lineno">  384 </span>
+<span class="lineno">  385 </span>-- | Resolve @default@. Only a name that is actually selectable survives;
+<span class="lineno">  386 </span>-- anything else is dropped with a warning, because a broken default must not
+<span class="lineno">  387 </span>-- stop the harness booting (the machines are still usable explicitly).
+<span class="lineno">  388 </span>resolveDefault
+<span class="lineno">  389 </span>  :: Maybe Text
+<span class="lineno">  390 </span>  -&gt; Map MachineName MachineTarget
+<span class="lineno">  391 </span>  -&gt; Map MachineName RejectReason
+<span class="lineno">  392 </span>  -&gt; (Maybe MachineName, [Text])
+<span class="lineno">  393 </span><span class="decl"><span class="istickedoff">resolveDefault Nothing _ _ = (Nothing, [])</span>
+<span class="lineno">  394 </span><span class="spaces"></span><span class="istickedoff">resolveDefault (Just rawName) machines rejected =</span>
+<span class="lineno">  395 </span><span class="spaces">  </span><span class="istickedoff">case mkMachineName rawName of</span>
+<span class="lineno">  396 </span><span class="spaces">    </span><span class="istickedoff">Left why -&gt;</span>
+<span class="lineno">  397 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">(Nothing, [&quot;machines.toml: default = \&quot;&quot; &lt;&gt; rawName &lt;&gt; &quot;\&quot; is not a valid machine name: &quot; &lt;&gt; why])</span></span>
+<span class="lineno">  398 </span><span class="spaces">    </span><span class="istickedoff">Right name</span>
+<span class="lineno">  399 </span><span class="spaces">      </span><span class="istickedoff">| Map.member name machines -&gt; (Just name, [])</span>
+<span class="lineno">  400 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">Map.member name rejected</span> -&gt;</span>
+<span class="lineno">  401 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">(Nothing, [&quot;machines.toml: default = \&quot;&quot; &lt;&gt; rawName</span></span>
+<span class="lineno">  402 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;\&quot; names a machine that is not usable; no default selected.&quot;])</span></span>
+<span class="lineno">  403 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt;</span>
+<span class="lineno">  404 </span><span class="spaces">          </span><span class="istickedoff">(Nothing, [&quot;machines.toml: default = \&quot;&quot; &lt;&gt; rawName</span>
+<span class="lineno">  405 </span><span class="spaces">                       </span><span class="istickedoff">&lt;&gt; &quot;\&quot; names no configured machine; no default selected.&quot;])</span></span>
+<span class="lineno">  406 </span>
+<span class="lineno">  407 </span>-- | Does this host text denote the harness machine? Used at config load for the
+<span class="lineno">  408 </span>-- obvious cases; the connect-time host-key comparison is the authoritative
+<span class="lineno">  409 </span>-- check for a name that merely resolves here.
+<span class="lineno">  410 </span>--
+<span class="lineno">  411 </span>-- Covers @localhost@, the whole @127.0.0.0\/8@ block, IPv6 loopback with and
+<span class="lineno">  412 </span>-- without brackets, and the unspecified addresses (@0.0.0.0@, @::@), which are
+<span class="lineno">  413 </span>-- refused because a wildcard is never a specific remote machine.
+<span class="lineno">  414 </span>isLoopbackHost :: Text -&gt; Bool
+<span class="lineno">  415 </span><span class="decl"><span class="istickedoff">isLoopbackHost raw =</span>
+<span class="lineno">  416 </span><span class="spaces">  </span><span class="istickedoff">let h = T.toLower (T.strip raw)</span>
+<span class="lineno">  417 </span><span class="spaces">      </span><span class="istickedoff">unbracketed = T.dropAround (\c -&gt; c == '[' || c == ']') h</span>
+<span class="lineno">  418 </span><span class="spaces">  </span><span class="istickedoff">in h == &quot;localhost&quot;</span>
+<span class="lineno">  419 </span><span class="spaces">     </span><span class="istickedoff">|| h == &quot;::1&quot;</span>
+<span class="lineno">  420 </span><span class="spaces">     </span><span class="istickedoff">|| h == &quot;::&quot;</span>
+<span class="lineno">  421 </span><span class="spaces">     </span><span class="istickedoff">|| h == &quot;0.0.0.0&quot;</span>
+<span class="lineno">  422 </span><span class="spaces">     </span><span class="istickedoff">|| unbracketed == &quot;::1&quot;</span>
+<span class="lineno">  423 </span><span class="spaces">     </span><span class="istickedoff">|| unbracketed == &quot;::&quot;</span>
+<span class="lineno">  424 </span><span class="spaces">     </span><span class="istickedoff">|| isIpv4Loopback unbracketed</span>
+<span class="lineno">  425 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  426 </span><span class="spaces">    </span><span class="istickedoff">-- 127.x.y.z, including the shorthand 127.1</span>
+<span class="lineno">  427 </span><span class="spaces">    </span><span class="istickedoff">isIpv4Loopback t =</span>
+<span class="lineno">  428 </span><span class="spaces">      </span><span class="istickedoff">case T.splitOn &quot;.&quot; t of</span>
+<span class="lineno">  429 </span><span class="spaces">        </span><span class="istickedoff">(&quot;127&quot; : rest) -&gt; not (null rest) &amp;&amp; all isOctet rest</span>
+<span class="lineno">  430 </span><span class="spaces">        </span><span class="istickedoff">_              -&gt; False</span>
+<span class="lineno">  431 </span><span class="spaces">    </span><span class="istickedoff">isOctet o = not (T.null o) &amp;&amp; T.all isDigit o</span></span>
+<span class="lineno">  432 </span>
+<span class="lineno">  433 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  434 </span>-- File IO and the boot entry point
+<span class="lineno">  435 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  436 </span>
+<span class="lineno">  437 </span>-- | Read @machines.toml@. A missing file is an empty configuration (the
+<span class="lineno">  438 </span>-- documented &quot;keeps working exactly as it does today&quot; case), not an error; a
+<span class="lineno">  439 </span>-- malformed file is 'Left' naming it, so the operator gets a boot error instead
+<span class="lineno">  440 </span>-- of silently losing every machine.
+<span class="lineno">  441 </span>loadMachinesConfig :: SealPaths -&gt; IO (Either Text MachinesConfig)
+<span class="lineno">  442 </span><span class="decl"><span class="istickedoff">loadMachinesConfig paths = do</span>
+<span class="lineno">  443 </span><span class="spaces">  </span><span class="istickedoff">let path = machinesFilePath paths</span>
+<span class="lineno">  444 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">  445 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  446 </span><span class="spaces">    </span><span class="istickedoff">then pure (Right defaultMachinesConfig)</span>
+<span class="lineno">  447 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  448 </span><span class="spaces">      </span><span class="istickedoff">read' &lt;- try (TIO.readFile path) :: IO (Either IOException Text)</span>
+<span class="lineno">  449 </span><span class="spaces">      </span><span class="istickedoff">pure $ case read' of</span>
+<span class="lineno">  450 </span><span class="spaces">        </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">Left (T.pack path &lt;&gt; &quot;: could not read: &quot; &lt;&gt; T.pack (show err))</span></span>
+<span class="lineno">  451 </span><span class="spaces">        </span><span class="istickedoff">Right contents -&gt; case decodeMachinesConfig contents of</span>
+<span class="lineno">  452 </span><span class="spaces">          </span><span class="istickedoff">Left (MceParse why) -&gt; Left (T.pack path &lt;&gt; &quot;: &quot; &lt;&gt; why)</span>
+<span class="lineno">  453 </span><span class="spaces">          </span><span class="istickedoff">Right cfg           -&gt; Right cfg</span></span>
+<span class="lineno">  454 </span>
+<span class="lineno">  455 </span>-- | Write @machines.toml@ through the same @0600@ / @O_NOFOLLOW@ primitive the
+<span class="lineno">  456 </span>-- other security-critical writers use.
+<span class="lineno">  457 </span>saveMachinesConfig :: SealPaths -&gt; MachinesConfig -&gt; IO (Either Text ())
+<span class="lineno">  458 </span><span class="decl"><span class="istickedoff">saveMachinesConfig paths cfg = do</span>
+<span class="lineno">  459 </span><span class="spaces">  </span><span class="istickedoff">let path = machinesFilePath paths</span>
+<span class="lineno">  460 </span><span class="spaces">      </span><span class="istickedoff">rendered = Toml.encode machinesConfigCodec cfg</span>
+<span class="lineno">  461 </span><span class="spaces">  </span><span class="istickedoff">outcome &lt;- try (writeSecretFile path rendered) :: IO (Either IOException ())</span>
+<span class="lineno">  462 </span><span class="spaces">  </span><span class="istickedoff">pure $ case outcome of</span>
+<span class="lineno">  463 </span><span class="spaces">    </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">Left (T.pack path &lt;&gt; &quot;: could not write: &quot; &lt;&gt; T.pack (show err))</span></span>
+<span class="lineno">  464 </span><span class="spaces">    </span><span class="istickedoff">Right () -&gt; Right ()</span></span>
+<span class="lineno">  465 </span>
+<span class="lineno">  466 </span>-- | Resolve the registry from the pair of files that decide it: the flag in
+<span class="lineno">  467 </span>-- @security.toml@ and the machines in @machines.toml@.
+<span class="lineno">  468 </span>--
+<span class="lineno">  469 </span>-- The one place the two-file coupling lives. Callers that already hold a
+<span class="lineno">  470 </span>-- 'SecurityConfig' (the boot paths, and the per-turn re-reads) use this rather
+<span class="lineno">  471 </span>-- than pairing 'allowLocalhostFromSecurity' with 'resolveMachinesForBoot'
+<span class="lineno">  472 </span>-- themselves, so no caller can accidentally resolve the machines against the
+<span class="lineno">  473 </span>-- wrong flag.
+<span class="lineno">  474 </span>resolveRegistryForSecurity
+<span class="lineno">  475 </span>  :: SealPaths -&gt; SecurityConfig -&gt; IO (Either Text MachineRegistry)
+<span class="lineno">  476 </span><span class="decl"><span class="istickedoff">resolveRegistryForSecurity paths secCfg =</span>
+<span class="lineno">  477 </span><span class="spaces">  </span><span class="istickedoff">resolveMachinesForBoot paths (allowLocalhostFromSecurity secCfg)</span></span>
+<span class="lineno">  478 </span>
+<span class="lineno">  479 </span>-- | The boot entry point: load both configuration files and resolve them into
+<span class="lineno">  480 </span>-- the registry every other layer consumes.
+<span class="lineno">  481 </span>--
+<span class="lineno">  482 </span>-- This is the function no other unit could be written against — a gate reviewer
+<span class="lineno">  483 </span>-- caught that revision 1 of the plan defined the resolver and the loader but
+<span class="lineno">  484 </span>-- never called either at startup.
+<span class="lineno">  485 </span>--
+<span class="lineno">  486 </span>-- A malformed @machines.toml@ fail-closes the boot with a message naming the
+<span class="lineno">  487 </span>-- file (mirroring @security.toml@'s precedent). A malformed @security.toml@ is
+<span class="lineno">  488 </span>-- treated as default-safe here; the existing boot paths already load and report
+<span class="lineno">  489 </span>-- that file separately.
+<span class="lineno">  490 </span>resolveMachinesForBoot :: SealPaths -&gt; Bool -&gt; IO (Either Text MachineRegistry)
+<span class="lineno">  491 </span><span class="decl"><span class="istickedoff">resolveMachinesForBoot paths allowLocalhost = do</span>
+<span class="lineno">  492 </span><span class="spaces">  </span><span class="istickedoff">loaded &lt;- loadMachinesConfig paths</span>
+<span class="lineno">  493 </span><span class="spaces">  </span><span class="istickedoff">pure $ case loaded of</span>
+<span class="lineno">  494 </span><span class="spaces">    </span><span class="istickedoff">Left err  -&gt; Left err</span>
+<span class="lineno">  495 </span><span class="spaces">    </span><span class="istickedoff">Right cfg -&gt; Right (resolveMachines allowLocalhost paths cfg)</span></span>
+
+</pre>
+</body>
+</html>

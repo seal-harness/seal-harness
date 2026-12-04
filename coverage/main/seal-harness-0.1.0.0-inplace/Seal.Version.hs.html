@@ -1,0 +1,82 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE CPP #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>{-# LANGUAGE TemplateHaskell #-}
+<span class="lineno">    4 </span>-- | The version of this build, for the Copy report: the package version, the
+<span class="lineno">    5 </span>-- commit it was built from, and the system it runs on.
+<span class="lineno">    6 </span>--
+<span class="lineno">    7 </span>-- The commit comes from @SEAL_GIT_COMMIT@ when the build is compiled. A
+<span class="lineno">    8 </span>-- value that isn't a plain hex commit id (or no value) reads as @unknown@,
+<span class="lineno">    9 </span>-- so nothing but an id can reach the report.
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- The version comes from Cabal's @CURRENT_PACKAGE_VERSION@ macro rather than
+<span class="lineno">   12 </span>-- from an @import Paths_seal_harness@, and that is deliberate. The @Paths_@
+<span class="lineno">   13 </span>-- module exists to expose the build's install prefix (@getBinDir@,
+<span class="lineno">   14 </span>-- @getLibDir@, @getDataDir@, ...), and it hard-codes that prefix as string
+<span class="lineno">   15 </span>-- literals. Importing it for @version@ alone links the whole module, so the
+<span class="lineno">   16 </span>-- prefix lands in the binary — on x86_64-linux @-split-sections@ drops the
+<span class="lineno">   17 </span>-- unused objects again, but GHC reports &quot;Object splitting supported: NO&quot; on
+<span class="lineno">   18 </span>-- aarch64-darwin, so a macOS release artifact ended up carrying five
+<span class="lineno">   19 </span>-- @\/nix\/store@ paths and failed @scripts\/check-portability.sh@. Nothing here
+<span class="lineno">   20 </span>-- wants the prefix; the macro has the version and no paths.
+<span class="lineno">   21 </span>--
+<span class="lineno">   22 </span>-- Do not &quot;simplify&quot; this back to the @Paths_@ import. It compiles, and it
+<span class="lineno">   23 </span>-- silently reintroduces the store paths on macOS only. 'Seal.VersionSpec'
+<span class="lineno">   24 </span>-- holds the guard.
+<span class="lineno">   25 </span>module Seal.Version
+<span class="lineno">   26 </span>  ( sealVersion
+<span class="lineno">   27 </span>  , sealCommit
+<span class="lineno">   28 </span>  , sealSystem
+<span class="lineno">   29 </span>  , commitFrom
+<span class="lineno">   30 </span>  ) where
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>import Data.Char (isHexDigit)
+<span class="lineno">   33 </span>import Data.Text (Text)
+<span class="lineno">   34 </span>import Data.Text qualified as T
+<span class="lineno">   35 </span>import Language.Haskell.TH.Syntax (lift, runIO)
+<span class="lineno">   36 </span>import System.Environment (lookupEnv)
+<span class="lineno">   37 </span>import System.Info (arch, os)
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>-- | The package version, e.g. @0.1.0.0@.
+<span class="lineno">   40 </span>--
+<span class="lineno">   41 </span>-- Cabal passes @-DCURRENT_PACKAGE_VERSION=&quot;0.1.0.0&quot;@ to every component it
+<span class="lineno">   42 </span>-- builds, so this tracks the @version:@ field with no second copy of it.
+<span class="lineno">   43 </span>sealVersion :: Text
+<span class="lineno">   44 </span><span class="decl"><span class="istickedoff">sealVersion = T.pack CURRENT_P</span></span>ACKAGE_VERSION
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>-- | The commit this build was made from, or @unknown@.
+<span class="lineno">   47 </span>sealCommit :: Text
+<span class="lineno">   48 </span><span class="decl"><span class="istickedoff">sealCommit = commitFrom $(runIO (lookupEnv &quot;SEAL_GIT_COMMIT&quot;) &gt;&gt;= lift)</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>-- | The operating system and processor, e.g. @linux-x86_64@.
+<span class="lineno">   51 </span>sealSystem :: Text
+<span class="lineno">   52 </span><span class="decl"><span class="istickedoff">sealSystem = T.pack (os &lt;&gt; &quot;-&quot; &lt;&gt; arch)</span></span>
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>-- | A commit id from the build's value: 7 to 40 hex digits, else @unknown@.
+<span class="lineno">   55 </span>commitFrom :: Maybe String -&gt; Text
+<span class="lineno">   56 </span><span class="decl"><span class="istickedoff">commitFrom (Just c)</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="istickedoff">| n &gt;= 7 &amp;&amp; n &lt;= 40 &amp;&amp; all isHexDigit c = T.toLower (T.pack c)</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">where n = length c</span>
+<span class="lineno">   59 </span><span class="spaces"></span><span class="istickedoff">commitFrom _ = &quot;unknown&quot;</span></span>
+
+</pre>
+</body>
+</html>

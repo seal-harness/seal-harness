@@ -1,0 +1,225 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Stateful, injectable host-key adoption (test seams + single-flight).
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- Opcode modules may not import this module (capability-scoping guard).
+<span class="lineno">    5 </span>module Seal.Tools.Exec.HostKeyAdoption.Internal
+<span class="lineno">    6 </span>  ( AdoptionState
+<span class="lineno">    7 </span>  , newAdoptionState
+<span class="lineno">    8 </span>  , HostKeyAdoptionConfig (..)
+<span class="lineno">    9 </span>  , newHostKeyAdoption
+<span class="lineno">   10 </span>  , cliHostKeyAdoptionConfig
+<span class="lineno">   11 </span>  ) where
+<span class="lineno">   12 </span>
+<span class="lineno">   13 </span>import Control.Concurrent.MVar
+<span class="lineno">   14 </span>  ( MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar
+<span class="lineno">   15 </span>  , tryPutMVar )
+<span class="lineno">   16 </span>import Control.Exception (IOException, onException, try)
+<span class="lineno">   17 </span>import Data.Map.Strict (Map)
+<span class="lineno">   18 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   19 </span>import Data.Maybe (mapMaybe)
+<span class="lineno">   20 </span>import Data.Text (Text)
+<span class="lineno">   21 </span>import Data.Text qualified as T
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Seal.Config.Machines (MachineName)
+<span class="lineno">   24 </span>import Seal.Core.Types (SessionId)
+<span class="lineno">   25 </span>import Seal.Tools.Exec.HostKeyAdoption
+<span class="lineno">   26 </span>  ( AdoptionOutcome (..)
+<span class="lineno">   27 </span>  , ConfirmOutcome (..)
+<span class="lineno">   28 </span>  , HostKeyAdoption
+<span class="lineno">   29 </span>  , HostKeyInfo (..)
+<span class="lineno">   30 </span>  , PinLookup (..)
+<span class="lineno">   31 </span>  , appendKeyToKnownHosts
+<span class="lineno">   32 </span>  , buildAdoptionPrompt
+<span class="lineno">   33 </span>  , defaultHostKeyPaths
+<span class="lineno">   34 </span>  , isSelfKeyBlob
+<span class="lineno">   35 </span>  , mkHostKeyAdoptionFromAction
+<span class="lineno">   36 </span>  , probeHostKey
+<span class="lineno">   37 </span>  , queryPinnedHost
+<span class="lineno">   38 </span>  )
+<span class="lineno">   39 </span>import Seal.Tools.Exec.Types (SshConfig (..), getSshHost)
+<span class="lineno">   40 </span>
+<span class="lineno">   41 </span>data AdoptionTables = AdoptionTables
+<span class="lineno">   42 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tInflight</span></span></span> :: Map FlightKey (MVar AdoptionOutcome)
+<span class="lineno">   43 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tOutcomes</span></span></span> :: Map (SessionId, MachineName) AdoptionOutcome
+<span class="lineno">   44 </span>  }
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>-- | Process-lifetime state. Construct once per process and share.
+<span class="lineno">   47 </span>newtype AdoptionState = AdoptionState { <span class="istickedoff"><span class="decl"><span class="istickedoff">asTables</span></span></span> :: MVar AdoptionTables }
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>type FlightKey = (MachineName, Text, Int)
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>newAdoptionState :: IO AdoptionState
+<span class="lineno">   52 </span><span class="decl"><span class="istickedoff">newAdoptionState = AdoptionState &lt;$&gt; newMVar (AdoptionTables Map.empty Map.empty)</span></span>
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>-- | The medium-supplied callbacks plus the injectable production seams.
+<span class="lineno">   55 </span>data HostKeyAdoptionConfig = HostKeyAdoptionConfig
+<span class="lineno">   56 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">hkcProbe</span></span></span>     :: SshConfig -&gt; IO (Either Text HostKeyInfo)
+<span class="lineno">   57 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hkcPinLookup</span></span></span> :: SshConfig -&gt; IO PinLookup
+<span class="lineno">   58 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hkcSelfKey</span></span></span>   :: Text -&gt; IO Bool
+<span class="lineno">   59 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hkcConfirm</span></span></span>   :: SessionId -&gt; Text -&gt; IO ConfirmOutcome
+<span class="lineno">   60 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hkcNotify</span></span></span>    :: SessionId -&gt; MachineName -&gt; IO ()
+<span class="lineno">   61 </span>  }
+<span class="lineno">   62 </span>
+<span class="lineno">   63 </span>-- | Build a handle bound to the human-facing session @hsid@.
+<span class="lineno">   64 </span>newHostKeyAdoption
+<span class="lineno">   65 </span>  :: AdoptionState -&gt; SessionId -&gt; HostKeyAdoptionConfig -&gt; HostKeyAdoption
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">newHostKeyAdoption st hsid cfg =</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">mkHostKeyAdoptionFromAction (adopt st hsid cfg)</span></span>
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>-- | The CLI config: real probe/pin/self-key, medium-supplied confirm/notify.
+<span class="lineno">   70 </span>cliHostKeyAdoptionConfig
+<span class="lineno">   71 </span>  :: (SessionId -&gt; Text -&gt; IO ConfirmOutcome)
+<span class="lineno">   72 </span>  -&gt; (SessionId -&gt; MachineName -&gt; IO ())
+<span class="lineno">   73 </span>  -&gt; HostKeyAdoptionConfig
+<span class="lineno">   74 </span><span class="decl"><span class="nottickedoff">cliHostKeyAdoptionConfig confirm notify = HostKeyAdoptionConfig</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="nottickedoff">{ hkcProbe     = probeHostKey</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="nottickedoff">, hkcPinLookup = queryPinnedHost</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="nottickedoff">, hkcSelfKey   = isSelfKeyBlob defaultHostKeyPaths</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="nottickedoff">, hkcConfirm   = confirm</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="nottickedoff">, hkcNotify    = notify</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="nottickedoff">}</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>adopt
+<span class="lineno">   83 </span>  :: AdoptionState -&gt; SessionId -&gt; HostKeyAdoptionConfig
+<span class="lineno">   84 </span>  -&gt; SessionId -&gt; MachineName -&gt; SshConfig -&gt; IO AdoptionOutcome
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">adopt st hsid cfg _execSid name sshCfg = do</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">mStored &lt;- readStored st (hsid, name)</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">case mStored of</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">Just o  -&gt; pure o</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   90 </span><span class="spaces">      </span><span class="istickedoff">(isLeader, slot) &lt;- modifyMVar (asTables st) $ \t -&gt;</span>
+<span class="lineno">   91 </span><span class="spaces">        </span><span class="istickedoff">case Map.lookup (flightKey name sshCfg) (tInflight t) of</span>
+<span class="lineno">   92 </span><span class="spaces">          </span><span class="istickedoff">Just mv -&gt; pure (<span class="nottickedoff">t</span>, (False, mv))</span>
+<span class="lineno">   93 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">   94 </span><span class="spaces">            </span><span class="istickedoff">mv &lt;- newEmptyMVar</span>
+<span class="lineno">   95 </span><span class="spaces">            </span><span class="istickedoff">pure ( t { tInflight = Map.insert (flightKey name sshCfg) mv (tInflight t) }</span>
+<span class="lineno">   96 </span><span class="spaces">                 </span><span class="istickedoff">, (True, mv) )</span>
+<span class="lineno">   97 </span><span class="spaces">      </span><span class="istickedoff">if isLeader</span>
+<span class="lineno">   98 </span><span class="spaces">        </span><span class="istickedoff">then do</span>
+<span class="lineno">   99 </span><span class="spaces">          </span><span class="istickedoff">mNow &lt;- readStored st (<span class="nottickedoff">hsid</span>, <span class="nottickedoff">name</span>)</span>
+<span class="lineno">  100 </span><span class="spaces">          </span><span class="istickedoff">case mNow of</span>
+<span class="lineno">  101 </span><span class="spaces">            </span><span class="istickedoff">Just o -&gt; <span class="nottickedoff">do complete st hsid name sshCfg slot o; pure o</span></span>
+<span class="lineno">  102 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  103 </span><span class="spaces">              </span><span class="istickedoff">outcome &lt;- runChecks cfg hsid name sshCfg</span>
+<span class="lineno">  104 </span><span class="spaces">                           </span><span class="istickedoff">`onException` <span class="nottickedoff">complete st hsid name sshCfg slot ProbeFailed</span></span>
+<span class="lineno">  105 </span><span class="spaces">              </span><span class="istickedoff">complete st hsid name sshCfg slot outcome</span>
+<span class="lineno">  106 </span><span class="spaces">              </span><span class="istickedoff">pure outcome</span>
+<span class="lineno">  107 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  108 </span><span class="spaces">          </span><span class="istickedoff">outcome &lt;- readMVar slot</span>
+<span class="lineno">  109 </span><span class="spaces">          </span><span class="istickedoff">recordTerminal <span class="nottickedoff">st</span> <span class="nottickedoff">hsid</span> <span class="nottickedoff">name</span> outcome</span>
+<span class="lineno">  110 </span><span class="spaces">          </span><span class="istickedoff">pure outcome</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>complete
+<span class="lineno">  113 </span>  :: AdoptionState -&gt; SessionId -&gt; MachineName -&gt; SshConfig
+<span class="lineno">  114 </span>  -&gt; MVar AdoptionOutcome -&gt; AdoptionOutcome -&gt; IO ()
+<span class="lineno">  115 </span><span class="decl"><span class="istickedoff">complete st hsid name sshCfg slot outcome = do</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">modifyMVar_ (asTables st) $ \t -&gt;</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">pure t</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">{ tInflight = Map.delete (flightKey name sshCfg) (tInflight t)</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">, tOutcomes =</span>
+<span class="lineno">  120 </span><span class="spaces">          </span><span class="istickedoff">if terminal outcome</span>
+<span class="lineno">  121 </span><span class="spaces">            </span><span class="istickedoff">then Map.insert (hsid, name) outcome (tOutcomes t)</span>
+<span class="lineno">  122 </span><span class="spaces">            </span><span class="istickedoff">else tOutcomes t</span>
+<span class="lineno">  123 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">_ &lt;- tryPutMVar slot outcome</span>
+<span class="lineno">  125 </span><span class="spaces">  </span><span class="istickedoff">pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  126 </span>
+<span class="lineno">  127 </span>runChecks
+<span class="lineno">  128 </span>  :: HostKeyAdoptionConfig -&gt; SessionId -&gt; MachineName -&gt; SshConfig
+<span class="lineno">  129 </span>  -&gt; IO AdoptionOutcome
+<span class="lineno">  130 </span><span class="decl"><span class="istickedoff">runChecks cfg hsid name sshCfg = do</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">pin &lt;- hkcPinLookup cfg <span class="nottickedoff">sshCfg</span></span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">case pin of</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">LookupFailed -&gt; pure ProbeFailed</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">Pinned pinnedLines</span>
+<span class="lineno">  135 </span><span class="spaces">      </span><span class="istickedoff">| any isRevoked pinnedLines -&gt; pure DifferentKey</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  137 </span><span class="spaces">          </span><span class="istickedoff">eInfo &lt;- hkcProbe cfg <span class="nottickedoff">sshCfg</span></span>
+<span class="lineno">  138 </span><span class="spaces">          </span><span class="istickedoff">case eInfo of</span>
+<span class="lineno">  139 </span><span class="spaces">            </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure ProbeFailed</span></span>
+<span class="lineno">  140 </span><span class="spaces">            </span><span class="istickedoff">Right info -&gt;</span>
+<span class="lineno">  141 </span><span class="spaces">              </span><span class="istickedoff">if hkiKeyBlob info `elem` mapMaybe pinnedBlob pinnedLines</span>
+<span class="lineno">  142 </span><span class="spaces">                </span><span class="istickedoff">then selfGuard <span class="nottickedoff">(hkiKeyBlob info)</span></span>
+<span class="lineno">  143 </span><span class="spaces">                </span><span class="istickedoff">else pure DifferentKey</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">NoPins -&gt; do</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">eInfo &lt;- hkcProbe cfg <span class="nottickedoff">sshCfg</span></span>
+<span class="lineno">  146 </span><span class="spaces">      </span><span class="istickedoff">case eInfo of</span>
+<span class="lineno">  147 </span><span class="spaces">        </span><span class="istickedoff">Left _ -&gt; pure ProbeFailed</span>
+<span class="lineno">  148 </span><span class="spaces">        </span><span class="istickedoff">Right info0 -&gt; do</span>
+<span class="lineno">  149 </span><span class="spaces">          </span><span class="istickedoff">let info = info0 { hkiMachine = Just <span class="nottickedoff">name</span> }</span>
+<span class="lineno">  150 </span><span class="spaces">          </span><span class="istickedoff">self &lt;- hkcSelfKey cfg <span class="nottickedoff">(hkiKeyBlob info)</span></span>
+<span class="lineno">  151 </span><span class="spaces">          </span><span class="istickedoff">if self</span>
+<span class="lineno">  152 </span><span class="spaces">            </span><span class="istickedoff">then pure SelfKeyRefused</span>
+<span class="lineno">  153 </span><span class="spaces">            </span><span class="istickedoff">else do</span>
+<span class="lineno">  154 </span><span class="spaces">              </span><span class="istickedoff">answer &lt;- hkcConfirm cfg hsid <span class="nottickedoff">(buildAdoptionPrompt info)</span></span>
+<span class="lineno">  155 </span><span class="spaces">              </span><span class="istickedoff">case answer of</span>
+<span class="lineno">  156 </span><span class="spaces">                </span><span class="istickedoff">Confirmed -&gt; do</span>
+<span class="lineno">  157 </span><span class="spaces">                  </span><span class="istickedoff">eAppend &lt;- try (appendKeyToKnownHosts (scKnownHosts sshCfg) (hkiKeyLine info))</span>
+<span class="lineno">  158 </span><span class="spaces">                             </span><span class="istickedoff">:: IO (Either IOException (Either Text ()))</span>
+<span class="lineno">  159 </span><span class="spaces">                  </span><span class="istickedoff">case eAppend of</span>
+<span class="lineno">  160 </span><span class="spaces">                    </span><span class="istickedoff">Left _  -&gt; pure AppendFailed</span>
+<span class="lineno">  161 </span><span class="spaces">                    </span><span class="istickedoff">Right (Left _) -&gt; pure AppendFailed</span>
+<span class="lineno">  162 </span><span class="spaces">                    </span><span class="istickedoff">Right (Right _) -&gt; do</span>
+<span class="lineno">  163 </span><span class="spaces">                      </span><span class="istickedoff">_ &lt;- try (hkcNotify cfg <span class="nottickedoff">hsid</span> name) :: IO (Either IOException ())</span>
+<span class="lineno">  164 </span><span class="spaces">                      </span><span class="istickedoff">pure Adopted</span>
+<span class="lineno">  165 </span><span class="spaces">                </span><span class="istickedoff">Rejected        -&gt; pure Declined</span>
+<span class="lineno">  166 </span><span class="spaces">                </span><span class="istickedoff">ConfirmTimedOut -&gt; pure TimedOut</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff">selfGuard blob = do</span>
+<span class="lineno">  169 </span><span class="spaces">      </span><span class="istickedoff">self &lt;- hkcSelfKey cfg <span class="nottickedoff">blob</span></span>
+<span class="lineno">  170 </span><span class="spaces">      </span><span class="istickedoff">pure (if self then SelfKeyRefused else Adopted)</span></span>
+<span class="lineno">  171 </span>
+<span class="lineno">  172 </span>readStored :: AdoptionState -&gt; (SessionId, MachineName) -&gt; IO (Maybe AdoptionOutcome)
+<span class="lineno">  173 </span><span class="decl"><span class="istickedoff">readStored st k = Map.lookup k . tOutcomes &lt;$&gt; readMVar (asTables st)</span></span>
+<span class="lineno">  174 </span>
+<span class="lineno">  175 </span>recordTerminal :: AdoptionState -&gt; SessionId -&gt; MachineName -&gt; AdoptionOutcome -&gt; IO ()
+<span class="lineno">  176 </span><span class="decl"><span class="istickedoff">recordTerminal st hsid name o</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">terminal o</span> =</span>
+<span class="lineno">  178 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">modifyMVar_ (asTables st) $ \t -&gt;</span></span>
+<span class="lineno">  179 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">pure t { tOutcomes = Map.insert (hsid, name) o (tOutcomes t) }</span></span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  181 </span>
+<span class="lineno">  182 </span>terminal :: AdoptionOutcome -&gt; Bool
+<span class="lineno">  183 </span><span class="decl"><span class="istickedoff">terminal o = o `elem` [Declined, TimedOut, DifferentKey, SelfKeyRefused]</span></span>
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>flightKey :: MachineName -&gt; SshConfig -&gt; FlightKey
+<span class="lineno">  186 </span><span class="decl"><span class="istickedoff">flightKey name sshCfg = (name, getSshHost (scHost sshCfg), scPort sshCfg)</span></span>
+<span class="lineno">  187 </span>
+<span class="lineno">  188 </span>isRevoked :: Text -&gt; Bool
+<span class="lineno">  189 </span><span class="decl"><span class="istickedoff">isRevoked l = &quot;@revoked&quot; `T.isPrefixOf` T.strip l</span></span>
+<span class="lineno">  190 </span>
+<span class="lineno">  191 </span>pinnedBlob :: Text -&gt; Maybe Text
+<span class="lineno">  192 </span><span class="decl"><span class="istickedoff">pinnedBlob line =</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">case T.words (T.strip line) of</span>
+<span class="lineno">  194 </span><span class="spaces">    </span><span class="istickedoff">(_host : keyType : blob : _)</span>
+<span class="lineno">  195 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">looksLikeKeyType keyType</span> -&gt; Just blob</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">(keyType : blob : _)</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">looksLikeKeyType keyType</span> -&gt; <span class="nottickedoff">Just blob</span></span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  199 </span>
+<span class="lineno">  200 </span>looksLikeKeyType :: Text -&gt; Bool
+<span class="lineno">  201 </span><span class="decl"><span class="istickedoff">looksLikeKeyType t = any (`T.isPrefixOf` t)</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">[&quot;ssh-&quot;, <span class="nottickedoff">&quot;ecdsa-&quot;</span>, <span class="nottickedoff">&quot;sk-&quot;</span>, <span class="nottickedoff">&quot;rsa-&quot;</span>]</span></span>
+
+</pre>
+</body>
+</html>

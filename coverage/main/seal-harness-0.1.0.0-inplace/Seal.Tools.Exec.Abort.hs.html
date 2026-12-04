@@ -1,0 +1,193 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>-- | Session-scoped abort signals for tool-call cancellation.
+<span class="lineno">    2 </span>--
+<span class="lineno">    3 </span>-- Two layers:
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- 1. 'AbortFlag' — a per-session 'IORef' 'Bool'. The channel layer (Signal,
+<span class="lineno">    6 </span>--    CLI, Web) calls 'setAbort' when the user sends a stop/interrupt; the
+<span class="lineno">    7 </span>--    dispatch wrapper polls 'isAborted' during the three-way race (see
+<span class="lineno">    8 </span>--    'Seal.Tools.Exec.Timeout.runWithTimeoutAbortRetry'). 'clearAbort' fires
+<span class="lineno">    9 </span>--    once at 'runTurn' entry (before any tool call); a mid-turn abort keeps
+<span class="lineno">   10 </span>--    the flag set until the next turn begins.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- 2. 'SessionAbortRegistry' — a per-session map of 'AbortFlag's, keyed by
+<span class="lineno">   13 </span>--    'SessionId'. Mirrors 'Seal.Session.Lock.SessionLocks' (a @TVar (Map
+<span class="lineno">   14 </span>--    SessionId (MVar ()))@ lazily created per session). This registry is the
+<span class="lineno">   15 </span>--    vehicle for the web @POST /api/sessions/:id/stop@ endpoint: 'ApiDeps'
+<span class="lineno">   16 </span>--    has no 'AgentEnv' (it's constructed per-turn), so the abort flag must
+<span class="lineno">   17 </span>--    be looked up by session id rather than threaded through 'AgentEnv'
+<span class="lineno">   18 </span>--    alone. The CLI owns one session; the web gateway + inbox channels use
+<span class="lineno">   19 </span>--    the registry.
+<span class="lineno">   20 </span>--
+<span class="lineno">   21 </span>-- Security: the 'AbortFlag' constructor is NOT exported (design Blocker
+<span class="lineno">   22 </span>--    Resolution #6 — mirrors the 'UntrustedIO' capability-handle pattern at
+<span class="lineno">   23 </span>--    'Seal.Tools.Exec.UntrustedIO'). Only the smart constructors and
+<span class="lineno">   24 </span>--    accessors below are exported. This prevents an untrusted opcode from
+<span class="lineno">   25 </span>--    forging an 'AbortFlag' or pattern-matching out the 'IORef' to write
+<span class="lineno">   26 </span>--    directly, bypassing 'setAbort'. The 'SessionAbortRegistry' constructor
+<span class="lineno">   27 </span>--    is likewise unexported.
+<span class="lineno">   28 </span>module Seal.Tools.Exec.Abort
+<span class="lineno">   29 </span>  ( AbortFlag
+<span class="lineno">   30 </span>  , newAbortFlag
+<span class="lineno">   31 </span>  , isAborted
+<span class="lineno">   32 </span>  , setAbort
+<span class="lineno">   33 </span>  , clearAbort
+<span class="lineno">   34 </span>  , stopCount
+<span class="lineno">   35 </span>  , acceptedAfterStops
+<span class="lineno">   36 </span>  , beginTurn
+<span class="lineno">   37 </span>  , waitForAbort
+<span class="lineno">   38 </span>  , SessionAbortRegistry
+<span class="lineno">   39 </span>  , newSessionAbortRegistry
+<span class="lineno">   40 </span>  , lookupOrCreateAbortFlag
+<span class="lineno">   41 </span>  , setSessionAbort
+<span class="lineno">   42 </span>  , clearSessionAbort
+<span class="lineno">   43 </span>  ) where
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>import Control.Concurrent (threadDelay)
+<span class="lineno">   46 </span>import Control.Concurrent.STM
+<span class="lineno">   47 </span>  ( TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar )
+<span class="lineno">   48 </span>import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+<span class="lineno">   49 </span>import Data.Map.Strict (Map)
+<span class="lineno">   50 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   51 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   52 </span>
+<span class="lineno">   53 </span>import Seal.Core.Types (SessionId)
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>-- | A session-scoped abort flag. Set by the channel/user to cancel
+<span class="lineno">   56 </span>-- in-flight tool calls. Checked by the dispatch wrapper during the
+<span class="lineno">   57 </span>-- three-way race. The constructor is NOT exported (Blocker Resolution #6).
+<span class="lineno">   58 </span>--
+<span class="lineno">   59 </span>-- Besides the flag itself it counts how many times it was set, so a turn
+<span class="lineno">   60 </span>-- can tell whether a Stop arrived after its message was accepted (see
+<span class="lineno">   61 </span>-- 'acceptedAfterStops' and 'beginTurn').
+<span class="lineno">   62 </span>data AbortFlag = AbortFlag
+<span class="lineno">   63 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">afState</span></span></span>      :: !(IORef AbortState)
+<span class="lineno">   64 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">afAcceptedAt</span></span></span> :: !(Maybe Int)
+<span class="lineno">   65 </span>    -- ^ The stop count when this turn's message was accepted; 'Nothing'
+<span class="lineno">   66 </span>    -- for callers that don't track acceptance.
+<span class="lineno">   67 </span>  }
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>-- | The flag and the number of times it has been set.
+<span class="lineno">   70 </span>data AbortState = AbortState
+<span class="lineno">   71 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">asSet</span></span></span>   :: !Bool
+<span class="lineno">   72 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">asStops</span></span></span> :: !Int
+<span class="lineno">   73 </span>  }
+<span class="lineno">   74 </span>
+<span class="lineno">   75 </span>-- | Per-session abort registry (mirrors 'SessionLocks' at
+<span class="lineno">   76 </span>-- &quot;Seal.Session.Lock&quot;). Maps each 'SessionId' to its 'AbortFlag', lazily
+<span class="lineno">   77 </span>-- created on first lookup. STM-backed so 'lookupOrCreateAbortFlag' is
+<span class="lineno">   78 </span>-- race-safe (two concurrent lookups for a new session won't create two
+<span class="lineno">   79 </span>-- flags — uses @modifyTVar'@ insert-if-absent semantics). The constructor
+<span class="lineno">   80 </span>-- is NOT exported.
+<span class="lineno">   81 </span>newtype SessionAbortRegistry = SessionAbortRegistry (TVar (Map SessionId AbortFlag))
+<span class="lineno">   82 </span>
+<span class="lineno">   83 </span>-- | Build a fresh, non-aborted flag.
+<span class="lineno">   84 </span>newAbortFlag :: IO AbortFlag
+<span class="lineno">   85 </span><span class="decl"><span class="istickedoff">newAbortFlag = do</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">ref &lt;- newIORef AbortState { asSet = False, asStops = 0 }</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">pure AbortFlag { afState = ref, afAcceptedAt = Nothing }</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>-- | Check whether the flag has been set.
+<span class="lineno">   90 </span>isAborted :: AbortFlag -&gt; IO Bool
+<span class="lineno">   91 </span><span class="decl"><span class="istickedoff">isAborted flag = asSet &lt;$&gt; readIORef (afState flag)</span></span>
+<span class="lineno">   92 </span>
+<span class="lineno">   93 </span>-- | Set the abort flag and count the stop.
+<span class="lineno">   94 </span>setAbort :: AbortFlag -&gt; IO ()
+<span class="lineno">   95 </span><span class="decl"><span class="istickedoff">setAbort flag = atomicModifyIORef' (afState flag) $ \s -&gt;</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">(s { asSet = True, asStops = asStops s + 1 }, ())</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>-- | Clear the abort flag (idempotent; a no-op on a fresh flag).
+<span class="lineno">   99 </span>clearAbort :: AbortFlag -&gt; IO ()
+<span class="lineno">  100 </span><span class="decl"><span class="istickedoff">clearAbort flag = atomicModifyIORef' (afState flag) $ \s -&gt; (s { asSet = False }, ())</span></span>
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>-- | How many times the flag has been set so far. Read when a message is
+<span class="lineno">  103 </span>-- accepted, before its turn waits for the session.
+<span class="lineno">  104 </span>stopCount :: AbortFlag -&gt; IO Int
+<span class="lineno">  105 </span><span class="decl"><span class="istickedoff">stopCount flag = asStops &lt;$&gt; readIORef (afState flag)</span></span>
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>-- | The same flag, seen by a turn whose message was accepted when
+<span class="lineno">  108 </span>-- 'stopCount' was @n@.
+<span class="lineno">  109 </span>acceptedAfterStops :: Int -&gt; AbortFlag -&gt; AbortFlag
+<span class="lineno">  110 </span><span class="decl"><span class="istickedoff">acceptedAfterStops n flag = flag { afAcceptedAt = Just n }</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>-- | Called once when a turn starts. Clears the flag, unless a Stop arrived
+<span class="lineno">  113 </span>-- after the turn's message was accepted: then the flag is left set, so the
+<span class="lineno">  114 </span>-- turn ends as stopped instead of running. A turn whose acceptance isn't
+<span class="lineno">  115 </span>-- tracked always clears it.
+<span class="lineno">  116 </span>beginTurn :: AbortFlag -&gt; IO ()
+<span class="lineno">  117 </span><span class="decl"><span class="istickedoff">beginTurn flag = atomicModifyIORef' (afState flag) $ \s -&gt;</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">case afAcceptedAt flag of</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">Just n | asStops s &gt; n -&gt; (s { asSet = True }, ())</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">_                      -&gt; (s { asSet = False }, ())</span></span>
+<span class="lineno">  121 </span>
+<span class="lineno">  122 </span>-- | Poll 'isAborted' every @pollMicros@ microseconds. Returns 'True' as
+<span class="lineno">  123 </span>-- soon as the flag is set. Used as the third participant in the three-way
+<span class="lineno">  124 </span>-- race (worker vs timeout vs abort-poll). The poll interval is passed in
+<span class="lineno">  125 </span>-- by the caller (defaults to @ttcAbortPollMicros@ = 100ms from
+<span class="lineno">  126 </span>-- 'Seal.Tools.Timeout.ToolTimeoutConfig').
+<span class="lineno">  127 </span>waitForAbort :: AbortFlag -&gt; Int -&gt; IO Bool
+<span class="lineno">  128 </span><span class="decl"><span class="istickedoff">waitForAbort flag pollMicros = do</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">aborted &lt;- isAborted flag</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">if aborted</span>
+<span class="lineno">  131 </span><span class="spaces">    </span><span class="istickedoff">then pure True</span>
+<span class="lineno">  132 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  133 </span><span class="spaces">      </span><span class="istickedoff">threadDelay pollMicros</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">waitForAbort flag <span class="nottickedoff">pollMicros</span></span></span>
+<span class="lineno">  135 </span>
+<span class="lineno">  136 </span>-- | Build a new empty registry.
+<span class="lineno">  137 </span>newSessionAbortRegistry :: IO SessionAbortRegistry
+<span class="lineno">  138 </span><span class="decl"><span class="istickedoff">newSessionAbortRegistry = SessionAbortRegistry &lt;$&gt; newTVarIO Map.empty</span></span>
+<span class="lineno">  139 </span>
+<span class="lineno">  140 </span>-- | Look up the 'AbortFlag' for a session, creating it on first use. The
+<span class="lineno">  141 </span>-- insert-if-absent is atomic via STM, so two concurrent lookups for a new
+<span class="lineno">  142 </span>-- session yield the same flag (no duplicate creation).
+<span class="lineno">  143 </span>lookupOrCreateAbortFlag :: SessionAbortRegistry -&gt; SessionId -&gt; IO AbortFlag
+<span class="lineno">  144 </span><span class="decl"><span class="istickedoff">lookupOrCreateAbortFlag (SessionAbortRegistry tv) sid = do</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">m &lt;- readTVarIO tv</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">case Map.lookup sid m of</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">Just flag -&gt; pure flag</span>
+<span class="lineno">  148 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  149 </span><span class="spaces">      </span><span class="istickedoff">flag &lt;- newAbortFlag</span>
+<span class="lineno">  150 </span><span class="spaces">      </span><span class="istickedoff">atomically $ do</span>
+<span class="lineno">  151 </span><span class="spaces">        </span><span class="istickedoff">m' &lt;- readTVar tv</span>
+<span class="lineno">  152 </span><span class="spaces">        </span><span class="istickedoff">-- insertIfAbsent semantics: if another thread won the race, use</span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">-- its flag; otherwise insert ours.</span>
+<span class="lineno">  154 </span><span class="spaces">        </span><span class="istickedoff">let flag' = fromMaybe flag (Map.lookup sid m')</span>
+<span class="lineno">  155 </span><span class="spaces">        </span><span class="istickedoff">writeTVar tv (Map.insert sid flag' m')</span>
+<span class="lineno">  156 </span><span class="spaces">        </span><span class="istickedoff">pure flag'</span></span>
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>-- | Set the abort flag for a session (creates the flag on first use).
+<span class="lineno">  159 </span>setSessionAbort :: SessionAbortRegistry -&gt; SessionId -&gt; IO ()
+<span class="lineno">  160 </span><span class="decl"><span class="istickedoff">setSessionAbort reg sid = do</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">flag &lt;- lookupOrCreateAbortFlag reg sid</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">setAbort flag</span></span>
+<span class="lineno">  163 </span>
+<span class="lineno">  164 </span>-- | Clear the abort flag for a session (creates the flag on first use if
+<span class="lineno">  165 </span>-- it doesn't exist, then clears it — equivalent to a no-op since a fresh
+<span class="lineno">  166 </span>-- flag is already clear).
+<span class="lineno">  167 </span>clearSessionAbort :: SessionAbortRegistry -&gt; SessionId -&gt; IO ()
+<span class="lineno">  168 </span><span class="decl"><span class="istickedoff">clearSessionAbort reg sid = do</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">flag &lt;- lookupOrCreateAbortFlag reg sid</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">clearAbort flag</span></span>
+
+</pre>
+</body>
+</html>
