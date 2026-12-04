@@ -19,13 +19,20 @@ import { defaultModelText, isTyped, restoredModel, usableProviders, type ModelFa
 import { branchProblem, repoProblem, type RepoFacts } from '../../core/sessions/repo'
 import { agentFileFrom, needsSetup, PASTED_AGENT, prepareSession, setupFor, type AgentFile, type SetupApi } from '../../core/sessions/setup'
 import { createStart, onMachine, type StartState } from '../../core/sessions/start'
+import {
+  clearGuess, mergeGuesses, openFields, worthAsking,
+  type Baseline, type EffectiveCtx, type FormValues, type Touched,
+} from '../../core/sessions/suggest'
+import { createSuggestions } from '../../core/sessions/suggestions'
+import type { Guessable } from '../../core/api/suggest'
 import { usePorts, useStore } from '../bind/core'
-import { useLive } from '../bind/live'
+import { useFeature, useLive } from '../bind/live'
 import { AppLink } from '../kit/AppLink'
 import { BranchBox } from '../kit/BranchBox'
 import { ModelBox } from '../kit/ModelBox'
 import { RepoBox } from '../kit/RepoBox'
 import { navigate } from '../shell/router'
+import { GuessAnnouncer, GuessMark, guessMarkId } from './GuessMark'
 import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
 
 /** The draft of the first message lives beside the sessions' own drafts. */
@@ -39,17 +46,24 @@ const Down = () => (
 )
 const BARE = { border: 0, background: 'transparent', color: 'inherit', font: 'inherit', padding: 0, appearance: 'none' } as const
 
-function Picker({ label, value, onChange, options, mono, disabled }: {
-  label: string; value: string; onChange: (v: string) => void; options: { value: string; text: string }[]; mono?: boolean; disabled?: boolean
+/** A chip that can host a guess's marker. The marker may NOT go inside the
+ *  `<label>` (a button in a label activates the labelled control), so the label
+ *  moves inside a span and the marker sits beside it. */
+function Picker({ label, value, onChange, options, mono, disabled, mark }: {
+  label: string; value: string; onChange: (v: string) => void; options: { value: string; text: string }[]; mono?: boolean; disabled?: boolean; mark?: { marked: boolean; onClear: () => void }
 }) {
+  const id = mark && mark.marked ? guessMarkId(label.toLowerCase()) : undefined
   return (
-    <label className="chip">
-      <span className="muted">{label}</span>
-      <select aria-label={label} className={mono ? 'mono' : undefined} style={BARE} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        {options.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
-      </select>
-      <Down />
-    </label>
+    <span className="chip">
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'inherit' }}>
+        <span className="muted">{label}</span>
+        <select aria-label={label} aria-describedby={id} className={mono ? 'mono' : undefined} style={BARE} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+          {options.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
+        </select>
+        <Down />
+      </label>
+      {mark && <GuessMark field={label.toLowerCase()} marked={mark.marked} onClear={mark.onClear} />}
+    </span>
   )
 }
 
@@ -231,9 +245,15 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const machine = chosenMachine(picker, machineChoice)
   const [repo, setRepoState] = useState('')
   // What was chosen when a session was last started comes back, unless something was chosen here already.
-  const touched = useRef({ model: false, repo: false, restored: false })
+  // `touched` covers all four guessed fields: a hand-set field is never
+  // overwritten by a later proposal, and "None" is a hand-set state too (it is
+  // the one way to run without an agent, so a guess must not undo it).
+  const touched = useRef({ model: false, repo: false, agent: false, machine: false, restored: false })
   const setModel = (m: ModelOption | null) => { touched.current.model = true; setModelState(m) }
   const setRepo = (r: string) => { touched.current.repo = true; setRepoState(r) }
+  const setAgent = (id: string | null) => { touched.current.agent = true; setAgentId(id) }
+  const setNoAgentChosen = (on: boolean) => { touched.current.agent = true; setNoAgent(on) }
+  const setMachine = (m: string | null) => { touched.current.machine = true; setMachineChoice(m) }
   const ready = remembered !== undefined && providersNow.phase === 'ready' && modelsNow.phase === 'ready'
   useEffect(() => {
     if (!ready || touched.current.restored) return
@@ -252,6 +272,13 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const branchList = useStore(branchLoader)
   const [frontMatter, setFrontMatter] = useState(true)
   const [agentFile, setAgentFile] = useState<AgentFile | null>(null)
+  // The feature flag is a compile-time constant on the server today, so in a real
+  // build it is always on; "off" is exercised by stubbing the features list.
+  const suggestOn = useFeature('suggest')
+  const [suggestions] = useState(() => createSuggestions(ports, suggestOn))
+  const answer = useStore(suggestions)
+  const [guessed, setGuessed] = useState<ReadonlySet<Guessable>>(new Set())
+  const [announce, setAnnounce] = useState('')
   const hasRepo = repo.trim() !== ''
   const setupProblem = (hasRepo ? repoProblem(repo) : null) ?? (hasRepo ? branchProblem(branch) : null)
   const setupApi: SetupApi = {
@@ -330,6 +357,86 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   // An agent file stands in for the agent only without a repository.
   const fileUsed = agentFile !== null && !hasRepo
 
+  // The ask effect is declared AFTER the restoration effect above, so `restoredModel`
+  // has already run when the first proposal can merge (design §8.2 guard 5).
+  const formValues: FormValues = {
+    repo,
+    agentId,
+    noAgent,
+    model,
+    machine: machineChoice,
+  }
+  const baseline: Baseline = {
+    repo: remembered?.last?.repo ?? '',
+    model: restoredModel(remembered?.last ?? null, { providers: usable }),
+    // agent and machine have no remembered value, so clearing them empties them.
+  }
+  const shownControls = { machine: picker.shown, agentFile: fileUsed }
+  const openNow = openFields(formValues, touched.current as Touched, suggestions.cleared(), shownControls)
+  const ctx: EffectiveCtx = {
+    agents,
+    picker,
+    hasRepo,
+    noAgent,
+    defaultProvider,
+    defaultAgentId: def,
+    modelFacts: facts,
+  }
+  // Ask when the message settles. A command is not a task description, and three
+  // words leave a decision model too little to beat the remembered baseline.
+  const worthy = worthAsking(draft.text)
+  useEffect(() => {
+    if (!suggestOn || !worthy) return
+    suggestions.ask({ message: draft.text, open: openNow, known: hasRepo ? { repo: repo.trim() } : {} })
+    // Only the message, the open set and the known repo change the request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [suggestOn, worthy, draft.text, hasRepo, repo, openNow.join(',')])
+  // Merge an answer once both the form and the ask are settled. Guard 3 (a focused
+  // or open control) and guard 4 (past Start) are properties of this moment, so
+  // they are decided here rather than in the store.
+  useEffect(() => {
+    if (!suggestOn || !worthy) return
+    if (answer.suggestions === undefined || Object.keys(answer.suggestions).length === 0) return
+    if (!settled) return
+    const active = document.activeElement as Element | null
+    const chip = active?.closest('.chip') ?? null
+    const skip = new Set<Guessable>()
+    for (const g of ['repo', 'agent', 'model', 'machine'] as const) {
+      const label = chip?.querySelector(`[aria-label="${g === 'repo' ? 'Repository' : g === 'agent' ? 'Agent' : g === 'model' ? 'Model' : 'Machine'}"]`)
+      if (label !== null && label !== undefined) skip.add(g)
+    }
+    if (chip?.querySelector('[aria-expanded="true"]') != null) {
+      // A control with its list open must not have its rows replaced under the pointer.
+      for (const g of ['repo', 'model'] as const) skip.add(g)
+    }
+    const merged = mergeGuesses(formValues, baseline, answer.suggestions, touched.current as Touched, suggestions.cleared(), ctx, skip)
+    const changed: string[] = []
+    if (merged.values.repo !== formValues.repo) { setRepoState(merged.values.repo); changed.push('Repository') }
+    if (merged.values.agentId !== formValues.agentId || merged.values.noAgent !== formValues.noAgent) {
+      setAgentId(merged.values.agentId); setNoAgent(merged.values.noAgent); changed.push('Agent')
+    }
+    if (merged.values.model !== formValues.model) { setModelState(merged.values.model); changed.push('Model') }
+    if (merged.values.machine !== formValues.machine) { setMachineChoice(merged.values.machine); changed.push('Machine') }
+    // Carry a standing mark over when this answer changed nothing there, or the
+    // summary row would blink off between two identical answers.
+    setGuessed((prev) => new Set([...prev, ...merged.guessed]))
+    if (changed.length > 0) setAnnounce(`${changed.join(', ')} guessed.`)
+  }, [suggestOn, worthy, answer, settled, formValues.repo, formValues.agentId, formValues.noAgent, formValues.model, formValues.machine])
+  // Start is never delayed by a proposal, and nothing changes after it.
+  useEffect(() => {
+    if (!settled) suggestions.reset()
+  }, [settled, suggestions])
+  const clearOne = (g: Guessable) => {
+    suggestions.clear(g)
+    setGuessed((prev) => { const next = new Set(prev); next.delete(g); return next })
+    setAnnounce(`Cleared the guessed ${g}.`)
+  }
+  const clearAllGuesses = () => {
+    suggestions.clearAll([...guessed])
+    setGuessed(new Set())
+    setAnnounce('')
+  }
+
   return (
     <main className="main" aria-label="New session">
       <div className="page-head"><span className="t-head clip">New session</span></div>
@@ -350,12 +457,19 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           />
           <AttachedFiles tray={tray} provider={provider} waitsForSession={state.phase === 'idle' || state.phase === 'refused' || state.phase === 'creating' || state.phase === 'unsure' || state.phase === 'preparing'} />
           <div className="composer-bar" style={{ flexWrap: 'wrap' }}>
-            <RepoBox facts={repoFacts} value={repo} onChange={(u) => { setRepo(u); start.reset() }} disabled={busy} />
+            <RepoBox
+              facts={repoFacts}
+              value={repo}
+              onChange={(u) => { setRepo(u); start.reset() }}
+              disabled={busy}
+              mark={suggestOn ? { marked: guessed.has('repo'), onClear: () => { clearOne('repo'); setRepoState(clearGuess('repo', formValues, baseline).repo) } } : undefined}
+            />
             <Picker
               label="Agent"
               value={fileUsed ? '' : noAgent ? NONE : agentId ?? ''}
-              onChange={(v) => { setNoAgent(v === NONE); setAgentId(v === '' || v === NONE ? null : v) }}
+              onChange={(v) => { if (v === NONE) setNoAgentChosen(true); else { setNoAgentChosen(false); setAgent(v === '' ? null : v) } }}
               disabled={fileUsed}
+              mark={suggestOn ? { marked: guessed.has('agent'), onClear: () => { clearOne('agent'); const c = clearGuess('agent', formValues, baseline); setAgentId(c.agentId); setNoAgent(c.noAgent) } } : undefined}
               options={[
                 { value: '', text: fileUsed ? 'The agent file' : hasRepo ? `The repository's, else ${def ?? 'none'}` : def ? `Default (${def})` : NO_AGENT },
                 // With a default agent or a repository's own, "None" is the only way to start without one.
@@ -363,7 +477,13 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
                 ...agents.map((a) => ({ value: a.id, text: `${a.displayName ?? a.id}${a.isDefault ? ' (default)' : ''}` })),
               ]}
             />
-            <ModelBox facts={facts} value={model} onChange={setModel} disabled={busy} />
+            <ModelBox
+              facts={facts}
+              value={model}
+              onChange={setModel}
+              disabled={busy}
+              markModel={suggestOn ? { marked: guessed.has('model'), onClear: () => { clearOne('model'); setModelState(clearGuess('model', formValues, baseline).model) } } : undefined}
+            />
             {hasRepo && (
               <BranchBox list={branchList} value={branch} onChange={(b) => { setBranch(b); start.reset() }} disabled={busy} />
             )}
@@ -373,7 +493,8 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
                 mono
                 value={machine ?? ''}
                 disabled={busy}
-                onChange={(v) => setMachineChoice(v === '' ? null : v)}
+                onChange={(v) => setMachine(v === '' ? null : v)}
+                mark={suggestOn ? { marked: guessed.has('machine'), onClear: () => { clearOne('machine'); setMachineChoice(clearGuess('machine', formValues, baseline).machine) } } : undefined}
                 options={[{ value: '', text: picker.defaultName ? `Default (${picker.defaultName})` : 'Default' }, ...picker.names.map((n) => ({ value: n, text: n }))]}
               />
             )}
@@ -385,6 +506,13 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           <p className="hint">Runs the repository's .agents/agents.md when it has one, unless you choose an agent here.</p>
         ) : (
           <p className="hint">Agent and model come from setup unless you choose others here.</p>
+        )}
+        {suggestOn && (
+          <GuessAnnouncer
+            message={announce}
+            standing={guessed.size > 0}
+            onClearAll={clearAllGuesses}
+          />
         )}
         {repoFacts.failed && <p className="t-meta warn" role="status">Seal couldn't list the repositories from Settings. You can still type an address.</p>}
         {setupProblem && <p className="field-error" role="status">{setupProblem}</p>}

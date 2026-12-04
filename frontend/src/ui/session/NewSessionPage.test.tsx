@@ -1,0 +1,166 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ConnState } from '../../core/connection/socket'
+import { createDrafts } from '../../core/drafts/drafts'
+import { createFakePorts } from '../../core/connection/fakePorts'
+import { createStore } from '../../core/store'
+import type { LiveConnection } from '../../core/stream/live'
+import { LiveProvider } from '../bind/live'
+import { PortsProvider } from '../bind/core'
+import { HealthProvider } from '../health/context'
+import { AccessProvider } from '../shell/access'
+import { NewSessionPage } from './NewSessionPage'
+
+/**
+ * The page's harness: fake ports drive every request, `LiveProvider` carries the
+ * advertised feature list (in a production build `gatewayFeatures` is a
+ * compile-time constant, so "off" is only reachable by stubbing it here), and the
+ * fake clock is moved by hand so the settle delay is deterministic.
+ */
+function show({ features = ['suggest'], answer }: {
+  features?: string[]
+  answer?: (message: string) => unknown
+} = {}) {
+  const f = createFakePorts()
+  f.answerHttp((req) => {
+    if (req.path === '/api/agents') return { status: 200, body: [] }
+    if (req.path === '/api/providers') {
+      return { status: 200, body: [{ name: 'anthropic', isDefault: true, hasKey: true }] }
+    }
+    if (req.path === '/api/providers/models') {
+      return { status: 200, body: { providers: [{ name: 'anthropic', models: ['claude-sonnet-4'] }] } }
+    }
+    if (req.path === '/api/machines') {
+      return {
+        status: 200,
+        body: {
+          machines: [
+            { name: 'local', selectable: true },
+            { name: 'build-box', selectable: true },
+          ],
+          rejected: [],
+          default: 'local',
+          warnings: [],
+        },
+      }
+    }
+    if (req.path === '/api/repos') return { status: 200, body: [] }
+    if (req.path === '/api/ui/state') {
+      return { status: 200, body: { last_options: null, custom_models: [], repo_history: [] } }
+    }
+    if (req.path === '/api/sessions/suggest') {
+      const body = req.body as { message?: string } | undefined
+      return { status: 200, body: answer?.(body?.message ?? '') ?? {} }
+    }
+    return { status: 200, body: {} }
+  })
+  const live = {
+    state: createStore<ConnState>({ s: 'live' }),
+    catchingUp: createStore(false),
+    onFrame: () => () => {},
+    features: createStore(features),
+  } as unknown as LiveConnection
+  const drafts = createDrafts(f.ports.tabStore)
+  const page = () => (
+    <PortsProvider ports={f.ports}>
+      <LiveProvider live={live}>
+        <HealthProvider store={createStore(null)}>
+          <AccessProvider value={{ open: false, signOut: null }}>
+            <NewSessionPage drafts={drafts} first={false} />
+          </AccessProvider>
+        </HealthProvider>
+      </LiveProvider>
+    </PortsProvider>
+  )
+  const view = render(page())
+  /** Type a message, then let the settle window pass and the answer arrive. */
+  const typeAndSettle = async (text: string) => {
+    fireEvent.change(screen.getByLabelText('First message to the agent'), { target: { value: text } })
+    await act(async () => {
+      f.advance(1000)
+      for (let i = 0; i < 12; i += 1) await Promise.resolve()
+    })
+  }
+  return { f, view, drafts, typeAndSettle }
+}
+
+it('fills the fields the message and the history support, and marks them as guessed', async () => {
+  const { typeAndSettle } = show({
+    answer: () => ({
+      suggestions: {
+        repo: { value: 'https://github.com/acme/widgets', probability: 0.9 },
+        agent: { value: 'coder', probability: 0.9 },
+        model: { value: 'anthropic::claude-sonnet-4', probability: 0.9 },
+      },
+      skipped: {},
+    }),
+  })
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  // The repository field holds the guess...
+  expect(await screen.findByDisplayValue('https://github.com/acme/widgets')).toBeInTheDocument()
+  // ...and every filled field says so in plain text, not colour alone.
+  expect(screen.getAllByText('guessed').length).toBeGreaterThan(0)
+  expect(screen.getByRole('button', { name: 'Clear the guessed repository' })).toBeInTheDocument()
+})
+
+it('says nothing at all when no decision model is configured', async () => {
+  const { typeAndSettle } = show({ answer: () => ({ suggestions: {}, skipped: {}, why: 'not-configured' }) })
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  // The marker SLOT is always in the DOM while the feature is on (it reserves its
+  // width), so "marked" is a class, not presence. What must be absent is any
+  // marking: no visible guessmark, no summary row, no clear button.
+  expect(document.querySelector('.guessmark.guessed')).toBeNull()
+  expect(screen.queryByText(/Guessed from your message/)).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Clear the guessed/ })).toBeNull()
+})
+
+it('clears one guess back to the remembered value and announces it', async () => {
+  const { typeAndSettle } = show({
+    answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+  })
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  fireEvent.click(await screen.findByRole('button', { name: 'Clear the guessed repository' }))
+  // Clearing restores the remembered value (amendment A3) -- here there is none --
+  // and speaks once, naming what it took back.
+  await waitFor(() => expect(screen.getByText(/Cleared the guessed repo\./)).toBeInTheDocument())
+  expect(screen.queryByDisplayValue('https://github.com/acme/widgets')).toBeNull()
+})
+
+it('the clear button is never inside a label, so it cannot activate the control beside it', async () => {
+  const { typeAndSettle } = show({
+    answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+  })
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  const clear = await screen.findByRole('button', { name: 'Clear the guessed repository' })
+  expect(clear.closest('label')).toBeNull()
+})
+
+it('with the feature off, fills nothing and renders no marking element at all', async () => {
+  const { typeAndSettle } = show({
+    features: [],
+    answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+  })
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  // With the flag off the page is byte-identical to before the feature: not even
+  // the (hidden) marker slot exists.
+  expect(document.querySelector('.guessmark')).toBeNull()
+  expect(document.querySelector('.guessrow')).toBeNull()
+  expect(screen.queryByText(/Guessed from your message/)).toBeNull()
+  expect(screen.queryByDisplayValue('https://github.com/acme/widgets')).toBeNull()
+})
+
+it('a hand-changed field is left alone by a later answer', async () => {
+  const { typeAndSettle } = show({
+    answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+  })
+  const box = screen.getByLabelText('Repository')
+  fireEvent.change(box, { target: { value: 'https://github.com/me/mine' } })
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  expect(box).toHaveValue('https://github.com/me/mine')
+  expect(screen.queryByDisplayValue('https://github.com/acme/widgets')).toBeNull()
+})
+
+it('never answers for a message too short to be a task, so nothing is asked', async () => {
+  const { f, typeAndSettle } = show({ answer: () => ({ suggestions: {}, skipped: {} }) })
+  await typeAndSettle('fix build')
+  expect(f.requests.filter((r) => r.path === '/api/sessions/suggest')).toHaveLength(0)
+})
