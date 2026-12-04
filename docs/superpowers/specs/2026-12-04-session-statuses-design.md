@@ -419,12 +419,17 @@ foot controls.
 ### 4.4 Header — `ui/session/PageHead.tsx`
 
 `ArchiveControl` / `archiveProblem` are replaced by a `StatusControl`
-`{ status, state, set(s) }`. The `Archive` button, the `Archived` pill branch, the
-`stopThenArchive` dialog flow and `StopArchiveDialog`'s archive action are
-removed. `StopArchiveDialog` keeps only its Stop meaning, renamed accordingly, or
-is deleted if Stop is reachable directly — the working-session confirm exists
-because archiving a working session was destructive; a status change is not, so
-the confirm goes with it.
+`{ status, state, set(s) }`. The `Archive` button, the `stopThenArchive` flow and
+the `Archived` pill branch are removed.
+
+**`StopArchiveDialog` is deleted outright.** Read it and the reason is plain: it
+exists solely to warn that archiving a working session stops its turn
+("Stop before archiving?", "Stop and archive"), and every button in it is about
+archiving. A status change stops nothing, so there is nothing left for it to
+warn about — offering "Stop this turn" from a status menu would invent a
+destructive action the menu has no business performing. `Stop this turn` stays
+available on its own as the existing `btn-danger` in `PageHead` for a working
+session, which is exactly where it belongs.
 
 ### 4.5 Read-only removed — `ui/session/SessionPage.tsx`
 
