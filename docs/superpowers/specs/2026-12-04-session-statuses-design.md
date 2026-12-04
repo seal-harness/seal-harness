@@ -76,7 +76,8 @@ change to two surfaces the requirements freeze.
 | On disk | Result |
 |---|---|
 | `status` file, a known word | that status |
-| `status` file, unknown word (`"icebox"`, `"ARCHIVED"`, `""`, `"backlog "`) | `active` |
+| `status` file, unknown word (`"icebox"`, `"ARCHIVED"`, `"active-ish"`, `""`) | `active` |
+| `status` file, a known word plus trailing whitespace (`"backlog "`, `"done\n\n"`) | that status — `stripEnd` runs first |
 | `status` file unreadable (permissions, is a directory, invalid UTF-8) | `active` |
 | no `status` file, legacy `archived` marker | `done` |
 | neither | `active` |
@@ -84,12 +85,19 @@ change to two surfaces the requirements freeze.
 Requirements constraint: *"An unrecognised status on disk never breaks the bar."*
 
 **The write/read contract, stated because getting it wrong silently disables the
-whole feature.** The writer appends a single `` `\n` ``; the reader strips
-trailing whitespace with `T.stripEnd` **before** `parseSessionStatus`, which is
-otherwise exact. Without the strip, every status ever written would read back as
-`active` and the feature would be a no-op that passes a round-trip test which
-never touches the disk. `"backlog\n"` is therefore a *valid* on-disk value and is
-in the table above only as `"backlog "` (with a space) being invalid.
+whole feature.** The writer appends a single `` `\n` ``; the reader applies
+`T.stripEnd` **before** `parseSessionStatus`, which is otherwise exact
+(case-sensitive, no trimming of the front, so `" backlog"` stays invalid).
+
+`stripEnd` removes *all* trailing whitespace, not just the newline, so a file
+holding `"backlog "` or `"done\n\n"` reads as that status. That is deliberate —
+it makes the reader tolerant of a hand-edited file — and it is why the table above
+lists those as valid rather than as `active`. Without the strip, every status ever
+written would read back as `active`: a total no-op that a round-trip unit test
+which never touches the disk would happily pass.
+
+An earlier version of this section claimed `"backlog "` was invalid while also
+specifying `stripEnd`; the two cannot both hold. The table follows the code.
 
 **The catch must cover `UnicodeException`, not only `IOException`.**
 `Data.Text.IO.readFile` throws `UnicodeException` on invalid UTF-8, which is not
@@ -118,7 +126,7 @@ isParked             :: SessionStatus -> Bool         -- /= StActive
 list, because order is a product decision, not a `Bounded` accident. Note it
 includes `StActive` here: the menu for a parked row must offer Active, unlike
 #379 where `recent` was excluded. Filtering out the row's own status is the
-*frontend's* job (`5.2`), not the vocabulary's.
+*frontend's* job (§3.1's `parkingChoices`), not the vocabulary's.
 
 Hand-written wire codec, not derived from `Show` (house rule: `Show` is for
 debugging, not serialization).
@@ -216,6 +224,15 @@ app's Archived section — a change to an app the requirements say is not touche
 Populating it from `done` keeps that app showing something true, and it is also
 what makes a legacy-archived session reachable in both apps.
 
+**Stated cost, because it is a real two-app incoherence.** The requirement "the
+previous app is not touched" holds for its code and routes; it does **not** hold
+for what its user sees, and it cannot: the old app's `Unarchive` writes
+`archived=false`, which deletes the marker, while the `status` file still says
+`done` (§1.3's shadowing). So a session unarchived in the old app leaves its
+Archived list but stays Done in the new one. The old app is being removed, so this
+divergence is temporary and bounded — but it is behaviour, not a non-change, and
+recording it is cheaper than someone rediscovering it as a bug.
+
 **The partition input is `listSessions <> listArchivedSessions`.** Load-bearing
 and easy to miss: `listSessions` skips any session carrying an `archived` marker
 (`Store.hs:177`), and `listArchivedSessions` returns only those (`Store.hs:199`).
@@ -283,9 +300,18 @@ per §3.2. §6.1 says why the generators are new work.
 
 ### 2.5 Route — `PUT /api/sessions/:id/status`
 
-Body `{"status": "backlog"|"done"|"canceled"|"active"}`; answer
-`200 {"ok":true,"sessionStatus":"backlog"}`, `400` for an unknown word or a
-missing/wrong-typed field, `404` for an unknown session.
+Body `{"status": "backlog"|"done"|"canceled"|"active"}`. Answers:
+
+| Status | When |
+|---|---|
+| `200 {"ok":true,"sessionStatus":"backlog"}` | written |
+| `400` | invalid session id, then unknown/missing/wrong-typed `status` (id wins) |
+| `404` | no `session.json` on disk — **only** this |
+| `413` | body over the cap |
+| `500` | the write failed (`Left` from `updateSessionStatus`), fixed message |
+
+The `500` is the point of `Either Text Bool` (§2.2): without it a disk error is
+reported as `404`, which fabricates a fact about the session.
 
 **Five** edits, all required — the runtime does **not** use the typed route
 table, so missing the fourth is a silent 404:
@@ -331,10 +357,15 @@ present or future, can forget it. The residual is `OriginGuard`'s documented
 accept-without-Origin for non-browser clients, which applies equally to
 `/archived` today.
 
-**The endpoint does not touch tabs.** Under this model a status change is not a
+****The endpoint does not touch tabs.** Under this model a status change is not a
 tab operation. `/archived` today closes the tab; the new route has no such
-behaviour, and `PUT /archived` keeps its current behaviour untouched so the
-previous app is unaffected.
+behaviour.
+
+**`PUT /archived` is kept, unchanged, and that scopes §1.3.** The previous app
+calls it, so it must keep working: it still writes and deletes the marker as it
+does today. §1.3's "never written again" therefore means *this feature never
+writes a marker* — the legacy route is a separate, untouched writer, and a
+marker deletion by it is that route's own behaviour, not this design's.
 
 **Status is settable mid-turn.** Nothing in the handler consults turn state, and
 there is no `cancelSession` call. Requirement: *"Setting a status never blocks on
@@ -359,9 +390,18 @@ variants, so the write goes there, immediately before the `forkIOLogged`:
 when (shouldAutoTab meta) $ do        -- false for /bg: no write, no broadcast
   st <- readSessionStatus (sdPaths deps) sid'
   when (st /= StActive) $ do          -- already active: no write, no broadcast
-    void (updateSessionStatus (sdPaths deps) sid' StActive)
-    triggerBroadcast deps
+    -- A failed promotion must not lose the message: the turn is what the
+    -- person asked for, and the status is a convenience. Log at WarningS
+    -- and carry on rather than failing the send.
+    r <- updateSessionStatus (sdPaths deps) sid' StActive
+    case r of
+      Right _  -> triggerBroadcast deps
+      Left err -> globalLogIO WarningS ("[send] could not promote session to active: " <> ls err)
 ```
+
+That `void` was unexplained in an earlier draft and is load-bearing: the handler
+distinguishes the two outcomes deliberately, so a status failure degrades the
+sidebar rather than rejecting a message the person already sent.
 
 `shouldAutoTab` is reused as the `/bg` test rather than adding a second
 `smChannel == "bg"` check, so "headless" keeps one definition. The already-active
@@ -540,16 +580,26 @@ the per-browser store that survives a restart, whereas `tabStore` is per tab.
 Filtering (requirement 9) is one pure function in `list.ts`:
 
 ```ts
-export function visible(g: SessionGroups, w: HistoryWindow, now: number): SessionGroups
+export function visible(
+  g: SessionGroups,
+  w: HistoryWindow,
+  now: number,
+  tabbed: ReadonlySet<string>,   // ids with an open tab, from `lists.tabs`
+): SessionGroups
 ```
 
-`visible` takes no needs-you set: `SessionGroups` already carries `needsYou` and
-`sessionKind` derives it from `lists.needsYouSessionIds`, so a second parameter
-would be two sources for one fact. It derives `keep` itself: **tabbed**, plus
-**waiting for you**. The rule is identical in every group, and that uniformity is
-the point — an earlier draft exempted them from `active` only, which contradicted
-"a session with an open tab or waiting for you stays visible at every setting"
-for `done` and `canceled`, and would have failed its own test.
+**`tabbed` has to be passed, and that is not redundancy.** `keep` is
+**tabbed ∪ needs-you**. Needs-you is derivable — `SessionGroups.needsYou` already
+holds it — but *tab presence is not on `SessionInfo` at all*; it lives on
+`Lists.tabs`, which `visible` never sees. An earlier draft declared the
+three-argument signature and then said `visible` "derives `keep` itself", which is
+impossible for half of `keep`: it would silently have thinned tabbed Done
+sessions, contradicting "a session with an open tab or waiting for you stays
+visible at every setting". The caller supplies `tabbed` from `lists.tabs`.
+
+The rule is identical in every group, and that uniformity is the point — an
+earlier draft exempted them from `active` only, which contradicted the same
+requirement for `done` and `canceled` and would have failed its own test.
 
 - `active`, `done`, `canceled` — filtered by `withinWindow`, except ids in `keep`.
 - `backlog` — **never** filtered, `keep` or not. Not decaying is what Backlog is
@@ -751,8 +801,8 @@ forbids in the visible product.
    and shows the error via the existing `ArchiveState`-style problem line, now
    `ParkingState`. At no point is a session in two sections or none — the rollback
    restores the previous grouping wholesale rather than patching it.
-5. **Harness and raw-shell rows are not listed at all** (§3.2 removes the
-   group), so they carry no status menu by construction.
+5. **Harness and raw-shell rows carry no status menu.** They are not sessions;
+   the `Harnesses` group is unchanged and keeps its own controls (§3.2).
 6. **`/bg` sessions are filtered out of the rail** by `smChannel == "bg"` in the
    partition (§2.4). This is new behaviour — they currently appear in Idle — and
    it is what makes requirement 8's second clause true rather than assumed.
@@ -807,9 +857,11 @@ The properties: no session in two buckets; the union is exactly the input minus
 ### 6.2 Backend
 
 `test/Seal/Session/StatusSpec.hs` (new): wire round-trip over the bounded enum;
-exact-lowercase rejection (`"Backlog"`, `"backlog "`, `"done "`, `"icebox"`,
+exact-lowercase rejection (`"Backlog"`, `"BACKLOG"`, `" backlog"`, `"icebox"`,
 `""`); `settableStatuses` covers every constructor exactly once, in declared
-order.
+order; and the `stripEnd` tolerance is its own test (`"backlog\n"`, `"done\n\n"`
+parse to their status), because it is the contract that keeps the feature
+working and an "assumed" version of it would be silently wrong.
 
 **Module wiring, all three places** (AGENTS.md "Adding a new module"), which an
 earlier draft left to the risk table:
