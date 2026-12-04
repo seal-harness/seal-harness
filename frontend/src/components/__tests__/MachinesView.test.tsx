@@ -222,12 +222,13 @@ describe('MachinesView edit', () => {
     render(<MachinesView />)
     fireEvent.click(screen.getByText('linux-builder'))
     await waitFor(() => expect(fetchMachine).toHaveBeenCalledWith('linux-builder'))
+    // The form may show defaults first; wait until every field holds the fetched detail.
     await waitFor(() => {
       expect((document.getElementById('machine-host') as HTMLInputElement).value).toBe('builder.example.com')
+      expect((document.getElementById('machine-user') as HTMLInputElement).value).toBe('seal')
+      expect((document.getElementById('machine-port') as HTMLInputElement).value).toBe('2222')
+      expect((document.getElementById('machine-workspace') as HTMLInputElement).value).toBe('/srv/seal/workspace')
     })
-    expect((document.getElementById('machine-user') as HTMLInputElement).value).toBe('seal')
-    expect((document.getElementById('machine-port') as HTMLInputElement).value).toBe('2222')
-    expect((document.getElementById('machine-workspace') as HTMLInputElement).value).toBe('/srv/seal/workspace')
   })
 
   it('renders the Name as read-only text (not an input) on edit', async () => {

@@ -237,7 +237,8 @@ fakeMeta :: SessionMeta
 fakeMeta =
   let sid = case mkSessionId "test" of Right s -> s; Left _ -> error "sid"
   in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+       Nothing
+       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
 -- | Build 'ApiDeps' with a REAL 'mkRepoRegistryHandle' (writing to a real
 -- @repos.toml@ in the temp dir) + an UNLOCKED fake in-memory vault. The
@@ -286,6 +287,8 @@ mkVaultDeps vr tmp = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
         , adSecurityConfig   = defaultSecurityConfig
         , adMkSessionExec    = Nothing
         }
@@ -336,6 +339,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 spec :: Spec

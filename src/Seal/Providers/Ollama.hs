@@ -16,8 +16,10 @@ module Seal.Providers.Ollama
   , ollamaHeaders
   , ollamaErrorText
   , unreachableMsg
+  , replyBrokeOffMsg
   , ollamaHttpExceptionMsg
   , encodeRequest
+  , showHasVision
   , encodeStreamRequest
   , decodeResponse
   , decodeStreamChunk
@@ -27,16 +29,17 @@ module Seal.Providers.Ollama
   , claimToolCallIds
   ) where
 
-import Control.Exception (try)
-import Control.Monad (void, unless)
+import Control.Exception (IOException, SomeException, fromException, try, tryJust)
 import Data.Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Aeson.Types (Parser, parseEither)
+import Data.Aeson.Types (Parser, parseEither, parseMaybe)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Base64 qualified as B64
 import Data.IORef (IORef, atomicModifyIORef')
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -49,6 +52,7 @@ import Network.HTTP.Types.Header (RequestHeaders)
 
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..))
 import Seal.Providers.Class
+import Seal.Providers.OpenRouter (ollamaCloudKeyCheck, runKeyCheck)
 import Seal.Security.Secrets (ApiKey, withApiKey)
 
 -- | Response timeout for Ollama @/api/chat@ requests, in microseconds.
@@ -136,19 +140,23 @@ encodeStreamRequest cr =
     other    -> other
 
 -- | Flatten one provider-agnostic message into zero or more Ollama messages.
--- A User message becomes a "user" message (its text, if any) followed by one
--- "tool" message per tool-result block. An Assistant message becomes one
+-- A User message becomes one "tool" message per tool-result block, right
+-- after the calls they answer, followed by a "user" message (its text, if
+-- any), so the person's words are the newest the model sees. An Assistant message becomes one
 -- "assistant" message carrying its text and any tool_calls.
 encMsg :: Message -> [Value]
 encMsg (Message User blocks) =
-  let texts = [t | CbText t <- blocks]
+  let attParts = [attachmentPart ref d | CbAttachment ref d <- blocks]
+      texts = [t | PartText t <- attParts] <> [t | CbText t <- blocks]
+      images = [TE.decodeLatin1 (B64.encode bs) | PartImage _ bs <- attParts]
+      imagesField = ["images" .= images | not (null images)]
       userMsg =
-        [ object ["role" .= ("user" :: Text), "content" .= T.intercalate "\n" texts]
-        | not (null texts) ]
+        [ object (["role" .= ("user" :: Text), "content" .= T.intercalate "\n" texts] <> imagesField)
+        | not (null texts) || not (null images) ]
       toolMsgs =
         [ object ["role" .= ("tool" :: Text), "content" .= renderToolContent isErr parts]
         | CbToolResult _ parts isErr <- blocks ]
-  in userMsg <> toolMsgs
+  in toolMsgs <> userMsg
 encMsg (Message Assistant blocks) =
   let content = T.intercalate "\n" [t | CbText t <- blocks]
       thinking = T.intercalate "\n" [t | CbThinking t <- blocks]
@@ -331,25 +339,56 @@ ollamaErrorText code body =
 
 -- | Transport failure (connection refused is the common "not running" case).
 -- The base URL is not secret.
+--
+-- The advice branches on the endpoint (#370): a local/custom daemon wants
+-- @ollama serve@, but an Ollama Cloud endpoint has no local daemon to start —
+-- telling an autonomous agent to start one there sends it chasing an
+-- unrelated failure. Cloud gets service-status + API-key guidance instead.
 unreachableMsg :: Text -> Text
 unreachableMsg base =
-  "could not reach Ollama at " <> base
-    <> " — is it running and the URL correct? (try: ollama serve)"
+  "could not reach Ollama at " <> base <> advice
+  where
+    advice
+      | ollamaNeedsKey base =
+          " — check the Ollama Cloud service status and the API key \
+          \(/provider add ollama), then send \"continue\" to retry."
+      | otherwise =
+          " — is it running and the URL correct? (try: ollama serve)"
+
+-- | A reply that started and then stopped before its done line. Ollama was
+-- reached, so this says nothing a connection failure says (and is not
+-- retried: the person already saw the start of the reply).
+replyBrokeOffMsg :: Text -> Text
+replyBrokeOffMsg base =
+  "the reply from Ollama at " <> base <> " broke off before it finished"
 
 -- | Render an 'HttpException' as a user-facing error. A response timeout
 -- (the model took longer than 'ollamaResponseTimeoutMicro' to generate)
 -- gets a distinct message so the user knows the daemon is running but the
 -- model was too slow — not that the daemon is down. Other transport errors
 -- (connection refused, etc.) use the generic 'unreachableMsg'.
+--
+-- The remediation also branches on the endpoint (#370): "switch to a
+-- faster/local model" is only meaningful when there is a local model to
+-- switch to. On Ollama Cloud it reads as an instruction to downgrade, so
+-- cloud timeouts point at the service and the key instead.
 ollamaHttpExceptionMsg :: Text -> HttpException -> Text
 ollamaHttpExceptionMsg base = \case
   HttpExceptionRequest _ ResponseTimeout ->
-    "Ollama response timed out after "
-      <> T.pack (show (ollamaResponseTimeoutMicro `div` 1_000_000))
-      <> "s — the model (likely a remote/cloud model with a large context) \
-         \took too long to respond. Try reducing the conversation context, \
-         \switching to a faster/local model, or send \"continue\" to retry."
+    "Ollama response timed out after " <> seconds <> "s — " <> remediation
   _ -> unreachableMsg base
+  where
+    seconds = T.pack (show (ollamaResponseTimeoutMicro `div` 1_000_000))
+    remediation
+      | ollamaNeedsKey base =
+          "the Ollama Cloud model took too long to respond. Try reducing \
+          \the conversation context, or check the Ollama Cloud service \
+          \status, or send \"continue\" to retry."
+      | otherwise =
+          "the model (likely a remote/cloud model with a large context) \
+          \took too long to respond. Try reducing the conversation \
+          \context, switching to a faster/local model, or send \
+          \\"continue\" to retry."
 
 -- HTTP round-trip ----------------------------------------------------------
 
@@ -416,6 +455,28 @@ listTags mgr base hdrs = do
         else pure $ Left $ ollamaErrorText code
           (TE.decodeUtf8With TEE.lenientDecode (BL.toStrict (responseBody resp)))
 
+-- | POST {base}/api/show for the model: does it list the @vision@
+-- capability? Any failure counts as no (fail-closed).
+showSupportsImages :: Manager -> Text -> ModelId -> RequestHeaders -> IO Bool
+showSupportsImages mgr base (ModelId model) hdrs = do
+  result <- try $ do
+    initReq <- parseRequest (T.unpack ("POST " <> stripTrailingSlash base <> "/api/show"))
+    httpLbs initReq
+      { requestHeaders = hdrs
+      , requestBody = RequestBodyLBS (encode (object ["model" .= model]))
+      } mgr
+  pure $ case result of
+    Left (_ :: HttpException) -> False
+    Right resp
+      | statusCode (responseStatus resp) /= 200 -> False
+      | otherwise -> maybe False showHasVision (decode (responseBody resp))
+
+-- | Whether an @/api/show@ reply lists the @vision@ capability.
+showHasVision :: Value -> Bool
+showHasVision v = case parseMaybe (withObject "show" (.: "capabilities")) v of
+  Just caps -> ("vision" :: Text) `elem` (caps :: [Text])
+  Nothing -> False
+
 parseTags :: Value -> Either Text [ModelId]
 parseTags = mapLeft T.pack . parseEither p
   where
@@ -428,6 +489,15 @@ parseTags = mapLeft T.pack . parseEither p
 
 instance Provider Ollama where
   listModels o = withHeaders o (listTags (olManager o) (olBaseUrl o))
+  modelListAsksProvider _ = True
+  -- With a key (ollama.com) the model list answers anyone, so it says
+  -- nothing about the key: @POST /api/me@ needs it. Without a key there is
+  -- nothing to check beyond the server answering.
+  checkKey o = case olApiKey o of
+    Nothing -> pure KeyProvenByList
+    Just _ -> withHeaders o $ \hdrs ->
+      runKeyCheck (olManager o) (ollamaCloudKeyCheck (olBaseUrl o)) hdrs
+  supportsImages o model = withHeaders o (showSupportsImages (olManager o) (olBaseUrl o) model)
   complete o cr =
     withHeaders o (\hdrs -> sendChat o hdrs cr)
   streamComplete o cr k =
@@ -453,7 +523,8 @@ sendChatStream o hdrs cr k = do
     withResponse req (olManager o) $ \resp -> do
       let code = statusCode (responseStatus resp)
       if code >= 200 && code <= 299
-        then streamBody (responseBody resp)
+        then fromRight (Left (replyBrokeOffMsg (olBaseUrl o)))
+               <$> tryJust bodyFailure (streamBody (responseBody resp))
         else do
           -- Non-2xx: read the body for the error message and return it
           -- directly (not via an exception).
@@ -465,6 +536,13 @@ sendChatStream o hdrs cr k = do
     Left (e :: HttpException) -> pure (Left (ollamaHttpExceptionMsg (olBaseUrl o) e))
     Right inner -> pure inner
   where
+    -- The connection lost while the body is read. Asynchronous exceptions
+    -- (a stop, a timeout) are not caught.
+    bodyFailure :: SomeException -> Maybe ()
+    bodyFailure e
+      | Just (_ :: HttpException) <- fromException e = Just ()
+      | Just (_ :: IOException) <- fromException e = Just ()
+      | otherwise = Nothing
     -- Read the response body chunk by chunk, decode each line as a JSON
     -- chunk, emit StreamEvents to the callback. Returns False immediately if
     -- the callback returns False (abort). Accumulates the final stop+usage
@@ -474,12 +552,11 @@ sendChatStream o hdrs cr k = do
         go buf st' = do
           chunk <- brRead body
           if BS.null chunk
-            then -- Stream ended without a done chunk; flush any remaining
-                 -- buffer as a text chunk and treat as a clean stop.
-                 do unless (BS.null buf) $
-                      do (_, events) <- processBuffer buf st'
-                         void (emitEvents events)
-                    pure (Right (StreamOutcome StopEnd (Usage 0 0)))
+            then -- The body ended: the last line may lack its newline. A
+                 -- body that ends before the done line broke off.
+                 do (_, events) <- if BS.null buf then pure (st', []) else processBuffer buf st'
+                    mOut <- emitEvents events
+                    pure (maybe (Left (replyBrokeOffMsg (olBaseUrl o))) Right mOut)
             else do
               let combined = buf <> chunk
                   ls = BS.split 10 combined  -- split on '\n'

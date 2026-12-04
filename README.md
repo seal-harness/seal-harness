@@ -358,9 +358,18 @@ cabal, or hlint yourself. Use the Makefile wrappers (all run inside
 make build    # cabal build all (-Werror clean)
 make test     # cabal test
 make lint     # hlint src/ test/ — must report: No hints
-make check    # build + test + lint — the full local gate; what CI runs
+make check    # build + test + lint + frontend unit tests and lint — the local gate
 make serve    # rebuild frontend + launch gateway
+make e2e      # browser tests against real gateways (Playwright)
+make coverage # coverage: the frontend's is gated, Haskell's is reported
+make dev-backend   # gateway from GHCi with a fresh home, restarts on save
+make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
+
+CI runs more than `make check`; on Linux also the in-browser component tests
+(`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
+check (`npm run test:visual`, approve changes with `npm run visual:approve`);
+see `.github/workflows/gate.yml`.
 
 **SIGPIPE pitfall:** never pipe Haskell binaries (`cabal`, `hlint`,
 `ghcid`) through `head`/`tail`. The RTS sets `SIGPIPE` to `SIG_IGN`, so
@@ -374,9 +383,10 @@ nix develop --command cabal test >test.log 2>&1; head -80 test.log
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
-**Frontend:** React 18 + TS + Vite + Tailwind, embedded into the binary,
+**Frontend:** React 19 + TS + Vite + Tailwind, embedded into the binary,
 so `frontend/dist` must exist when `cabal build` runs
-(the Makefile gates this).
+(the Makefile gates this). The new web app is served at `?ui=new`, the
+previous one at `?ui=old`.
 
 ### Project Standards
 

@@ -67,7 +67,8 @@ fakeMeta :: SessionMeta
 fakeMeta =
   let sid = case mkSessionId "capstone" of Right s -> s; Left _ -> error "sid"
   in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+       Nothing
+       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
 runAppStatus :: Application -> Request -> IO Int
 runAppStatus app req = do
@@ -98,6 +99,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 
@@ -144,6 +146,8 @@ spec = describe "Seal.Phase7aSpec" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
           }
         app = gatewayApp testLogger Nothing deps Nothing
     status <- runAppStatus app (defaultRequest { requestMethod = methodGet, pathInfo = ["api", "health"] })
@@ -229,6 +233,8 @@ spec = describe "Seal.Phase7aSpec" $ do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
           }
         app = gatewayApp testLogger Nothing deps Nothing
     status <- runAppStatus app (defaultRequest { requestMethod = methodGet, pathInfo = ["api", "tabs"] })

@@ -25,7 +25,9 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Seal.Config.Paths (SealPaths, sessionDir)
+import Seal.Config.Paths
+  ( SealPaths, sessionConversationPath, sessionConversationIndexPath
+  , sessionDir )
 import Seal.Core.Types (SessionId)
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.ISA.Opcode
@@ -383,3 +385,60 @@ wu5Spec = describe "WU-5 rendering, orRecorded, toDesc, legacy shim" $ do
             T.isInfixOf "20260301-120000-509" a `shouldBe` True
             T.isInfixOf "20260301-120000-509" b `shouldBe` True
           _ -> expectationFailure "expected one text part from each"
+
+  -- -----------------------------------------------------------------------
+  -- The reply budget must not eat the footers
+  -- -----------------------------------------------------------------------
+  describe "reply budget vs the footers" $ do
+    -- The body is assembled rows ++ truncation-footer ++ unreadable-footer,
+    -- and `budgeted` cuts from the TAIL. The footers are the last thing in
+    -- the body, so without a fix they are the FIRST bytes a long reply
+    -- loses -- which silently reports an unreadable or truncated store as
+    -- complete. Both directions are tested so a footer hard-wired to always
+    -- print would also fail.
+    it "keeps the unreadable-transcript footer when the budget cuts the reply" $
+      withSystemTempDirectory "seal-wu5-budget" $ \tmp -> do
+        let paths = mkPaths tmp
+            now = parseTimeOrError True defaultTimeLocale "%Y-%m-%d %H:%M:%S" "2026-06-01 00:00:00"
+        -- One session whose index is corrupt, so it CANNOT be read.
+        let brokenSid = fixedSessionId "20260601-000099-999"
+        saveSessionMeta paths (seedMeta brokenSid now Nothing)
+        seedConversation paths brokenSid [ userMsg "budgetneedle" ]
+        writeFile (sessionConversationPath paths brokenSid) "{\"role\":\"User\",\"content\":[]}\n"
+        writeFile (sessionConversationIndexPath paths brokenSid) "\0\0\0\0\0\0\0\0"
+        -- Plus enough long multi-hit rows to blow 12 KiB on their own.
+        forM_ [0 .. 49 :: Int] $ \i -> do
+          let sid = fixedSessionId ("20260601-0000" <> pad2 i <> "-001")
+              long = "budgetneedle " <> T.replicate 400 "0123456789"
+          saveSessionMeta paths (seedMeta sid now Nothing)
+          seedConversation paths sid [ userMsg long, userMsg long, userMsg long ]
+        let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend
+          (object [ "action" .= ("search" :: Text)
+                  , "query" .= ("budgetneedle" :: Text)
+                  , "limit" .= (50 :: Int) ]))
+        orIsError r `shouldBe` False
+        case orParts r of
+          [TrpText t] -> do
+            T.isInfixOf "could not be read" t `shouldBe` True
+            T.isInfixOf "[output truncated — narrow the search]" t `shouldBe` True
+          _ -> expectationFailure "expected a single text part"
+
+    it "does not print the truncation notice for a small reply" $
+      withSystemTempDirectory "seal-wu5-budget" $ \tmp -> do
+        let paths = mkPaths tmp
+            now = parseTimeOrError True defaultTimeLocale "%Y-%m-%d %H:%M:%S" "2026-06-01 00:00:00"
+        let sid = fixedSessionId "20260601-000000-777"
+        saveSessionMeta paths (seedMeta sid now Nothing)
+        seedConversation paths sid [ userMsg "budgetneedle one" ]
+        let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend
+          (object [ "action" .= ("search" :: Text)
+                  , "query" .= ("budgetneedle" :: Text) ]))
+        case orParts r of
+          [TrpText t] -> T.isInfixOf "output truncated" t `shouldBe` False
+          _ -> expectationFailure "expected a single text part"
+
+-- | Zero-pad a small int into a fixed-width id field.
+pad2 :: Int -> Text
+pad2 n = if n < 10 then "0" <> T.pack (show n) else T.pack (show n)

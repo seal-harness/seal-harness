@@ -28,6 +28,8 @@ module Seal.Gateway.Stream
   , RequestEntriesOp (..)
   , ClientMessage (..)
   , filterAfterId
+  , replayAfterId
+  , replayEndFrameJson
   , extractId
   , entriesBeforeId
   , clampLimit
@@ -35,15 +37,22 @@ module Seal.Gateway.Stream
   , shapeChunk
   , handleRequestEntriesCore
   , sendErrorFrame
+  , errorFrameJson
+  , gatewayFeatures
+  , syncFrameJson
+  , focusPreviewBytes
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race_)
 import Control.Exception (SomeException, catch, finally)
 import Control.Monad (forM_, forever)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
 import Data.Aeson (object, (.=))
 import Data.Aeson qualified as A
+import Data.Aeson.Types (parseMaybe, (.:), (.:?))
+import Data.ByteString.Lazy qualified as BL
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.CaseInsensitive qualified as CI
@@ -66,7 +75,9 @@ import Seal.Core.Types (mkSessionId, sessionIdText, SessionId)
 import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Gateway.Broadcast (broadcastListsSnapshot)
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), StreamBroker, subscribe, unsubscribe, updateSubscriberSession )
+  ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession
+  , withSessionSendLock )
+import Seal.Gateway.ToolResultPreview (clampPreviewBytes, previewEntry)
 import Seal.Gateway.Transcript (readTranscriptEntriesTimed, ttEntryCount, showIso, ReadLimit (..))
 import Seal.Gateway.AccessControl
   ( AccessControlHandle, AuthDecision (..), accessControlAuthorize )
@@ -74,7 +85,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Session.Meta (smModel, smCreatedAt)
 import Seal.Tabs (TabsHandle)
 
-import Seal.Gateway.Types.Stream (FocusOp (..), RequestEntriesOp (..), ClientMessage (..))
+import Seal.Gateway.Types.Stream (changedFrameType, FocusOp (..), RequestEntriesOp (..), ClientMessage (..), StreamErrorCode (..))
 
 -- | The liveness of the WebSocket stream server, as reported by
 -- @\/api\/health@. The health endpoint used to report the CONFIGURED
@@ -167,6 +178,14 @@ streamMiddleware guard broker backup = \req respond ->
   where
     wsApp = websocketsOr defaultConnectionOptions (streamApp guard broker) backup
 
+-- | The reply identity of a streaming entry (its response id, turn id and
+-- update number), repeated at the top of its @entry-update@ frame.
+responseFields :: A.Value -> [(Key.Key, A.Value)]
+responseFields = \case
+  A.Object o -> [ (k, x) | k <- map Key.fromText ["responseId", "turnId", "rev"]
+                         , Just x <- [KeyMap.lookup k o], x /= A.Null ]
+  _ -> []
+
 -- | The per-connection WS app: check the Origin, accept, send hello, then
 -- race the broker-forwarder against the focus-reader.
 streamApp :: StreamGuard -> StreamBroker -> PendingConnection -> IO ()
@@ -183,62 +202,78 @@ streamApp guard broker pending = do
     acceptConn = do
       conn <- acceptRequest pending
       startedAt <- getCurrentTime
+      -- How many bytes of each tool-result part this connection's last focus
+      -- asked for; 'Nothing' sends them whole.
+      previewRef <- newIORef Nothing
       sendTextData conn (A.encode (object
         [ "type" .= ("hello" :: Text)
         , "protocolVersion" .= ("v1" :: Text)
         , "serverStartedAt" .= T.pack (showIso startedAt)
+        , "bootId" .= sbBootId broker
+        , "features" .= gatewayFeatures
         ]))
-      let sendEvent (BeEntryRecorded sid v) =
-            sendTextData conn (A.encode (object
+      let frameOf (BeEntryRecorded sid v) =
+            object
               [ "type" .= ("entry" :: Text)
               , "sessionId" .= sessionIdText sid
               , "entry" .= v
-              ]))
-          sendEvent (BeEntryUpdate sid v) =
-            sendTextData conn (A.encode (object
-              [ "type" .= ("entry-update" :: Text)
-              , "sessionId" .= sessionIdText sid
-              , "entry" .= v
-              ]))
-          sendEvent (BeHarnessStatus v)    = sendTextData conn (A.encode v)
-          sendEvent (BeListsSnapshot v)    = sendTextData conn (A.encode v)
-          sendEvent (BeActivity sid v)     =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeEntryUpdate sid v) =
+            object
+              ([ "type" .= ("entry-update" :: Text)
+               , "sessionId" .= sessionIdText sid
+               , "entry" .= v
+               ] <> responseFields v)
+          frameOf (BeHarnessStatus v)    = v
+          frameOf (BeListsSnapshot v)    = v
+          frameOf (BeActivity sid v)     =
+            object
               [ "type" .= ("activity" :: Text)
               , "sessionId" .= sessionIdText sid
               , "activity" .= v
-              ]))
-          sendEvent (BeAsk sid v)          =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeAsk sid v)          =
+            object
               [ "type" .= ("ask" :: Text)
               , "sessionId" .= sessionIdText sid
               , "ask" .= v
-              ]))
-          sendEvent (BeAskResolved sid v)  =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeAskResolved sid v)  =
+            object
               [ "type" .= ("ask_resolved" :: Text)
               , "sessionId" .= sessionIdText sid
               , "ask" .= v
-              ]))
-          sendEvent BeAgentDefsChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf BeAgentDefsChanged =
+            object
               [ "type" .= ("agent-defs-changed" :: Text)
-              ]))
-          sendEvent BeSkillsChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf BeSkillsChanged =
+            object
               [ "type" .= ("skills-changed" :: Text)
-              ]))
-          sendEvent BeReposChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf BeReposChanged =
+            object
               [ "type" .= ("repos-changed" :: Text)
-              ]))
-          sendEvent BeMachinesChanged =
-            sendTextData conn (A.encode (object
+              ]
+          frameOf (BeChanged area) =
+            object
+              [ "type" .= changedFrameType area
+              ]
+          frameOf (BeHealth v) = v
+          frameOf BeMachinesChanged =
+            object
               [ "type" .= ("machines-changed" :: Text)
-              ]))
+              ]
+          -- A session event carries its session's event number.
+          sendEvent mSeq ev = do
+            shorten <- previewWith previewRef
+            sendTextData conn (A.encode (case (mSeq, frameOf (shortenEvent shorten ev)) of
+              (Just n, A.Object o) -> A.Object (KeyMap.insert (Key.fromText "seq") (A.toJSON n) o)
+              (_, frame) -> frame))
       let defaultSid = case mkSessionId "default" of Right s -> s; Left _ -> error "sid"
           closeConn = sendClose conn ("subscriber evicted" :: Text)
-      subSessionRef <- subscribe broker defaultSid sendEvent closeConn
+      subSessionRef <- subscribeSeq broker defaultSid sendEvent closeConn
       globalLogIO InfoS "[ws] connected, initial focus=default"
       -- Send an initial lists snapshot AFTER subscribing so this connection
       -- is in the broker's subscriber list and actually receives the frame.
@@ -261,16 +296,27 @@ streamApp guard broker pending = do
                     case mkSessionId (foSession focusOp) of
                       Right s  -> do
                         globalLogIO InfoS ("[ws] focus → " <> ls (sessionIdText s))
+                        writeIORef previewRef (focusPreviewBytes msg)
                         updateSubscriberSession subSessionRef s
+                        shorten <- previewWith previewRef
                         -- When the client sends a `since` entry id, replay
                         -- all transcript entries after that id from disk so
                         -- entries broadcast during the WS gap are recovered.
                         forM_ (foSince focusOp) $ \sinceId ->
-                          replayEntriesSince conn (sgPaths guard) s sinceId
-                      Left _e  -> sendErrorFrame conn "invalid session id"
-                  Just (CmRequestEntries reqOp) ->
-                    handleRequestEntries conn (sgPaths guard) reqOp
-                  Nothing -> sendErrorFrame conn "unknown op"
+                          replayEntriesSince conn (sgPaths guard) shorten s sinceId
+                        -- A client that already holds this session up to
+                        -- event @afterSeq@ learns whether it missed any. The
+                        -- reply is sent under the session's send lock, so it
+                        -- comes before the session's next event.
+                        forM_ (focusSyncRequest msg) $ \(mBoot, afterSeq) ->
+                          withSessionSendLock broker s $ \current ->
+                            sendTextData conn (A.encode
+                              (syncFrameJson (sbBootId broker) s current mBoot afterSeq))
+                      Left _e  -> sendErrorFrame conn SecInvalidFrame "invalid session id"
+                  Just (CmRequestEntries reqOp) -> do
+                    shorten <- previewWith previewRef
+                    handleRequestEntries conn (sgPaths guard) shorten reqOp
+                  Nothing -> sendErrorFrame conn SecInvalidOp "unknown op"
           -- 'race_', not 'concurrently_'. The reader loop catches its own
           -- exception and returns normally when the peer goes away, so
           -- 'concurrently_' would keep waiting on 'heartbeatLoop' forever:
@@ -309,10 +355,8 @@ heartbeatLoop conn intervalSeconds = forever $ do
 
 -- | Replay transcript entries after the given entry id, then send a
 -- @replay-end@ event so the client transitions from @replaying@ to @live@.
--- Reads the full transcript from disk and filters to entries whose id is
--- strictly after @sinceId@ (by position — the entry id is compared as a
--- string, and entries with ids lexicographically greater than @sinceId@
--- are sent). The frontend dedupes by id so any overlap with entries the
+-- Reads the newest entries from disk and sends those after @sinceId@ (by
+-- position, not by comparing ids). The frontend dedupes by id so any overlap with entries the
 -- client already has is harmless. Errors during replay are logged and
 -- swallowed (the client will still receive @replay-end@ and transition to
 -- @live@, falling back to the HTTP seed for any missing entries).
@@ -322,47 +366,36 @@ heartbeatLoop conn intervalSeconds = forever $ do
 -- compare by the @id@ field in the frontend JSON shape, which is the same
 -- shape @readTranscriptEntries@ returns.
 replayEntriesSince
-  :: Connection -> SealPaths -> SessionId -> Text -> IO ()
-replayEntriesSince conn paths sid sinceId = do
+  :: Connection -> SealPaths -> (A.Value -> A.Value) -> SessionId -> Text -> IO ()
+replayEntriesSince conn paths shorten sid sinceId = do
   let go = do
         mMeta <- loadSessionMeta paths sid
         let model = maybe "" smModel mMeta
             fallbackTs = maybe "" (showIso . smCreatedAt) mMeta
-        -- Read only the last 200 entries (limit) to avoid flooding the
-        -- Read only the last 50 entries (limit) to avoid flooding the
-        -- frontend with thousands of WS entry events on large sessions.
-        -- The frontend dedupes by id, and the HTTP seed already provided
-        -- the initial page. The replay only needs to catch up entries
-        -- that arrived since the last visit.
-        putStrLn "[ws] replayEntriesSince: calling readTranscriptEntriesTimed (ReadLastN 50)"
+        -- Read only the last 50 entries, to avoid flooding the frontend
+        -- with thousands of entry events on large sessions. When the
+        -- client's since entry is older than that, the replay-end says
+        -- resync, so the client reloads instead of trusting the replay.
+        globalLogIO DebugS "[ws] replayEntriesSince: calling readTranscriptEntriesTimed (ReadLastN 50)"
         (entries, _tt) <- readTranscriptEntriesTimed paths model fallbackTs sid (ReadLastN 50)
-        let after = filterAfterId sinceId entries
+        let (after, resync) = replayAfterId sinceId entries
         forM_ after $ \entry -> do
           sendTextData conn (A.encode (object
             [ "type" .= ("entry" :: Text)
             , "sessionId" .= sessionIdText sid
-            , "entry" .= entry
+            , "entry" .= shorten entry
             ]))
-        -- Send replay-end with the last replayed entry id (or null when
-        -- no entries were replayed — the client keeps its current
-        -- lastEntryId in that case).
+        -- The last replayed entry id is null when no entries were
+        -- replayed: the client keeps its current lastEntryId then.
         let mLastId = case reverse after of
               [] -> Nothing
               (last_ : _) -> Just (extractId last_)
-        sendTextData conn (A.encode (object
-          [ "type" .= ("replay-end" :: Text)
-          , "sessionId" .= sessionIdText sid
-          , "lastReplayedEntryId" .= mLastId
-          ]))
+        sendTextData conn (A.encode (replayEndFrameJson sid mLastId resync))
   go `catch` \(e :: SomeException) -> do
     globalLogIO InfoS ("[ws] replay error: " <> ls (T.pack (show e)))
     -- Even on error, send replay-end so the client isn't stuck in
-    -- replaying status. lastReplayedEntryId is null (no confirmed replay).
-    sendTextData conn (A.encode (object
-      [ "type" .= ("replay-end" :: Text)
-      , "sessionId" .= sessionIdText sid
-      , "lastReplayedEntryId" .= (Nothing :: Maybe Text)
-      ]))
+    -- replaying status. Nothing was replayed, so the client must resync.
+    sendTextData conn (A.encode (replayEndFrameJson sid Nothing True))
 
 -- | Filter the frontend-shaped transcript entries to those whose @id@
 -- field is strictly after @sinceId@. Entry ids from the indexed transcript format
@@ -377,6 +410,26 @@ replayEntriesSince conn paths sid sinceId = do
 filterAfterId :: Text -> [A.Value] -> [A.Value]
 filterAfterId sinceId entries =
   fromMaybe entries (breakOnId sinceId entries)
+
+-- | The entries to replay after @sinceId@, and whether the client must
+-- resync. When @sinceId@ is not among the entries read, entries between it
+-- and the first one read may be missing, so the replay is not complete:
+-- the entries read are still sent (the client dedupes by id) and resync is
+-- 'True'.
+replayAfterId :: Text -> [A.Value] -> ([A.Value], Bool)
+replayAfterId sinceId entries = case breakOnId sinceId entries of
+  Just after -> (after, False)
+  Nothing -> (entries, True)
+
+-- | The @replay-end@ frame: the last replayed entry id, and @resync@ when
+-- the replay may have left entries out.
+replayEndFrameJson :: SessionId -> Maybe Text -> Bool -> A.Value
+replayEndFrameJson sid mLastId resync = object
+  [ "type" .= ("replay-end" :: Text)
+  , "sessionId" .= sessionIdText sid
+  , "lastReplayedEntryId" .= mLastId
+  , "resync" .= resync
+  ]
 
 -- | Find the position of the entry whose @id@ matches @sinceId@ and
 -- return everything after it. Returns 'Nothing' when the id is not found.
@@ -441,7 +494,7 @@ handleRequestEntriesCore
   -> Int
   -> IO ()
 handleRequestEntriesCore readEntries sendChunk mBefore limit = do
-  putStrLn $ "[ws] request-entries: limit=" <> show limit <> " mBefore=" <> show mBefore
+  globalLogIO DebugS $ ls $ "[ws] request-entries: limit=" <> show limit <> " mBefore=" <> show mBefore
   (window, totalCount) <- readEntries (readLimitFor mBefore limit)
   let (chunk, hasMore) = shapeChunk mBefore limit totalCount window
   sendChunk chunk hasMore totalCount mBefore
@@ -451,10 +504,10 @@ handleRequestEntriesCore readEntries sendChunk mBefore limit = do
 -- catch handler so a corrupt/missing transcript sends an error frame
 -- instead of propagating to the readerLoop's top-level catch and
 -- disconnecting the entire WS connection.
-handleRequestEntries :: Connection -> SealPaths -> RequestEntriesOp -> IO ()
-handleRequestEntries conn paths (RequestEntriesOp sidTxt mBefore mLimit) =
+handleRequestEntries :: Connection -> SealPaths -> (A.Value -> A.Value) -> RequestEntriesOp -> IO ()
+handleRequestEntries conn paths shorten (RequestEntriesOp sidTxt mBefore mLimit) =
   case mkSessionId sidTxt of
-    Left _ -> sendErrorFrame conn "invalid session id"
+    Left _ -> sendErrorFrame conn SecInvalidFrame "invalid session id"
     Right sid ->
       handleRequestEntriesCore (readEntries sid) sendChunk
         mBefore (clampLimit mLimit)
@@ -478,7 +531,7 @@ handleRequestEntries conn paths (RequestEntriesOp sidTxt mBefore mLimit) =
       sendTextData conn (A.encode (A.object
         [ "type" A..= ("entries-chunk" :: Text)
         , "sessionId" A..= sidTxt
-        , "entries" A..= chunk
+        , "entries" A..= map shorten chunk
         , "hasMore" A..= hasMore
         , "totalCount" A..= totalCount
         , "requestBefore" A..= before
@@ -502,11 +555,59 @@ entriesBeforeId beforeId = go
 clampLimit :: Maybe Int -> Int
 clampLimit = min 200 . max 1 . fromMaybe 50
 
--- | Send an error frame to the WS peer. Extracted from the inline
--- pattern in 'readerLoop' for reuse.
-sendErrorFrame :: Connection -> Text -> IO ()
-sendErrorFrame conn msg = sendTextData conn (A.encode (object
-  [ "type" .= ("error" :: Text), "message" .= msg ]))
+-- | What the server can do, for a client to decide what to show. The same
+-- list is in the @hello@ frame and @GET /api/health@.
+gatewayFeatures :: [Text]
+gatewayFeatures = ["seq", "response-ids", "state", "previews", "fork", "versions", "repo-signin-safe", "tools", "machines"]
+
+-- | The preview size a @focus@ op asks for (@previewBytes@), clamped;
+-- 'Nothing' when it asks for none, so tool results go whole.
+focusPreviewBytes :: BL.ByteString -> Maybe Int
+focusPreviewBytes raw = do
+  o <- A.decode raw
+  n <- parseMaybe (.: "previewBytes") o
+  clampPreviewBytes n
+
+-- | How this connection shortens an entry right now.
+previewWith :: IORef (Maybe Int) -> IO (A.Value -> A.Value)
+previewWith ref = maybe id previewEntry <$> readIORef ref
+
+-- | A transcript entry event with its long tool results shortened.
+shortenEvent :: (A.Value -> A.Value) -> BrokerEvent -> BrokerEvent
+shortenEvent shorten = \case
+  BeEntryRecorded sid v -> BeEntryRecorded sid (shorten v)
+  BeEntryUpdate sid v -> BeEntryUpdate sid (shorten v)
+  ev -> ev
+
+-- | The restart id and @afterSeq@ a @focus@ op may carry; 'Nothing' when it
+-- has no @afterSeq@.
+focusSyncRequest :: BL.ByteString -> Maybe (Maybe Text, Int)
+focusSyncRequest raw = do
+  o <- A.decode raw
+  parseMaybe (\obj -> (,) <$> obj .:? "bootId" <*> obj .: "afterSeq") o
+
+-- | The @sync@ reply to a @focus@ with @afterSeq@. @resync@ is false only
+-- when the client's restart id is this server's and it has every event up
+-- to the session's current @seq@; otherwise the client reloads the
+-- session's state.
+syncFrameJson :: Text -> SessionId -> Int -> Maybe Text -> Int -> A.Value
+syncFrameJson bootId sid current mClientBoot afterSeq = object
+  [ "type" .= ("sync" :: Text)
+  , "sessionId" .= sessionIdText sid
+  , "bootId" .= bootId
+  , "seq" .= current
+  , "resync" .= not (mClientBoot == Just bootId && afterSeq == current)
+  ]
+
+-- | Send an error frame to the WS peer: its stable code and a message.
+-- Extracted from the inline pattern in 'readerLoop' for reuse.
+sendErrorFrame :: Connection -> StreamErrorCode -> Text -> IO ()
+sendErrorFrame conn code msg = sendTextData conn (A.encode (errorFrameJson code msg))
+
+-- | The WS @error@ frame: @{"type": "error", "code": …, "message": …}@.
+errorFrameJson :: StreamErrorCode -> Text -> A.Value
+errorFrameJson code msg = object
+  [ "type" .= ("error" :: Text), "code" .= code, "message" .= msg ]
 
 -- | Look up a header value from the pending request headers (case-insensitive).
 lookupHeader :: Text -> WS.RequestHead -> Maybe String

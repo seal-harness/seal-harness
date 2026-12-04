@@ -75,6 +75,18 @@ debug_model_responses = false
 max_scan_bytes = 131072
 
 # ---------------------------------------------------------------------------
+# Attachments
+# ---------------------------------------------------------------------------
+
+# Limits on files people attach to chat messages. Read on every upload and
+# send, so a change applies without a restart. A value out of range is ignored
+# (the default applies) and logged. The web app's Settings page edits these.
+# [attachments]
+# max_unsent_mb_per_session = 200   # 1..2048; uploaded but not sent yet
+# max_file_mb = 20                  # 1..200
+# max_files_per_message = 10        # 1..50
+
+# ---------------------------------------------------------------------------
 # Tool dispatch
 # ---------------------------------------------------------------------------
 
@@ -88,6 +100,23 @@ retry_factor = 2.0
 kill_grace_micros = 5000000
 max_output_bytes = 50000
 abort_poll_micros = 100000
+
+# ---------------------------------------------------------------------------
+# Provider streaming
+# ---------------------------------------------------------------------------
+
+[stream_timeout]
+# The agent loop's provider-stream watchdog. Two windows, both in seconds:
+#   idle_seconds  -- kill a stream that has received no chunk for this long
+#                   (a genuinely stalled connection; default 300).
+#   total_seconds -- backstop: kill a stream that has run this long, however
+#                   actively it is receiving (default 1800). Raised from the
+#                   old flat 5-minute cap, which killed every legitimately
+#                   long generation on slow or hosted models and reported it
+#                   as "no data" (#369). A kill names the window that fired,
+#                   what had been received, and the provider/model.
+idle_seconds = 300
+total_seconds = 1800
 
 # ---------------------------------------------------------------------------
 # Sub-agents

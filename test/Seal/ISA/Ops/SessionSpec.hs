@@ -131,6 +131,7 @@ seedMeta sid t mDesc = SessionMeta
   , smRepoUrl = Nothing
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t, smLastActive = t }
 
 -- | The snippet content of every rendered @  #N [tag] <snippet>@ line.

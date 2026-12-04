@@ -56,11 +56,13 @@ import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
-import Seal.Gateway.Setup (SetupDeps (..))
+import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
+import Seal.Gateway.Health (HealthDeps (..), HealthSources (..), ProviderOutcome (..))
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
-import Seal.Providers.Class (SomeProvider (..))
+import Seal.Providers.Class (CompletionResponse, KeyCheck (..), Provider (..), SomeProvider (..))
+import Seal.Providers.ListedModels (newListedModels)
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Vault
@@ -97,6 +99,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 spec :: Spec
@@ -113,6 +116,14 @@ spec = describe "Seal.Gateway.Setup API" $ do
         -- Nothing ran: no vault file, no security.toml.
         doesFileExist (vaultFilePath (hPaths h)) `shouldReturn` False
         doesFileExist (securityFilePath (hPaths h)) `shouldReturn` False
+
+  describe "GET /api/health/checks" $
+    it "answers with the checks" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/health/checks" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasField "overall"
+        body `shouldSatisfy` contains "\"id\":\"vault\""
 
   describe "GET /api/setup" $ do
     it "returns the documented shape" $
@@ -237,6 +248,33 @@ spec = describe "Seal.Gateway.Setup API" $ do
           r <- runApp (hApp h4) =<< postJson "/api/setup/vault" [] "{\"backend\":\"local\"}"
           statusCode (responseStatus r) `shouldBe` 500
 
+    it "names each failure by its code, beside the unchanged sentence" $ do
+      let codeOf cfg body = withHarness cfg $ \h -> do
+            (_, _, b) <- runAppBody (hApp h) =<< postJson "/api/setup/vault" [] body
+            pure b
+          local = "{\"backend\":\"local\"}"
+          yubi = "{\"backend\":\"yubikey\"}"
+      missing <- codeOf defaultHarness { hcKeygenMissing = True } local
+      missing `shouldSatisfy` contains "\"code\":\"age_missing\""
+      missing `shouldSatisfy` contains "a required key-generation tool is not installed"
+      tty <- codeOf defaultHarness { hcYubiNeedsTty = True } yubi
+      tty `shouldSatisfy` contains "\"code\":\"needs_terminal\""
+      noAnswer <- codeOf defaultHarness { hcRoundTripFails = True } yubi
+      noAnswer `shouldSatisfy` contains "\"code\":\"key_no_answer\""
+      badKey <- codeOf defaultHarness { hcRoundTripFails = True } local
+      badKey `shouldSatisfy` contains "\"code\":\"key_check_failed\""
+      written <- codeOf defaultHarness { hcWriteFails = True } local
+      written `shouldSatisfy` contains "\"code\":\"config_write_failed\""
+      withHarness defaultHarness $ \h -> do
+        recordKeyIn h Nothing
+        (_, _, exists) <- runAppBody (hApp h) =<< postJson "/api/setup/vault" [] local
+        exists `shouldSatisfy` contains "\"code\":\"vault_exists\""
+      withHarness defaultHarness $ \h -> do
+        BS.writeFile (securityFilePath (hPaths h) <> ".lock") ""
+        (_, _, busy) <- runAppBody (hApp h) =<< postJson "/api/setup/vault" [] local
+        busy `shouldSatisfy` contains "\"code\":\"setup_in_progress\""
+        busy `shouldNotSatisfy` contains (T.pack (spHome (hPaths h)))
+
     it "rejects a non-JSON content type" $
       withHarness defaultHarness $ \h -> do
         resp <- runApp (hApp h) =<< postWith "/api/setup/vault"
@@ -295,6 +333,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
           =<< postJson "/api/setup/vault/reopen" [] "{}"
         statusCode status3 `shouldBe` 422
         body3 `shouldSatisfy` contains "hint"
+        body3 `shouldSatisfy` contains "\"code\":\"vault_unreadable\""
         body3 `shouldSatisfy` contains "identity"
 
     it "opens and unlocks a startup-mode vault" $
@@ -327,6 +366,135 @@ spec = describe "Seal.Gateway.Setup API" $ do
           b2 `shouldSatisfy` hasBoolField "ok" False
           b2 `shouldSatisfy` contains "error"
 
+    it "says the key was checked, with the time it took, only when the provider was asked" $ do
+      withHarness defaultHarness $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldSatisfy` hasBoolField "verified" False
+        body `shouldNotSatisfy` contains "latencyMs"
+      withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldSatisfy` hasBoolField "verified" True
+        body `shouldSatisfy` contains "\"latencyMs\":"
+        body `shouldSatisfy` contains "\"models\":1"
+
+    it "names the models the provider listed, in its order, only when the provider was asked" $ do
+      let listed = ["qwen3-coder:480b", "gpt-oss:120b", "deepseek-v3.1:671b"]
+      withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        modelNamesOf body `shouldBe` Just listed
+        body `shouldSatisfy` contains "\"models\":3"
+      withHarness defaultHarness { hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldNotSatisfy` hasField "modelNames"
+
+    it "remembers what the provider listed, and offers it with the providers" $ do
+      let listed = ["qwen3-coder:480b", "gpt-oss:120b"]
+      withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, unlisted) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
+        listedOf "ollama" unlisted `shouldBe` Nothing
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        (_, _, listedNow) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
+        listedOf "ollama" listedNow `shouldBe` Just (listed, True)
+        listedOf "anthropic" listedNow `shouldBe` Nothing
+      withHarness defaultHarness { hcListed = Just listed } $ \h -> do
+        publishHandle h
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        (_, _, body) <- runAppBody (hApp h) =<< getReq "/api/providers/all" []
+        listedOf "ollama" body `shouldBe` Nothing
+
+    -- Ollama Cloud and OpenRouter list their models to anyone: the list
+    -- passing must not read as a working key.
+    it "fails with key rejected when the list answers but the key check refuses the key" $
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"]
+        , hcKeyCheck = KeyRejected "the endpoint rejected the API key (HTTP 401) \8212 re-enter it with /provider remove and /provider add for this provider." } $ \h -> do
+          publishHandle h
+          (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          body `shouldSatisfy` hasBoolField "ok" False
+          body `shouldSatisfy` contains "\"cause\":\"provider-key-rejected\""
+          body `shouldNotSatisfy` contains "/provider"
+
+    it "passes unchecked, never verified, when the key check cannot be made" $
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"], hcKeyCheck = KeyNotChecked } $ \h -> do
+          publishHandle h
+          (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          body `shouldSatisfy` hasBoolField "ok" True
+          body `shouldSatisfy` hasBoolField "verified" False
+          body `shouldNotSatisfy` contains "latencyMs"
+
+    it "verifies when the key check accepts the key" $
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"], hcKeyCheck = KeyAccepted } $ \h -> do
+          publishHandle h
+          (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          body `shouldSatisfy` hasBoolField "verified" True
+
+    it "caps the named models but still counts them all" $ do
+      let listed = [ "m" <> T.pack (show i) | i <- [1 .. 600 :: Int] ]
+      withHarness defaultHarness { hcAsksProvider = True, hcListed = Just listed } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        modelNamesOf body `shouldBe` Just (take 500 listed)
+        body `shouldSatisfy` contains "\"models\":600"
+    it "names a failed resolve by its cause code and never echoes the resolver's text" $
+      withHarness defaultHarness { hcResolverFails = True } $ \h -> do
+        publishHandle h
+        (_, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        body `shouldSatisfy` contains "\"cause\":\"provider-unresolved\""
+        body `shouldNotSatisfy` contains "provider refused"
+
+    -- The texts below are what the OpenAI-compatible client says for each
+    -- reply; only a cause code (and its fixed headline) may reach the page.
+    forM_
+      [ ("the endpoint rejected the API key (HTTP 401) \8212 re-enter it with /provider remove and /provider add for this provider.", "provider-key-rejected")
+      , ("the provider is rate limiting this credential (HTTP 429) \8212 wait a moment and retry, or switch models with /model use.", "provider-rate-limited")
+      , ("the provider returned HTTP 500: Traceback (most recent call last) RAW-BODY", "provider-error")
+      , ("could not read the model list: Error in $: Unexpected \"<html><body>RAW-BODY\", expecting JSON value", "unusable-response")
+      , ("the endpoint returned no model list", "unusable-response")
+      , ("the provider's model-list request failed (connection or transport error)", "provider-unreachable")
+      ] $ \(err, cause) ->
+        it ("reports " <> T.unpack cause <> " by code, without the provider's words") $
+          withHarness defaultHarness { hcListFails = Just err } $ \h -> do
+            publishHandle h
+            (s, _, body) <- runAppBody (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+            statusCode s `shouldBe` 200
+            body `shouldSatisfy` hasBoolField "ok" False
+            body `shouldSatisfy` contains ("\"cause\":\"" <> cause <> "\"")
+            forM_ ["/provider", "/model", "RAW-BODY", "<html>", "HTTP"] $ \raw ->
+              body `shouldNotSatisfy` contains raw
+
+    -- A test is a real call to the provider, so it tells the provider
+    -- health check what happened, just as a finished turn does.
+    it "tells the provider health check when the test passed or failed" $ do
+      let outcomes h = map (\case ProviderAnswered _ -> Nothing; ProviderFailedWith c _ -> Just c) <$> readIORef (hTested h)
+      withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
+        publishHandle h
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        outcomes h `shouldReturn` [Nothing]
+      withHarness defaultHarness
+        { hcAsksProvider = True, hcListed = Just ["gpt-oss:120b"]
+        , hcKeyCheck = KeyRejected "the endpoint rejected the API key (HTTP 401)" } $ \h -> do
+          publishHandle h
+          _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+          outcomes h `shouldReturn` [Just "provider-key-rejected"]
+
+    it "tells the provider health check nothing when the test proved nothing" $ do
+      -- No provider was asked (a built-in list), or the vault was not open.
+      withHarness defaultHarness $ \h -> do
+        publishHandle h
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        _ <- runApp (hApp h) =<< postJson "/api/providers/nope/test" [] "{}"
+        length <$> readIORef (hTested h) `shouldReturn` 0
+      withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
+        _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
+        length <$> readIORef (hTested h) `shouldReturn` 0
+
     it "answers 500 when the vault is not open" $
       withHarness defaultHarness $ \h -> do
         resp <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
@@ -352,8 +520,13 @@ data HarnessConfig = HarnessConfig
   , hcRoundTripFails   :: Bool
   , hcWriteFails       :: Bool
   , hcYubiNeedsTty     :: Bool
+  , hcKeygenMissing    :: Bool
   , hcRealProvisioning :: Bool
   , hcResolverFails    :: Bool
+  , hcListFails        :: Maybe Text
+  , hcAsksProvider     :: Bool
+  , hcListed           :: Maybe [Text]
+  , hcKeyCheck         :: KeyCheck
   }
 
 defaultHarness :: HarnessConfig
@@ -362,8 +535,13 @@ defaultHarness = HarnessConfig
   , hcRoundTripFails = False
   , hcWriteFails = False
   , hcYubiNeedsTty = False
+  , hcKeygenMissing = False
   , hcRealProvisioning = False
   , hcResolverFails = False
+  , hcListFails = Nothing
+  , hcAsksProvider = False
+  , hcListed = Nothing
+  , hcKeyCheck = KeyProvenByList
   }
 
 data Harness = Harness
@@ -371,6 +549,8 @@ data Harness = Harness
   , hPaths :: SealPaths
   , hRef   :: IORef (Maybe VaultHandle)
   , hCalls :: IORef [(Text, ModelId)]
+  , hTested :: IORef [ProviderOutcome]
+    -- ^ What the provider health check was told, newest first.
   }
 
 withHarness :: HarnessConfig -> (Harness -> IO a) -> IO a
@@ -381,20 +561,22 @@ withHarness config action =
     createDirectoryIfMissing True (dir </> "config" </> "vault")
     ref <- newIORef Nothing
     calls <- newIORef []
-    app <- harnessAppWith config paths ref calls
-    action Harness { hApp = app, hPaths = paths, hRef = ref, hCalls = calls }
+    tested <- newIORef []
+    app <- harnessAppWith config paths ref calls tested
+    action Harness { hApp = app, hPaths = paths, hRef = ref, hCalls = calls, hTested = tested }
 
 harnessApp :: HarnessConfig -> SealPaths -> IO Application
 harnessApp config paths = do
   ref <- newIORef Nothing
   calls <- newIORef []
-  harnessAppWith config paths ref calls
+  tested <- newIORef []
+  harnessAppWith config paths ref calls tested
 
 harnessAppWith
   :: HarnessConfig -> SealPaths
-  -> IORef (Maybe VaultHandle) -> IORef [(Text, ModelId)]
+  -> IORef (Maybe VaultHandle) -> IORef [(Text, ModelId)] -> IORef [ProviderOutcome]
   -> IO Application
-harnessAppWith config paths ref calls = do
+harnessAppWith config paths ref calls tested = do
   tabsH <- newTabsHandle
   reg <- newHarnessRegistry
   adb <- noneBackend
@@ -403,6 +585,7 @@ harnessAppWith config paths ref calls = do
   uiState <- newUiStateHandle paths
   agentRegH <- mkAgentRegistryHandle (sshAgentsDir paths)
   script <- newIORef []
+  listedStore <- newListedModels
   let sr = SessionRuntime
         { srPaths = paths
         , srConfigPath = configFilePath paths
@@ -421,7 +604,12 @@ harnessAppWith config paths ref calls = do
         modifyIORef' calls ((known, model) :)
         pure $ if hcResolverFails config
           then Left "provider refused"
-          else Right (SomeProvider (ScriptProvider script))
+          else Right (maybe scripted (SomeProvider . ListFails) (hcListFails config))
+      scripted
+        | Just names <- hcListed config =
+            SomeProvider (Lists (hcAsksProvider config) (map ModelId names) (hcKeyCheck config))
+        | hcAsksProvider config = SomeProvider (AsksProvider script)
+        | otherwise = SomeProvider (ScriptProvider script)
       deps = ApiDeps
         { adSessionRuntime = sr
         , adTabsHandle = tabsH
@@ -445,6 +633,9 @@ harnessAppWith config paths ref calls = do
         , adSetup = SetupDeps
             { sdProvision = provisionDepsFor config paths
             , sdResolveProvider = resolver
+            , sdListedModels = listedStore
+            , sdCheckRepo = sdCheckRepo stubSetupDeps
+            , sdRepoBranches = sdRepoBranches stubSetupDeps
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adSecurityConfig = defaultSecurityConfig
@@ -458,8 +649,26 @@ harnessAppWith config paths ref calls = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Just stubHealthDeps
+    { _healthDeps_providerTested = \o -> modifyIORef' tested (o :) }
+, adPartCache = Nothing
         }
   pure (apiApp deps)
+
+-- | Health checks over sources that report nothing.
+stubHealthDeps :: HealthDeps
+stubHealthDeps = HealthDeps
+  { _healthDeps_sources = HealthSources
+      { _healthSources_now = pure (UTCTime (fromGregorian 2026 11 1) 0)
+      , _healthSources_access = pure Nothing
+      , _healthSources_vault = pure (False, False)
+      , _healthSources_provider = pure Nothing
+      , _healthSources_scheduler = pure (Nothing, 60, 0, Nothing)
+      , _healthSources_channels = pure Nothing
+      }
+  , _healthDeps_changed = pure ()
+  , _healthDeps_providerTested = \_ -> pure ()
+  }
 
 -- | The provisioning deps the handlers see. Keygen and encryptor are seams;
 -- the config writer is the production narrow writer.
@@ -468,7 +677,9 @@ provisionDepsFor config paths
   | hcRealProvisioning config = defaultProvisionDeps paths
   | otherwise = ProvisionDeps
       { pdKeygen = SetupKeygen
-          { skLocal = pure (Right testKey)
+          { skLocal = pure (if hcKeygenMissing config
+              then Left (ProvisionKeygenMissing "age-keygen")
+              else Right testKey)
           , skYubi  = \_ touch pin ->
               if hcYubiNeedsTty config
                 then pure (Left (ProvisionNeedsTty
@@ -641,6 +852,54 @@ runAppBody app req = do
 hasField :: Text -> BL.ByteString -> Bool
 hasField name = contains ("\"" <> name <> "\"")
 
+-- | A provider whose model list fails with the given text.
+newtype ListFails = ListFails Text
+
+instance Provider ListFails where
+  listModels (ListFails err) = pure (Left err)
+  complete (ListFails err) _ = pure (Left err)
+
+-- | A provider whose model list is a request to the provider.
+newtype AsksProvider = AsksProvider (IORef [CompletionResponse])
+
+instance Provider AsksProvider where
+  listModels (AsksProvider s) = listModels (ScriptProvider s)
+  complete (AsksProvider s) = complete (ScriptProvider s)
+  modelListAsksProvider _ = True
+
+-- | A provider with a fixed model list; the flag says whether reading it
+-- asks the provider.
+data Lists = Lists !Bool ![ModelId] !KeyCheck
+
+instance Provider Lists where
+  listModels (Lists _ names _) = pure (Right names)
+  complete _ _ = pure (Left "not scripted")
+  modelListAsksProvider (Lists asks _ _) = asks
+  checkKey (Lists _ _ check) = pure check
+
+-- | A provider row's remembered model names, and whether it says when they
+-- were fetched, from a @GET /api/providers/all@ body.
+listedOf :: Text -> BL.ByteString -> Maybe ([Text], Bool)
+listedOf name body = case A.decode body of
+  Just (Array rows) -> case [ o | Object o <- foldr (:) [] rows, KeyMap.lookup "name" o == Just (String name) ] of
+    (o : _) -> case KeyMap.lookup "listedModels" o of
+      Just v -> case A.fromJSON v of
+        A.Success names -> Just (names, isJust (KeyMap.lookup "listedAt" o))
+        A.Error _ -> Nothing
+      Nothing -> Nothing
+    [] -> Nothing
+  _ -> Nothing
+
+-- | The @modelNames@ of a test response, when present.
+modelNamesOf :: BL.ByteString -> Maybe [Text]
+modelNamesOf body = case A.decode body of
+  Just (Object o) -> case KeyMap.lookup "modelNames" o of
+    Just v -> case A.fromJSON v of
+      A.Success names -> Just names
+      A.Error _ -> Nothing
+    Nothing -> Nothing
+  _ -> Nothing
+
 hasBoolField :: Text -> Bool -> BL.ByteString -> Bool
 hasBoolField name value =
   contains ("\"" <> name <> "\":" <> (if value then "true" else "false"))
@@ -692,4 +951,5 @@ fakeMeta =
         Left e  -> error ("test session id: " <> show e)
   in SessionMeta sid' "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True
        Nothing Nothing Nothing
-       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+       Nothing
+       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False

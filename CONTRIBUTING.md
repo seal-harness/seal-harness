@@ -193,7 +193,11 @@ make            # list available targets
 make build      # build the library + executable (-Werror clean)
 make test       # run the test suite
 make lint       # hlint src/ test/ (must report: No hints)
-make check      # build + test + lint (the full local gate)
+make check      # build + test + lint + frontend unit tests and lint (the local gate)
+make e2e        # browser tests against real gateways (Playwright)
+make coverage   # coverage: the frontend's is gated, Haskell's is reported
+make dev-backend    # gateway from GHCi with a fresh home, restarts on save
+make dev-frontend   # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 make tui        # launch the interactive TUI (seal tui)
 make run ARGS="--help"   # run the seal executable with arbitrary flags
 make shell      # drop into an interactive dev shell
@@ -355,8 +359,12 @@ provider keys, chat handles, `~/.seal/` paths.
 
 1. **Branch from `main`.** One logical change per PR; keep it reviewable.
 2. **Green before review.** `make check` covers the build (`-Werror`), the
-   Haskell suite, `hlint` → `No hints`, and the frontend suite. CI runs the
-   same gate via Nix on Linux and macOS; a PR cannot merge red.
+   Haskell suite, `hlint` → `No hints`, and the frontend suite (version-pin
+   check, oxlint, unit tests). CI runs that gate via Nix on Linux and macOS,
+   and on Linux also the in-browser component tests, the browser tests
+   (`make e2e`) and the screenshot check (`npm run test:visual`, which must
+   leave `frontend/e2e/visual/differences.md` unchanged); a PR cannot merge
+   red.
 3. **Include tests** for new behavior, and reference the issue you're closing
    (`Closes #NN`).
 4. **Never** use `git commit --no-verify` or skip CI gates.

@@ -24,6 +24,8 @@ module Seal.TestHelpers.ApiTestHarness
   , callSetupRepoRaw
   , sendMsgToSession
   , sendMsgToSessionRaw
+  , postApiJson
+  , getApiJson
   , getTranscript
   , waitForTranscript
   , assertTranscriptContains
@@ -96,8 +98,10 @@ import Seal.Config.Security
 import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.Setup (stubSetupDeps)
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send (SendDeps (..), newSessionWakeMutex)
 import Seal.Gateway.Stream (StreamHealth (..))
+import Seal.Gateway.StreamBroker (newStreamBroker)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
 import Seal.Harness.Registry (newHarnessRegistry)
@@ -120,8 +124,8 @@ import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
 import Seal.TestHelpers.ScriptProvider (ScriptProvider (..))
 import Seal.Agent.Runtime.Delegation
-  ( AgentWorkerBuilder, ChildWorkerOutcome (..)
-  , ChildExitReason (..) )
+  ( AgentWorkerBuilder, ChildWorkerOutcome (..), ChildExitReason (..)
+  , ChildProviderInfo (..) )
 import Seal.Tools.Exec.Abort (newSessionAbortRegistry)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Tools.Exec.Remote (RemoteRunner (..))
@@ -155,6 +159,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 
@@ -474,6 +479,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
   testReplies <- newReplyRegistry
   testLocks <- newSessionLocks
   testAbortReg <- newSessionAbortRegistry
+  broker <- newStreamBroker 10
   testRepeatReg <- newSessionRepeatRegistry
 
   let paths = SealPaths
@@ -504,6 +510,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , smParent = Nothing, smAgent = Nothing, smSystemOverride = Nothing
         , smAgentName = Nothing, smDescription = Nothing, smSealFrontMatter = True
         , smRepoUrl = Nothing, smMachine = Nothing, smRepoBranch = Nothing
+        , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
         , smCreatedAt = testTime, smLastActive = testTime
         }
   activeRef <- newIORef meta0
@@ -520,7 +527,9 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , prManager = mgr, prCallCounter = cntRef
         , prOllamaReadiness = noOllamaReadiness }
 
-  -- Provider resolve stub.
+  -- Provider resolve stub. (The override seam is the def-based resolver below,
+  -- which carries the #371 identity triple; this session-meta stub stays as
+  -- the plain pair its own callers expect.)
   let resolveStub :: SessionMeta -> IO (Either Text (SomeProvider, ModelId))
       resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
 
@@ -551,6 +560,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
 
   logger <- testSealLogger
   execCache <- newSessionExecCache
+  attachmentStore <- newAttachmentStore
   -- Fake remote runner (remote mode + atoFakeRemoteRunner): enforces the
   -- same observable contract the local-mode gh shim does — the clone only
   -- succeeds if GH_TOKEN/GIT_TERMINAL_PROMPT are scoped to the trailing
@@ -576,7 +586,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , sdRegistry = mkRegistry []
         , sdResolve = resolveStub
         , sdAutonomy = Policy.Full
-        , sdBroker = Nothing
+        , sdBroker = Just broker
         , sdHarnessRegistry = reg
         , sdTmuxRunner = tmuxR
         , sdHttpManager = Just mgr
@@ -592,13 +602,16 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , sdExecCache = execCache
         , sdRemoteRunner = mRunner
         , sdHostKeyAdoption = Nothing
+        , sdAttachments = attachmentStore
         , sdMkWorker = atoChildWorker opts
         , sdMkWorkerStubDepth = atoStubWorkerFromDepth opts
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = False
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
         , sdResolveProviderOverride =
             if atoChildProvider opts
-              then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2")))
+              then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
               else Nothing
         }
       deps = ApiDeps
@@ -613,7 +626,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , adUiState = uiState
         , adSend = Just sendDeps
         , adDefaultAgent = pure Nothing
-        , adBroker = Nothing
+        , adBroker = Just broker
         , adTabCloseNotifier = noTabCloseNotifier
         , adRepoRegistry = repoRegH
         , adAgentRegistry = agentRegH
@@ -634,6 +647,8 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
         }
       app = apiApp deps
   pure ApiTestEnv
@@ -985,6 +1000,19 @@ sendMsgToSessionRaw env sid msg = do
   req <- testPost ["api", "sessions", sid, "send"]
     (A.encode (A.object ["message" .= msg]))
   runAppBody (ateApp env) req
+
+-- | POST a JSON body to an API path; the reply's status and decoded body.
+postApiJson :: ApiTestEnv -> [Text] -> A.Value -> IO (Int, Maybe A.Value)
+postApiJson env path body = do
+  req <- testPost path (A.encode body)
+  (st, out) <- runAppBody (ateApp env) req
+  pure (st, A.decode out)
+
+-- | GET an API path; the reply's status and decoded body.
+getApiJson :: ApiTestEnv -> [Text] -> IO (Int, Maybe A.Value)
+getApiJson env path = do
+  (st, out) <- runAppBody (ateApp env) (testRequest path)
+  pure (st, A.decode out)
 
 -- | Clone a repo into a session's workdir via
 -- @POST /api/sessions/:id/setup-repo@ — the endpoint the web combo box

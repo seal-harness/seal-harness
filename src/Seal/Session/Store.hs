@@ -29,7 +29,7 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
-import Control.Monad (filterM, forM, unless, void, when)
+import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Aeson (encode)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
@@ -109,6 +109,7 @@ newSessionMeta _paths provider model channel mAgent mMachine = do
     , smRepoUrl = Nothing
     , smMachine = mMachine
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = now, smLastActive = now }
 
 -- | Create a fresh session directory + session.json for the given selection.
@@ -329,8 +330,17 @@ initSessionMeta paths cfg backend mMachine = do
 -- driving the prompt. The frontend only needs to fire this single PUT.
 -- 'smAgentName' is set to the agent's id so the sidebar has a stable
 -- display label.
+--
+-- This is the person's choice, so it marks 'smAgentChosen': a repository
+-- cloned later keeps out of it.
 updateSessionAgent :: SealPaths -> SessionId -> Maybe AgentDefId -> IO Bool
-updateSessionAgent paths sid mAgent = do
+updateSessionAgent = bindSessionAgent True
+
+-- | Bind (or clear) the session's agent. The flag says whether this is the
+-- person's own choice ('smAgentChosen'); a binding Seal makes by itself
+-- (the cloned repository's agent) leaves the session's mark as it was.
+bindSessionAgent :: Bool -> SealPaths -> SessionId -> Maybe AgentDefId -> IO Bool
+bindSessionAgent chosen paths sid mAgent = do
   let mp = sessionMetaPath paths sid
   exists <- doesFileExist mp
   if not exists
@@ -342,11 +352,12 @@ updateSessionAgent paths sid mAgent = do
         Just meta -> do
           -- Clear the override + set the display name when binding an
           -- agent; clear both when clearing the agent.
-          let next = case mAgent of
+          let bound = case mAgent of
                 Just aid -> meta { smAgent = mAgent
                                  , smSystemOverride = Nothing
                                  , smAgentName = Just (agentDefIdText aid) }
                 Nothing  -> meta { smAgent = Nothing, smAgentName = Nothing }
+              next = bound { smAgentChosen = chosen || smAgentChosen meta }
           saveSessionMeta paths next
           pure True
 
@@ -387,7 +398,8 @@ updateSessionSystemOverride paths sid mOverride mFallbackName = do
                   let label = parseAgentFileId content <|> mFallbackName
                   in meta { smSystemOverride = Just content
                           , smAgent = Nothing
-                          , smAgentName = label }
+                          , smAgentName = label
+                          , smAgentChosen = True }
                 Nothing ->
                   -- Clearing: leave smAgentName untouched (the follow-up
                   -- updateSessionAgent from the Remove button will reset
@@ -506,6 +518,10 @@ parseAgentFileId content =
 -- for @mode=local@ and @mode=remote@ — the workdir is scanned through the
 -- same handle in both arms, never via direct filesystem access.
 --
+-- /The person's choice wins/: a session whose agent the person chose
+-- ('smAgentChosen' — an agent, none at all, or a one-off agent file) is
+-- never rebound. The bind itself does not count as a choice.
+--
 -- /Idempotence / non-clobber/: the bind is skipped when the session's
 -- current 'smAgent' is already a repo-prefixed def (its id text contains
 -- the @"--"@ repo-prefix separator). So a user who has explicitly picked a
@@ -515,25 +531,41 @@ parseAgentFileId content =
 -- repo's @agents-md@; a session with no bound agent ('Nothing') is also
 -- rebound. Missing @session.json@, no @.agents\/agents.md@ in the workdir,
 -- or a discovery error → no-op (fail-closed, never throws).
-autoBindRepoAgent :: WorkdirFs -> SealPaths -> SessionId -> IO ()
-autoBindRepoAgent wfs paths sid = do
+--
+-- /The model follows the agent/: when the bind happens and the person did
+-- not choose the session's model ('smModelChosen'), the session takes the
+-- provider and model the agents.md names, provided it names both and the
+-- provider is one of @usable@ (set up now). Otherwise the session keeps the
+-- model it was started on.
+autoBindRepoAgent :: [Text] -> WorkdirFs -> SealPaths -> SessionId -> IO ()
+autoBindRepoAgent usable wfs paths sid = do
   backend <- workdirAgentDefBackend wfs
   defs <- adbList backend
-  autoBindRepoAgentWith defs paths sid
+  autoBindRepoAgentWith usable defs paths sid
 
 -- | 'autoBindRepoAgent' over PRE-COMPUTED defs — the turn engine calls this
 -- with the discovery cache's scan result so no extra scan is issued.
-autoBindRepoAgentWith :: [AgentDef] -> SealPaths -> SessionId -> IO ()
-autoBindRepoAgentWith defs paths sid =
+-- @usable@ names the providers that are set up.
+autoBindRepoAgentWith :: [Text] -> [AgentDef] -> SealPaths -> SessionId -> IO ()
+autoBindRepoAgentWith usable defs paths sid =
   case agentsMdDef defs of
     Nothing      -> pure ()
-    Just agentsMdAid -> do
+    Just agentsMd -> do
       mMeta <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
       case mMeta of
         Nothing -> pure ()
         Just meta
+          | smAgentChosen meta -> pure ()
           | alreadyRepoBound (smAgent meta) -> pure ()
-          | otherwise -> void (updateSessionAgent paths sid (Just agentsMdAid))
+          | otherwise -> do
+              bound <- bindSessionAgent False paths sid (Just (adId agentsMd))
+              when (bound && not (smModelChosen meta)) $
+                case agentModel agentsMd of
+                  Nothing -> pure ()
+                  Just (prov, model) -> do
+                    mAfter <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
+                    forM_ mAfter $ \m ->
+                      saveSessionMeta paths m { smProvider = prov, smModel = model }
   where
     -- The repo default is the prefixed agents-md def (e.g.
     -- @my-repo--agents-md@). The prefix varies per repo, so match by the
@@ -541,9 +573,17 @@ autoBindRepoAgentWith defs paths sid =
     -- gateway). Returns the first match (alphabetical repo order, matching
     -- 'listWorkdirAgentDefs' determinism).
     agentsMdDef ds =
-      case [ adId d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
-        (aid:_) -> Just aid
-        []      -> Nothing
+      case [ d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
+        (d:_) -> Just d
+        []    -> Nothing
+    -- The provider and model the agent names, when it names both and the
+    -- provider is set up.
+    agentModel d =
+      let prov = T.strip (adProvider d)
+          ModelId model = adModel d
+      in if T.null prov || T.null (T.strip model) || prov `notElem` usable
+           then Nothing
+           else Just (prov, T.strip model)
     -- A def is repo-prefixed when its id text contains the @"--"@ separator
     -- ('prefixWorkdirDef' uses @"--"@ between the repo dir name and the
     -- def id). User-store ids never contain @"--"@ (they're single-segment

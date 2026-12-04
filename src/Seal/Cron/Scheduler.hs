@@ -7,6 +7,8 @@ module Seal.Cron.Scheduler
   ( CronScheduler (..)
   , startCronScheduler
   , tick
+  , untilNextTick
+  , tickMargin
   , cronSpawnBlocklist
   , defaultTickInterval
   , defaultMaxConcurrent
@@ -22,14 +24,15 @@ module Seal.Cron.Scheduler
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, readTVarIO)
-import Control.Monad (when, unless)
+import Control.Monad (unless, void, when)
 import Data.Maybe (fromMaybe)
 import Data.Int (Int64)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (UTCTime, diffUTCTime)
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Seal.Core.Types (OpName (..))
 import Seal.Core.Types qualified as SCT (sessionIdText)
 import Seal.Cron.Types
@@ -77,16 +80,31 @@ data CronScheduler = CronScheduler
   , csNotifyHuman   :: Text -> IO ()     -- ^ SHOW_HUMAN callback
   }
 
--- | Start the cron scheduler. Forks a thread that ticks every
--- 'csTickInterval' seconds, checks for due jobs, and fires them.
--- Returns immediately (the scheduler runs in a forked thread).
+-- | Run the cron scheduler: tick, check for due jobs and fire them, then
+-- sleep until just after the next whole 'csTickInterval' (counted from the
+-- epoch, so whole minutes for the default), when schedules fall due. Runs
+-- until the stop signal is set; the caller forks it.
 startCronScheduler :: CronScheduler -> IO ()
 startCronScheduler scheduler = do
   stop <- readTVarIO (csStopSignal scheduler)
   unless stop $ do
     tick scheduler
-    threadDelay (csTickInterval scheduler * 1_000_000)
+    now <- getCurrentTime
+    threadDelay (untilNextTick (csTickInterval scheduler) now)
     startCronScheduler scheduler
+
+-- | How long after a whole interval the scheduler wakes, in microseconds, so
+-- the clock it reads then is past the moment a schedule fell due.
+tickMargin :: Int
+tickMargin = 50_000
+
+-- | Microseconds from @now@ until 'tickMargin' after the next whole
+-- @interval@ seconds since the epoch. On a whole interval it is a full one.
+untilNextTick :: Int -> UTCTime -> Int
+untilNextTick interval now =
+  let period = toInteger (max 1 interval) * 1_000_000
+      micros = floor (utcTimeToPOSIXSeconds now * 1_000_000) :: Integer
+  in fromInteger (period - micros `mod` period) + tickMargin
 
 -- | One tick: check for due jobs and fire them.
 tick :: CronScheduler -> IO ()
@@ -170,12 +188,8 @@ fireJob scheduler now job = do
       updateJobAfterFire scheduler now job
       -- One-shot auto-disable
       when (cjOneShot job) $ do
-        mJob <- csRead (csStore scheduler) jid
-        case mJob of
-          Just j -> do
-            now' <- csClock scheduler
-            csSave (csStore scheduler) j { cjEnabled = False, cjUpdatedAt = now' }
-          Nothing -> pure ()
+        now' <- csClock scheduler
+        void $ csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
 
 -- | Is this run still occupying a concurrency slot at @now@?
 --
@@ -255,23 +269,27 @@ reconcileMessage :: Text
 reconcileMessage =
   "reconciled at startup: run did not complete before the previous process exited"
 
--- | Update job's lastFire and runCount after a successful fire.
+-- | Update job's lastFire and runCount after a successful fire. Only those
+-- fields change, on the job as it is stored now.
 updateJobAfterFire :: CronScheduler -> UTCTime -> CronJob -> IO ()
-updateJobAfterFire scheduler now job = do
-  csSave (csStore scheduler) job
+updateJobAfterFire scheduler now job =
+  void $ csModify (csStore scheduler) (cjId job) $ \j -> j
     { cjLastFire = Just now
-    , cjRunCount = cjRunCount job + 1
+    , cjRunCount = cjRunCount j + 1
     , cjUpdatedAt = now
     }
 
 -- | Check if a job should be auto-disabled after consecutive failures.
+-- @job@ may be the copy read when the run started; only the switch-off
+-- fields are changed, on the job as it is stored now, so edits saved during
+-- the run are kept.
 checkAutoDisable :: CronStore -> (Text -> IO ()) -> UTCTime -> CronJob -> IO ()
 checkAutoDisable store notifyHuman now job = do
   runs <- csListRuns store (cjId job) maxConsecutiveFailures
   let recentFailures = length (filter (\r -> crStatus r == CrFailed) runs)
   when (recentFailures >= maxConsecutiveFailures) $ do
     -- Auto-disable the job
-    csSave store job
+    void $ csModify store (cjId job) $ \j -> j
       { cjEnabled = False
       , cjUpdatedAt = now
       , cjConsecutiveFailures = recentFailures

@@ -23,6 +23,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (setFileMode, setFileTimes)
+import System.Posix.Process (getProcessID)
 import System.Posix.Types (EpochTime)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -342,6 +343,23 @@ spec = describe "Seal.Vault.Provision" $ do
         outcome <- provisionVault paths ref deps VaultSpecLocal
         outcome `shouldBe` Left ProvisionInProgress
 
+    it "provisionVault keeps an old lock whose holder is still running" $
+      withInstall $ \paths secPath -> do
+        let lockPath = secPath <> ".lock"
+        -- A setup in this process holds the lock and has waited past the
+        -- stale window (a key touch can take a minute).
+        pid <- getProcessID
+        writeFile lockPath (show pid)
+        setFileMode lockPath 0o600
+        now <- getPOSIXTime
+        let old = fromIntegral (round (now - 60) :: Integer) :: EpochTime
+        setFileTimes lockPath old old
+        ref <- newIORef Nothing
+        let deps = depsFor forbiddenKeygen mockEncryptorDeps lockPath
+        outcome <- provisionVault paths ref deps VaultSpecLocal
+        outcome `shouldBe` Left ProvisionInProgress
+        doesFileExist lockPath `shouldReturn` True
+
     it "provisionVault reclaims a stale lock" $
       withInstall $ \paths secPath -> do
         let lockPath = secPath <> ".lock"
@@ -392,6 +410,14 @@ spec = describe "Seal.Vault.Provision" $ do
         -- One key, one vault: the config records a single recipient.
         fmap scVaultRecipient <$> loadSecurityConfig secPath
           `shouldReturn` Right (Just testRecipient)
+
+    it "renderProvisionError names the own-key field that was refused, with a fixed reason" $ do
+      fst (renderProvisionError (ProvisionInvalidInput "recipient: recipient must start with \"age1\""))
+        `shouldBe` "recipient: not a valid age public key"
+      fst (renderProvisionError (ProvisionInvalidInput "identity_path: identity path must be absolute"))
+        `shouldBe` "identity_path: not a usable path to a key file"
+      fst (renderProvisionError (ProvisionInvalidInput "request body must name a backend"))
+        `shouldBe` "the request is not a valid vault setup request"
 
     it "renderProvisionError never leaks secrets" $ do
       let identPath = "/home/alice/.seal/keys/default.identity"

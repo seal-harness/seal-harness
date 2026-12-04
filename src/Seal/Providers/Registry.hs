@@ -54,7 +54,8 @@ import Seal.Providers.Class
   ( CompletionRequest, CompletionResponse, Provider (..), SomeProvider (..) )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, mkOllama, ollamaNeedsKey)
 import Seal.Providers.OpenRouter
-  ( defaultOpenRouterBaseUrl, mkOpenAICompatible, mkOpenRouter )
+  ( OpenRouter, defaultOpenRouterBaseUrl, mkOpenAICompatible, mkOpenRouter
+  , ollamaCloudKeyCheck, openRouterKeyCheck, withKeyCheck )
 import Seal.Security.Secrets (mkApiKey)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Security.Vault.Age (VaultError (..))
@@ -256,17 +257,24 @@ resolveProvider mvh mgr cfg OpenRouterProvider model _ =
       case eKey of
         Left e -> pure (Left (credErr OpenRouterProvider e))
         Right kb ->
-          pure (Right (SomeProvider (mkOpenRouter mgr (Just (mkApiKey kb)) baseUrl model)))
+          -- OpenRouter's model list answers without a key; its key
+          -- endpoint is what a test can trust.
+          pure (Right (SomeProvider (withKeyCheck (openRouterKeyCheck baseUrl)
+            (mkOpenRouter mgr (Just (mkApiKey kb)) baseUrl model))))
   where
     baseUrl = providerBaseUrlFor cfg OpenRouterProvider
 
 resolveProvider mvh mgr cfg OllamaCloudProvider model _ =
   -- Remote HTTPS endpoint, key required: no keyless mode (D5, D6). Reuses the
   -- shared OpenAI-compatible client. No readiness probe.
-  resolveOpenAICompatible mvh mgr
-    (providerLabel OllamaCloudProvider)
-    (providerBaseUrlFor cfg OllamaCloudProvider)
-    (vaultKeyName OllamaCloudProvider) model
+  -- Its model list answers without a key, so a test checks the key with
+  -- @POST /api/me@ as well.
+  fmap (SomeProvider . withKeyCheck (ollamaCloudKeyCheck baseUrl))
+    <$> resolveOpenAICompatibleClient mvh mgr
+      (providerLabel OllamaCloudProvider) baseUrl
+      (vaultKeyName OllamaCloudProvider) model
+  where
+    baseUrl = providerBaseUrlFor cfg OllamaCloudProvider
 
 resolveProvider mvh mgr cfg OpenAIProvider model _ =
   -- Built-in endpoint, key required. A [providers.openai] base_url still wins
@@ -304,7 +312,14 @@ resolveProviderByName mvh mgr cfg name model counter =
 resolveOpenAICompatible
   :: Maybe VaultHandle -> Manager -> Text -> Text -> Text -> ModelId
   -> IO (Either Text SomeProvider)
-resolveOpenAICompatible mvh mgr name baseUrl keyName model
+resolveOpenAICompatible mvh mgr name baseUrl keyName model =
+  fmap SomeProvider <$> resolveOpenAICompatibleClient mvh mgr name baseUrl keyName model
+
+-- | 'resolveOpenAICompatible' before it is wrapped, so a caller can add to it.
+resolveOpenAICompatibleClient
+  :: Maybe VaultHandle -> Manager -> Text -> Text -> Text -> ModelId
+  -> IO (Either Text OpenRouter)
+resolveOpenAICompatibleClient mvh mgr name baseUrl keyName model
   | T.null baseUrl =
       pure (Left ("the OpenAI-compatible provider \"" <> name
         <> "\" needs a base URL — set [providers." <> name
@@ -321,8 +336,7 @@ resolveOpenAICompatible mvh mgr name baseUrl keyName model
           Right kb ->
             -- The same client OpenRouter uses: that protocol is the whole
             -- point of the generic option.
-            pure (Right (SomeProvider
-              (mkOpenAICompatible mgr (Just (mkApiKey kb)) baseUrl model)))
+            pure (Right (mkOpenAICompatible mgr (Just (mkApiKey kb)) baseUrl model))
 
 -- | The effective base URL for a provider: the configured
 -- @[providers.&lt;label&gt;] base_url@ when set, else that provider's own

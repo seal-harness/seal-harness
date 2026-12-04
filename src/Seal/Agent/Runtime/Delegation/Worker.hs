@@ -20,17 +20,21 @@ module Seal.Agent.Runtime.Delegation.Worker
   , narrowAllowList
   , narrowAllowListWith
   , handoffRepo
+  , handoffMachine
   , handoffRepoRegistry
   , dispatchHandoffRepo
   , DelegationWorkerDeps (..)
   , resolveExitReason
+  , resolveChildProvider
+  , defNamedProvider
   ) where
 
-import Control.Exception (SomeException, catch)
+import Control.Applicative ((<|>))
+import Control.Exception (SomeException, catch, mask, onException)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -42,12 +46,15 @@ import System.Directory (createDirectoryIfMissing)
 import Seal.Agent.Def.Backend (AgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
 import Seal.Agent.Loop (ChildStopKind (..), childStopKind, runTurn)
 import Seal.Agent.Runtime.Delegation
   ( AgentWorkerBuilder
   , ChildExitReason (..)
   , ChildTask (..)
   , ChildWorkerOutcome (..)
+  , ChildProviderInfo (..)
+  , ChildRunHooks (..)
   , RepoSpec (..)
   , catchChildSync
   )
@@ -64,6 +71,9 @@ import Seal.ISA.Registry (Registry, mkRegistry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class (SomeProvider)
+import Seal.Providers.Registry
+  ( resolveDefaultModelForName )
+import Seal.Config.File (RuntimeConfig (..), providerDefaultModel)
 import Seal.Security.Policy (AllowList (..), AutonomyLevel)
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Session.Log (appendSessionLog)
@@ -74,7 +84,8 @@ import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 import Seal.SourceControl.Clone (CloneDeps)
 import Seal.Tools.Args (branchNameText, mkBranchName)
 import Seal.Tools.Exec.Abort (AbortFlag)
-import Seal.Config.Machines (Selectable)
+import Seal.Config.Machines (MachineName, Selectable)
+import Seal.Session.Machine (defaultMachineNow)
 import Seal.Tools.Exec.Machine (rtSelectable)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..), runUIOWithEnv)
 import Seal.Tools.Exec.UIOGit (uioCdCloneDeps)
@@ -204,12 +215,17 @@ data DelegationWorkerDeps = DelegationWorkerDeps
   , dwdOnDemand     :: Bool
   , dwdParentDepth  :: Int
     -- ^ The parent's delegation depth; the child's depth is this + 1.
-  , dwdResolveProvider :: AgentDef -> IO (Either Text (SomeProvider, ModelId))
+  , dwdResolveProvider
+      :: AgentDef
+      -> IO (Either Text (SomeProvider, ModelId, ChildProviderInfo))
     -- ^ Resolve the child's provider+model from the def, applying any
     -- delegation.provider/model/base_url override (the wiring layer reads
-    -- the override from the RuntimeConfig and threads it here).
+    -- the override from the RuntimeConfig and threads it here). Also returns
+    -- the resolved IDENTITY (label, model, non-secret endpoint host) so the
+    -- completion notification can name what actually ran (#371) — without a
+    -- second resolution that could disagree with this one.
   , dwdResolveProviderOverride
-      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId)))
+      :: Maybe (AgentDef -> IO (Either Text (SomeProvider, ModelId, ChildProviderInfo)))
     -- ^ Test seam (issue #154): when 'Just', REPLACES 'dwdResolveProvider'
     -- for every child spawn. 'Nothing' in production. Gateway API
     -- integration tests inject a resolver returning the harness's
@@ -270,6 +286,11 @@ data DelegationWorkerDeps = DelegationWorkerDeps
   , dwdToolTimeout :: ToolTimeoutConfig
     -- ^ The per-call timeout/retry config, inherited from the parent
     -- (loaded once from @config.toml@ @[tool_timeout]@ at startup).
+  , dwdStreamTimeout :: StreamTimeoutConfig
+    -- ^ The provider-stream watchdog windows for the child's loop:
+    -- idle stall detection + total-cap backstop (loaded from
+    -- @config.toml@ @[stream_timeout]@ — same resolution as the
+    -- parent's, so children inherit the operator's windows).
   , dwdTopLevel :: !Bool
     -- ^ When 'True', the worker creates a **top-level** session (used by
     -- @AGENT_MANAGE action=handoff@) instead of a child session nested
@@ -277,6 +298,11 @@ data DelegationWorkerDeps = DelegationWorkerDeps
     -- becomes @sessions\/\<sid\>@ (visible to @SESSION_LIST@), the
     -- metadata has @smParent = Nothing@, the lineage is @[sid]@ only,
     -- and the delegation depth is 0.
+  , dwdRunStarted :: SessionId -> IO (Bool -> IO ())
+    -- ^ Called when a top-level session's run starts (its meta is saved, its
+    -- checkout and turn follow): shows the session as working. The returned
+    -- action is called once the run ended, however it ended, with whether
+    -- it completed without crashing. Not called for nested children.
   }
 
 -- | The child's prompt capability: children cannot prompt the human —
@@ -299,7 +325,7 @@ childCcPrompt ap = case apKind ap of
 -- the IORef after the run. The child's @ccPrompt@ is a no-op (children don't
 -- prompt the human — that would deadlock the parent).
 mkDelegateWorker :: DelegationWorkerDeps -> AgentWorkerBuilder
-mkDelegateWorker deps agentDef childSid task _hooks = do
+mkDelegateWorker deps agentDef childSid task hooks = do
   let topLevel = dwdTopLevel deps
       childDir = if topLevel
                    then sessionDir (dwdPaths deps) childSid
@@ -311,10 +337,22 @@ mkDelegateWorker deps agentDef childSid task _hooks = do
         Nothing          -> dwdResolveProvider deps agentDef
   eProv <- resolve
   case eProv of
-    Left err -> pure (ChildWorkerOutcome
-                       (Just ("agent start failed: " <> err))
-                       CerError 0 0 (Just childSid))
-    Right (prov, model) ->
+    Left err -> do
+      -- Resolution failed. Report whatever identity IS known: a def-named
+      -- provider is known even when its model never resolved, so a parent
+      -- reading "agent start failed: ..." still learns which provider to fix
+      -- (#371). Nothing at all when the failure predates any label.
+      let partial = defNamedProvider agentDef
+      writeIORef (crhProvider hooks) partial
+      pure (ChildWorkerOutcome
+             (Just ("agent start failed: " <> err))
+             CerError 0 0 (Just childSid))
+    Right (prov, model, identity) -> do
+      -- The provider identity the child actually runs (#371), captured here
+      -- because this is the only place it is known. Written to the hook IORef
+      -- BEFORE the turn starts, so a child that dies mid-turn (or is killed by
+      -- the timeout) still reports which provider killed it.
+      writeIORef (crhProvider hooks) (Just identity)
       withIndexedTranscript childDir $ \childTHandle -> do
         -- Top-level (handoff): write the session's own meta and resolve the
         -- repo it carries (explicit @ctRepoUrl@ else the caller's).
@@ -326,100 +364,114 @@ mkDelegateWorker deps agentDef childSid task _hooks = do
         -- reserved for genuine final answers (the pre-WU-2 conflation a
         -- textual marker taxonomy could never undo).
         terminalReasonRef <- newIORef (Nothing :: Maybe ChildExitReason)
-        summaryRef <- newIORef (Nothing :: Maybe Text)
-        stopFanoutDoneRef <- newIORef False
-        let capturingCaps = def
-              { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
-              , ccStreaming    = False  -- children: capture final summary, no per-delta sends
-              , ccPrompt       = childCcPrompt
-              }
-        -- The child's full lineage, self first: the child's own id
-        -- prepended to the parent's baked chain. Passed into the
-        -- registry seam so the child's session ops get the whole chain.
-        -- For top-level (handoff): lineage is just [childSid] — no parent chain.
-        let childLineage = if topLevel
-                             then [childSid]
-                             else childSid : dwdParentLineage deps
-        childReg <- dwdChildRegistry deps childLineage agentDef childDepth
-                                      (effectiveRole (adRole agentDef) (ctRole task))
-                                      childSid capturingCaps
-        let anchor = if ctIsolateWorkdir task then Nothing else dwdParentWorkdir deps
-        childUioEnv <- dwdMkUIOEnv deps anchor childSid
-        childSystem <- dwdChildSystemPrompt deps agentDef task
-        childAbortFlag <- dwdAbortFlag deps childSid
-        childRepeatTrack <- dwdRepeatTrack deps childSid
-        -- Handoff: materialize the session's repo in its OWN workdir (the
-        -- task set @ctIsolateWorkdir@, so @dwdMkUIOEnv@ above built a fresh
-        -- per-session workdir) through the audited SETUP_REPO opcode — the
-        -- same op the gateway's setup-repo endpoint and @/new -r@ dispatch.
-        -- It gets the same arguments the creating session used (url +
-        -- branch). Runs BEFORE the first turn so the goal sees a checkout.
-        case mRepo of
-          Nothing -> pure ()
-          Just repo -> do
-            cloneDeps <- runUIOWithEnv childUioEnv uioCdCloneDeps
-            runApp (dwdAppEnv deps) $
-              dispatchHandoffRepo childTHandle
-                (handoffRepoRegistry cloneDeps (dwdAutonomy deps)
-                   (rtSelectable (uieMachines childUioEnv)))
-                childUioEnv (dwdToolTimeout deps) childAbortFlag
-                repo (Just (dwdChannel deps))
-        -- Capture the final answer via 'aeOnStop': the loop's
-        -- final-answer path calls 'notifyStop' (the replyFanout hook)
-        -- rather than 'ccSend' — the double-delivery fix. The
-        -- summaryRef-capture hooks BOTH, taking the last write.
-        let childEnvOnStop = Just (\t -> atomicModifyIORef' summaryRef (const (Just t, ())))
-        let env = AgentEnv
-              { aeProvider   = prov
-              , aeProviderLabel = providerLabel agentDef
-              , aeModel      = model
-              , aeSystem     = childSystem
-              , aeRegistry   = childReg
-              , aeTranscript = childTHandle
-              , aeBackend    = localBackend
-              , aeUIOEnv     = childUioEnv
-              , aeCaps       = capturingCaps
-              , aeSession    = childSid
-              , aeMaxTurns   = 90
-              , aeChannel    = dwdChannel deps
-              , aeMessageSource = Nothing
-              , aeAutonomy   = dwdAutonomy deps
-              , aeApprovals  = dwdApprovals deps
-              , aeDebugRequestsPath = Nothing
-                  , aeDebugResponsePath = Nothing
-                  , aeMaxModelRetries = 3
-                  , aeRetryBaseDelayMs = 1000
-              , aeOnEntry    = dwdOnEntry deps childSid
-              , aeOnUserMessage = Nothing
-              , aeOnStop     = childEnvOnStop
-              , aeStopFanoutDone = stopFanoutDoneRef
-              , aeOnToolCall = \_ _ -> pure ()
-              , aeOnTextDelta = Nothing
-              , aeOnDemandSchemas = dwdOnDemand deps
-              , aeLogPath    = Nothing
-               , aeAbortFlag  = childAbortFlag
-               , aeRepeatTrack = childRepeatTrack
-               , aeToolTimeout = dwdToolTimeout deps
-              }
-        catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
-          writeIORef terminalReasonRef (Just CerError)
-          reportChildFailure childTHandle childSid e
-        summary <- readIORef summaryRef
-        fanoutDone <- readIORef stopFanoutDoneRef
-        terminalReason <- readIORef terminalReasonRef
-        let exitReason = resolveExitReason summary fanoutDone terminalReason
-        -- Token counts: the child's per-turn usage is recorded in the
-        -- transcript entries; we don't aggregate them here (would require
-        -- reading entries.jsonl). Report 0 for now — a follow-up can sum
-        -- the child's EKResponse entries.
-        pure (ChildWorkerOutcome summary exitReason 0 0 (Just childSid))
+        let started = if topLevel then dwdRunStarted deps childSid else pure (const (pure ()))
+            ended finish exitCase = do
+              crashed <- isJust <$> readIORef terminalReasonRef
+              finish (not crashed && exitCase)
+        generalRun started ended $ do
+          summaryRef <- newIORef (Nothing :: Maybe Text)
+          stopFanoutDoneRef <- newIORef False
+          let capturingCaps = def
+                { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
+                , ccStreaming    = False  -- children: capture final summary, no per-delta sends
+                , ccPrompt       = childCcPrompt
+                }
+          -- The child's full lineage, self first: the child's own id
+          -- prepended to the parent's baked chain. Passed into the
+          -- registry seam so the child's session ops get the whole chain.
+          -- For top-level (handoff): lineage is just [childSid] — no parent chain.
+          let childLineage = if topLevel
+                               then [childSid]
+                               else childSid : dwdParentLineage deps
+          childReg <- dwdChildRegistry deps childLineage agentDef childDepth
+                                        (effectiveRole (adRole agentDef) (ctRole task))
+                                        childSid capturingCaps
+          let anchor = if ctIsolateWorkdir task then Nothing else dwdParentWorkdir deps
+          childUioEnv <- dwdMkUIOEnv deps anchor childSid
+          childSystem <- dwdChildSystemPrompt deps agentDef task
+          childAbortFlag <- dwdAbortFlag deps childSid
+          childRepeatTrack <- dwdRepeatTrack deps childSid
+          -- Handoff: materialize the session's repo in its OWN workdir (the
+          -- task set @ctIsolateWorkdir@, so @dwdMkUIOEnv@ above built a fresh
+          -- per-session workdir) through the audited SETUP_REPO opcode — the
+          -- same op the gateway's setup-repo endpoint and @/new -r@ dispatch.
+          -- It gets the same arguments the creating session used (url +
+          -- branch). Runs BEFORE the first turn so the goal sees a checkout.
+          case mRepo of
+            Nothing -> pure ()
+            Just repo -> do
+              cloneDeps <- runUIOWithEnv childUioEnv uioCdCloneDeps
+              runApp (dwdAppEnv deps) $
+                dispatchHandoffRepo childTHandle
+                  (handoffRepoRegistry cloneDeps (dwdAutonomy deps)
+                     (rtSelectable (uieMachines childUioEnv)))
+                  childUioEnv (dwdToolTimeout deps) childAbortFlag
+                  repo (Just (dwdChannel deps))
+          -- Capture the final answer via 'aeOnStop': the loop's
+          -- final-answer path calls 'notifyStop' (the replyFanout hook)
+          -- rather than 'ccSend' — the double-delivery fix. The
+          -- summaryRef-capture hooks BOTH, taking the last write.
+          let childEnvOnStop = Just (\t -> atomicModifyIORef' summaryRef (const (Just t, ())))
+          let env = AgentEnv
+                { aeProvider   = prov
+                , aeProviderLabel = providerLabel agentDef
+                , aeModel      = model
+                , aeSystem     = childSystem
+                , aeRegistry   = childReg
+                , aeTranscript = childTHandle
+                , aeBackend    = localBackend
+                , aeUIOEnv     = childUioEnv
+                , aeCaps       = capturingCaps
+                , aeSession    = childSid
+                , aeMaxTurns   = 90
+                , aeChannel    = dwdChannel deps
+                , aeMessageSource = Nothing
+                , aeAutonomy   = dwdAutonomy deps
+                , aeApprovals  = dwdApprovals deps
+                , aeDebugRequestsPath = Nothing
+                    , aeDebugResponsePath = Nothing
+                    , aeMaxModelRetries = 3
+                    , aeRetryBaseDelayMs = 1000
+                , aeOnEntry    = dwdOnEntry deps childSid
+                , aeOnUserMessage = Nothing
+                , aeOnStop     = childEnvOnStop
+                , aeStopFanoutDone = stopFanoutDoneRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = dwdOnDemand deps
+                , aeLogPath    = Nothing
+                 , aeAbortFlag  = childAbortFlag
+                 , aeRepeatTrack = childRepeatTrack
+                 , aeToolTimeout = dwdToolTimeout deps
+                , aeStreamTimeout = dwdStreamTimeout deps
+                }
+          catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
+            writeIORef terminalReasonRef (Just CerError)
+            reportChildFailure childTHandle childSid e
+          summary <- readIORef summaryRef
+          fanoutDone <- readIORef stopFanoutDoneRef
+          terminalReason <- readIORef terminalReasonRef
+          let exitReason = resolveExitReason summary fanoutDone terminalReason
+          -- Token counts: the child's per-turn usage is recorded in the
+          -- transcript entries; we don't aggregate them here (would require
+          -- reading entries.jsonl). Report 0 for now — a follow-up can sum
+          -- the child's EKResponse entries.
+          pure (ChildWorkerOutcome summary exitReason 0 0 (Just childSid))
   where
+    -- The end is told on every way out, an async kill included.
+    generalRun :: IO f -> (f -> Bool -> IO ()) -> IO r -> IO r
+    generalRun started ended act = mask $ \restore -> do
+      finish <- started
+      r <- restore act `onException` ended finish False
+      ended finish True
+      pure r
     providerLabel d = if T.null (adProvider d) then "ollama" else adProvider d
 
 -- | The structural exit reason. A crash reason recorded by the catch
 -- handler always wins (it cannot co-occur with a genuine final answer).
--- Absent a crash, the fan-out having fired is THE completion signal:
--- only 'deliverFinal' sets it. Non-completion returns still carry the
+-- Absent a crash, the fan-out having fired is the completion signal, except
+-- for a stopped reply (its text ends with the abort marker), which fans out
+-- too. Non-completion returns still carry the
 -- loop's outcome text in the summary; classify it with 'childStopKind'.
 -- Anything else (loop returned with neither a fan-out nor a marker —
 -- e.g. a turn budget of zero) keeps the historical residual reason.
@@ -439,7 +491,11 @@ resolveExitReason summary fanoutDone terminalReason = fromMaybe fallback classif
       CskAbort          -> CerInterrupted
     classified = case (terminalReason, fanoutDone) of
       (Just reason, _) -> Just reason
-      (Nothing, True)   -> Just CerCompleted
+      -- A stopped reply also fans out (its partial text), so the abort
+      -- marker is checked before the fan-out counts as completion.
+      (Nothing, True)
+        | (childStopKind <$> summary) == Just (Just CskAbort) -> Just CerInterrupted
+        | otherwise -> Just CerCompleted
       (Nothing, False)  -> case summary of
         Just s -> case childStopKind s of
           Just kind -> Just (kindToReason kind)
@@ -473,6 +529,7 @@ writeChildMeta deps childSid = do
     , smRepoUrl = Nothing
     ,smMachine    = Nothing
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = now
     , smLastActive = now
     }
@@ -521,6 +578,12 @@ handoffRepo explicitUrl explicitBranch mParent = case nonBlank explicitUrl of
       Left _   -> Nothing
     pick (Just x) _ = Just x
     pick Nothing y  = y
+
+-- | Where a handoff session runs, recorded when it is made so it never
+-- follows a later change of the default: the calling session's machine (that
+-- is where its work is), else the default as it is now (@mDefault@).
+handoffMachine :: Maybe SessionMeta -> Maybe MachineName -> Maybe MachineName
+handoffMachine mParent mDefault = (mParent >>= smMachine) <|> mDefault
 
 -- | The registry the handoff session's pre-turn repo checkout dispatches
 -- through: exactly one opcode, the real 'SETUP_REPO', with the child's own
@@ -588,6 +651,10 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
       repo = handoffRepo (rsUrl <$> taskRepo) (taskRepo >>= rsBranch) mParent
       agentName = let n = T.strip (adName agentDef)
                   in if T.null n then Nothing else Just n
+  -- The default is read only when the caller recorded no machine.
+  mDefault <- case mParent >>= smMachine of
+    Just _  -> pure Nothing
+    Nothing -> defaultMachineNow (dwdPaths deps)
   saveSessionMeta (dwdPaths deps) SessionMeta
     { smId = childSid
     , smProvider = provider
@@ -600,8 +667,13 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
     , smDescription = Nothing
     , smSealFrontMatter = True
     , smRepoUrl = rsUrl <$> repo
-    ,smMachine    = Nothing
+    , smMachine = handoffMachine mParent mDefault
     , smRepoBranch = repo >>= rsBranch
+    , smBranchedFrom = Nothing
+    -- The handoff names the agent this session runs; a repository it
+    -- clones must not replace it.
+    , smAgentChosen = True
+    , smModelChosen = True
     , smCreatedAt = now
     , smLastActive = now
     }
@@ -640,3 +712,117 @@ reportChildFailure childHandle childSid e = do
     `catch` \(_ :: SomeException) -> pure ()
   appendSessionLog Nothing "ERROR" (renderForLog failure <> "; child=" <> sessionIdText childSid)
 
+
+-- ---------------------------------------------------------------------------
+-- Child provider resolution (issues #371 and #374)
+-- ---------------------------------------------------------------------------
+
+-- | The provider identity a def declares itself, if any. Used to report
+-- partial knowledge when resolution fails: a def that names its provider is
+-- still an honest thing to tell the parent, even if the model never resolved.
+defNamedProvider :: AgentDef -> Maybe ChildProviderInfo
+defNamedProvider agentDef
+  | T.null label = Nothing
+  | otherwise    = Just (ChildProviderInfo label Nothing Nothing)
+  where
+    label = T.strip (adProvider agentDef)
+
+-- | Resolve a child's provider label + model, or explain why it cannot.
+--
+-- Replaces the old @fallbackMeta@ (issue #374), which supplied the hardcoded
+-- pair @provider = \"ollama\"@ / @model = \"glm-5.2:cloud\"@ whenever the
+-- parent's @session.json@ could not be read. That guess was invisible: a child
+-- would run a provider the operator never configured, with no error, no log
+-- line, and nothing in the notification saying so. Precedence is now explicit:
+--
+--   1. the def's own @provider@ / @model@ (a def may set either independently);
+--   2. the parent session meta field;
+--   3. the operator's CONFIG default (@[providers.<label>] default_model@,
+--      then @default_model@, then the implementation's default for that
+--      provider) — a configured choice, not one baked into the source tree.
+--
+-- When the parent meta is UNREADABLE and the def does not fully specify
+-- provider AND model, resolution FAILS with an error naming the exact file.
+-- A spawn that cannot know its lineage's provider must not guess: the guess is
+-- how children ended up attempting @glm-5.2:cloud@ on someone else's box.
+--
+-- The @FilePath@ is the parent's @session.json@ path, passed in (rather than
+-- recomputed here) so the error can name the file the operator should inspect
+-- and so tests can inject an arbitrary path.
+resolveChildProvider
+  :: RuntimeConfig
+     -- ^ The operator's config — the last-resort default source.
+  -> FilePath
+     -- ^ The parent session meta path, for the failure message.
+  -> Maybe SessionMeta
+     -- ^ The parent's session meta, when it could be read.
+  -> AgentDef
+  -> Either Text (Text, ModelId)
+resolveChildProvider cfg metaPath mParentMeta agentDef = do
+  provider <- case providerCandidates of
+    (v : _) -> Right v
+    []      -> Left (missingMeta "provider"
+                     <> noProviderDefaultSuffix)
+  model <- case modelCandidates provider of
+    (v : _) -> Right (ModelId v)
+    []      -> Left (missingMeta "model"
+                     <> noModelDefaultSuffix)
+  pure (provider, model)
+  where
+    defProvider = T.strip (adProvider agentDef)
+    defModel = let ModelId m = adModel agentDef in T.strip m
+
+    metaProvider = maybe "" (T.strip . smProvider) mParentMeta
+    metaModel    = maybe "" (T.strip . smModel) mParentMeta
+
+    -- Ordered, blank-dropped candidates: "absent" and "explicitly blank" are
+    -- the same thing here (a def with no override).
+    -- Issue #374: when the parent meta is UNREADABLE (not merely blank), a
+    -- config default must not be used to paper over it. The def's own provider
+    -- is a deliberate choice and stands; otherwise the spawn fails and names
+    -- the file. Otherwise a corrupt session.json would silently route the
+    -- child to a provider its lineage never had — the exact masking that made
+    -- the old hardcoded fallback so hard to diagnose.
+    providerCandidates
+      | Nothing <- mParentMeta = nonEmpty [ defProvider ]
+      | otherwise              = nonEmpty
+          [ defProvider
+          , metaProvider
+          , maybe "" T.strip (rcDefaultProvider cfg)
+          ]
+
+    -- The model's config layer needs a provider label to look up
+    -- @[providers.<label>] default_model@; when there is none the remaining
+    -- layers still stand on their own.
+    modelCandidates provider
+      | Nothing <- mParentMeta = nonEmpty [ defModel ]
+      | otherwise              = nonEmpty
+          [ defModel
+          , metaModel
+          , maybe "" T.strip (providerDefaultModel cfg provider)
+          , maybe "" T.strip (rcDefaultModel cfg)
+          , let ModelId m = resolveDefaultModelForName cfg provider in m
+          ]
+
+    -- The failure names the file when the meta is the thing that is missing
+    -- (which is the diagnosable I/O problem the old fallback hid), and names
+    -- the config otherwise.
+    missingMeta what
+      | Nothing <- mParentMeta =
+          "cannot resolve child provider: parent session meta unreadable ("
+            <> T.pack metaPath <> ") and the agent def specifies no " <> what
+            <> ". Fix the file, or set " <> what <> " on the def."
+      | otherwise =
+          "cannot resolve child provider: no " <> what <> " on the agent def,"
+            <> " the parent session meta (" <> T.pack metaPath <> "),"
+
+    -- When the meta itself is unreadable, "and no default is configured" is
+    -- noise: the actionable cause is the file, and the message already says so.
+    noProviderDefaultSuffix
+      | Nothing <- mParentMeta = ""
+      | otherwise = " and no default_provider is configured."
+    noModelDefaultSuffix
+      | Nothing <- mParentMeta = ""
+      | otherwise = " and no default_model is configured."
+
+    nonEmpty = filter (not . T.null)

@@ -10,6 +10,9 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck ((===))
 
+import Data.Text qualified as T
+
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Providers.Class
 import Seal.TestHelpers.Arbitrary ()
 
@@ -25,6 +28,13 @@ field _ _          = Nothing
 
 spec :: Spec
 spec = describe "Seal.Providers.Class" $ do
+  it "stores an attachment's reference but never its bytes" $ do
+    let ref = AttachmentRef "att_1" "cat.png"
+          (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
+        block = CbAttachment ref (ImageData (Just "SECRETBYTES"))
+        json = encode block
+    T.isInfixOf "SECRETBYTES" (T.pack (show json)) `shouldBe` False
+    decode json `shouldBe` Just (CbAttachment ref noImageData)
   prop "Message round-trips" $ \m ->
     decode (encode (m :: Message)) === Just m
   prop "CompletionResponse round-trips" $ \r ->

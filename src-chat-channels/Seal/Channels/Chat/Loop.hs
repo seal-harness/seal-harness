@@ -27,6 +27,7 @@ module Seal.Channels.Chat.Loop
   , bgOwnsSession
     -- * Pure helpers (for testing)
   , extractEntryText
+  , extractTurnText
   , extractActivityKind
   , extractDirection
   , extractActivityStatus
@@ -1269,6 +1270,7 @@ handleEntryUpdate
 handleEntryUpdate cfg chan ss val = do
   let streamCfg = cccStreamCfg cfg
       text = extractEntryText val
+      turnText = extractTurnText val
   unless (T.null text) $ do
     -- Post-finalize guard (issue #198 follow-up): a late
     -- entry-update can arrive AFTER the turn's recorded entry
@@ -1286,9 +1288,8 @@ handleEntryUpdate cfg chan ss val = do
       when (ccProgressStyle chan == PsSeparateMessages) $
         writeIORef (ssAccumulated ss) text
       -- Single-edited-bubble style: one message per turn, edited in place.
-      -- The frame text is the whole turn so far (the gateway's accumulator
-      -- is turn-scoped), so it is the sole body; tool lines are spliced into
-      -- it at their recorded offsets.
+      -- The frame's turn text is the whole turn so far, so it is the sole
+      -- body; tool lines are spliced into it at their recorded offsets.
       -- Live-edit only an existing progress bubble. Creating one here would
       -- put the answer text in a bubble that is then edited rather than
       -- sent, which does not notify - and a plain answer must notify. A
@@ -1303,7 +1304,7 @@ handleEntryUpdate cfg chan ss val = do
           open <- editGateOpen cfg chan ss
           when open $ do
             edited <- updateBubble cfg chan ss
-              (spliceContent ss (Just (if T.null text then "" else addCursor (cccStreamCfg cfg) text)))
+              (spliceContent ss (Just (if T.null turnText then "" else addCursor (cccStreamCfg cfg) turnText)))
             -- This branch only runs when a bubble exists, so it is always an
             -- edit, never a create.
             when edited (markBubbleEdited cfg ss)
@@ -1973,7 +1974,7 @@ handleCallback cfg chan sessions pendingAsks bgSessions key _src cbData = do
         ((sid, ask) : _) ->
           case atIndex (paOptions ask) idx of
             Nothing -> pure ()
-            Just opt -> answerAsk cfg chan pendingAsks sid (paAskId ask) (qoLabel opt)
+            Just opt -> void (answerAsk cfg chan pendingAsks sid (paAskId ask) (qoLabel opt))
 
 -- | The sessions whose pending asks a conversation may answer: its focused
 -- session (when it has one) plus its own background sessions.
@@ -1991,18 +1992,31 @@ answerableSids sessions bgSessions key = do
 -- A @200 {"accepted": false}@ response means the question was already
 -- answered, cancelled, or unknown: it is resolved either way, so the ask is
 -- dequeued, but the answer is not claimed as accepted.
+--
+-- Returns 'True' when the text was delivered as the answer. 'False' when the
+-- ask had already been resolved on the gateway: the ask is dequeued, but the
+-- text was NOT delivered, and the caller must route it as a normal message.
+-- Swallowing it there is how the operator gets stuck in an answer state they
+-- cannot escape — every message they send is consumed by a question that no
+-- longer exists.
 answerAsk
   :: ChatChannel c
-  => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO ()
+  => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO Bool
 answerAsk cfg chan pendingAsks sid askId answer = do
   r <- answerAskRaw cfg pendingAsks sid askId answer
   case r of
-    Left e -> ccSend chan ("answer failed: " <> e)
+    Left e -> do
+      -- The ask stays pending, so the operator can retry. The text was not
+      -- delivered, but running it as a turn would start a turn queued behind
+      -- a question that is still open. Report and consume.
+      ccSend chan ("answer failed: " <> e)
+      pure True
     Right accepted ->
       ccSend chan
         (if accepted
            then "✓ " <> answer
            else "question was already resolved; answer not accepted")
+        >> pure accepted
 
 -- | Deliver an answer via the qid REST route without any channel
 -- messaging. 'Left' on a transport/HTTP failure or a server-side rejection
@@ -2109,7 +2123,13 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
                 (if accepted
                    then "✓ " <> body
                    else "question was already resolved; answer not accepted")
-              pure True
+              -- A stale gate (registered here, already resolved on the
+              -- gateway) was never delivered to. The text must route as a
+              -- normal message, exactly like the non-grammar case: consuming
+              -- it would trap the operator in an answer state they cannot
+              -- escape. An accepted gate is a real decision, so it is
+              -- consumed.
+              pure accepted
             Left e
               -- The server rejects non-grammar text for gates with a
               -- stable message: fall through so the message routes as a
@@ -2122,8 +2142,11 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
                   ccSend chan ("answer failed: " <> e)
                   pure False
       | otherwise -> do
+          -- A stale ask (registered here, already resolved on the gateway)
+          -- comes back accepted:False and is dequeued. The text was never
+          -- delivered, so it must route as a normal turn — consuming it
+          -- would trap the operator in an answer state they cannot escape.
           answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
-          pure True
 
 -- | The earliest-registered ask of all candidates (ties keep list order).
 oldestAcross :: [(SessionId, PendingAsk)] -> Maybe (SessionId, PendingAsk)
@@ -2312,6 +2335,15 @@ formatQuestionWithOptions = formatAsk-- ----------------------------------------
 -- | Extract the accumulated text from an @entry-update@ or @entry@ event's
 -- @entry@ payload. The payload is a JSON object with a @payload@ field
 -- containing the message content.
+-- | The whole turn's text from a streaming @entry-update@ frame
+-- (@turnText@). Frames without it (older gateways) carry the turn's text as
+-- their content, so that is the fallback.
+extractTurnText :: Value -> Text
+extractTurnText val =
+  case val of
+    A.Object o | Just (A.String t) <- KeyMap.lookup (Key.fromText "turnText") o -> t
+    _ -> extractEntryText val
+
 extractEntryText :: Value -> Text
 extractEntryText val =
   case val of

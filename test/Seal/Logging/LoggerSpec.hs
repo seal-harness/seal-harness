@@ -143,6 +143,7 @@ spec = describe "Seal.Logging.Logger" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = error "unused"
               , smLastActive = error "unused"
               }
@@ -172,6 +173,7 @@ spec = describe "Seal.Logging.Logger" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = error "unused"
               , smLastActive = error "unused"
               }
@@ -206,6 +208,7 @@ spec = describe "Seal.Logging.Logger" $ do
             , smRepoUrl = Nothing
             ,smMachine    = Nothing
             , smRepoBranch = Nothing
+            , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
             , smCreatedAt = error "unused"
             , smLastActive = error "unused"
             }
@@ -234,6 +237,7 @@ spec = describe "Seal.Logging.Logger" $ do
             , smRepoUrl = Nothing
             ,smMachine    = Nothing
             , smRepoBranch = Nothing
+            , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
             , smCreatedAt = error "unused"
             , smLastActive = error "unused"
             }

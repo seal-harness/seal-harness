@@ -17,6 +17,7 @@
 -- missing tooling prerequisites, like the deploy-key suite.
 module Seal.Gateway.ApiIntegrationSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless)
 import Data.Aeson (object, (.=))
@@ -24,6 +25,7 @@ import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef (readIORef)
+import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -42,12 +44,19 @@ import Seal.Config.Paths (SealPaths (..))
 import Seal.SourceControl.Repo (RepoCredential (..), srUrl)
 import Seal.TestHelpers.ApiTestHarness
 import Seal.Core.Types (OpName (..), ToolCallId (..))
+import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.Stream (gatewayFeatures)
+import Seal.Gateway.StreamBroker (StreamBroker (..))
 
 spec :: Spec
 spec = do
   deployKeySpec
   patSetupRepoSpec
   workdirSkillListSpec
+  turnSpec
+  healthSpec
+  stateSpec
+  errorCodeSpec
 
 -- | The original deploy-key suite: clone + push through the gateway API in
 -- both modes.
@@ -317,3 +326,113 @@ workdirSkillListSpec = describe "Seal.Gateway.ApiIntegration (/skill list with w
           Nothing ->
             expectationFailure "expected 'response' field in /skill list output"
       _ -> expectationFailure "expected JSON object"
+
+-- | A send that starts a turn names it, and Stop names the turn it reached.
+turnSpec :: Spec
+turnSpec = describe "Seal.Gateway.ApiIntegration (turn ids on send and stop)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    setScript env
+      [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (object ["question" .= ("which branch?" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+    sid <- callApiNewTab env "ollama" "llama3.2"
+    (sendSt, sendBody) <- postApiJson env ["api", "sessions", sid, "send"]
+      (object ["message" .= ("hello" :: Text)])
+    sendSt `shouldBe` 200
+    let field k = \case
+          Just (A.Object o) -> KeyMap.lookup (Key.fromText k) o
+          _ -> Nothing
+    tid <- case field "turnId" sendBody of
+      Just (A.String t) | "t_" `T.isPrefixOf` t -> pure t
+      other -> expectationFailure ("expected a turn id, got " <> show other) >> pure ""
+    _ <- waitForQuestion env sid
+    (stopSt, stopBody) <- postApiJson env ["api", "sessions", sid, "stop"] (object [])
+    stopSt `shouldBe` 200
+    field "turn" stopBody `shouldBe`
+      Just (object ["turnId" .= tid, "state" .= ("stopping" :: Text)])
+  where
+    waitForQuestion env sid = go (500 :: Int)
+      where
+        go 0 = expectationFailure "no open question"
+        go n = do
+          (_, body) <- getApiJson env ["api", "sessions", sid, "questions"]
+          case body of
+            Just (A.Array a) | not (null a) -> pure ()
+            _ -> threadDelay 10000 >> go (n - 1)
+
+-- | The health route names the gateway's restart id.
+healthSpec :: Spec
+healthSpec = describe "Seal.Gateway.ApiIntegration (restart id and features on health)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    (st, body) <- getApiJson env ["api", "health"]
+    st `shouldBe` 200
+    let expected = A.String . sbBootId <$> adBroker (ateDeps env)
+    expected `shouldSatisfy` (/= Nothing)
+    (case body of
+       Just (A.Object o) -> KeyMap.lookup (Key.fromText "bootId") o
+       _ -> Nothing) `shouldBe` expected
+    (case body of
+       Just (A.Object o) -> KeyMap.lookup (Key.fromText "features") o
+       _ -> Nothing) `shouldBe` Just (A.toJSON gatewayFeatures)
+    -- Fork: POST /api/sessions/new with branch fields, no tab needed.
+    gatewayFeatures `shouldContain` ["fork"]
+
+-- | The session state route: what a session is doing right now.
+stateSpec :: Spec
+stateSpec = describe "Seal.Gateway.ApiIntegration (session state)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    let field k = \case
+          Just (A.Object o) -> KeyMap.lookup (Key.fromText k) o
+          _ -> Nothing
+        sub k v = field k (Just v)
+    (missingSt, missingBody) <- getApiJson env ["api", "sessions", "20990101-000000-nope", "state"]
+    missingSt `shouldBe` 404
+    field "code" missingBody `shouldBe` Just (A.String "session_not_found")
+    setScript env
+      [ CompletionResponse
+          [ CbText (T.replicate 100 "x")
+          , CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (object ["question" .= ("which branch?" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+    sid <- callApiNewTab env "ollama" "llama3.2"
+    (_, idle) <- getApiJson env ["api", "sessions", sid, "state"]
+    field "turn" idle `shouldBe` Just A.Null
+    field "questions" idle `shouldBe` Just (A.Array mempty)
+    (_, sendBody) <- postApiJson env ["api", "sessions", sid, "send"]
+      (object ["message" .= ("hello" :: Text)])
+    let waitForQuestion = go (500 :: Int)
+          where
+            go 0 = expectationFailure "no open question" >> pure Nothing
+            go n = do
+              (_, body) <- getApiJson env ["api", "sessions", sid, "state"]
+              case field "questions" body of
+                Just (A.Array a) | not (null a) -> pure body
+                _ -> threadDelay 10000 >> go (n - 1)
+    st <- waitForQuestion
+    (sub "state" =<< field "turn" st) `shouldBe` Just (A.String "waiting_for_answer")
+    (sub "turnId" =<< field "turn" st) `shouldBe` field "turnId" sendBody
+    (sub "text" =<< field "live" st) `shouldBe` Just (A.String (T.replicate 100 "x"))
+    (sub "turnId" =<< field "live" st) `shouldBe` field "turnId" sendBody
+    case field "questions" st of
+      Just (A.Array a) -> map (sub "question") (toList a) `shouldBe` [Just (A.String "which branch?")]
+      other -> expectationFailure ("expected questions, got " <> show other)
+    case field "seq" st of
+      Just (A.Number n) -> n `shouldSatisfy` (> 0)
+      other -> expectationFailure ("expected seq, got " <> show other)
+    field "bootId" st `shouldBe` (A.String . sbBootId <$> adBroker (ateDeps env))
+
+-- | Legacy error replies carry a code derived from their status.
+errorCodeSpec :: Spec
+errorCodeSpec = describe "Seal.Gateway.ApiIntegration (error codes)" $
+  runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
+    let code = \case
+          Just (A.Object o) -> KeyMap.lookup (Key.fromText "code") o
+          _ -> Nothing
+    (agentsSt, agentsBody) <- getApiJson env ["api", "sessions", "20990101-000000-nope", "agents"]
+    agentsSt `shouldBe` 404
+    code agentsBody `shouldBe` Just (A.String "not_found")
+    (sendSt, sendBody) <- postApiJson env ["api", "sessions", "20990101-000000-nope", "send"]
+      (object ["message" .= ("hi" :: Text)])
+    sendSt `shouldBe` 404
+    code sendBody `shouldBe` Just (A.String "not_found")

@@ -37,6 +37,11 @@ data CronStore = CronStore
   , csRead      :: CronJobId -> IO (Maybe CronJob)
   , csList      :: Bool -> IO [CronJob]
   , csSave      :: CronJob -> IO ()
+  , csModify    :: CronJobId -> (CronJob -> CronJob) -> IO (Maybe CronJob)
+    -- ^ Change a job as it is stored now: read and write under 'csLock', so
+    -- a change Seal makes (after a run) can't overwrite an edit saved while
+    -- the run was in progress. A job that no longer exists is left absent.
+    -- Returns the job as it was found, before the change.
   , csDelete    :: CronJobId -> IO ()
   , csRecordRun :: CronJobId -> CronRun -> IO ()
   , csListRuns  :: CronJobId -> Int -> IO [CronRun]
@@ -68,6 +73,10 @@ fileCronStore dir repo = do
     , csRead      = readJobFile jobsDir
     , csList      = listJobs jobsDir
     , csSave      = \j -> withMVar lock (\_ -> writeJobFile jobsDir repo j)
+    , csModify    = \jid f -> withMVar lock (\_ -> do
+        found <- readJobFile jobsDir jid
+        mapM_ (writeJobFile jobsDir repo . f) found
+        pure found)
     , csDelete    = \jid -> withMVar lock (\_ -> deleteJobFile jobsDir repo jid)
     , csRecordRun = \jid run -> withMVar lock (\_ -> recordRun runsDir repo jid run)
     , csListRuns  = listRuns runsDir
@@ -220,6 +229,7 @@ memoryCronStore = do
                          else allJobs
         pure (sortOn (cronJobIdText . cjId) filtered)
     , csSave   = \job -> modifyIORef' jobsRef (Map.insert (cjId job) job)
+    , csModify = \jid f -> atomicModifyIORef' jobsRef (\m -> (Map.adjust f jid m, Map.lookup jid m))
     , csDelete = modifyIORef' jobsRef . Map.delete
     , csRecordRun = \jid run -> withMVar lock (\_ -> modifyIORef' runsRef
         (Map.insertWith (\_new old -> take 100 (run : old)) jid [run]))

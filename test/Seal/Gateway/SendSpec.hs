@@ -2,8 +2,12 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- 'Use fewer imports' is suppressed: the split import is a @#if@ so the
--- hardened build does not carry a symbol whose only user compiled out.
+-- Imports guarded by @#if@: a symbol whose only user compiles out under the
+-- hardened build must not be imported at all, or @-Wunused-imports@ fails the
+-- build. The guard sits INSIDE the import list rather than wrapping a second
+-- import line because hlint evaluates the CPP as if no macro were defined: it
+-- therefore still sees the @!defined@ branch, and two import lines for one
+-- module are reported as 'Use fewer imports'.
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
 module Seal.Gateway.SendSpec (spec, turnFailureSpec) where
@@ -27,6 +31,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text.Encoding qualified as TE
 import Data.Text (Text)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian)
 import Network.HTTP.Client (defaultManagerSettings, newManager)
@@ -41,7 +46,12 @@ import Options.Applicative qualified as Opt
 import Options.Applicative (ParserResult (..))
 import Test.Hspec
 
-import Seal.Agent.Def.Types (AgentDefId, mkAgentDefId)
+import Seal.Agent.Def.Types
+  ( AgentDefId, mkAgentDefId
+#if !defined(REMOTE_ONLY_UNTRUSTED)
+  , agentDefIdText
+#endif
+  )
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
@@ -49,22 +59,27 @@ import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Config.Paths (SealPaths (..), sessionDir, sessionWorkdir, sshAgentsDir)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), mkSessionId, SessionId, sessionIdText)
-import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
+import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
+import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
+import Seal.Security.Scrub (scrubbedText)
+import Seal.TestHelpers.FakeVault (makeFakeVault)
+import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
-  , plainTurn, parseSendBody, mkSendMessageSource )
+  , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
+  , SendMode (..), parseSendMode, webTurnCaps, hostKeyConfirmWeb )
 import Seal.Tools.Args (branchNameText)
+import Seal.Tools.Exec.HostKeyAdoption (ConfirmOutcome (..))
 import Seal.Gateway.StreamBroker
-  ( BrokerEvent (..), newStreamBroker, subscribe, thinkingSessions )
+  ( BrokerEvent (..), failedSessions, needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
   ( AskOutcome (..), AskReply (..), AskReplyStore, ApprovalScope (..)
   , AskKind (..), QuestionOption (..), askGate, askHumanWithOptions, askIdText
-  , deliverAnswer
+  , cancelSessionAsks, deliverAnswer
   , newApprovalCache, newAskReplyStore, pendingForSession
   , PendingQuestionInfo (..) )
 import Data.ByteString.Lazy qualified as BL
@@ -79,17 +94,24 @@ import Seal.Security.Vault (VaultHandle)
 import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
-import Seal.Session.Lock (newReplyRegistry, newSessionLocks, sessionTurnInFlight)
+import Seal.Session.Lock (newReplyRegistry, newSessionLocks, sessionTurnInFlight, withSessionLock)
 import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, isAborted, setSessionAbort)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+import Seal.Transcript.InFlight (turnInFlightPath)
+import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
 import Seal.Handles.Transcript
   ( IndexedTranscriptWrite (..), appendCompletionToSidecar, itwRecordAndAck
   , itwReadConversation, itwReadEntries, pendingCompletionCount
   , withIndexedTranscript )
 import Data.ByteString qualified as BS
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta
+  ( SessionMeta (..)
+#if !defined(REMOTE_ONLY_UNTRUSTED)
+  , readSessionMeta
+#endif
+  )
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
 import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)
@@ -119,6 +141,7 @@ stubMint = pure SessionMeta
   , smRepoUrl = Nothing
   ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = UTCTime (fromGregorian 2026 1 1) 0
   , smLastActive = UTCTime (fromGregorian 2026 1 1) 0
   }
@@ -191,6 +214,12 @@ instance Provider ThrowingProvider where
   complete _ _ = throwIO (userError "simulated provider crash")
   listModels _ = pure (Right [ModelId "llama3.2"])
 
+-- | A fake provider whose every call fails with the given error text.
+newtype FailingProvider = FailingProvider Text
+instance Provider FailingProvider where
+  complete (FailingProvider err) _ = pure (Left err)
+  listModels _ = pure (Right [ModelId "llama3.2"])
+
 -- | A fake provider that blocks forever on `complete`. Used to test that
 -- the bracket-based idle broadcast fires when the turn thread is killed
 -- (async exception) mid-turn.
@@ -219,6 +248,19 @@ harnessStatus (BeActivity _ v) = do
   A.String status <- KeyMap.lookup (fromText "status") o
   pure status
 harnessStatus _ = Nothing
+
+-- | A @turn@ activity as (turn id, state, outcome).
+turnFrame :: BrokerEvent -> Maybe (T.Text, T.Text, Maybe T.Text)
+turnFrame (BeActivity _ v) = do
+  o <- asObject v
+  A.String "turn" <- KeyMap.lookup (fromText "kind") o
+  A.String tid <- KeyMap.lookup (fromText "turnId") o
+  A.String st <- KeyMap.lookup (fromText "state") o
+  let outcome = case KeyMap.lookup (fromText "outcome") o of
+        Just (A.String x) -> Just x
+        _ -> Nothing
+  pure (tid, st, outcome)
+turnFrame _ = Nothing
 
 -- | Check whether any collected event carries the given harness status.
 hasStatus :: T.Text -> [BrokerEvent] -> Bool
@@ -280,7 +322,7 @@ mkSendDepsWith paths resolveStub = do
   testLocks <- newSessionLocks
   testAbortReg <- newSessionAbortRegistry
   testRepeatReg <- newSessionRepeatRegistry
-  let activeMeta = SessionMeta (mkSid "active") "ollama" "llama3.2" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing sampleTime sampleTime
+  let activeMeta = SessionMeta (mkSid "active") "ollama" "llama3.2" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   activeRef <- newIORef activeMeta
   let sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
   -- A real ProviderRuntime whose config path is nonexistent (loadRuntimeConfig
@@ -290,6 +332,7 @@ mkSendDepsWith paths resolveStub = do
   mgr <- newManager defaultManagerSettings
   cntRef <- newIORef 0
   execCache <- newSessionExecCache
+  attachmentStore <- newAttachmentStore
   agentRegH <- mkAgentRegistryHandle (sshAgentsDir paths)
   let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
       pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
@@ -323,11 +366,14 @@ mkSendDepsWith paths resolveStub = do
         , sdExecCache   = execCache
         , sdRemoteRunner = Nothing
         , sdHostKeyAdoption = Nothing
+        , sdAttachments = attachmentStore
         , sdMkWorker    = Nothing
         , sdResolveProviderOverride = Nothing
         , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
+        , sdOnTurnFailure = Nothing
+        , sdOnProviderAnswered = Nothing
         }
   pure sendDeps
 
@@ -338,7 +384,7 @@ seedSessionChannel :: SealPaths -> Text -> SessionId -> IO ()
 seedSessionChannel paths channel sid = do
   let sdir = sessionDir paths sid
   createDirectoryIfMissing True sdir
-  let meta = SessionMeta sid "ollama" "llama3.2" channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing sampleTime sampleTime
+  let meta = SessionMeta sid "ollama" "llama3.2" channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   saveSessionMeta paths meta
 
 -- | Seed a session.json on disk for the given sid (channel @web@).
@@ -396,7 +442,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let sid = mkSid "20261108-130001-skip"
             meta = SessionMeta sid "ollama" "llama3.2" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                     sampleTime sampleTime
+                     Nothing
+                     sampleTime sampleTime False False
             sendDeps = baseDeps { sdTabsHandle = tabsH }
         seedSession paths sid
         er <- plainTurn sendDeps meta Nothing "hello"
@@ -458,7 +505,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sid = mkSid "20261108-120000-meta"
             meta = SessionMeta sid "ollama" "llama3.2" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                     sampleTime sampleTime
+                     Nothing
+                     sampleTime sampleTime False False
         seedSession paths sid
         er <- plainTurn sendDeps meta (Just (sendSampleSource (Just "12345"))) "hello"
         er `shouldBe` Right ()
@@ -469,6 +517,38 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             Map.lookup "channel" m `shouldBe` Just (A.String "telegram")
             Map.lookup "userId" m `shouldBe` Just (A.String "12345")
             Map.lookup "conversationId" m `shouldBe` Just (A.String "tg:12345")
+
+  describe "plainTurn session lists" $ do
+    -- The lists name a session by its first message. Pages reload the lists
+    -- when a turn starts running, which can be before that message is
+    -- recorded, so the gateway sends the lists once it is.
+    it "sends the lists with the first message as soon as it is recorded" $
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)
+          , CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        let sid = mkSid "20261108-120000-lists"
+            sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+            meta = SessionMeta sid "ollama" "llama3.2" "web"
+                     Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                     Nothing
+                     sampleTime sampleTime False False
+        seedSession paths sid
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        plainTurn sendDeps meta Nothing "first words" `shouldReturn` Right ()
+        let snippets es = [ s | BeListsSnapshot v <- es, s <- snippetsOf v ]
+        (snippets <$> readIORef eventsRef) `shouldReturn` ["first words"]
+        -- A later message changes no title: no lists for it.
+        writeIORef eventsRef []
+        plainTurn sendDeps meta Nothing "second words" `shouldReturn` Right ()
+        (snippets <$> readIORef eventsRef) `shouldReturn` []
 
   describe "ensureTabForSession" $ do
     it "inserts a BoundSession tab when none exists" $ do
@@ -731,6 +811,72 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         snap <- snapshotTabs tabsH
         tabCount snap `shouldBe` 0
 
+  describe "turn activity" $ do
+    it "reports the turn as starting, running, then ended completed, under the send's turn id" $
+      withSystemTempDirectory "turn-frames" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260701-130000-301"
+        providerRef <- newIORef [CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker (mkSid "any") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSendTurn deps "t_1" SendAnswersQuestion sid Nothing "hello" `shouldReturn` SendAssistant
+        ended <- waitFor 5000000 (readIORef eventsRef) (any ((== Just ("t_1", "ended", Just "completed")) . turnFrame))
+        ended `shouldBe` True
+        frames <- reverse . mapMaybe turnFrame <$> readIORef eventsRef
+        frames `shouldBe`
+          [ ("t_1", "starting", Nothing), ("t_1", "running", Nothing), ("t_1", "ended", Just "completed") ]
+
+    it "saves a reply with the response id and turn id its stream frames carried" $
+      withSystemTempDirectory "turn-frames" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260701-130000-302"
+        providerRef <- newIORef [CompletionResponse [CbText (T.replicate 100 "x")] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+            idsOf v = case v of
+              A.Object o -> (KeyMap.lookup (fromText "responseId") o, KeyMap.lookup (fromText "turnId") o)
+              _ -> (Nothing, Nothing)
+            frameIds = \case
+              BeEntryUpdate _ v -> [idsOf v]
+              _ -> []
+            replyIds = \case
+              BeEntryRecorded _ v@(A.Object o)
+                | KeyMap.lookup (fromText "direction") o == Just (A.String "response") -> [idsOf v]
+              _ -> []
+        seedSession paths sid
+        handleSendTurn deps "t_2" SendAnswersQuestion sid Nothing "hello" `shouldReturn` SendAssistant
+        ended <- waitFor 5000000 (readIORef eventsRef) (any ((== Just ("t_2", "ended", Just "completed")) . turnFrame))
+        ended `shouldBe` True
+        events <- reverse <$> readIORef eventsRef
+        case (concatMap frameIds events, concatMap replyIds events) of
+          (f : _, r : _) -> do
+            r `shouldBe` f
+            snd r `shouldBe` Just (A.String "t_2")
+            fst r `shouldSatisfy` isJust
+          other -> expectationFailure ("expected a frame and a saved reply, got " <> show other)
+        [ o | BeEntryRecorded _ (A.Object o) <- events
+            , KeyMap.lookup (fromText "direction") o == Just (A.String "response") ]
+          `shouldSatisfy` all ((== Just (A.String "completed")) . KeyMap.lookup (fromText "outcome"))
+
+    it "puts the turn id into the reply of a send that started a turn" $ do
+      let field k (_, A.Object o) = KeyMap.lookup (fromText k) o
+          field _ _ = Nothing
+      field "turnId" (sendOutcomeJsonForTurn "t_9" SendAssistant) `shouldBe` Just (A.String "t_9")
+      field "turnId" (sendOutcomeJsonForTurn "t_9" (SendAnswer "yes")) `shouldBe` Nothing
+
   describe "handleSend idle broadcast on turn death" $ do
     it "broadcasts idle (not just thinking) when the provider throws a synchronous exception" $
       withSystemTempDirectory "seal-send" $ \tmp -> do
@@ -848,6 +994,27 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         putMVar blockMVar ()
         threadDelay 100000  -- let the background turn finish
 
+    it "marks the session in flight while the turn runs and clears it when it ends" $ do
+      withSystemTempDirectory "seal-send" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        blockMVar <- newEmptyMVar
+        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths blockingResolve
+        tabsH <- newTabsHandle
+        done <- newIORef False
+        let sid = mkSid "20260922-140000-302"
+            sendDeps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ _ -> writeIORef done True }
+            mark = turnInFlightPath (sessionDir paths sid)
+        seedSession paths sid
+        _ <- handleSend sendDeps sid Nothing "hello"
+        -- The provider is blocked: the turn is in flight.
+        waitFor 2000000 (doesFileExist mark) id `shouldReturn` True
+        putMVar blockMVar ()
+        waitFor 2000000 (readIORef done) id `shouldReturn` True
+        doesFileExist mark `shouldReturn` False
+
   describe "webAskCaps" $ do
     it "ccPrompt with options registers a pending ask carrying the options" $ do
       store <- newAskReplyStore 0
@@ -875,6 +1042,35 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           pure ()
         _ -> expectationFailure "expected exactly one pending ask"
       takeMVar done
+
+  describe "hostKeyConfirmWeb" $ do
+    it "asks like any other question: the frame names its kind and the session waits on it" $ do
+      store <- newAskReplyStore 0
+      broker <- newStreamBroker 10
+      let sid = mkSid "host-key-ask"
+      asked <- newEmptyMVar
+      _ <- subscribe broker sid (\case
+             BeAsk _ v -> putMVar asked v
+             _ -> pure ()) (pure ())
+      result <- newEmptyMVar
+      _ <- forkIO (hostKeyConfirmWeb (Just broker) store sid "Trust the key of build-box?" >>= putMVar result)
+      frame <- takeMVar asked
+      (case frame of
+         A.Object o -> KeyMap.lookup (fromText "kind") o
+         _ -> Nothing) `shouldBe` Just (A.String "ask_human")
+      waitFor 2000000 (needsYouSessions broker) (== Set.singleton sid) `shouldReturn` True
+      ps <- pendingForSession store sid
+      for_ ps $ \p -> deliverAnswer store (pqiId p) (AskReply ScopeOnce "Trust this key")
+      takeMVar result `shouldReturn` Confirmed
+
+    it "a cancelled question rejects the key" $ do
+      store <- newAskReplyStore 0
+      let sid = mkSid "host-key-cancel"
+      result <- newEmptyMVar
+      _ <- forkIO (hostKeyConfirmWeb Nothing store sid "Trust?" >>= putMVar result)
+      waitFor 2000000 (pendingForSession store sid) (not . null) `shouldReturn` True
+      cancelSessionAsks store sid
+      takeMVar result `shouldReturn` Rejected
 
   describe "webAskCaps ccSend streaming (rate-limited BeEntryUpdate)" $ do
     it "ccSend coalesces rapid deltas into one BeEntryUpdate (time-gated)" $ do
@@ -921,6 +1117,48 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       -- (delta 3 arrives immediately after the forced edit, within the
       -- interval, and coalesces.)
       length events `shouldBe` 2
+
+    it "a new response's frames carry only that response's text" $ do
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webAskCaps (Just broker) store (mkSid "stream-sid")
+      _ <- ccResponseStart caps
+      ccSend caps (T.replicate 100 "A")
+      _ <- ccResponseStart caps
+      ccSend caps (T.replicate 100 "B")
+      events <- readIORef ref
+      case events of
+        (BeEntryUpdate _ v : _) -> extractContentText v `shouldBe` Just (T.replicate 100 "B")
+        _ -> expectationFailure ("expected a BeEntryUpdate, got " <> show events)
+
+    it "frames name their response and turn, and number the response's updates from 1" $ do
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webTurnCaps (Just broker) store (mkSid "stream-sid") (Just "t_1")
+      let field k = \case
+            BeEntryUpdate _ (A.Object o) -> KeyMap.lookup (fromText k) o
+            _ -> Nothing
+          frames = do
+            es <- reverse <$> readIORef ref
+            pure [ (field "responseId" e, field "rev" e) | e <- es ]
+      meta1 <- ccResponseStart caps
+      Map.lookup "turnId" meta1 `shouldBe` Just (A.String "t_1")
+      let rid1 = Map.lookup "responseId" meta1
+      rid1 `shouldSatisfy` isJust
+      ccSend caps (T.replicate 100 "A")
+      ccSend caps (T.replicate 100 "A")
+      meta2 <- ccResponseStart caps
+      let rid2 = Map.lookup "responseId" meta2
+      rid2 `shouldNotBe` rid1
+      ccSend caps (T.replicate 100 "B")
+      frames `shouldReturn`
+        [ (rid1, Just (A.Number 1)), (rid1, Just (A.Number 2)), (rid2, Just (A.Number 1)) ]
+      events <- readIORef ref
+      map (field "turnId") events `shouldBe` replicate 3 (Just (A.String "t_1"))
 
     it "ccSend is a no-op when the broker is Nothing" $ do
       store <- newAskReplyStore 0
@@ -1030,6 +1268,60 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- ... and no turn was started.
         threadDelay 200000
         readIORef recRef `shouldReturn` []
+
+    it "tells every browser how many questions a session waits on, without their text" $
+      withSystemTempDirectory "ask-send" $ \tmp -> do
+        let paths = askPaths tmp
+            sid = mkSid "20261104-080418-097"
+            needsYou = \case
+              BeActivity s (A.Object o)
+                | s == sid, KeyMap.lookup (fromText "kind") o == Just (A.String "needs-you") -> [o]
+              _ -> []
+        providerRef <- newIORef [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (A.object ["question" .= ("which branch?" :: Text)]) ] StopToolUse (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker (mkSid "elsewhere") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSend deps sid Nothing "hello" `shouldReturn` SendAssistant
+        eventually 500 (not . all (null . needsYou) <$> readIORef eventsRef)
+        needsYouSessions broker `shouldReturn` Set.singleton sid
+        handleSend deps sid Nothing "main" `shouldReturn` SendAnswer "main"
+        eventually 500 ((>= 2) . length . concatMap needsYou <$> readIORef eventsRef)
+        frames <- reverse . concatMap needsYou <$> readIORef eventsRef
+        frames `shouldBe` map KeyMap.fromList
+          [ [("kind", A.String "needs-you"), ("questions", A.Number 1), ("approvals", A.Number 0)]
+          , [("kind", A.String "needs-you"), ("questions", A.Number 0), ("approvals", A.Number 0)] ]
+        needsYouSessions broker `shouldReturn` Set.empty
+
+    it "with mode queue, starts a turn and leaves the question open" $
+      withSystemTempDirectory "ask-send" $ \tmp -> do
+        let paths = askPaths tmp
+        recRef <- newIORef []
+        firstRef <- newIORef True
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing)
+              , ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261104-080418-098"
+        seedSession paths sid
+        _ <- forkPendingAsk (sdAskReply sendDeps) sid "What is your content focus?" []
+        handleSendTurn sendDeps "t_q" SendQueued sid Nothing "run the tests"
+          `shouldReturn` SendAssistant
+        eventually 500 (not . null <$> readIORef recRef)
+        map pqiQuestion <$> pendingForSession (sdAskReply sendDeps) sid
+          `shouldReturn` ["What is your content focus?"]
+
+    it "reads mode queue from a send body, and the default otherwise" $ do
+      parseSendMode (A.encode (A.object ["message" .= ("hi" :: Text), "mode" .= ("queue" :: Text)]))
+        `shouldBe` SendQueued
+      parseSendMode (A.encode (A.object ["message" .= ("hi" :: Text)])) `shouldBe` SendAnswersQuestion
 
     it "resolves a numbered reply to the chosen option's label" $
       withSystemTempDirectory "ask-send" $ \tmp -> do
@@ -1259,7 +1551,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           let sdir = sessionDir paths sid
           createDirectoryIfMissing True sdir
           let zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
-              meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing sampleTime sampleTime
+              meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
           saveSessionMeta paths meta
 #if !defined(REMOTE_ONLY_UNTRUSTED)
         -- Compiled out under the hardened flag: its only caller is gated.
@@ -1300,6 +1592,11 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let sid = mkSid "20260817-151158-281"
         seedSessionWithZoe paths sid
         seedRepoAgentsMd paths sid "REPO_PROJECT_MARKER"
+        -- The clone step binds the repository's agent (autoBindRepoAgent);
+        -- the turn then runs it from the workdir's definitions.
+        let repoAgent = case mkAgentDefId' "seal-test-repo--agents-md" of Right a -> a; Left _ -> error "bad repo agent id"
+        Just seeded <- readSessionMeta paths sid
+        saveSessionMeta paths seeded { smAgent = Just repoAgent, smAgentName = Just "seal-test-repo--agents-md" }
         let sendDeps = baseDeps
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
         outcome `shouldBe` SendAssistant
@@ -1312,6 +1609,34 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           Just sys -> do
             sys `shouldSatisfy` T.isInfixOf "REPO_PROJECT_MARKER"
             sys `shouldNotSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
+#endif
+
+    it "a turn never replaces the session's agent with the repository's" $ do
+#if defined(REMOTE_ONLY_UNTRUSTED)
+      pendingWith "needs a local workdir"
+#else
+      -- The repository's agent is bound once, when it is cloned, and only
+      -- when nobody chose an agent. A turn leaves the agent alone.
+      withSystemTempDirectory "auto-bind-turn" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        seedZoe paths
+        (baseDeps, capRef) <- capturingDeps paths
+        let sid = mkSid "20260817-151158-283"
+        seedSessionWithZoe paths sid
+        seedRepoAgentsMd paths sid "REPO_PROJECT_MARKER"
+        outcome <- handleSend baseDeps sid Nothing "tell me about yourself"
+        outcome `shouldBe` SendAssistant
+        sysSeen <- waitFor 5000000 (readIORef capRef) isJust
+        sysSeen `shouldBe` True
+        mSys <- readIORef capRef
+        case mSys of
+          Nothing -> expectationFailure "provider was never called"
+          Just sys -> do
+            sys `shouldSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
+            sys `shouldNotSatisfy` T.isInfixOf "REPO_PROJECT_MARKER"
+        fmap (fmap agentDefIdText . smAgent) <$> readSessionMeta paths sid `shouldReturn` Just (Just "zoe")
 #endif
 
     it "a session with no repo in its workdir stays on the user default (zoe)" $ do
@@ -1366,7 +1691,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sdir = sessionDir paths sid
             zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
             -- The front matter is OFF for this session.
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing sampleTime sampleTime
+            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
@@ -1405,7 +1730,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sdir = sessionDir paths sid
             zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
             -- The front matter is ON (the default).
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing sampleTime sampleTime
+            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
@@ -1424,6 +1749,35 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
   -- multi-session: a /stop typed in tab 3 must abort tab 3's session,
   -- even if srActive points at tab 1. This is the slash-command
   -- equivalent of the stop-button's POST /api/sessions/:id/stop.
+  describe "Stop sent while a message waits to start" $
+    it "ends the message as stopped without calling the model; the next message runs" $
+      withSystemTempDirectory "stop-waiting" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-160000-stop-waiting"
+        reqRef <- newIORef []
+        firstRef <- newIORef False
+        let prov = RecordingProvider { rpRequests = reqRef, rpFirst = firstRef, rpGate = Nothing }
+        baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider prov, ModelId "llama3.2")))
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        seedSession paths sid
+        -- The held lock stands for a running turn (or a slow start): the
+        -- message is accepted, then Stop arrives before its turn starts.
+        withSessionLock (sdLocks deps) sid $ do
+          handleSend deps sid Nothing "first" `shouldReturn` SendAssistant
+          setSessionAbort (sdAbortReg deps) sid
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+        length <$> readIORef reqRef `shouldReturn` 0
+        conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
+        [ t | m <- conv, CbText t <- msgContent m ] `shouldBe` ["first", "(stopped)"]
+        -- A message sent after the Stop runs normally.
+        handleSend deps sid Nothing "second" `shouldReturn` SendAssistant
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+        length <$> readIORef reqRef `shouldReturn` 1
+
   describe "/stop slash command targets the request session" $ do
     it "aborts the request's session, not srActive" $
       withSystemTempDirectory "stop-cmd" $ \tmp -> do
@@ -1440,7 +1794,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- stopCommandSpecForSession closing over the request's sid. Simulate
         -- that here: the registry carries the per-request stop spec for
         -- targetSid, so the command aborts targetSid (not srActive).
-        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid noStopTranscriptWriter
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ()) noStopTranscriptWriter
             sendDeps = baseDeps
               { sdTabsHandle = tabsH
               , sdRegistry = mkRegistry [stopSpec]
@@ -1460,7 +1814,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         activeFlag <- lookupOrCreateAbortFlag (sdAbortReg sendDeps) activeSid
         isAborted activeFlag `shouldReturn` False
 
-    it "writes a stop entry to the transcript so it appears cross-channel" $
+    it "records a stop note that leaves the conversation as it is" $
       withSystemTempDirectory "stop-transcript" $ \tmp -> do
         let paths = SealPaths
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
@@ -1470,8 +1824,11 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         tabsH <- newTabsHandle
         let targetSid = mkSid "20260819-130000-stop-transcript"
         seedSession paths targetSid
-        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid
-                         (mkStopTranscriptWriter paths Nothing)
+        seedConversation paths targetSid 2 10
+        let dir = sessionDir paths targetSid
+        earlier <- readConversation <$> BS.readFile (dir </> "conversation.jsonl")
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ())
+                         (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
             sendDeps = baseDeps
               { sdTabsHandle = tabsH
               , sdRegistry = mkRegistry [stopSpec]
@@ -1480,25 +1837,105 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         case outcome of
           SendSlash _ _ -> pure ()
           other         -> expectationFailure ("expected SendSlash, got " <> show other)
-        -- The transcript's conversation.jsonl must contain the stop
-        -- message as an assistant entry so the web frontend (and any
-        -- other channel) sees it on reload/poll.
-        let convPath = sessionDir paths targetSid </> "conversation.jsonl"
-        raw <- BS.readFile convPath
-        let msgs = readConversation raw
-        -- The stop message should be the last assistant message.
-        case reverse (filter (\m -> msgRole m == Assistant) msgs) of
-          (m : _) -> case [t | CbText t <- msgContent m] of
-            (t : _) -> t `shouldSatisfy` ("stopped" `T.isInfixOf`)
-            []      -> expectationFailure "last assistant message has no text"
-          []      -> expectationFailure "no assistant message in the transcript — /stop did not write to the transcript"
+        -- Nothing is added to the conversation the model reads; the note is
+        -- an entry of its own that leaves the replay cursor put.
+        readConversation <$> BS.readFile (dir </> "conversation.jsonl") `shouldReturn` earlier
+        entries <- withIndexedTranscript dir itwReadEntries
+        case reverse entries of
+          (e : _) -> do
+            erKind e `shouldBe` EKHarness
+            erHarness e `shouldBe` Just "stop"
+            erConvLen e `shouldBe` 0
+            Map.lookup "stopNote" (erMeta e) `shouldBe` Just (A.object ["cancelledRuns" .= (0 :: Int)])
+          [] -> expectationFailure "no entry recorded for the stop"
+
+    it "writes no stop entry beside a turn that holds the session lock" $
+      withSystemTempDirectory "stop-locked" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef []
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let targetSid = mkSid "20260819-140000-stop-locked"
+        seedSession paths targetSid
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) targetSid (\_ -> pure ())
+                         (mkStopTranscriptWriter paths (sdLocks baseDeps) Nothing)
+            sendDeps = baseDeps
+              { sdTabsHandle = tabsH
+              , sdRegistry = mkRegistry [stopSpec]
+              }
+        _ <- withSessionLock (sdLocks sendDeps) targetSid $
+          handleSend sendDeps targetSid Nothing "/stop"
+        targetFlag <- lookupOrCreateAbortFlag (sdAbortReg sendDeps) targetSid
+        isAborted targetFlag `shouldReturn` True
+        entries <- withIndexedTranscript (sessionDir paths targetSid) itwReadEntries
+        entries `shouldBe` []
+
+    it "closes the question a running turn waits on, and the turn ends as stopped" $
+      withSystemTempDirectory "stop-ask" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-170000-stop-ask"
+            askCall = CbToolUse (ToolCallId "t1") (OpName "ASK_HUMAN")
+                        (A.object ["question" .= ("which branch?" :: Text)])
+        providerRef <- newIORef [CompletionResponse [askCall] StopToolUse (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let stopSpec = stopCommandSpecForSession (sdAbortReg baseDeps) (bRunRecords (sdBackends baseDeps)) sid (\_ -> pure ()) noStopTranscriptWriter
+            deps = baseDeps
+              { sdTabsHandle = tabsH
+              , sdRegistry = mkRegistry [stopSpec]
+              , sdTurnComplete = \_ r -> putMVar done r
+              }
+        seedSession paths sid
+        handleSend deps sid Nothing "hello" `shouldReturn` SendAssistant
+        eventually 500 (not . null <$> pendingForSession (sdAskReply deps) sid)
+        _ <- handleSend deps sid Nothing "/stop"
+        timeout 1000000 (takeMVar done) `shouldReturn` Just (Right ())
+        pendingForSession (sdAskReply deps) sid `shouldReturn` []
+        conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
+        case reverse conv of
+          (m : _) -> [ t | CbText t <- msgContent m ] `shouldBe` ["(stopped)"]
+          []      -> expectationFailure "empty conversation"
+
+    it "reports a stopped turn as stopping, then ended with outcome stopped" $
+      withSystemTempDirectory "stop-frames" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-171000-stop-frames"
+            askCall = CbToolUse (ToolCallId "t1") (OpName "ASK_HUMAN")
+                        (A.object ["question" .= ("which branch?" :: Text)])
+        providerRef <- newIORef [CompletionResponse [askCall] StopToolUse (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker (mkSid "any") (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+        let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSendTurn deps "t_stop" SendAnswersQuestion sid Nothing "hello" `shouldReturn` SendAssistant
+        eventually 500 (not . null <$> pendingForSession (sdAskReply deps) sid)
+        _ <- handleSend deps sid Nothing "/stop"
+        ended <- waitFor 2000000 (readIORef eventsRef) (any ((== Just ("t_stop", "ended", Just "stopped")) . turnFrame))
+        ended `shouldBe` True
+        frames <- reverse . mapMaybe turnFrame <$> readIORef eventsRef
+        frames `shouldBe`
+          [ ("t_stop", "starting", Nothing), ("t_stop", "running", Nothing)
+          , ("t_stop", "stopping", Nothing), ("t_stop", "ended", Just "stopped") ]
+        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        map (Map.lookup "outcome" . erMeta) (filter ((== EKResponse) . erKind) entries)
+          `shouldBe` [Just (A.String "completed"), Just (A.String "stopped")]
 
     it "/stop -h renders full help (regression: stopParserInfo must include helper)" $ do
       -- On main, stopParserInfo omitted optparse's `helper`, so /stop -h
       -- printed "Invalid option '--help'". With the fix, -h/--help renders
       -- the full help (Usage + description + the -h,--help line).
       let targetSid = mkSid "20260825-120000-stop-help"
-      let stopSpec = stopCommandSpecForSession undefined undefined targetSid noStopTranscriptWriter
+      let stopSpec = stopCommandSpecForSession undefined undefined targetSid (\_ -> pure ()) noStopTranscriptWriter
           -- undefined SessionAbortRegistry is never forced: -h short-circuits
           -- to help before the action runs.
       case Opt.execParserPure Opt.defaultPrefs (csParserInfo stopSpec) ["-h"] of
@@ -2086,7 +2523,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let td = (mkWebTurnDeps deps)
               { tdOnTurnEnd = Just (\_ ->
                   sessionTurnInFlight (sdLocks deps) sid >>= writeIORef hookRef . Just) }
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing sampleTime sampleTime
+            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         done <- newEmptyMVar
         _ <- forkIO (void (runSessionTurn td (testTurnAdapter td) meta Nothing "hello") >> putMVar done ())
         seen <- waitFor 5000000 (readIORef recorded) (not . null)
@@ -2157,6 +2594,20 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- "session not found" rather than the branch diagnostic.
         res <- handleSetupRepo deps (mkSid "no-such-session") goodUrl (Just "bad branch")
         res `leftContaining` "invalid branch"
+
+    it "handleSetupRepo is refused while a turn holds the session lock" $
+      withSystemTempDirectory "seal-setup-repo-busy" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260819-150000-busy"
+        providerRef <- newIORef ([] :: [CompletionResponse])
+        deps <- mkSendDeps paths providerRef
+        seedSession paths sid
+        res <- withSessionLock (sdLocks deps) sid $ handleSetupRepo deps sid goodUrl Nothing
+        res `leftContaining` "a turn is running"
+        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        entries `shouldBe` []
 
 -- | Discriminate a ParserResult Success for informative failure messages.
 isSuccess :: ParserResult a -> Bool
@@ -2321,6 +2772,7 @@ tfMeta sid = SessionMeta
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
   , smMachine = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smRepoBranch = Nothing
   , smCreatedAt = sampleTime
   , smLastActive = sampleTime
@@ -2354,6 +2806,160 @@ turnFailureSpec = describe "turn-failure visibility" $ do
         [f] -> erCorrelation f `shouldSatisfy` maybe False (not . T.null)
         _   -> expectationFailure "expected exactly one failure entry"
 
+  it "sends the failure entry live to pages following the session" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-live"
+      seedSession paths sid
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      broker <- newStreamBroker 10
+      eventsRef <- newIORef ([] :: [BrokerEvent])
+      _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+      let deps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      let refs = [ r | e <- entries, erHarness e == Just "turn-failure", Just r <- [erCorrelation e] ]
+      length refs `shouldBe` 1
+      sent <- readIORef eventsRef
+      [ () | BeEntryRecorded s v <- sent, s == sid, r <- refs, r `T.isInfixOf` T.pack (show v) ]
+        `shouldSatisfy` (not . null)
+
+  it "tells the failure listener once, with the entry it saved" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-listener"
+      seedSession paths sid
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      notices <- newIORef []
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnTurnFailure = Just (\n -> modifyIORef' notices (n :)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      got <- readIORef notices
+      map (\n -> (_turnFailureNotice_entryId n, _turnFailureNotice_saved n)) got
+        `shouldBe` [ (erId e, True) | e <- entries, erHarness e == Just "turn-failure" ]
+      length got `shouldBe` 1
+
+  -- The provider health check counts every answer the model gives, not
+  -- only finished turns: a long turn answers many times before it ends.
+  it "tells the answer listener about every model answer in a turn, and nothing when the provider fails" $
+    withSystemTempDirectory "seal-turn-answered" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-answered"
+      seedSession paths sid
+      script <- newIORef
+        [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "NO_SUCH_TOOL") (A.object [])] StopToolUse (Usage 0 0)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0) ]
+      answered <- newIORef (0 :: Int)
+      baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider (ScriptProvider script), ModelId "llama3.2")))
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnProviderAnswered = Just (modifyIORef' answered (+ 1)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      readIORef answered `shouldReturn` 2
+      let sid2 = mkSid "sess-answered-fails"
+      seedSession paths sid2
+      failing <- newIORef (0 :: Int)
+      baseDeps2 <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2")))
+      let deps2 = baseDeps2 { sdTabsHandle = tabsH
+                            , sdOnProviderAnswered = Just (modifyIORef' failing (+ 1)) }
+          td2 = mkWebTurnDeps deps2
+      _ <- runSessionTurn td2 (testTurnAdapter td2) (tfMeta sid2) Nothing "hello"
+      readIORef failing `shouldReturn` 0
+
+  it "records an unresolved provider only once the session lock is free" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-unresolved"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH }
+          td = mkWebTurnDeps deps
+          failures = filter (\e -> erHarness e == Just "turn-failure")
+            <$> withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      started <- newEmptyMVar
+      finished <- newEmptyMVar
+      withSessionLock (sdLocks deps) sid $ do
+        _ <- forkIO $ do
+          putMVar started ()
+          _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+          putMVar finished ()
+        takeMVar started
+        threadDelay 200000
+        length <$> failures `shouldReturn` 0
+      timeout 5000000 (takeMVar finished) `shouldReturn` Just ()
+      length <$> failures `shouldReturn` 1
+
+  it "records a provider error as a failed turn without the provider's text" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-provider"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths
+        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 401: invalid key PROVIDER-TEXT"), ModelId "llama3.2")))
+      tabsH <- newTabsHandle
+      done <- newEmptyMVar
+      let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+      handleSend deps sid Nothing "hello" `shouldReturn` SendAssistant
+      -- The completion a schedule run is marked by: a failure.
+      r <- timeout 5000000 (takeMVar done)
+      fmap isLeft r `shouldBe` Just True
+      entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+      [ erMeta e | e <- entries, erHarness e == Just "turn-failure" ]
+        `shouldSatisfy` any (\m -> fmap (fmap tfCause . A.fromJSON) (Map.lookup "failure" m) == Just (A.Success CauseProviderKeyRejected))
+      conv <- withIndexedTranscript (sessionDir paths sid) itwReadConversation
+      [ t | m <- conv, CbText t <- msgContent m ] `shouldSatisfy` not . any ("PROVIDER-TEXT" `T.isInfixOf`)
+
+  it "tells the failure listener the provider's text, cleaned of the vault's values, and keeps it out of the transcript" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-detail"
+          answer = "HTTP 400: unknown field stream_options (key VAULTSECRET99, Bearer abcdefgh1234)"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths
+        (\_ -> pure (Right (SomeProvider (FailingProvider answer), ModelId "llama3.2")))
+      vault <- makeFakeVault [("OPENAI_API_KEY", "VAULTSECRET99")]
+      writeIORef (vrHandleRef (sdVault baseDeps)) (Just vault)
+      tabsH <- newTabsHandle
+      notices <- newIORef []
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnTurnFailure = Just (\n -> modifyIORef' notices (n :)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      got <- readIORef notices
+      map (fmap scrubbedText . _turnFailureNotice_detail) got
+        `shouldBe` [Just "HTTP 400: unknown field stream_options (key [redacted], Bearer [redacted])"]
+      stored <- mapM (\f -> BS.readFile (sessionDir paths sid </> f)) ["conversation.jsonl", "entries.jsonl"]
+      mapM_ (\b -> b `shouldSatisfy` not . BS.isInfixOf "stream_options") stored
+
+  it "says so in the detail when the vault's values could not be read" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-detail-locked"
+      seedSession paths sid
+      baseDeps <- mkSendDepsWith paths
+        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 400: bad sk-abcdefgh12345678"), ModelId "llama3.2")))
+      tabsH <- newTabsHandle
+      notices <- newIORef []
+      let deps = baseDeps { sdTabsHandle = tabsH
+                          , sdOnTurnFailure = Just (\n -> modifyIORef' notices (n :)) }
+          td = mkWebTurnDeps deps
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      got <- readIORef notices
+      case map (fmap scrubbedText . _turnFailureNotice_detail) got of
+        [Just d] -> do
+          d `shouldSatisfy` T.isPrefixOf "HTTP 400: bad [redacted]"
+          d `shouldSatisfy` T.isInfixOf "could not read the vault"
+        other -> expectationFailure ("expected one detail, got " <> show other)
+
   it "reports the failure to the caller instead of swallowing it" $
     withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
       let paths = tfPaths tmp
@@ -2378,6 +2984,46 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       let texts = [ t | Message _ bs <- msgs, CbText t <- bs ]
       any (T.isInfixOf "A previous turn failed") texts `shouldBe` True
 
+  it "marks the session failed while its last turn failed, and clears it when one succeeds" $
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-last"
+      seedSession paths sid
+      broker <- newStreamBroker 10
+      tabsH <- newTabsHandle
+      failing <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2")))
+      unresolved <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
+      providerRef <- newIORef (replicate 2 (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
+      ok <- mkSendDeps paths providerRef
+      let runWith d = do
+            let td = mkWebTurnDeps d { sdTabsHandle = tabsH, sdBroker = Just broker }
+            _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+            failedSessions broker
+      runWith failing `shouldReturn` Set.singleton sid
+      runWith ok `shouldReturn` Set.empty
+      runWith unresolved `shouldReturn` Set.singleton sid
+      runWith ok `shouldReturn` Set.empty
+
+  it "sends the session lists with the session marked failed when a turn fails" $
+    -- A provider that can't be resolved fails the turn without the turn's
+    -- own end signals, so the lists frame is what tells open pages.
+    withSystemTempDirectory "seal-turn-failure" $ \tmp -> do
+      let paths = tfPaths tmp
+          sid = mkSid "sess-fail-lists"
+      seedSession paths sid
+      broker <- newStreamBroker 10
+      tabsH <- newTabsHandle
+      eventsRef <- newIORef ([] :: [BrokerEvent])
+      _ <- subscribe broker sid (\e -> atomicModifyIORef' eventsRef (\es -> (e : es, ()))) (pure ())
+      unresolved <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
+      let td = mkWebTurnDeps unresolved { sdTabsHandle = tabsH, sdBroker = Just broker }
+      _ <- runSessionTurn td (testTurnAdapter td) (tfMeta sid) Nothing "hello"
+      sent <- readIORef eventsRef
+      [ () | BeListsSnapshot v <- sent
+           , Just (A.Array ids) <- [failedIdsOf v]
+           , A.String (sessionIdText sid) `elem` ids ]
+        `shouldSatisfy` (not . null)
+
   it "does NOT record a failure entry for a successful turn" $
     -- The control: reporting must not fire on the happy path. This is what
     -- catches the "reporting lives in the bracket cleanup" mistake, which
@@ -2395,6 +3041,19 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
       [ e | e <- entries, erHarness e == Just "turn-failure" ] `shouldBe` []
 
+-- | The @failedSessionIds@ of a lists frame.
+failedIdsOf :: A.Value -> Maybe A.Value
+failedIdsOf = \case
+  A.Object o -> KeyMap.lookup (fromText "failedSessionIds") o
+  _ -> Nothing
+
+-- | The first-message snippets of the recent sessions in a lists frame.
+snippetsOf :: A.Value -> [Text]
+snippetsOf = \case
+  A.Object o | Just (A.Array ss) <- KeyMap.lookup (fromText "recentSessions") o ->
+    [ t | A.Object s <- V.toList ss, Just (A.String t) <- [KeyMap.lookup (fromText "firstMessageSnippet") s] ]
+  _ -> []
+
 testTurnAdapter :: TurnDeps -> TurnAdapter
 testTurnAdapter td = TurnAdapter
   { taCaps = def
@@ -2407,6 +3066,8 @@ testTurnAdapter td = TurnAdapter
   , taPostTurn = \_ _ -> pure ()
   , taStartWiring = \sessionBackends s appEnv eCfg operatorCeiling _meta ->
       buildStartWiring td sessionBackends s appEnv eCfg operatorCeiling "web"
+  , taAcceptedStops = Nothing
+  , taOnTurnStart = pure ()
   }
 
 -- | Run one turn synchronously through the engine with 'tdOnTurnEnd'
@@ -2420,7 +3081,7 @@ runWithRecordedHook deps sid = do
   let td = (mkWebTurnDeps deps)
         { tdOnTurnEnd = Just (\_ ->
             sessionTurnInFlight (sdLocks deps) sid >>= writeIORef hookRef . Just) }
-      meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing sampleTime sampleTime
+      meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   outcome <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
   pure (outcome, hookRef)
 

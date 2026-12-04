@@ -25,7 +25,7 @@ import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
   ( defaultSessionSelection, formatSessionId, initSession, listSessions
   , newSession, saveSessionMeta, saveChildSessionMeta
-  , updateSessionSealFrontMatter
+  , updateSessionAgent, updateSessionSealFrontMatter, updateSessionSystemOverride
   , updateSessionRepo )
 import Seal.Util.StrictIO (decodeFileStrict)
 
@@ -76,6 +76,7 @@ spec = describe "Seal.Session.Store" $ do
                 , smRepoUrl = Nothing
                 ,smMachine    = Nothing
                 , smRepoBranch = Nothing
+                , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
                 , smCreatedAt = aTime, smLastActive = la }
         mk "20260701-120000-001" aTime
         mk "20260701-120000-002" (aTime { utctDay = fromGregorian 2026 7 2 })
@@ -102,6 +103,7 @@ spec = describe "Seal.Session.Store" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = aTime, smLastActive = aTime }
         saveChildSessionMeta paths parent child childMeta
         let childMetaPath = agentSessionDir paths parent child </> "session.json"
@@ -126,6 +128,7 @@ spec = describe "Seal.Session.Store" $ do
               , smRepoUrl = Nothing
               ,smMachine    = Nothing
               , smRepoBranch = Nothing
+              , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = aTime, smLastActive = aTime }
         saveChildSessionMeta paths parent child childMeta
         metas <- listSessions paths
@@ -215,6 +218,36 @@ spec = describe "Seal.Session.Store" $ do
         mAfter <- loadSessionMeta paths (smId m)
         fmap smRepoUrl mAfter `shouldBe` Just Nothing
         fmap smRepoBranch mAfter `shouldBe` Just Nothing
+
+  describe "choosing a session's agent" $ do
+    let zoe = fromRight (error "bad agent id") (mkAgentDefId "zoe")
+    it "a new session's agent counts as not chosen" $
+      withSystemTempDirectory "seal-sess" $ \root -> do
+        m <- newSession (mkPaths root) "anthropic" "claude-opus-4-8" "web" (Just zoe) Nothing
+        smAgentChosen m `shouldBe` False
+
+    it "binding an agent marks it as chosen" $
+      withSystemTempDirectory "seal-sess" $ \root -> do
+        let paths = mkPaths root
+        m <- newSession paths "anthropic" "claude-opus-4-8" "web" Nothing Nothing
+        updateSessionAgent paths (smId m) (Just zoe) `shouldReturn` True
+        fmap smAgentChosen <$> loadSessionMeta paths (smId m) `shouldReturn` Just True
+
+    it "clearing the agent marks no agent as the choice" $
+      withSystemTempDirectory "seal-sess" $ \root -> do
+        let paths = mkPaths root
+        m <- newSession paths "anthropic" "claude-opus-4-8" "web" (Just zoe) Nothing
+        updateSessionAgent paths (smId m) Nothing `shouldReturn` True
+        mAfter <- loadSessionMeta paths (smId m)
+        fmap smAgent mAfter `shouldBe` Just Nothing
+        fmap smAgentChosen mAfter `shouldBe` Just True
+
+    it "using an agent file marks it as chosen" $
+      withSystemTempDirectory "seal-sess" $ \root -> do
+        let paths = mkPaths root
+        m <- newSession paths "anthropic" "claude-opus-4-8" "web" (Just zoe) Nothing
+        updateSessionSystemOverride paths (smId m) (Just "You review.") (Just "review.md") `shouldReturn` True
+        fmap smAgentChosen <$> loadSessionMeta paths (smId m) `shouldReturn` Just True
 
   describe "updateSessionSealFrontMatter" $ do
     it "persists the front-matter flag to session.json" $

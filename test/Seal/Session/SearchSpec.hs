@@ -45,8 +45,9 @@ import Test.QuickCheck
 import Seal.Agent.Injection
   ( Injection (..), MessageContext (..), classifyMessage
   , idleWakeText, injectionMarker )
-import Seal.Config.Paths (SealPaths (..), sessionDir)
-import Seal.Core.Types (OpName (..), ToolCallId (..), sessionIdText)
+import Seal.Config.Paths
+  ( SealPaths (..), sessionConversationPath, sessionDir )
+import Seal.Core.Types (OpName (..), SessionId, ToolCallId (..), sessionIdText)
 import Seal.Memory.Embedding (EmbeddingBackend (..), nullEmbeddingBackend)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..)
@@ -69,6 +70,15 @@ mkPaths root = SealPaths
   }
 
 -- | Write a conversation.jsonl from already-encoded lines.
+-- | Seed a session's own conversation.jsonl (main's firstMatchingText tests
+-- address a session by id, not by directory).
+seedConversation :: SealPaths -> SessionId -> [Text] -> IO ()
+seedConversation paths sid msgLines = do
+  let dir = sessionDir paths sid
+  createDirectoryIfMissing True dir
+  writeFile (sessionConversationPath paths sid) $
+    T.unpack (T.intercalate "\n" msgLines <> "\n")
+
 seedLines :: FilePath -> [Text] -> IO ()
 seedLines dir msgLines = do
   createDirectoryIfMissing True dir
@@ -583,6 +593,23 @@ spec = describe "Seal.Session.Search (engine)" $ do
           got <- ssbSearch ripgrepSessionSearchBackend paths [meta]
                    (defaultSearchQuery "café")
           fmap (map (shTotal . snd)) got `shouldBe` Right [1]
+
+  describe "firstMatchingText" $ do
+    it "returns the whole matching message text, not a shortened snippet" $ do
+      withSystemTempDirectory "seal-search" $ \tmp -> do
+        let paths = mkPaths tmp
+            long = T.replicate 300 "a" <> " the Needle is here"
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
+        seedConversation paths (smId meta) [userMsg "Hello", assistantMsg long, userMsg "needle again"]
+        firstMatchingText paths (smId meta) "needle" `shouldReturn` Just long
+
+    it "finds nothing for a blank query or a session without the text" $ do
+      withSystemTempDirectory "seal-search" $ \tmp -> do
+        let paths = mkPaths tmp
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
+        seedConversation paths (smId meta) [userMsg "Hello"]
+        firstMatchingText paths (smId meta) "   " `shouldReturn` Nothing
+        firstMatchingText paths (smId meta) "absent" `shouldReturn` Nothing
 
   describe "resolveSessionSearchBackend" $ do
     it "returns in-memory when rg is unavailable" $

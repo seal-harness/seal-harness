@@ -1,9 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Audit.LogSpec (spec) where
 
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Time (UTCTime (..), Day (..), secondsToDiffTime)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
@@ -156,14 +157,17 @@ spec = do
           withAuditLogger sink $ \logger ->
             auditWrite logger t (Just s) (OpName "SKILL_MANAGE") (Just "write")
                        "my-skill" (Just "a1b2c3d")
+          -- The sink writes to the month of the write, not of the event,
+          -- so the one file in this fresh directory is whatever month it is.
           files <- listDirectory dir
+          let auditFiles = [f' | f' <- files, "audit-" `isPrefixOf` f', ".log" `isSuffixOf` f']
           -- The monthly file is named from the wall clock inside
           -- writeLineToFile, NOT from the timestamp the caller passes to
           -- auditWrite. Asserting a hardcoded month here made the test pass
           -- only while the calendar really was that month, and fail the day
           -- the clock rolled over. Assert the file *shape* instead; the
           -- exact month format is pinned by the auditFileName tests above.
-          case files of
+          case auditFiles of
             [f] -> do
               f `shouldSatisfy` ("audit-" `isInfixOf`)
               f `shouldSatisfy` (".log" `isInfixOf`)
@@ -179,6 +183,14 @@ spec = do
             [] -> expectationFailure "no audit file was created"
             fs -> expectationFailure
               ("expected exactly one audit file, got " <> show fs)
+
+      it "tells the sink's observer the opcode and action of each recorded entry" $
+        withSystemTempDirectory "seal-audit" $ \dir -> do
+          seen <- newIORef []
+          let sink = (fileAuditSink dir) { asOnWrite = \op a -> modifyIORef' seen ((op, a) :) }
+          withAuditLogger sink $ \_ ->
+            globalAuditWrite (UTCTime (ModifiedJulianDay 61359) 0) Nothing (OpName "SECRET_MANAGE") (Just "put") "MY_KEY"
+          readIORef seen `shouldReturn` [(OpName "SECRET_MANAGE", Just "put")]
 
       it "writes nothing when only a no-op logger is set" $ do
         withSystemTempDirectory "seal-audit" $ \dir -> do

@@ -1,0 +1,744 @@
+{
+ "design": "design-next, made 2026-11-30 from artifact version 1796031672-bfa5",
+ "browser": "chromium 156.0.8078.4",
+ "pages": [
+  {
+   "file": "AutoChannelAddNumber.light.html",
+   "title": "Channels — add a phone number",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoChannelAddTelegram.light.html",
+   "title": "Channels — add a Telegram person",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoChannelNeedsRestart.light.html",
+   "title": "Channel saved, reload needed",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoChannelNew.light.html",
+   "title": "Create — channel",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoChannelNumberInvalid.light.html",
+   "title": "Channels — phone number too short",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoChannelVaultLocked.light.html",
+   "title": "Channels with the vault locked",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoChannels.light.html",
+   "title": "Channels",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoDisconnected.light.html",
+   "title": "Automation — disconnected, edits kept",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoScheduleHelper.light.html",
+   "title": "Schedule helper",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoScheduleInvalid.light.html",
+   "title": "Schedule with an invalid time",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoScheduleNew.light.html",
+   "title": "Create — schedule",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoScheduleRuns.light.html",
+   "title": "Runs of a schedule",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoSchedules.dark.html",
+   "title": "Schedules",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "AutoSchedules.light.html",
+   "title": "Schedules",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "Onb1Passkey.light.html",
+   "title": "1 · Protect this page",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb1PasskeyCancelled.light.html",
+   "title": "1 · Passkey prompt closed",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb1PasskeyInsecure.light.html",
+   "title": "1 · Plain HTTP, passkeys blocked",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb1PasskeyLinkExpired.light.html",
+   "title": "1 · Enrolment link expired",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb1PasskeySkipConfirm.light.html",
+   "title": "1 · Confirm continuing unprotected",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2Vault.light.html",
+   "title": "2 · Create your vault",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2VaultCannotOpen.light.html",
+   "title": "2 · Existing vault cannot be opened",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2VaultNeedsAge.light.html",
+   "title": "2 · Encryption tool missing",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2VaultSlow.light.html",
+   "title": "2 · Still working after 10 seconds",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2VaultUnfinished.light.html",
+   "title": "2 · Unfinished vault found",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2VaultWorking.light.html",
+   "title": "2 · Creating the vault",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb2VaultYubiKey.light.html",
+   "title": "2 · No YubiKey answered, page scrolled",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb3Provider.light.html",
+   "title": "3 · Choose a provider",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb3ProviderLocalDown.light.html",
+   "title": "3 · Local Ollama not running",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4Connect.light.html",
+   "title": "4 · Enter the key",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4Connected.light.html",
+   "title": "4 · Connected",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4ConnectedDetails.light.html",
+   "title": "4 · Connected, technical details open",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4KeyRejected.light.html",
+   "title": "4 · Key rejected",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4RateLimited.light.html",
+   "title": "4 · Provider is throttling, key not tested",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4Testing.light.html",
+   "title": "4 · Testing the key",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4Unreachable.light.html",
+   "title": "4 · Provider not reachable",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "Onb4VaultLocked.light.html",
+   "title": "4 · Vault locked",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbDone.light.html",
+   "title": "Done · Final check",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbDoneCheckFailed.light.html",
+   "title": "Done · One check needs attention",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbGateUnreachable.light.html",
+   "title": "Server unreachable",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbGateWrongAddress.light.html",
+   "title": "Opened at the wrong address",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbNarrow.light.html",
+   "title": "200% zoom — the whole page scrolls (600 px wide)",
+   "width": 600,
+   "height": 1240
+  },
+  {
+   "file": "OnbSignIn.dark.html",
+   "title": "Sign in",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbSignIn.light.html",
+   "title": "Sign in",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "OnbSignInFailed.light.html",
+   "title": "Sign-in failed",
+   "width": 1200,
+   "height": 760
+  },
+  {
+   "file": "SetAccess.light.html",
+   "title": "Access",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetAccessAddLink.light.html",
+   "title": "Access — add a passkey",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetAccessOffConfirm.light.html",
+   "title": "Access — confirm switching off",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetAgentNew.light.html",
+   "title": "Create — agent",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetAgents.light.html",
+   "title": "Agents — unsaved edit",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetApprovals.light.html",
+   "title": "Standing approvals",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetChangedElsewhere.light.html",
+   "title": "Pattern — changed elsewhere while editing, saves not protected",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetConflict.light.html",
+   "title": "Pattern — changed elsewhere",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetDisconnected.light.html",
+   "title": "Pattern — disconnected, edits kept",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetEmpty.light.html",
+   "title": "Pattern — empty list",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetLoadFailed.light.html",
+   "title": "Pattern — list failed to load",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetLoading.light.html",
+   "title": "Pattern — list loading for the first time",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetNarrowEditor.dark.html",
+   "title": "600 px — step 2, edit (the whole page scrolls)",
+   "width": 600,
+   "height": 900
+  },
+  {
+   "file": "SetNarrowEditor.light.html",
+   "title": "600 px — step 2, edit (the whole page scrolls)",
+   "width": 600,
+   "height": 900
+  },
+  {
+   "file": "SetNarrowList.dark.html",
+   "title": "600 px — step 1, choose an agent",
+   "width": 600,
+   "height": 900
+  },
+  {
+   "file": "SetNarrowList.light.html",
+   "title": "600 px — step 1, choose an agent",
+   "width": 600,
+   "height": 900
+  },
+  {
+   "file": "SetProviderNew.light.html",
+   "title": "Create — provider",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetProviders.light.html",
+   "title": "Providers",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetRepoChangeSignIn.light.html",
+   "title": "Repositories — confirm sign-in change",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetRepositories.light.html",
+   "title": "Repositories",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetRepositoryNew.light.html",
+   "title": "Create — repository",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSaveFailed.light.html",
+   "title": "Pattern — save failed, the form stays still",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSecretDeleteInUse.light.html",
+   "title": "Secrets — confirm delete in use",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSecretOverwriteConfirm.light.html",
+   "title": "Secrets — confirm replace",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSecrets.light.html",
+   "title": "Secrets",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSetupCheck.light.html",
+   "title": "Setup check",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSkillNew.light.html",
+   "title": "Create — skill",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSkills.dark.html",
+   "title": "Skills — saved",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetSkills.light.html",
+   "title": "Skills — saved",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "SetVaultLocked.light.html",
+   "title": "Secrets — vault locked",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkAlwaysAllowConfirm.light.html",
+   "title": "Approval — confirm always allow",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkApproval.light.html",
+   "title": "Approval — agent asks to run a command",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkApprovalUnknown.light.html",
+   "title": "Approval — decision not confirmed",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkApproved.light.html",
+   "title": "Approval — after allow once",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkArchived.light.html",
+   "title": "Archived session, read-only",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkCatchingUp.light.html",
+   "title": "Seal restarted — catching up",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkChannelMessages.light.html",
+   "title": "Messages from Telegram, Signal and a background agent",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkCommandPalette.light.html",
+   "title": "Jump-to palette",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkDisconnected.light.html",
+   "title": "Live updates disconnected",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkEndSessionConfirm.light.html",
+   "title": "Confirm stop, or stop and archive",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkFilesPanel.light.html",
+   "title": "Files panel open",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkFirstLoad.light.html",
+   "title": "First load of a session",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkFirstSession.dark.html",
+   "title": "First session on a fresh install",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkFirstSession.light.html",
+   "title": "First session on a fresh install",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkFork.light.html",
+   "title": "Fork draft",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkGap.light.html",
+   "title": "Some updates missed — reload the session",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkJumpFailed.light.html",
+   "title": "Jump to latest and earlier messages — failed",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkJumpLoading.light.html",
+   "title": "Jump to latest — loading",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkLongContent.light.html",
+   "title": "Long titles, names and text; full row text on focus; message box at its tallest",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkNarrow.dark.html",
+   "title": "Narrow window (800 px)",
+   "width": 800,
+   "height": 900
+  },
+  {
+   "file": "WorkNarrow.light.html",
+   "title": "Narrow window (800 px)",
+   "width": 800,
+   "height": 900
+  },
+  {
+   "file": "WorkNarrowList.light.html",
+   "title": "Narrow window — session list open",
+   "width": 800,
+   "height": 900
+  },
+  {
+   "file": "WorkNewSession.light.html",
+   "title": "New session",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkPosition.light.html",
+   "title": "Start of session, and a message that is gone",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQuestions.light.html",
+   "title": "Several questions, answers kept separate",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueue.light.html",
+   "title": "Queue — messages waiting",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueChanges.light.html",
+   "title": "Queue — starting, moved and cancelled",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueClear.light.html",
+   "title": "Queue — confirm Clear",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueConflict.light.html",
+   "title": "Queue — two versions, and a refused move",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueDrag.light.html",
+   "title": "Queue — reordering with a mouse",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueEdit.light.html",
+   "title": "Queue — editing a message",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueFailed.light.html",
+   "title": "Queue — paused after a failure",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueFull.light.html",
+   "title": "Queue — full",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueKeyboard.light.html",
+   "title": "Queue — reordering with the keyboard",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueRestart.light.html",
+   "title": "Queue — paused after a restart",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkQueueStopped.light.html",
+   "title": "Queue — paused after Stop",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkReadingOlder.light.html",
+   "title": "Reading — earlier messages loading, new ones below",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSendChecking.light.html",
+   "title": "Reloaded while sending",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSendFailed.light.html",
+   "title": "Delivery not confirmed",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSendSafe.light.html",
+   "title": "Not delivered, safe to send again",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSession.dark.html",
+   "title": "Session — waiting for your answer",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSession.light.html",
+   "title": "Session — waiting for your answer",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSessionFailed.light.html",
+   "title": "Session failed",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkSignInExpired.light.html",
+   "title": "Sign-in expired while working",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkStepOpen.light.html",
+   "title": "A step opened, with a large result",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkStopUnknown.light.html",
+   "title": "Stop not confirmed",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkStopping.light.html",
+   "title": "Stopping",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkWorking.light.html",
+   "title": "Session — agent working",
+   "width": 1440,
+   "height": 900
+  },
+  {
+   "file": "WorkZoom.light.html",
+   "title": "200% zoom — the whole page scrolls (720 px wide)",
+   "width": 720,
+   "height": 760
+  }
+ ]
+}

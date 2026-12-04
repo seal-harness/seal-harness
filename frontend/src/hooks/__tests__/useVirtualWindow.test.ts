@@ -104,7 +104,7 @@ describe('useVirtualWindow', () => {
   })
 
   it('handles null scroller ref gracefully', () => {
-    const ref = { current: null } as React.RefObject<HTMLDivElement>
+    const ref = { current: null } as React.RefObject<HTMLDivElement | null>
     const { result } = renderHook(() => useVirtualWindow(100, ref, 's1'))
     expect(result.current.endIndex).toBeGreaterThanOrEqual(0)
   })

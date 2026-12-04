@@ -202,3 +202,11 @@ classifyBlock ctx role block = (author, block)
       CbThinking _                     -> AuthorThinking
       CbToolUse{}                      -> AuthorTool
       CbToolResult{}                   -> AuthorTool
+      -- An attachment is a block the person attached, so it follows its
+      -- message's role: human-typed on a user message, the assistant's on a
+      -- reply. It is NOT tool output — there is no tool call behind it — and
+      -- it is not harness text: the file itself is user data. Classifying it
+      -- as anything but the message's own author would either hide it from
+      -- from=user or claim the model produced it.
+      CbAttachment{} | role == Assistant -> AuthorAssistant
+                     | otherwise         -> AuthorUser

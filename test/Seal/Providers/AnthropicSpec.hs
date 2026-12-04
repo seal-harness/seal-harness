@@ -8,14 +8,53 @@ import Data.Text qualified as T
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Test.Hspec
 
+import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Core.Types
 import Seal.Providers.Anthropic
 import Seal.Providers.Anthropic.OAuth (OAuthTokens (..))
 import Seal.Providers.Class
 import Seal.Security.Secrets (mkBearerToken, mkRefreshToken)
 
+
+-- | An attached image and an attached file, as the transcript records them.
+imageRef, fileRef :: AttachmentRef
+imageRef = AttachmentRef "att_img" "cat.png"
+  (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
+fileRef = AttachmentRef "att_file" "notes.pdf"
+  (either (error . T.unpack) id (mkUploadName "abc-notes.pdf")) KindFile "application/pdf" 9 "abc" Nothing
+
 spec :: Spec
 spec = describe "Seal.Providers.Anthropic" $ do
+  it "encodes an attached image as a base64 image block and a file as its note" $ do
+    let msg = Message User
+          [ CbAttachment imageRef (ImageData (Just "PNG"))
+          , CbAttachment fileRef noImageData
+          , CbText "look"
+          ]
+        req = CompletionRequest (ModelId "m") Nothing [msg] [] ToolAuto 16
+        blocks = parseMaybe (withObject "r" (\o -> do
+          msgs <- o .: "messages"
+          case msgs of
+            [Object m] -> m .: "content"
+            _ -> fail "expected one message")) (encodeRequest req) :: Maybe [Value]
+    case blocks of
+      Just [img, note, txt] -> do
+        img `shouldBe` object
+          [ "type" .= ("image" :: String)
+          , "source" .= object
+              [ "type" .= ("base64" :: String)
+              , "media_type" .= ("image/png" :: String)
+              , "data" .= ("UE5H" :: String) ] ]
+        parseMaybe (withObject "b" (.: "text")) note `shouldSatisfy`
+          maybe False (T.isInfixOf "uploads/abc-notes.pdf")
+        txt `shouldBe` object ["type" .= ("text" :: String), "text" .= ("look" :: String)]
+      other -> expectationFailure ("content: " <> show other)
+
+  it "names an image whose bytes are not loaded instead of dropping it" $ do
+    let req = CompletionRequest (ModelId "m") Nothing
+                [Message User [CbAttachment imageRef noImageData]] [] ToolAuto 16
+    show (encode (encodeRequest req)) `shouldSatisfy` T.isInfixOf "no longer available" . T.pack
+
   it "encodeRequest emits model + max_tokens + tagged content" $ do
     let req = CompletionRequest (ModelId "claude-opus-4-8") Nothing
                 [textMsg User "hi"] [] ToolAuto 1024

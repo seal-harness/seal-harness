@@ -12,11 +12,9 @@ import qualified Trasa.Method as M
 
 import Seal.Gateway.Route (allRoutes, routeMeta, SealRoute (..))
 
--- | The expected route count from the §3.2 table (62 original + 4 channel CRUD
--- routes + 4 setup routes + 5 cron CRUD routes + 1 machines route + 5 machine
--- CRUD routes).
+-- | The expected route count: one per 'SealRoute' constructor.
 expectedRouteCount :: Int
-expectedRouteCount = 87
+expectedRouteCount = 93
 
 spec :: Spec
 spec = do

@@ -22,8 +22,12 @@ import Seal.Config.File
   , defaultAutoloadSkill, resolvedAutoloadSkill, resolvedAvailableSkills
   , resolvedParallelToolGuidance, resolvedToolUseEnforcement, resolvedTaskCompletionGuidance
   , resolvedCredentialToolGuidance
-  , maxTurnsConfig )
+  , maxTurnsConfig
+  , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
+  , streamTimeoutConfig )
+import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Signal.Config (SignalConfig (..), defaultSignalConfig)
@@ -54,8 +58,10 @@ spec = describe "Seal.Config.File" $ do
         , rcAgent            = Nothing
         , rcMaxTurns         = Nothing
         , rcToolTimeout      = Nothing
+        , rcStreamTimeout    = Nothing
         , rcEmbedding        = Nothing
         , rcChannels         = Map.empty
+        , rcAttachments      = Nothing
         }
 
   describe "loadRuntimeConfig" $ do
@@ -88,6 +94,37 @@ spec = describe "Seal.Config.File" $ do
           Left _  -> pure ()
           Right _ -> expectationFailure "expected Left for malformed TOML but got Right"
 
+  describe "streamTimeoutConfig" $ do
+    it "resolves the defaults when the section is absent" $
+      streamTimeoutConfig defaultRuntimeConfig `shouldBe` defaultStreamTimeoutConfig
+
+    it "parses and resolves the [stream_timeout] section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[stream_timeout]"
+          , "idle_seconds = 30"
+          , "total_seconds = 3600"
+          ]
+        result <- loadRuntimeConfig path
+        case result of
+          Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+          Right cfg -> streamTimeoutConfig cfg `shouldBe`
+            StreamTimeoutConfig { stcIdleSeconds = 30, stcTotalSeconds = 3600 }
+
+    it "fills absent fields with defaults and clamps non-positive values to 1" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[stream_timeout]"
+          , "idle_seconds = 0"
+          ]
+        result <- loadRuntimeConfig path
+        case result of
+          Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+          Right cfg -> streamTimeoutConfig cfg `shouldBe`
+            StreamTimeoutConfig { stcIdleSeconds = 1, stcTotalSeconds = 1800 }
+
   describe "saveRuntimeConfig / loadRuntimeConfig round-trip" $ do
     it "round-trips a fully-populated RuntimeConfig" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
@@ -112,6 +149,7 @@ spec = describe "Seal.Config.File" $ do
               , rcAgent           = Nothing
               , rcMaxTurns        = Nothing
               , rcToolTimeout     = Nothing
+              , rcStreamTimeout    = Nothing
              , rcEmbedding       = Nothing
               , rcChannels       = Map.fromList
                   [ (ChannelId "test-signal", ChannelConfig
@@ -122,6 +160,7 @@ spec = describe "Seal.Config.File" $ do
                       , ccTextChunkLimit = Just 1998
                       , ccAllowFrom = AllowAll
                       } ) ]
+              , rcAttachments = Just (AttachmentsFileConfig (Just 300) Nothing (Just 5))
               }
         saveRuntimeConfig path cfg
         result <- loadRuntimeConfig path
@@ -396,6 +435,34 @@ spec = describe "Seal.Config.File" $ do
     it "retrievalMaxScanBytes returns the configured value when present" $ do
       let cfg = defaultRuntimeConfig { rcRetrieval = Just (RetrievalConfig (Just 65536)) }
       retrievalMaxScanBytes cfg `shouldBe` 65536
+
+  describe "[attachments] section" $ do
+    it "parses the three limits" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[attachments]"
+          , "max_unsent_mb_per_session = 300"
+          , "max_file_mb = 50"
+          , "max_files_per_message = 20"
+          ]
+        Right cfg <- loadRuntimeConfig path
+        rcAttachments cfg `shouldBe` Just AttachmentsFileConfig
+          { afcMaxUnsentMbPerSession = Just 300, afcMaxFileMb = Just 50, afcMaxFilesPerMessage = Just 20 }
+        fst (resolveAttachmentLimits cfg) `shouldBe` AttachmentLimits
+          { _attachmentLimits_maxFileBytes = 50 * 1024 * 1024
+          , _attachmentLimits_maxFilesPerMessage = 20
+          , _attachmentLimits_maxUnsentBytesPerSession = 300 * 1024 * 1024 }
+
+    it "uses the built-in limits when the section is absent" $
+      resolveAttachmentLimits defaultRuntimeConfig `shouldBe` (defaultAttachmentLimits, [])
+
+    it "falls back to the default for each out-of-range value, with a warning" $ do
+      let cfg = defaultRuntimeConfig { rcAttachments = Just emptyAttachmentsFileConfig
+                  { afcMaxUnsentMbPerSession = Just 4096, afcMaxFileMb = Just 0, afcMaxFilesPerMessage = Just 5 } }
+          (limits, warnings) = resolveAttachmentLimits cfg
+      limits `shouldBe` defaultAttachmentLimits { _attachmentLimits_maxFilesPerMessage = 5 }
+      length warnings `shouldBe` 2
 
   describe "debug_session_transcript flag" $ do
     it "absent key decodes to Nothing" $

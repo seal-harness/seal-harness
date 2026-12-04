@@ -13,6 +13,8 @@
 -- the server re-export 'FocusOp' and 'BrokerEvent' from here.
 module Seal.Gateway.Types.Stream
   ( BrokerEvent (..)
+  , ChangedArea (..)
+  , changedFrameType
   , FocusOp (..)
   , RequestEntriesOp (..)
   , ClientMessage (..)
@@ -46,8 +48,34 @@ data BrokerEvent
   | BeAgentDefsChanged                 -- ^ agent defs were created/updated/deleted; clients should re-fetch
   | BeSkillsChanged                    -- ^ skills were created/updated/deleted; clients should re-fetch
   | BeReposChanged                     -- ^ the source-control repo registry was mutated; clients should re-fetch /api/repos
+  | BeHealth Value                     -- ^ the health summary changed: overall state, attention count and reason codes only
+  | BeChanged ChangedArea              -- ^ a settings area was saved; clients re-fetch it. Names the area only, never what changed in it
   | BeMachinesChanged                  -- ^ the machine registry was mutated; clients should re-fetch /api/machines
   deriving stock (Eq, Show)
+
+-- | A settings area whose saved state changed. The frame says only which
+-- area, so a page showing it loads it again through the normal API (and its
+-- access rules); no name or value ever rides on the frame.
+data ChangedArea
+  = ChangedProviders
+  | ChangedSecrets
+  | ChangedChannels
+  | ChangedAttachments
+  | ChangedSchedules
+  | ChangedAccess
+    -- ^ A schedule's run started or ended. Which schedule is not said.
+  deriving stock (Eq, Show, Enum, Bounded)
+
+-- | The wire @type@ of a 'BeChanged' frame, in the @\<area\>-changed@ form
+-- the existing invalidation frames use.
+changedFrameType :: ChangedArea -> Text
+changedFrameType = \case
+  ChangedAccess -> "access-changed"
+  ChangedSchedules -> "schedules-changed"
+  ChangedAttachments -> "attachments-changed"
+  ChangedChannels -> "channels-changed"
+  ChangedSecrets -> "secrets-changed"
+  ChangedProviders -> "providers-changed"
 
 -- | The focus op the client sends to change its focused session. Accepts
 -- both the frontend's shape (@{"op":"focus","sessionId":"..."}@) and the

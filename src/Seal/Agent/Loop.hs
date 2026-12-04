@@ -4,6 +4,7 @@
 -- after Seal.Ingest has classified input as a PlainMessage. Bounded by aeMaxTurns.
 module Seal.Agent.Loop
   ( runTurn
+  , runTurnWithAttachments
   , defaultMaxTokens
   , gateRePromptLimit
   , ChildStopKind (..)
@@ -13,10 +14,11 @@ module Seal.Agent.Loop
   , requestMeta
   ) where
 
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, catch, throwIO)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
 import Control.Monad (unless, when)
+import Data.Maybe (isJust)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson qualified as A
@@ -32,12 +34,14 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime, diffUTCTime)
 import qualified System.IO as IO
-import System.Timeout (timeout)
-
 import Seal.Agent.Env (AgentEnv (..))
-import Seal.Agent.ContextTruncation
-  ( estimateTokenCount, truncateMessages, defaultTruncationConfig )
+import Seal.Agent.Images (ImageCache, ImageLoader (..), loadImages, newImageCache)
+import Seal.Attachment (AttachmentRef)
+import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
+import Seal.Agent.ContextTruncation
+  ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
+
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
   ( MessageSource (..), conversationIdText, userIdText )
@@ -50,7 +54,9 @@ import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptW
 import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
 import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
-import Seal.Tools.Exec.Abort (clearAbort, isAborted)
+import Seal.Tools.Exec.Abort (beginTurn, isAborted)
+import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
+import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), renderUntrustedErr)
 import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
 import Seal.ISA.Registry (registryToolDefs', lookupOp)
 import Seal.ISA.RepeatDetect
@@ -67,6 +73,8 @@ import Seal.Session.Log
 import Seal.Transcript.Entries
   ( EnvelopeDelta (..), EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin (annotateOrigins, originFromSource)
+import Seal.Transcript.ToolPairing (closeOpenToolCalls)
+import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..), classifyProviderError)
 import Seal.Types.App (App)
 
 -- | The five non-completion outcomes 'notifyStop' can deliver, as a
@@ -82,6 +90,17 @@ data ChildStopKind
   | CskAbort
   deriving stock (Eq, Show)
 
+-- | What a stopped reply ends with in the chat channels: alone when no text
+-- had arrived, else after the partial text and a blank line.
+stoppedMarker :: Text
+stoppedMarker = "(stopped)"
+
+-- | The chat text of a reply stopped after @partial@ arrived.
+stoppedNotice :: Text -> Text
+stoppedNotice partial
+  | T.null (T.strip partial) = stoppedMarker
+  | otherwise = partial <> "\n\n" <> stoppedMarker
+
 -- | Classify a stop text produced by this module's 'notifyStop' sites.
 -- Exactly the five markers below match; a genuine final answer (and any
 -- other text) yields 'Nothing'. The abort marker is checked exactly
@@ -90,7 +109,7 @@ data ChildStopKind
 -- are unambiguous prefixes/infixes of their own notices).
 childStopKind :: Text -> Maybe ChildStopKind
 childStopKind t
-  | t == "(stopped)" = Just CskAbort
+  | t == stoppedMarker || ("\n\n" <> stoppedMarker) `T.isSuffixOf` t = Just CskAbort
   | "(stopped: reached the " `T.isInfixOf` t = Just CskMaxTurns
   | "(stopped: response truncated at the " `T.isInfixOf` t = Just CskTruncation
   | "provider error: " `T.isInfixOf` t = Just CskProviderError
@@ -137,23 +156,16 @@ denialReasonText DrTimedOut      = "timed_out"
 denialReasonText DrCancelled     = "cancelled"
 denialReasonText DrChildNoPrompt = "child_no_prompt"
 
--- | Hard timeout for a single provider streaming call, in microseconds.
--- 5 minutes gives generous headroom for large contexts on remote models
--- (the Ollama HTTP client has its own 5-minute response timeout; this is
--- a safety net for a stalled connection that never closes). If the stream
--- does not complete within this window, the turn aborts with a provider
--- error so the session does not hang forever in "thinking" with no log
--- output. The error is logged to seal.log and surfaced to the user as a
--- normal provider error (not an exception), so the bracket cleanup in
--- the send path still fires the idle broadcast.
-streamTimeoutUs :: Int
-streamTimeoutUs = 5 * 60 * 1_000_000
-
 -- | The synthetic user message appended after a 'StopMaxTokens' truncation
 -- with no tool calls, asking the model to continue exactly where it left off
 -- without repeating prior text. Mirrors Hermes' @_get_continuation_prompt@.
 continuationPrompt :: Text
 continuationPrompt = injectionMarker InContinuation
+
+-- | Record how a response ended (@completed@, @stopped@ or @max_turns@) in
+-- its entry's @erMeta@.
+responseOutcome :: Text -> Map.Map Text Value -> Map.Map Text Value
+responseOutcome outcome = Map.insert "outcome" (String outcome)
 
 -- | Build the request @erMeta@: a @channel@ key (always present), a
 -- @userId@ key when the inbound message carried an authenticated sender id,
@@ -181,11 +193,19 @@ requestMeta fallbackChannel mSrc =
       Just ms -> [ (k, String v) | (k,v) <- Map.toList (msOpen ms) ]
 
 runTurn :: AgentEnv -> Text -> App ()
-runTurn env userText = do
-  -- Clear the per-turn abort flag at turn entry (design: clearAbort fires
-  -- once at runTurn entry, before any tool call; a mid-turn abort keeps the
-  -- flag set until the next turn begins).
-  liftIO (clearAbort (aeAbortFlag env))
+runTurn env userText = runTurnWithAttachments env userText []
+
+-- | 'runTurn' for a message that carries attachments. The user message holds
+-- one 'CbAttachment' per attachment, then the text (left out when empty, so
+-- an attachments-only message sends no empty text block).
+runTurnWithAttachments :: AgentEnv -> Text -> [AttachmentRef] -> App ()
+runTurnWithAttachments env userText attachments = do
+  -- Clear the per-turn abort flag at turn entry, before any tool call; a
+  -- mid-turn abort keeps the flag set until the next turn begins. A Stop
+  -- that arrived after this message was accepted (while the turn waited
+  -- for the session) is kept, and the turn ends as stopped without calling
+  -- the model.
+  liftIO (beginTurn (aeAbortFlag env))
   -- Load the prior conversation from disk so the model sees the full history
   -- (not just this turn's new message). The indexed transcript writer's diff-based
   -- appender requires the incoming message list to be a prefix-extension of
@@ -200,7 +220,9 @@ runTurn env userText = do
   -- tell senders apart in a group chat, long after this turn is over. The
   -- text stays exactly as the user typed it (see 'Seal.Transcript.Origin':
   -- the tag is rendered into the provider request, never into the file).
-  let userMsg = (textMsg User userText)
+  let userBlocks = [CbAttachment r noImageData | r <- attachments]
+                   <> [CbText userText | not (T.null userText) || null attachments]
+      userMsg = (Message User userBlocks)
                   { msgOrigin = originFromSource <$> aeMessageSource env }
       turn0   = prior <> [userMsg]
   -- Record the initial user message as a Request entry. The envelope delta
@@ -252,7 +274,10 @@ runTurn env userText = do
         liftIO (aeOnEntry env)
       Nothing ->
         itwRecordAsync (aeTranscript env) (IndexedTranscriptWrite turn0 entry)
-  go (aeMaxTurns env) 0 turn0
+  -- Attached images are read once per turn, however many model calls it
+  -- makes ('Seal.Agent.Images').
+  imageCache <- liftIO newImageCache
+  go imageCache (aeMaxTurns env) 0 turn0
   where
     -- | Fan out the final user-visible text to every chat channel subscribed
     -- to the session ('aeOnStop'). This does NOT call 'ccSend' (the arrival
@@ -286,11 +311,33 @@ runTurn env userText = do
         Nothing
           | streamed  -> pure ()
           | otherwise -> ccSend (aeCaps env) text
-    go :: Int -> Int -> [Message] -> App ()
-    go n l m = goWithRetry n l m (aeMaxModelRetries env)
+    -- | Deliver a stopped reply. With the fan-out wired (web + inbox
+    -- channels) the chat channels get the notice once and the engine's
+    -- cleanup does not send the saved text again; nothing goes to
+    -- 'ccSend', which on the web would preview a stray reply after the
+    -- saved one. Without it, the arrival channel gets the marker (after
+    -- the streamed text) or the whole notice.
+    deliverStopped :: Bool -> Text -> IO ()
+    deliverStopped streamedPartial notice =
+      case aeOnStop env of
+        Just fanout -> do
+          fanout notice
+          writeIORef (aeStopFanoutDone env) True
+        Nothing
+          | streamedPartial && notice /= stoppedMarker -> ccSend (aeCaps env) ("\n\n" <> stoppedMarker)
+          | otherwise -> ccSend (aeCaps env) notice
+    imageLoader = ImageLoader
+      { _imageLoader_supported = case aeProvider env of
+          SomeProvider p -> supportsImages p (aeModel env)
+      , _imageLoader_read = \name limit ->
+          either (Left . renderUntrustedErr) Right
+            <$> uioReadUpload (uieUntrustedIO (aeUIOEnv env)) name limit
+      }
+    go :: ImageCache -> Int -> Int -> [Message] -> App ()
+    go ic n l m = goWithRetry ic n l m (aeMaxModelRetries env)
 
-    goWithRetry :: Int -> Int -> [Message] -> Int -> App ()
-    goWithRetry 0 _ msgs _ = liftIO $ do
+    goWithRetry :: ImageCache -> Int -> Int -> [Message] -> Int -> App ()
+    goWithRetry _ 0 _ msgs _ = liftIO $ do
       logMaxTurns (aeLogPath env)
       let stopMsg = "(stopped: reached the " <> T.pack (show (aeMaxTurns env))
             <> "-turn limit for this message. Ask again to continue, "
@@ -309,13 +356,13 @@ runTurn env userText = do
             , erDurationMs = Nothing
             , erHarness = Nothing
             , erCorrelation = Nothing
-            , erMeta = Map.empty
+            , erMeta = responseOutcome "max_turns" Map.empty
             }
       itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
       aeOnEntry env
       ccSend (aeCaps env) stopMsg
       notifyStop stopMsg
-    goWithRetry n lenContinue msgs retriesRemaining = do
+    goWithRetry imageCache n lenContinue msgs retriesRemaining = do
       liftIO (logTurnStart (aeLogPath env) n)
       tStart <- liftIO getCurrentTime
       -- Context window management: if the model has a known context window,
@@ -327,13 +374,14 @@ runTurn env userText = do
       let tools = registryToolDefs' (aeOnDemandSchemas env) (aeRegistry env)
           ModelId modelText = aeModel env
           contextWindow = modelContextWindow modelText
-          totalEstimate = estimateTokenCount (aeSystem env) msgs tools
+          imageCost = imageCostModelFor (aeProviderLabel env) modelText
+          totalEstimate = estimateTokenCount imageCost (aeSystem env) msgs tools
           needsTruncation = contextWindow > 0
             && totalEstimate > contextWindow - defaultMaxTokens
           sendMsgs = if needsTruncation
-                       then truncateMessages defaultTruncationConfig
+                       then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
                               (contextWindow - defaultMaxTokens
-                                 - estimateTokenCount (aeSystem env) [] tools)
+                                 - estimateTokenCount imageCost (aeSystem env) [] tools)
                               msgs
                        else msgs
       -- Render each user message's origin into the text the model reads. The
@@ -341,15 +389,27 @@ runTurn env userText = do
       -- group chat stay attributable too. This is the only place the tag is
       -- applied: the transcript keeps the clean text plus the structured
       -- origin, and @requests.jsonl@ (below) records exactly what was sent.
-      let req = CompletionRequest
+      --
+      -- A tool use the transcript holds no result for (its turn ended while
+      -- the tool ran: a restart during a question, a failed dispatch) gets
+      -- an error result here, in the request only. Providers refuse a tool
+      -- use without a result, which would fail every later turn.
+      let req0 = CompletionRequest
                   { crModel = aeModel env
                   , crSystem = aeSystem env
-                  , crMessages = annotateOrigins sendMsgs
+                  , crMessages = annotateOrigins (closeOpenToolCalls sendMsgs)
                   , crTools = tools
                   , crToolChoice = ToolAuto
                   , crMaxTokens = defaultMaxTokens
                   }
+      -- Attached images get their bytes here, for this request only; a
+      -- model that takes no images fails the turn with a fixed cause.
+      eLoaded <- liftIO (loadImages imageLoader imageCache req0)
+      req <- case eLoaded of
+        Left cause -> liftIO (throwIO (ProviderFailed cause Nothing))
+        Right r -> pure r
       liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
+      respMeta <- liftIO (ccResponseStart (aeCaps env))
       -- Stream the completion, aggregating events into ContentBlocks. Text
       -- deltas are broadcast live via ccSend (CLI/Telegram/Signal) so the
       -- user sees incremental output. This replaces the blocking
@@ -359,42 +419,62 @@ runTurn env userText = do
       -- Events are collected in an IORef so we can reconstruct the final
       -- ContentBlocks for the transcript entry after the stream completes.
       collectedRef <- liftIO (newIORef ([] :: [StreamEvent]))
+      streamStart <- liftIO getCurrentTime
+      progressRef <- liftIO (newIORef (initialStreamProgress streamStart))
       let streamSends = ccStreaming (aeCaps env)
-      let isTransient = isTransientError
-      -- Wrap the stream in a hard timeout so a stalled provider
-      -- connection (TCP open but no data) cannot hang the session
-      -- forever in "thinking". On timeout, the turn surfaces a provider
-      -- error — logged to seal.log + the transcript — and the bracket@.
-      -- cleanup in the send path fires the idle broadcast.
-      -- Race the provider stream against the abort-poll so a /stop
+          isTransient = isTransientError
+          onEvent ev = do
+            case ev of
+              StreamTextChunk delta ->
+                case aeOnTextDelta env of
+                  Just hook -> hook delta
+                  Nothing
+                    | streamSends -> ccSend (aeCaps env) delta
+                    | otherwise   -> pure ()
+              _ -> pure ()
+            -- Every event feeds the watchdog's progress accounting; the
+            -- idle window counts from the LAST chunk of any kind.
+            evNow <- getCurrentTime
+            modifyIORef' progressRef (noteStreamEvent evNow ev)
+            modifyIORef' collectedRef (++ [ev])
+            pure True
+      -- Race the provider stream against BOTH the abort-poll and the
+      -- [stream_timeout] watchdog. The watchdog enforces two windows: the
+      -- idle window (no chunk for N seconds — a genuinely stalled
+      -- connection) and the total-cap backstop (a stream that never
+      -- finishes). Unlike the flat 5-minute System.Timeout this replaces
+      -- (#369), a response that is actively streaming is never killed by
+      -- the idle window, and a kill reports what actually happened
+      -- (chunks, bytes, elapsed, provider/model) via 'renderStreamKill' —
+      -- the old message claimed "no data" for what was in fact a
+      -- total-duration cap. The watchdog subsumes that cap entirely; no
+      -- outer timeout remains. The abort-poll keeps its 100ms interval
+      -- (matching the tool-call poll, ttcAbortPollMicros) so a /stop
       -- (web POST /api/sessions/:id/stop, CLI Ctrl+C, channel /stop)
-      -- interrupts the in-flight LLM call, not just tool calls. When
+      -- still interrupts the in-flight LLM call, not just tool calls; when
       -- abort wins the race, the stream is cancelled and a "(stopped)"
-      -- message is recorded — the user can immediately send a new
-      -- prompt. The abort poll interval matches the tool-call poll
-      -- (100ms, from ttcAbortPollMicros).
+      -- message is recorded — the user can immediately send a new prompt.
       let abortPoll = do
             aborted <- isAborted (aeAbortFlag env)
             if aborted then pure () else do
               threadDelay 100_000
               abortPoll
-      mResult <- liftIO (timeout streamTimeoutUs $
-        race abortPoll
-             (providerStreamWithRetry (aeProvider env) isTransient req (\ev -> do
-               case ev of
-                 StreamTextChunk delta ->
-                   case aeOnTextDelta env of
-                     Just hook -> hook delta
-                     Nothing
-                       | streamSends -> ccSend (aeCaps env) delta
-                       | otherwise   -> pure ()
-                 _ -> pure ()
-               modifyIORef' collectedRef (++ [ev])
-               pure True)))
-      let estream = case mResult of
-            Nothing -> Left "stream timed out (no data for 5 minutes)"
-            Just (Left ()) -> Left "(stopped)"
-            Just (Right r) -> r
+      -- Already stopped (before the turn started, or during the last tool
+      -- call): don't call the model at all.
+      stoppedAlready <- liftIO (isAborted (aeAbortFlag env))
+      mResult <- if stoppedAlready then pure (Left ()) else
+        liftIO (race abortPoll
+                  (race (runStreamWatchdog (aeStreamTimeout env) progressRef)
+                        (providerStreamWithRetry (aeProvider env) isTransient req onEvent)))
+      estream <- liftIO $ case mResult of
+        Left ()           -> pure (Left "(stopped)")
+        Right (Right r)   -> pure r
+        Right (Left kill) -> do
+          killNow <- getCurrentTime
+          progressNow <- readIORef progressRef
+          let ModelId m = aeModel env
+          pure (Left (renderStreamKill (aeStreamTimeout env) kill killNow progressNow
+                        (aeProviderLabel env) m))
       liftIO (logStreamResult (aeLogPath env) estream)
       case estream of
         Left err -> liftIO $ do
@@ -402,29 +482,42 @@ runTurn env userText = do
           -- error. "(stopped)" is the abort-signal message; everything
           -- else is a provider failure.
           let isStop = err == "(stopped)"
+              cause = classifyProviderError err
           unless isStop $ logProviderError (aeLogPath env) err
           appendDebugResponseError (aeDebugResponsePath env) n err
-          let errMsg = if isStop then err else "provider error: " <> err
-              assistantMsg = Message Assistant [CbText errMsg]
-              conv = msgs <> [assistantMsg]
-          now <- getCurrentTime
-          let entry = EntryRecord
-                { erId = ""
-                , erTimestamp = now
-                , erKind = EKResponse
-                , erConvLen = length conv
-                , erEnvelope = Nothing
-                , erUsage = Nothing
-                , erStop = Nothing
-                , erDurationMs = Nothing
-                , erHarness = Nothing
-                , erCorrelation = Nothing
-                , erMeta = Map.empty
-                }
-          itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
-          aeOnEntry env
-          ccSend (aeCaps env) errMsg
-          notifyStop errMsg
+          events <- readIORef collectedRef
+          let partial = T.concat [ t | StreamTextChunk t <- events ]
+              noText = T.null (T.strip partial)
+              -- Save the text that had arrived as this turn's reply.
+              savePartial outcome text = do
+                let conv = msgs <> [Message Assistant [CbText text]]
+                now <- getCurrentTime
+                let entry = EntryRecord
+                      { erId = ""
+                      , erTimestamp = now
+                      , erKind = EKResponse
+                      , erConvLen = length conv
+                      , erEnvelope = Nothing
+                      , erUsage = Nothing
+                      , erStop = Nothing
+                      , erDurationMs = Nothing
+                      , erHarness = Nothing
+                      , erCorrelation = Nothing
+                      , erMeta = responseOutcome outcome respMeta
+                      }
+                itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
+                aeOnEntry env
+          -- A provider failure fails the turn: the engine records a
+          -- turn-failure entry with a fixed sentence for the cause. The
+          -- provider's text rides on the exception to the failure listener
+          -- (cleaned of secrets there), never into the transcript. A reply that
+          -- broke off first keeps the text the person already saw.
+          unless isStop $ do
+            when (cause == CauseReplyBrokeOff && not noText) $ savePartial "broke-off" partial
+            throwIO (ProviderFailed cause (Just err))
+          -- Keep the text that had arrived; "(stopped)" only when none had.
+          savePartial "stopped" (if noText then stoppedMarker else partial)
+          deliverStopped (streamSends || isJust (aeOnTextDelta env)) (stoppedNotice partial)
         Right outcome -> do
           events <- liftIO (readIORef collectedRef)
           let resp = aggregateStreamEvents events outcome
@@ -445,43 +538,21 @@ runTurn env userText = do
                   let delayMs = backoffDelayMs (aeRetryBaseDelayMs env) attempt
                   liftIO (logRetryAttempt (aeLogPath env) attempt (aeMaxModelRetries env) "degenerate response" delayMs)
                   liftIO (threadDelay (delayMs * 1000))
-                  goWithRetry n lenContinue msgs (retriesRemaining - 1)
+                  goWithRetry imageCache n lenContinue msgs (retriesRemaining - 1)
                 else liftIO $ do
-                  let ModelId m = aeModel env
-                      prefix = aeProviderLabel env <> "/" <> m <> "> "
-                      errMsg = "The model returned an unusable response (no text or tool calls) after "
-                        <> T.pack (show (aeMaxModelRetries env))
-                        <> " attempts. This is typically a temporary model issue \8212 try sending your message again. Details are in the session's seal.log."
-                      assistantMsg = Message Assistant [CbText errMsg]
-                      conv = msgs <> [assistantMsg]
-                  now <- getCurrentTime
-                  let entry = EntryRecord
-                        { erId = ""
-                        , erTimestamp = now
-                        , erKind = EKResponse
-                        , erConvLen = length conv
-                        , erEnvelope = Nothing
-                        , erUsage = Nothing
-                        , erStop = Nothing
-                        , erDurationMs = Nothing
-                        , erHarness = Nothing
-                        , erCorrelation = Nothing
-                        , erMeta = Map.empty
-                        }
+                  -- Out of retries: a failed turn, recorded by the engine
+                  -- with a fixed sentence.
                   logRetryExhausted (aeLogPath env) (aeMaxModelRetries env) "degenerate response"
-                  itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
-                  aeOnEntry env
-                  ccSend (aeCaps env) (prefix <> errMsg)
-                  notifyStop (prefix <> errMsg)
-            else handleResponse env tStart n lenContinue msgs resp streamSends
+                  throwIO (ProviderFailed CauseUnusableResponse Nothing)
+            else handleResponse imageCache env tStart n lenContinue msgs resp respMeta streamSends
 
     -- | Handle a completed provider response: record it to the transcript,
     -- then branch on tool calls vs final text vs StopMaxTokens. When
     -- @alreadySentText@ is True, the text was already streamed live via
     -- ccSend (streaming path) — don't re-send the full text, only send the
     -- prefix / truncation notice if applicable.
-    handleResponse :: AgentEnv -> UTCTime -> Int -> Int -> [Message] -> CompletionResponse -> Bool -> App ()
-    handleResponse env' tStart n lenContinue msgs resp alreadySentText = do
+    handleResponse :: ImageCache -> AgentEnv -> UTCTime -> Int -> Int -> [Message] -> CompletionResponse -> Map.Map Text Value -> Bool -> App ()
+    handleResponse imageCache env' tStart n lenContinue msgs resp respMeta alreadySentText = do
       -- Record the provider response.
       liftIO $ do
         now <- getCurrentTime
@@ -498,7 +569,7 @@ runTurn env userText = do
               , erDurationMs = Nothing
               , erHarness = Nothing
               , erCorrelation = Nothing
-              , erMeta = Map.empty
+              , erMeta = responseOutcome "completed" respMeta
               }
         itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
         aeOnEntry env'
@@ -532,7 +603,7 @@ runTurn env userText = do
                 aeOnEntry env'
               tEnd <- liftIO getCurrentTime
               liftIO (logTurnEnd (aeLogPath env') (n - 1) (msDiff tStart tEnd))
-              go (n - 1) (lenContinue + 1) conv2
+              go imageCache (n - 1) (lenContinue + 1) conv2
             else liftIO $ do
               tEnd <- getCurrentTime
               logTurnEnd (aeLogPath env') (n - 1) (msDiff tStart tEnd)
@@ -584,7 +655,7 @@ runTurn env userText = do
           aborted <- liftIO (isAborted (aeAbortFlag env'))
           if aborted
             then liftIO $ do
-              let stopMsg = "(stopped)"
+              let stopMsg = stoppedMarker
                   assistantMsg = Message Assistant (rsContent resp)
                   resultMsg = Message User results
                   conv = msgs <> [assistantMsg, resultMsg]
@@ -601,12 +672,11 @@ runTurn env userText = do
                     , erDurationMs = Nothing
                     , erHarness = Nothing
                     , erCorrelation = Nothing
-                    , erMeta = Map.empty
+                    , erMeta = responseOutcome "stopped" Map.empty
                     }
               itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
               aeOnEntry env'
-              ccSend (aeCaps env') stopMsg
-              notifyStop stopMsg
+              deliverStopped False stopMsg
             else do
               let assistantMsg = Message Assistant (rsContent resp)
                   resultMsg = Message User results
@@ -640,7 +710,7 @@ runTurn env userText = do
               -- the human's reply.
               let hadBlocking = any isBlockingTool toolUses
                   nextN = if hadBlocking then aeMaxTurns env' else n - 1
-              go nextN 0 (msgs <> [assistantMsg, resultMsg])
+              go imageCache nextN 0 (msgs <> [assistantMsg, resultMsg])
 
     -- | Check whether a tool-use block targets a blocking opcode (ASK_HUMAN).
     isBlockingTool :: ContentBlock -> Bool

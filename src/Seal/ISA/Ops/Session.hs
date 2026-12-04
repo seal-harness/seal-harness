@@ -537,6 +537,9 @@ childCandidate paths' (parentSid, childSid) = do
       , smRepoUrl = Nothing
       , smMachine = Nothing
       , smRepoBranch = Nothing
+      , smBranchedFrom = Nothing
+      , smAgentChosen = False
+      , smModelChosen = False
       , smCreatedAt = zeroTime
       , smLastActive = zeroTime
       }
@@ -570,14 +573,19 @@ renderSearchReply si found descOnly shown shownDesc otherAuthor unreadable
                   candidateCount enumeratedCount lineageExcluded
   | null shown && null descOnly = renderEmptyState si otherAuthor unreadable
                                     candidateCount enumeratedCount lineageExcluded
-  | otherwise = budgeted si body
+  | otherwise = budgeted si rows footers
   where
-    body = T.intercalate "\n\n"
+    rows = T.intercalate "\n\n"
       ( [ renderHitRow m h | (m, h) <- shown ]
         <> [ renderDescRow m | m <- shownDesc ] )
-      <> truncationFooter (length found + length descOnly)
-                           (length shown + length shownDesc)
-      <> unreadableFooter unreadable
+    -- The footers are the ONLY signal that some sessions were not rendered
+    -- or not searched at all. Keeping them out of `rows` is what stops the
+    -- budget from eating them: a cut reply loses its tail, and the tail
+    -- would otherwise be the very lines that say "there is more" and "this
+    -- one could not be read".
+    footers = truncationFooter (length found + length descOnly)
+                               (length shown + length shownDesc)
+                <> unreadableFooter unreadable
 
 -- | The row-cap footer: the true total, so a narrowed reply never reads as
 -- "this is everything".
@@ -644,13 +652,23 @@ searchRenderBudgetBytes = 12288
 
 -- | Cut the reply at 'searchRenderBudgetBytes', appending the documented
 -- notice. Cutting UTF-8 safely reuses 'truncateToBytes'.
-budgeted :: SessionSearchInput -> Text -> Text
-budgeted _si t
-  | utf8Bytes t <= searchRenderBudgetBytes = t
+budgeted :: SessionSearchInput -> Text -> Text -> Text
+budgeted _si rows footers
+  | utf8Bytes whole <= searchRenderBudgetBytes = whole
   | otherwise =
-      truncateToBytes
-        (searchRenderBudgetBytes - utf8Bytes searchBudgetNotice) t
-        <> searchBudgetNotice
+      T.intercalate "\n\n"
+        ( filter (not . T.null)
+            [ truncateToBytes
+                (searchRenderBudgetBytes
+                   - utf8Bytes searchBudgetNotice
+                   - utf8Bytes footers)
+                rows
+            -- Re-attached AFTER the cut, not dropped with the rows.
+            , footers
+            , searchBudgetNotice
+            ] )
+  where
+    whole = T.intercalate "\n\n" (filter (not . T.null) [rows, footers])
 
 searchBudgetNotice :: Text
 searchBudgetNotice = "\n\n[output truncated — narrow the search]"

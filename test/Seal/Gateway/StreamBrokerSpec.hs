@@ -5,7 +5,7 @@ module Seal.Gateway.StreamBrokerSpec (spec) where
 import Data.Aeson (object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KM
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -20,6 +20,7 @@ import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Control.Monad (void)
 import System.Timeout (timeout)
 import Test.Hspec
+import Test.QuickCheck (elements, forAll, ioProperty, listOf, property)
 
 import Seal.Core.Types (mkSessionId, SessionId)
 import Seal.Gateway.StreamBroker
@@ -69,6 +70,35 @@ subscribeTest broker sid sendfn = subscribe broker sid sendfn (pure ())
 
 spec :: Spec
 spec = describe "Seal.Gateway.StreamBroker" $ do
+  describe "session event numbers" $ do
+    it "numbers one session's events 1..n in order, with two threads broadcasting" $ do
+      broker <- newStreamBroker 10
+      let sid = mkSid "seq-one"
+      ref <- newIORef []
+      _ <- subscribeSeq broker sid (\mSeq _ -> atomicModifyIORef' ref (\xs -> (mSeq : xs, ()))) (pure ())
+      done <- newEmptyMVar
+      let burst = do
+            mapM_ (\i -> broadcast broker (BeEntryUpdate sid (object ["i" .= (i :: Int)]))) [1 .. 200]
+            putMVar done ()
+      _ <- forkIO burst
+      _ <- forkIO burst
+      takeMVar done >> takeMVar done
+      reverse <$> readIORef ref `shouldReturn` map Just [1 .. 400]
+
+    it "numbers each session separately, and leaves events of no session unnumbered" $
+      property $ forAll (listOf (elements ["seq-a", "seq-b", "seq-c"])) $ \picks -> ioProperty $ do
+        broker <- newStreamBroker 10
+        ref <- newIORef []
+        let capture mSeq ev = atomicModifyIORef' ref (\xs -> ((ev, mSeq) : xs, ()))
+        _ <- subscribeSeq broker (mkSid "seq-a") capture (pure ())
+        mapM_ (\t -> broadcast broker (BeActivity (mkSid t) (object []))) picks
+        broadcast broker BeSkillsChanged
+        seen <- reverse <$> readIORef ref
+        let numbersFor t = [ n | (BeActivity s _, n) <- seen, s == mkSid t ]
+            expected t = map Just [1 .. length (filter (== t) picks)]
+        pure (all (\t -> numbersFor t == expected t) ["seq-a", "seq-b", "seq-c"]
+              && [ n | (BeSkillsChanged, n) <- seen ] == [Nothing])
+
   it "broadcast fans events to subscribers filtered by session" $ do
     broker <- newStreamBroker 10
     refA <- newIORef ([] :: [BrokerEvent])
@@ -350,6 +380,31 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       joined `shouldSatisfy` T.isInfixOf "pruning"
       -- Ids and counts only — the event payload must never reach the log.
       joined `shouldNotSatisfy` T.isInfixOf secret
+
+  describe "Seal.Gateway.StreamBroker.workingSessions" $ do
+    it "counts a session whose turn waits for a person as working" $ do
+      broker <- newStreamBroker 10
+      _ <- addLiveTurn broker (mkSid "asking") "t1"
+      -- Waiting for an answer takes the session out of the thinking set.
+      setThinking broker (mkSid "asking") True
+      setThinking broker (mkSid "asking") False
+      working <- workingSessions broker
+      working `shouldBe` Set.fromList [mkSid "asking"]
+
+    it "counts a thinking session without a recorded turn as working" $ do
+      broker <- newStreamBroker 10
+      setThinking broker (mkSid "woken") True
+      working <- workingSessions broker
+      working `shouldBe` Set.fromList [mkSid "woken"]
+
+    it "drops a session once its turn ended and it stopped thinking" $ do
+      broker <- newStreamBroker 10
+      _ <- addLiveTurn broker (mkSid "done") "t1"
+      setThinking broker (mkSid "done") True
+      _ <- removeLiveTurn broker (mkSid "done") "t1"
+      setThinking broker (mkSid "done") False
+      working <- workingSessions broker
+      Set.null working `shouldBe` True
 
   -- ── reconcileStaleThinking ──────────────────────────────────────────
   --

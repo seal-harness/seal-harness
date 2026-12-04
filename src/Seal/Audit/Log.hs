@@ -57,6 +57,10 @@ data AuditSink = AuditSink
     -- ^ Fetch the current git HEAD short hash for the config repo.
     -- Returns 'Nothing' if git is unavailable or the repo has no commits.
     -- Best-effort: failures are swallowed and rendered as @-@.
+  , asOnWrite :: OpName -> Maybe Text -> IO ()
+    -- ^ Told the opcode and action of each entry 'globalAuditWrite' records,
+    -- after the line is written. The gateway uses it to tell open pages
+    -- that a store changed. Best-effort, like the write itself.
   }
 
 -- | A file-based audit sink that writes to @\<dir\>\/audit-YYYY-MM.log@.
@@ -66,6 +70,7 @@ fileAuditSink :: FilePath -> AuditSink
 fileAuditSink dir = AuditSink
   { asWriteLine = writeLineToFile dir
   , asGitHash = pure Nothing
+  , asOnWrite = \_ _ -> pure ()
   }
 
 -- | A file-based audit sink with git hash fetching. The directory is
@@ -76,6 +81,7 @@ fileAuditSinkWithGit :: FilePath -> IO (Maybe Text) -> AuditSink
 fileAuditSinkWithGit dir gitHashAction = AuditSink
   { asWriteLine = writeLineToFile dir
   , asGitHash = gitHashAction
+  , asOnWrite = \_ _ -> pure ()
   }
 
 -- | Internal: write one line to the monthly file under @dir@.
@@ -139,6 +145,8 @@ globalAuditWrite ts mSession opName mAction targetId = do
       mGitHash <- asGitHash (alSink logger) `catch` \(_ :: SomeException) -> pure Nothing
       let line = formatAuditLine ts mSession opName mAction targetId mGitHash
       asWriteLine (alSink logger) line
+        `catch` \(_ :: SomeException) -> pure ()
+      asOnWrite (alSink logger) opName mAction
         `catch` \(_ :: SomeException) -> pure ()
 
 -- | Bracket the audit logger's lifetime. Sets the logger for the duration

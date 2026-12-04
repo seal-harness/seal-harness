@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Agent opcode group: three Audited definition opcodes
 -- (@AGENT_DEF_WRITE@, @AGENT_DEF_READ@, @AGENT_DEF_LIST@, @AGENT_DEF_DELETE@)
@@ -48,6 +49,7 @@ module Seal.ISA.Ops.Agent
   , authorizeStart
   , encodeForegroundResults
   , encodeSpawnInfos
+  , toJSONChildResult
   , encodeHandoffSpawnInfos
   , completionMessage
   , killSwitchMsg
@@ -80,6 +82,8 @@ import Seal.Agent.Runtime.Delegation
   , AgentCompletionCallback
   , SpawnCallback
   , ChildResult (..)
+  , ChildProviderInfo (..)
+  , renderChildProviderInfo
   , ChildExitReason (..)
   , ChildTask (..)
   , RepoSpec (..)
@@ -98,10 +102,11 @@ import Seal.Agent.Runtime.Registry
   ( AgentInstance (..), AgentRuntime, AgentStatus (..)
   , agentInstanceBySubagentId
   , interruptAgent, listAgents
-  , registerCompletedAgentResult, registerRunningAgent, stopAgent )
+  , registerCompletedAgentResult, registerRunningAgent, registerRunningPeer, stopAgent )
 import Seal.Agent.Runtime.RunRecord qualified as RunRecord
   ( RunRecordRegistry, shouldDeferDelivery )
 import Seal.Config.Paths (SealPaths)
+import Seal.Core.GroupName (checkOptionalGroup, groupFieldProblem)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, TrustLevel (..), sessionIdText)
 import Seal.Handles.Transcript (appendCompletionToSidecar)
 import Katip (Severity (..), ls)
@@ -145,14 +150,87 @@ textFieldMaybe name v =
 boolField :: Value -> Text -> Maybe Bool
 boolField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
--- | Decode the @tools@ field: @\"all\"@ (or absent) -> 'AllowAll'; an array of
--- opcode-name strings -> 'AllowOnly'. Malformed -> 'AllowAll' (permissive).
+-- | Decode the @tools@ field. Accepted shapes:
+--
+--   * absent -> 'AllowAll'
+--   * @"all"@ as a scalar string -> 'AllowAll'
+--   * a JSON array -> 'AllowOnly' of the named opcodes, EXCEPT that any
+--     array occurrence of @"all"@ means 'AllowAll'
+--   * any other shape -> 'AllowAll' (permissive)
+--
+-- Issue #372: the array branch used to map every element — including the
+-- literal @"all"@ — straight to an 'OpName', so @tools: ["all"]@ produced
+-- @AllowOnly {"all"}@, an allow-list that matches no opcode. Every tool call
+-- in the spawned child then returned 'OpNotFound' and the child's session was
+-- wasted discovering that. The schema promises @\"all\"@ means every opcode,
+-- so the array form now honours the same promise.
 toolsField :: Value -> AllowList OpName
 toolsField v =
   case parseMaybe (withObject "in" (.:? "tools")) v :: Maybe (Maybe Value) of
     Just (Just (String "all")) -> AllowAll
-    Just (Just (Array xs))     -> AllowOnly (Set.fromList [ OpName t | String t <- V.toList xs ])
-    _                          -> AllowAll
+    Just (Just (Array xs))     ->
+      let names = [ t | String t <- V.toList xs ]
+      in if "all" `elem` names
+           then AllowAll
+           else AllowOnly (Set.fromList (map OpName names))
+    _ -> AllowAll
+
+-- | Why this @tools@ value cannot produce a usable allow-list, if it cannot.
+-- 'Nothing' means the value is acceptable.
+--
+-- Two shapes are refused, and both are the same failure in different clothes:
+-- a def whose allow-list matches no opcode, so every call in the spawned child
+-- returns 'OpNotFound'. That discovery used to happen inside the child's
+-- session, after the session was already spent (#372).
+--
+--   * an array naming an opcode no build knows (a typo, or a wrong-case name);
+--   * an array that yields /no/ names at all — @[]@, or an array of non-string
+--     elements — which would store @AllowOnly {}@.
+--
+-- @"all"@ is never an offender: it is the every-opcode shorthand, and its
+-- presence already makes the whole list 'AllowAll'.
+toolsFieldProblem :: Value -> Maybe Text
+toolsFieldProblem v =
+  case parseMaybe (withObject "in" (.:? "tools")) v :: Maybe (Maybe Value) of
+    Just (Just (Array xs))
+      | null names -> Just emptyToolsMsg
+      | (b : bs) <- [ t | t <- names, t /= "all", Set.notMember t acceptedToolNames ] ->
+          Just (unknownToolsMsg (b : bs))
+      where
+        names = [ t | String t <- V.toList xs ]
+    _ -> Nothing
+
+-- | The rejection for a @tools@ array that yields no opcode names.
+emptyToolsMsg :: Text
+emptyToolsMsg =
+  "the tools array is empty (or has no string elements), so the def would "
+    <> "allow NO opcode at all — every tool call in the spawned child would "
+    <> "fail with OpNotFound. The def was NOT written. Omit the tools field "
+    <> "(or pass \"all\") to allow every opcode, or list explicit opcode names "
+    <> "exactly as OPCODE_LIST reports them."
+
+-- | The rejection message for a def write naming unknown tool(s). It names
+-- every offending entry, states that nothing was written, and points at the
+-- one legitimate shorthand, so the author can fix the def on the next call
+-- instead of debugging an empty tool list inside a child session.
+unknownToolsMsg :: [Text] -> Text
+unknownToolsMsg bad =
+  "unknown tool name(s): " <> T.intercalate ", " bad
+    <> " — no opcode by that name is known to this build, so the def was NOT "
+    <> "written (a def naming an opcode nothing answers spawns a child whose "
+    <> "every tool call fails with OpNotFound). Use opcode names exactly as "
+    <> "OPCODE_LIST reports them, or pass \"all\" (scalar string, or an array "
+    <> "containing \"all\") for every opcode."
+
+-- | The string elements of a @tools@ array, for the audit record of a refused
+-- write. Non-string elements are dropped (they are not opcode names, and
+-- 'toolsFieldProblem' has already rejected the write); a non-array value
+-- yields @[]@.
+toolsArrayNames :: Value -> [Text]
+toolsArrayNames v =
+  case parseMaybe (withObject "in" (.:? "tools")) v :: Maybe (Maybe Value) of
+    Just (Just (Array xs)) -> [ t | String t <- V.toList xs ]
+    _                      -> []
 
 -- | Resolve the @group@ field from the opcode input, preserving the existing
 -- def's group when the input omits it (mirrors the gateway @stampAgentDef@
@@ -199,20 +277,37 @@ authorizeAgentDefManage v =
 -- | Authorize the write action (shared with the legacy AGENT_DEF_WRITE shim).
 authorizeDefWrite :: Value -> Either Text ()
 authorizeDefWrite v =
-  case idField v of
-    Nothing -> Left "AGENT_DEF_WRITE requires {id:string}"
-    Just idTxt -> case checkAgentDefId idTxt of
-      Left e -> Left e
-      Right () -> case T.strip <$> textFieldMaybe "role" v of
-        Nothing -> Right ()
-        Just "" -> Right ()
-        Just r
-          | r == "orchestrator" || r == "leaf" -> Right ()
-          | otherwise ->
-            Left ("AGENT_DEF_WRITE: role must be \"orchestrator\" or \"leaf\" (got: " <> r <> ")")
+  case toolsFieldProblem v of
+    -- #372: reject a tools value that cannot produce a usable allow-list at
+    -- the gate, so a bad def never reaches the handler and the model gets the
+    -- remedy before any IO happens.
+    Just why -> Left why
+    Nothing
+      | Just why <- groupFieldProblem v -> Left ("AGENT_DEF_WRITE: " <> why)
+    Nothing -> case idField v of
+      Nothing -> Left "AGENT_DEF_WRITE requires {id:string}"
+      Just idTxt -> case checkAgentDefId idTxt of
+        Left e -> Left e
+        Right () -> case T.strip <$> textFieldMaybe "role" v of
+          Nothing -> Right ()
+          Just "" -> Right ()
+          Just r
+            | r == "orchestrator" || r == "leaf" -> Right ()
+            | otherwise ->
+              Left ("AGENT_DEF_WRITE: role must be \"orchestrator\" or \"leaf\" (got: " <> r <> ")")
 
 -- | Handle the write action (shared with the legacy AGENT_DEF_WRITE shim).
 handleDefWrite :: AgentDefBackend -> SessionId -> Value -> App OpResult
+-- Issue #372: a tools value that cannot produce a usable allow-list FAILS the
+-- write, and nothing is stored. The old behaviour — save the def, note the bad
+-- names in @orRecorded.unknown_tools@ — moved the discovery into the child's
+-- session, where every call returned 'OpNotFound' and the session was already
+-- spent. The guard is first so no def is read or written on this path.
+handleDefWrite _backend _session v
+  | Just why <- toolsFieldProblem v =
+      pure (OpResult [TrpText why] True (object ["unknown_tools" .= toolsArrayNames v]))
+  | Just why <- groupFieldProblem v =
+      pure (OpResult [TrpText why] True (object []))
 handleDefWrite backend session v = do
   let mId = idField v >>= either (const Nothing) Just . mkAgentDefId
       roleField vv = case T.strip <$> textFieldMaybe "role" vv of
@@ -256,14 +351,16 @@ handleDefWrite backend session v = do
               , True
               )
           def = sanitizeAgentDefFields def0
-          unknownTools =
-            case adTools def of
-              AllowOnly xs ->
-                [ t | OpName t <- Set.toList xs, Set.notMember t knownOpNames ]
-              AllowAll -> []
-      liftIO (adbUpdate backend def)
-      let recorded = encodeDefRecorded def wasNew unknownTools
-      pure (OpResult [TrpText (if wasNew then "defined" else "updated")] False recorded)
+      -- A group kept from the existing def is checked too: it may come from
+      -- a file's frontmatter rather than from a write.
+      case checkOptionalGroup (adGroup def) of
+        Left why -> pure (OpResult [TrpText why] True (object []))
+        Right () -> do
+          liftIO (adbUpdate backend def)
+          -- No unknown_tools list is recorded: the guard above already refused
+          -- every write carrying one (#372), so it would always be empty here.
+          let recorded = encodeDefRecorded def wasNew []
+          pure (OpResult [TrpText (if wasNew then "defined" else "updated")] False recorded)
 
 -- | Handle the read action (shared with the legacy AGENT_DEF_READ shim).
 handleDefRead :: AgentDefBackend -> Value -> App OpResult
@@ -332,10 +429,35 @@ handleDefDelete backend v = do
 -- ---------------------------------------------------------------------------
 
 -- | The universe of opcode names the harness actually exposes. A tools
--- entry outside this set is silently dropped from the child registry
--- (intersection semantics) but recorded here so a def-author typo is
--- discoverable in the audit trail.
+-- entry outside this set is rejected by the write handler (#372).
 knownOpNames :: Set.Set Text
+
+-- | Opcode names that this build /cannot service locally/ because the
+-- @-f remote-only-untrusted@ Cabal flag (hardened build; it adds the
+-- @-DREMOTE_ONLY_UNTRUSTED@ cpp-option and drops
+-- @Seal.Tools.Exec.Local@ from @exposed-modules@) compiled the local
+-- untrusted executor out of the artifact.
+--
+-- __Why this exemption exists (#372).__ The write handler now REJECTS a tools
+-- entry that names no opcode, instead of warn-and-saving a def whose
+-- allow-list silently matches nothing. That rejection must not fire on a name
+-- the *codebase* legitimately exposes — only on names no build has. These four
+-- are known-but-locally-unavailable under the flag, so they stay accepted:
+-- a def authored on a default build stays valid on a hardened node (where the
+-- opcodes fail closed at call time rather than vanishing from the allow-list),
+-- and @make hardened@ keeps its def-writing tests green.
+buildOmittedOpNames :: Set.Set Text
+#if defined(REMOTE_ONLY_UNTRUSTED)
+buildOmittedOpNames = Set.fromList
+  [ "SHELL_EXEC", "BIN_EXEC", "PROCESS_MANAGE", "SETUP_REPO" ]
+#else
+buildOmittedOpNames = Set.empty
+#endif
+
+-- | The tool names a def may legally carry in /this/ build.
+acceptedToolNames :: Set.Set Text
+acceptedToolNames = knownOpNames `Set.union` buildOmittedOpNames
+
 knownOpNames = Set.fromList
   [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE"
   , "MEMORY_WRITE", "MEMORY_READ", "MEMORY_LIST", "MEMORY_SEARCH", "MEMORY_ARCHIVE"
@@ -397,8 +519,9 @@ agentDefManageOp backend session = TrustedOpcode
               , "description" .= ("Optional system prompt (write)." :: Text)
               ]
           , fromText "tools" .= object
-              [ "type" .= ("array" :: Text)
-              , "description" .= ("Allowed opcode names, or \"all\" (write)." :: Text)
+              [ "type" .= (["array", "string"] :: [Text])
+              , "description" .= ("Allowed opcode names (write). Pass \"all\" — as the scalar string \"all\", or as an array containing \"all\" — to allow every opcode; omit for every opcode. An array of explicit opcode names (e.g. [\"FILE_READ\",\"SHELL_EXEC\"]) restricts the child to exactly those; a name no opcode answers (e.g. a typo) is REJECTED and the def is not written. Omit the field for the default (every opcode)." :: Text)
+              , "items" .= object [ "type" .= ("string" :: Text) ]
               ]
           , fromText "group" .= object
               [ "type" .= ("string" :: Text)
@@ -462,8 +585,9 @@ agentDefWriteOp backend session = TrustedOpcode
               , "description" .= ("Optional system prompt." :: Text)
               ]
           , fromText "tools" .= object
-              [ "type" .= ("array" :: Text)
-              , "description" .= ("Allowed opcode names, or \"all\"." :: Text)
+              [ "type" .= (["array", "string"] :: [Text])
+              , "description" .= ("Allowed opcode names. Pass \"all\" — as the scalar string \"all\", or as an array containing \"all\" — to allow every opcode; omit for every opcode. An array of explicit opcode names restricts the child to exactly those; a name no opcode answers is REJECTED and the def is not written." :: Text)
+              , "items" .= object [ "type" .= ("string" :: Text) ]
               ]
           , fromText "group" .= object
               [ "type" .= ("string" :: Text)
@@ -691,9 +815,12 @@ leafMsg = "AGENT_START is not available to this agent: its definition is a leaf 
 -- forbids spawning, overriding the role-based default.
 allowSpawnBlockedMsg :: Text
 allowSpawnBlockedMsg =
-  "AGENT_START is not available to this agent: its definition has \
-  \allow_spawn = false. Re-trying will not succeed until the operator \
-  \sets allow_spawn = true on this agent definition."
+  -- Note: written as a concatenation rather than a haskell string gap —
+  -- this module enables CPP (#372), whose line splicing eats the
+  -- backslash-newline a gap depends on.
+  "AGENT_START is not available to this agent: its definition has "
+    <> "allow_spawn = false. Re-trying will not succeed until the operator "
+    <> "sets allow_spawn = true on this agent definition."
 
 -- | Register a finished child in the runtime registry (post-hoc; the worker
 -- ran synchronously to completion). Records the instance with status
@@ -979,12 +1106,11 @@ handleHandoff wiring handoffDeps v = do
                 globalLogIO DebugS (ls ("[handoff] firing onIdleCompletion hook: subagent=" <> subagentIdText (crSubagentId result)))
                 forM_ (aswOnIdleCompletion wiring) id
               spawnCb :: SpawnCallback
-              -- WU-4: register the SPAWNING session as the parent — the
-              -- registry's aiParentSession is what hasRunningChildren
-              -- filters, so a self-parented registration lied about the
-              -- lineage and broke idle gating for the caller.
+              -- WU-4: register the SPAWNING session as the parent. The
+              -- session is a peer though, so it does not keep the caller
+              -- from going idle ('hasRunningChildren').
               spawnCb sid def childSid =
-                registerRunningAgent runtime (adId def) sid parentSid childSid 0
+                registerRunningPeer runtime (adId def) sid parentSid childSid 0
           eSpawnInfos <- liftIO (runDelegateAsync
                                    cfg
                                    (aswPauseFlag wiring)
@@ -1045,11 +1171,13 @@ explicitHandoffRepo v = do
 encodeHandoffSpawnInfos :: Maybe RepoSpec -> [SpawnInfo] -> Text
 encodeHandoffSpawnInfos _ [] = "(no handoff session spawned)"
 encodeHandoffSpawnInfos mRepo infos = T.intercalate "\n" (map renderOne infos)
-  <> "\n\nHandoff session(s) are running independently in the background.\
-  \ No completion notification will be delivered to you — the new session\
-  \ is a top-level peer, not a child. Use SESSION_GET with the session_id\
-  \ to read its transcript when needed, or AGENT_MANAGE action=status with\
-  \ the subagent_id to check its status."
+  -- Concatenated rather than written as a haskell string gap: this module
+  -- enables CPP (#372) and CPP's line splicing eats a gap's backslash-newline.
+  <> "\n\nHandoff session(s) are running independently in the background."
+  <> " No completion notification will be delivered to you — the new session"
+  <> " is a top-level peer, not a child. Use SESSION_GET with the session_id"
+  <> " to read its transcript when needed, or AGENT_MANAGE action=status with"
+  <> " the subagent_id to check its status."
   where
     renderOne si =
       subagentIdText (siSubagentId si) <> " | " <>
@@ -1435,7 +1563,13 @@ encodeForegroundResults results = T.intercalate "\n\n" (map renderOne results)
             Nothing -> case crError r of
               Just e  -> "\nerror: " <> e
               Nothing -> ""
-      in header <> sessionLine <> summaryLine
+          -- #371: name what the child actually ran, on success and failure
+          -- alike, so the parent never has to guess which provider erred.
+          providerLine = case crProvider r of
+            Just cpi | not (T.null (renderChildProviderInfo cpi)) ->
+              " " <> renderChildProviderInfo cpi
+            _ -> ""
+      in header <> providerLine <> sessionLine <> summaryLine
 
 -- | Encode a 'ChildResult' as JSON for the 'orRecorded' payload.
 toJSONChildResult :: ChildResult -> Value
@@ -1446,6 +1580,11 @@ toJSONChildResult r = object
   , "summary"       .= crSummary r
   , "child_session" .= fmap sessionIdText (crChildSession r)
   , "duration_seconds" .= crDurationSeconds r
+    -- #371: name what the child actually ran. Secret-free by construction
+    -- (label, model, endpoint host only) — see 'ChildProviderInfo'.
+  , "provider"      .= (cpiLabel <$> crProvider r)
+  , "model"         .= (cpiModel =<< crProvider r)
+  , "endpoint_host" .= (cpiHost =<< crProvider r)
   ]
 
 -- | Build the user-role harness message appended to the parent's
@@ -1471,5 +1610,13 @@ completionMessage r =
         Nothing -> case crError r of
           Just e  -> "\nerror: " <> e
           Nothing -> ""
-  in header <> sessionLine <> summaryLine
+      -- #371: identify the provider/model on BOTH paths. Without it a parent
+      -- receiving "provider error: stream timed out" has no idea WHICH
+      -- provider said so — in the incident behind #371 it assumed "Ollama"
+      -- meant a local daemon and started one on the operator's machine.
+      providerLine = case crProvider r of
+        Just cpi | not (T.null (renderChildProviderInfo cpi)) ->
+          " " <> renderChildProviderInfo cpi
+        _ -> ""
+  in header <> providerLine <> sessionLine <> summaryLine
      <> "\n\nIf you have already sent your final answer, reply with NO_REPLY."

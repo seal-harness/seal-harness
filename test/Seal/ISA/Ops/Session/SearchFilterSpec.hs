@@ -64,6 +64,9 @@ meta sid repo channel agent desc = SessionMeta
   , smRepoUrl = if T.null repo then Nothing else Just repo
   , smMachine = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing
+  , smAgentChosen = False
+  , smModelChosen = False
   , smCreatedAt = day "2026-03-01"
   , smLastActive = day "2026-03-10"
   }

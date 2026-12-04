@@ -14,14 +14,18 @@ module Seal.Tabs
   , rebindTabH
   , focusTabH
   , ensureTabForSession
+  , ensureTabUnlessArchived
+  , closeTabForSession
   ) where
 
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (SomeException, catch)
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.Directory (doesFileExist)
 
 import Katip (Severity (..), ls)
+import Seal.Config.Paths (SealPaths, sessionArchivedMarkerPath)
 import Seal.Core.Types (SessionId, sessionIdText)
 import Seal.Handles.Tab (TabIndex, TabKind)
 import Seal.Logging.Global (globalLogIO)
@@ -163,3 +167,26 @@ ensureTabForSession tabsH kind sid = do
       case r of
         Left e -> globalLogIO WarningS ("[auto-tab] could not insert tab for " <> ls (sessionIdText sid) <> ": " <> ls e)
         Right _ -> pure ()
+-- | 'ensureTabForSession', except that an archived session gets no tab. The
+-- archive marker is read now, not taken from a meta loaded when the turn
+-- began, so a session archived while its turn ran stays archived when the
+-- turn ends.
+ensureTabUnlessArchived :: SealPaths -> TabsHandle -> TabKind -> SessionId -> IO ()
+ensureTabUnlessArchived paths tabsH kind sid = do
+  archived <- doesFileExist (sessionArchivedMarkerPath paths sid)
+  if archived then pure () else ensureTabForSession tabsH kind sid
+
+-- | Close the tab bound to @sid@, if there is one (compacts; I1). 'True'
+-- when a tab was closed. Persists on success.
+closeTabForSession :: TabsHandle -> SessionId -> IO Bool
+closeTabForSession h sid = do
+  r <- atomically $ do
+    let tv = thVar h
+    tl <- readTVar tv
+    case [ tIndex t | t <- tlTabs tl, tRef t == BoundSession sid ] of
+      [] -> pure (Left ())
+      (idx : _) -> case removeTab tl idx of
+        Left _ -> pure (Left ())
+        Right tl' -> writeTVar tv tl' >> pure (Right ())
+  _ <- persistIf h r
+  pure (either (const False) (const True) r)

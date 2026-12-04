@@ -12,6 +12,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Env (AgentEnv (..))
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
 import Seal.Channel.Cli (interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
@@ -61,7 +62,7 @@ metaWith p m =
   let sid = fromRight (error "unreachable: literal session id")
               (mkSessionId "20260701-120000-002")
       t   = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime 43200)
-  in SessionMeta sid p m "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing t t
+  in SessionMeta sid p m "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing t t False False
 
 -- | A 'ChannelCaps' that records every 'ccSend' call into @ref@ (prepended;
 -- reverse for chronological order).  Prompt functions return the empty string.
@@ -182,6 +183,7 @@ spec = do
                   , teAbortFlag     = testAbortFlag
                   , teRepeatTrack   = testRepeatTrack
                   , teToolTimeout   = defaultToolTimeoutConfig
+                  , teStreamTimeout   = defaultStreamTimeoutConfig
                   }
       aeModel env   `shouldBe` ModelId "claude-haiku-4-5"
       aeSession env `shouldBe` sid

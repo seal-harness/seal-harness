@@ -1,0 +1,22 @@
+[
+  "bad_request",
+  "unauthenticated",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "not_implemented",
+  "internal",
+  "session_not_found",
+  "vault_locked",
+  "settings_unreadable",
+  "age_missing",
+  "needs_terminal",
+  "key_no_answer",
+  "key_check_failed",
+  "vault_exists",
+  "setup_in_progress",
+  "vault_unreadable",
+  "config_write_failed",
+  "vault_not_open",
+  "stale_version"
+]

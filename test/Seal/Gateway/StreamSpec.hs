@@ -10,18 +10,21 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Aeson qualified as A
 import Data.ByteString.Lazy qualified as BL
 import Data.Text qualified as T
+import Data.Vector qualified as V
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status404)
 import Network.Wai (Application, responseLBS)
 import Network.Wai.Handler.Warp (run)
-import Network.WebSockets (ClientApp, Connection, runClient, receiveData, ConnectionException)
+import Network.WebSockets (ClientApp, Connection, runClient, receiveData, sendTextData, ConnectionException)
 import Test.Hspec
 
 import Seal.Config.Paths (SealPaths(..))
 import Seal.Gateway.Stream
 import Seal.Gateway.Transcript (ReadLimit (..))
 import Seal.Gateway.StreamBroker
+import Seal.Gateway.Types.Stream (ServerEvent (..), StreamErrorCode (..), decodeServerEvent)
+import Seal.Core.Types (mkSessionId)
 import Seal.Tabs (newTabsHandle)
 import Seal.TestHelpers.FreePort (withFreePort)
 
@@ -114,10 +117,18 @@ spec = describe "Seal.Gateway.Stream" $ do
           -- so the client can detect server restarts.
           jsonField "type" v `shouldBe` Just (A.String "hello")
           jsonField "protocolVersion" v `shouldBe` Just (A.String "v1")
+          jsonField "bootId" v `shouldBe` Just (A.String (sbBootId broker))
+          jsonField "features" v `shouldBe` Just (A.toJSON gatewayFeatures)
           case jsonField "serverStartedAt" v of
             Just (A.String _) -> pure ()
             other -> expectationFailure ("expected serverStartedAt string, got " <> show other)
         Nothing -> error "expected hello JSON"
+
+  it "makes a new restart id for each broker" $ do
+    a <- newStreamBroker 10
+    b <- newStreamBroker 10
+    sbBootId a `shouldNotBe` sbBootId b
+    T.isPrefixOf "b_" (sbBootId a) `shouldBe` True
 
   -- Regression: nothing ever removed a subscriber when its peer went away.
   -- 'acceptConn' subscribed and, on disconnect, simply returned; dead entries
@@ -160,6 +171,27 @@ spec = describe "Seal.Gateway.Stream" $ do
         Just _ -> pure ()
         Nothing -> error "expected an event JSON"
 
+  it "puts the session event number, and a streaming entry's response id, turn id and update number, at the top of its frame" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      _lists <- receiveData conn :: IO BL.ByteString
+      sid <- either (fail . T.unpack) pure (mkSessionId "default")
+      broadcast broker (BeEntryUpdate sid (object
+        [ "id" .= ("streaming" :: T.Text), "responseId" .= ("r_1" :: T.Text)
+        , "turnId" .= ("t_1" :: T.Text), "rev" .= (3 :: Int) ]))
+      msg <- receiveData conn :: IO BL.ByteString
+      case A.decode msg :: Maybe A.Value of
+        Just v -> do
+          jsonField "type" v `shouldBe` Just (A.String "entry-update")
+          jsonField "responseId" v `shouldBe` Just (A.String "r_1")
+          jsonField "turnId" v `shouldBe` Just (A.String "t_1")
+          jsonField "rev" v `shouldBe` Just (A.Number 3)
+          jsonField "seq" v `shouldBe` Just (A.Number 1)
+        Nothing -> expectationFailure "expected an entry-update frame"
+
   it "sends an application-level heartbeat frame so an idle connection is visibly alive" $ do
     -- Protocol-level PING frames (withPingThread) are answered by the
     -- browser's WebSocket implementation and NEVER surface to
@@ -176,6 +208,75 @@ spec = describe "Seal.Gateway.Stream" $ do
       case frame of
         Just v -> jsonField "type" v `shouldBe` Just (A.String "heartbeat")
         Nothing -> expectationFailure "expected a {\"type\":\"heartbeat\"} frame"
+
+  it "answers a focus that carries afterSeq with a sync frame" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+        boot = sbBootId broker
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      _lists <- receiveData conn :: IO BL.ByteString
+      let sendFocus afterN mBoot = sendTextData conn $ A.encode $ object
+            ([ "op" .= ("focus" :: T.Text), "sessionId" .= ("s1" :: T.Text), "afterSeq" .= (afterN :: Int) ]
+              <> maybe [] (\b -> ["bootId" .= b]) mBoot)
+          nextSync = do
+            raw <- receiveData conn :: IO BL.ByteString
+            case A.decode raw :: Maybe A.Value of
+              Just v | jsonField "type" v == Just (A.String "sync") -> pure (jsonField "seq" v, jsonField "resync" v)
+              _ -> nextSync
+      sendFocus 0 (Just boot)
+      nextSync `shouldReturn` (Just (A.Number 0), Just (A.Bool False))
+      sid <- either (fail . T.unpack) pure (mkSessionId "s1")
+      broadcast broker (BeEntryRecorded sid (object []))
+      sendFocus 0 (Just boot)
+      nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool True))
+      sendFocus 1 (Just boot)
+      nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool False))
+      sendFocus 1 (Just ("b_other" :: T.Text))
+      nextSync `shouldReturn` (Just (A.Number 1), Just (A.Bool True))
+
+  it "shortens tool results only on a connection whose focus asked for it" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+        big = T.replicate 100 "x"
+        part = object ["type" .= ("text" :: T.Text), "text" .= big]
+        entry = object
+          [ "id" .= ("7" :: T.Text)
+          , "payload" .= object ["messages" .= [object ["role" .= ("user" :: T.Text), "content" .=
+              [object ["type" .= ("tool_result" :: T.Text), "tool_use_id" .= ("c" :: T.Text), "content" .= [part]]]]]]
+          ]
+        partText v = case v of
+          A.Object _ -> jsonField "entry" v >>= jsonField "payload" >>= jsonField "messages" >>= first
+            >>= jsonField "content" >>= first >>= jsonField "content" >>= first >>= jsonField "text"
+          _ -> Nothing
+        first = \case
+          A.Array xs | not (null xs) -> Just (xs V.! 0)
+          _ -> Nothing
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      _lists <- receiveData conn :: IO BL.ByteString
+      sid <- either (fail . T.unpack) pure (mkSessionId "s1")
+      let focusWith extra = sendTextData conn $ A.encode $ object
+            ([ "op" .= ("focus" :: T.Text), "sessionId" .= ("s1" :: T.Text), "afterSeq" .= (0 :: Int) ] <> extra)
+          next want = do
+            raw <- receiveData conn :: IO BL.ByteString
+            case A.decode raw :: Maybe A.Value of
+              Just v | jsonField "type" v == Just (A.String want) -> pure v
+              _ -> next want
+      focusWith []
+      _ <- next "sync"
+      broadcast broker (BeEntryRecorded sid entry)
+      (partText <$> next "entry") `shouldReturn` Just (A.String big)
+      focusWith ["previewBytes" .= (16 :: Int)]
+      _ <- next "sync"
+      broadcast broker (BeEntryRecorded sid entry)
+      (partText <$> next "entry") `shouldReturn` Just (A.String (T.take 16 big))
+
+  it "sends error frames with a code the channel client can read" $
+    decodeServerEvent (A.encode (errorFrameJson SecInvalidOp "unknown op"))
+      `shouldBe` Just (SeError SecInvalidOp "unknown op")
 
   it "FocusOp parses the since field" $ do
     let msg = A.encode (object ["op" .= ("focus" :: T.Text), "sessionId" .= ("sess-1" :: T.Text), "since" .= ("entry-5" :: T.Text)])
@@ -211,6 +312,26 @@ spec = describe "Seal.Gateway.Stream" $ do
   it "filterAfterId returns empty when since id is the last entry" $ do
     let entries = map (\i -> A.object [Key.fromText "id" .= T.pack (show (i :: Int))]) [0..2] :: [A.Value]
     filterAfterId "2" entries `shouldBe` []
+
+  describe "replay after a since id" $ do
+    let mkEntries :: [Int] -> [A.Value]
+        mkEntries = map (\i -> A.object [Key.fromText "id" .= T.pack (show i)])
+        sid = either (error . T.unpack) id (mkSessionId "sess-1")
+
+    it "is complete when the since id is among the entries read" $
+      replayAfterId "52" (mkEntries [50 .. 99]) `shouldBe` (mkEntries [53 .. 99], False)
+
+    it "asks for a resync when the since id is older than every entry read" $
+      replayAfterId "3" (mkEntries [50 .. 99]) `shouldBe` (mkEntries [50 .. 99], True)
+
+    it "is complete when nothing came after the since id" $
+      replayAfterId "99" (mkEntries [50 .. 99]) `shouldBe` ([], False)
+
+    it "says resync on the replay-end frame only when entries may be missing" $ do
+      jsonField "resync" (replayEndFrameJson sid (Just "99") True) `shouldBe` Just (A.Bool True)
+      jsonField "resync" (replayEndFrameJson sid Nothing False) `shouldBe` Just (A.Bool False)
+      jsonField "type" (replayEndFrameJson sid Nothing False) `shouldBe` Just (A.String "replay-end")
+      jsonField "lastReplayedEntryId" (replayEndFrameJson sid (Just "99") True) `shouldBe` Just (A.String "99")
 
   it "extractId reads the id field from a frontend entry JSON" $ do
     let entry = A.object [Key.fromText "id" .= ("entry-42" :: T.Text)]

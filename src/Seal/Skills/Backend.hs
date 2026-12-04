@@ -36,6 +36,7 @@ module Seal.Skills.Backend
   , listAgentSkillsDir
   , decodeAgentSkill
   , prefixWorkdirSkill
+  , skillPath
   ) where
 import Control.Monad (forM, forM_, (<=<))
 import Data.Either (fromRight)
@@ -56,6 +57,7 @@ import System.Directory
 import System.FilePath (takeDirectory, (</>), (<.>))
 import System.Posix.Files (setFileMode)
 
+import Seal.Core.GroupName (checkGroupName)
 import Seal.Core.Types (mkSystemSessionId)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Security.Path (WorkspaceRoot (..))
@@ -415,31 +417,38 @@ skillFile dir sid = dir </> T.unpack (bareSkillIdText sid) <.> "md"
 -- lives at @\<root\>\/\<group\>\/\<id\>.md@; an ungrouped skill (or one
 -- whose group is empty) lives at @\<root\>\/\<id\>.md@ (back-compat with
 -- the flat layout). The group directory is created on write.
-skillPath :: FilePath -> Skill -> FilePath
-skillPath root skill =
-  case skGroup skill of
-    Just g | not (T.null (T.strip g)) ->
-      root </> T.unpack (T.strip g) </> T.unpack (bareSkillIdText (skId skill)) <.> "md"
-    _ -> skillFile root (skId skill)
+--
+-- A group must be a plain name ('checkGroupName'); any other group is
+-- refused with 'Left', never rewritten.
+skillPath :: FilePath -> Skill -> Either Text FilePath
+skillPath root skill = fmap (root </>) (skillRelPath skill)
+
+-- | The skill's file relative to the skills folder (see 'skillPath').
+skillRelPath :: Skill -> Either Text FilePath
+skillRelPath skill =
+  case T.strip <$> skGroup skill of
+    Just g | not (T.null g) -> (T.unpack g </> base) <$ checkGroupName g
+    _ -> Right base
+  where
+    base = T.unpack (bareSkillIdText (skId skill)) <.> "md"
 
 -- | Write one skill to disk (atomic) and auto-commit. Honors 'skGroup':
 -- a grouped skill is written under @\<root\>\/\<group\>\/\<id\>.md@ (the
 -- group directory is created if absent); an ungrouped skill is written
 -- flat at @\<root\>\/\<id\>.md@. The git commit path is relative to the
--- config repo root and encodes the group when present.
+-- config repo root and encodes the group when present. Fails with an
+-- 'IOError', writing nothing, when the group is not a plain name.
 writeSkill :: FilePath -> ConfigRepo -> Skill -> IO ()
 writeSkill root repo s = do
-  let path = skillPath root s
+  relPath <- either (ioError . userError . T.unpack) pure (skillRelPath s)
+  let path = root </> relPath
       tmp  = path <.> "tmp"
       parent = takeDirectory path
   createDirectoryIfMissing True parent
   TIO.writeFile tmp (encodeSkill s)
   setFileMode tmp 0o600
   renameFile tmp path
-  let rel = "skills" </> case skGroup s of
-        Just g | not (T.null (T.strip g)) ->
-          T.unpack (T.strip g) </> (T.unpack (bareSkillIdText (skId s)) <.> "md")
-        _ -> T.unpack (bareSkillIdText (skId s)) <.> "md"
+  let rel = "skills" </> relPath
   _ <- gitCommitAll repo rel ("seal: SKILL write " <> skillIdText (skId s))
   pure ()
 
@@ -629,22 +638,34 @@ listGroupedAgentSkills fs = do
   pure (concat results)
 
 -- | Delete one skill file and auto-commit. Idempotent (no-op if the file is
--- absent). Searches both the grouped and flat layouts: a skill written
--- under a group is deleted from its group directory; a flat-layout skill
--- is deleted from the root. If a file exists in both, both are removed.
+-- absent). Exactly one file is removed: a group-qualified id (@core/greet@,
+-- or the listing's @user/core/greet@) names the file in that group; the
+-- listing's id for an ungrouped skill (@user/greet@) names the flat file; a
+-- bare name (@greet@) is deleted only when exactly one file has it, and
+-- otherwise nothing is deleted. Files are only chosen among the store's
+-- real group directories.
 --
 -- This is a user-store /write/ operation: it stays on local 'FilePath'
 -- ('removeFile', 'doesFileExist') — 'WorkdirFs' is a read-only discovery
 -- handle. The group enumeration ('listSubdirs') goes through the
 -- 'WorkdirFs' handle (via 'userDirFs') so the read path stays unified.
 deleteSkill :: FilePath -> ConfigRepo -> SkillId -> IO ()
-deleteSkill dir repo sid = do
+deleteSkill dir repo sid0 = do
   let fs = userDirFs dir
+      sid = stripUserPrefix sid0
       base = T.unpack (bareSkillIdText sid) <.> "md"
+      flatPath = skillFile dir sid
+      groupedPath g = dir </> T.unpack g </> base
   groups <- listSubdirs fs
-  let groupedPaths = [ dir </> T.unpack g </> base | g <- groups ]
-      flatPath     = skillFile dir sid
-  candidates <- filterM' doesFileExist (groupedPaths ++ [flatPath])
+  candidates <- case skillIdGroup sid of
+    Just g -> filterM' doesFileExist [ groupedPath g | g `elem` groups ]
+    Nothing
+      | sid /= sid0 -> filterM' doesFileExist [flatPath]
+      | otherwise -> do
+          found <- filterM' doesFileExist (map groupedPath groups ++ [flatPath])
+          pure (case found of
+                  [one] -> [one]
+                  _     -> [])
   forM_ candidates $ \path -> do
     removeFile path
     let rel = "skills" </> fromMaybe base (stripRoot dir path)

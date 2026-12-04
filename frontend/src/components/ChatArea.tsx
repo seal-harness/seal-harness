@@ -24,6 +24,16 @@ import { isAtBottom, isNearTop, isSyntheticScroll } from '../lib/transcriptScrol
 import { openModalStack } from '../lib/modalStack'
 import type { LoadResult } from '../types/stream'
 import { copyTextToClipboard } from '../lib/clipboard'
+import {
+  extractTextFromContent,
+  extractThinking,
+  extractToolCalls,
+  extractToolDefs,
+  findPreambleId,
+  formatTimestamp,
+  tryParsePayload,
+  type ToolResultRecord,
+} from '../core/transcript/rows'
 
 /** The connection-state banner shown above the transcript when the
  *  WebSocket stream is not live.
@@ -1760,12 +1770,6 @@ function SessionSetup({
 
 // ── transcriptToMessages + helpers ───────────────────────────────────────
 
-export interface ToolResultRecord {
-  content: string
-  isError: boolean | undefined
-  exitCode: number | null
-}
-
 /** Index every tool_use_id we have a tool_result for, scanning the full transcript.
  *  Tool results can appear in either `request` entries (the user's tool_result
  *  message sent back to the provider) or `response` entries (reconstructed
@@ -1839,144 +1843,6 @@ function formatToolResultContent(content: unknown): string {
       .join('\n')
   }
   return JSON.stringify(content, null, 2)
-}
-
-/** Format an ISO-8601 timestamp as `YYYY-MM-DD HH:MM:SS` in local time.
- *  Shows the date alongside the time so transcripts spanning multiple days
- *  are unambiguous. Local time matches prior `toLocaleTimeString` behavior. */
-export function formatTimestamp(iso: string): string {
-  const d = new Date(iso)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
-function tryParseJson(s: string): Record<string, unknown> | null {
-  try {
-    const v: unknown = JSON.parse(s)
-    return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
-}
-
-/** Parse a `TranscriptEntry.payload` value into a record. Handles both shapes:
- *  - the new object shape (reconstructed path sends `payload` as a JSON
- *    object, so it's already parsed — just cast),
- *  - the legacy string shape (the old `teLineToFrontend` path and WS stream
- *    entries still encode `payload` as a JSON string, so we `JSON.parse` it).
- *  Returns `null` for an unparseable string or a non-object value. */
-export function tryParsePayload(p: TranscriptEntry['payload']): Record<string, unknown> | null {
-  if (typeof p === 'string') return tryParseJson(p)
-  if (p != null && typeof p === 'object') return p as Record<string, unknown>
-  return null
-}
-
-export function extractTextFromContent(content: Array<{ type: string; text?: string }> | undefined): string | null {
-  if (!content) return null
-  const texts = content
-    .filter((b) => b.type === 'text' && b.text)
-    .map((b) => b.text!)
-  return texts.length > 0 ? texts.join('\n') : null
-}
-
-/** Extract claude-code `type:"thinking"` blocks. Each such block carries the
- *  reasoning text in its `thinking` field (shape
- *  `{type:"thinking", thinking: string, signature?: string}`). Returns the
- *  non-empty thinking texts in document order, or [] when none are present. */
-export function extractThinking(content: Array<{ type: string; thinking?: string }> | undefined): string[] {
-  if (!content) return []
-  return content
-    .filter((b) => b.type === 'thinking' && b.thinking)
-    .map((b) => b.thinking!)
-}
-
-export function extractToolCalls(
-  content: Array<{ type: string; name?: string; id?: string; input?: unknown }> | undefined,
-  results: Map<string, ToolResultRecord>,
-): ToolCallInfo[] {
-  if (!content) return []
-  return content
-    .filter((b) => b.type === 'tool_use' && b.name)
-    .map((b, i) => {
-      const id = b.id ?? `unknown-${i}`
-      const r = results.get(id)
-      return {
-        id,
-        name: b.name!,
-        input: b.input,
-        result: r?.content,
-        resultIsError: r?.isError,
-        exitCode: r?.exitCode,
-      }
-    })
-}
-
-/** Extract tool-definition name + description from a tools array. Returns
- *  two parallel arrays: names and descriptions (descriptions may be empty
- *  strings when absent). Handles both the Anthropic wire shape
- *  ({name, description, input_schema}) and the Ollama wire shape
- *  ({type:"function", function:{name, description, parameters}}). */
-export function extractToolDefs(tools: unknown[]): { names: string[]; descriptions: string[] } {
-  const names: string[] = []
-  const descriptions: string[] = []
-  for (const t of tools) {
-    if (t == null || typeof t !== 'object') {
-      names.push(JSON.stringify(t))
-      descriptions.push('')
-      continue
-    }
-    const o = t as Record<string, unknown>
-    const name = typeof o.name === 'string' && o.name.length > 0 ? o.name : null
-    const desc = typeof o.description === 'string' ? o.description : null
-    if (name) {
-      names.push(name)
-      descriptions.push(desc ?? '')
-      continue
-    }
-    const fn = o.function
-    if (fn != null && typeof fn === 'object') {
-      const f = fn as Record<string, unknown>
-      const fnName = typeof f.name === 'string' && f.name.length > 0 ? f.name : null
-      const fnDesc = typeof f.description === 'string' ? f.description : null
-      if (fnName) {
-        names.push(fnName)
-        descriptions.push(fnDesc ?? '')
-        continue
-      }
-    }
-    names.push(JSON.stringify(o))
-    descriptions.push('')
-  }
-  return { names, descriptions }
-}
-
-/** The id of the entry that renders the session preamble (the "System
- *  Prompt" and "Tools" rows) — the first LLM request in the view.
- *
- *  The preamble is the session's CONFIGURATION: it belongs at the top of
- *  the transcript, not in the middle of the conversation. The backend
- *  ships the system prompt and the tool definitions on every request
- *  entry where they CHANGED (the transcript's envelope-delta encoding),
- *  so a mid-session change — e.g. the agent catalog growing, or the
- *  project's instructions being edited — produced a second preamble group
- *  half-way down the session. Rendering that group inline made a
- *  "System Prompt" section pop up at the bottom of a long session the
- *  moment the user hit enter.
- *
- *  Opcode-invocation entries (SETUP_REPO, /skill load, approvals) are
- *  request-direction too, but they are not LLM requests — their payload
- *  carries the `op`/`harness` keys, which an LLM request payload never
- *  does. */
-export function findPreambleId(entries: TranscriptEntry[]): string | undefined {
-  for (const e of entries) {
-    if (e.direction !== 'request') continue
-    // Harness-internal entries (the synthetic continuation prompt) are
-    // skipped by the renderer — they must not anchor the preamble.
-    if (e.internal === true) continue
-    const parsed = tryParsePayload(e.payload)
-    if (parsed && !('op' in parsed) && !('harness' in parsed)) return e.id
-  }
-  return undefined
 }
 
 /** Convert transcript entries to the Message format ChatArea expects.
@@ -2350,7 +2216,19 @@ export function synthesizePendingQuestions(messages: Message[]): PendingQuestion
       if (!block.toolCall || block.toolCall.name !== 'ASK_HUMAN') continue
       // Skip ASK_HUMAN calls that already have a result (answered).
       if (block.toolCall.result !== undefined) continue
-      // Found the last unanswered ASK_HUMAN — synthesize a pending question.
+      // A blocking ASK_HUMAN is the LAST thing the agent can have produced:
+      // the turn is parked on the answer slot and emits nothing while it
+      // waits. So an unanswered ask with any message after it was necessarily
+      // answered — its tool_result just didn't survive into the loaded
+      // window (a bounded seed, or an answer delivered as a plain composer
+      // message, which records no tool_result at all). Synthesizing here is
+      // what re-renders an already-answered question on every visit to the
+      // session.
+      //
+      // Only an ask at the very end of the transcript can still be pending:
+      // that is the server-restart recovery case this function exists for.
+      const isLastMessage = i === messages.length - 1
+      if (!isLastMessage) continue
       const input = block.toolCall.input as Record<string, unknown> | null
       const question = typeof input?.question === 'string' ? input.question : ''
       const rawOpts = Array.isArray(input?.options) ? input!.options as Array<Record<string, unknown>> : undefined

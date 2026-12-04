@@ -15,6 +15,7 @@ import Data.Aeson (Value)
 import Seal.Core.Types (ModelId, OpName, SessionId)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
 import Seal.ISA.Opcode (BackendExec, localBackend)
 import Seal.ISA.Registry (Registry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
@@ -72,6 +73,13 @@ data AgentEnv = AgentEnv
     -- retries, 2s base delay, 2.0 backoff, 50KB output cap). Loaded from
     -- @config.toml@ @[tool_timeout]@ at startup via
     -- 'Seal.Config.File.toolTimeoutConfig'.
+  , aeStreamTimeout :: StreamTimeoutConfig
+    -- ^ The provider-stream watchdog windows for this loop: the idle
+    -- window (kill a stream that has received no chunk for this long —
+    -- default 300s) and the total-cap backstop (default 1800s, raised
+    -- from the old flat 5-minute cap that killed every legitimately-long
+    -- generation, #369). Loaded from @config.toml@ @[stream_timeout]@ via
+    -- 'Seal.Config.File.streamTimeoutConfig'.
   , aeCaps :: ChannelCaps
   , aeSession :: SessionId
   , aeMaxTurns :: Int
@@ -162,12 +170,12 @@ data AgentEnv = AgentEnv
     -- for tests and the standalone CLI) means no fan-out; the arrival
     -- channel alone is notified via 'ccSend'.
   , aeStopFanoutDone :: IORef Bool
-    -- ^ Flipped to 'True' by the loop's final-answer stop branch after
-    -- 'aeOnStop' delivers the final text, so the turn engine's bracket
-    -- cleanup skips 'fanoutLastReply' (which would re-send the identical
-    -- last-assistant text — the double-delivery bug). The error/abort/
-    -- max-turns stop branches do NOT set it: the engine's cleanup must
-    -- still deliver the partial/notice text on those paths.
+    -- ^ Flipped to 'True' by the loop's final-answer and stopped-reply
+    -- branches after 'aeOnStop' delivers the text, so the turn engine's
+    -- bracket cleanup skips 'fanoutLastReply' (which would re-send the
+    -- last-assistant text — the double-delivery bug). The error and
+    -- max-turns branches do NOT set it: the engine's cleanup must still
+    -- deliver the notice text on those paths.
   , aeOnToolCall :: OpName -> Value -> IO ()
     -- ^ The loop calls @aeOnToolCall opName input@ before each tool
     -- dispatch. Chat channels wire this (via the turn adapter) to the
@@ -227,9 +235,9 @@ data TurnEnv = TurnEnv
   , teChannel       :: Text
   , teOnStop        :: Maybe (Text -> IO ())
   , teStopFanoutDone :: IORef Bool
-    -- ^ Set by the loop's final-answer stop branch AFTER 'teOnStop' fires,
-    -- so the turn engine's bracket cleanup skips the redundant
-    -- 'fanoutLastReply' re-send (double delivery to subscribed chat
+    -- ^ Set by the loop's final-answer and stopped-reply branches AFTER
+    -- 'teOnStop' fires, so the turn engine's bracket cleanup skips the
+    -- redundant 'fanoutLastReply' re-send (double delivery to subscribed chat
     -- channels). 'Nothing' is not possible here — the engine always
     -- supplies the ref; direct 'TurnEnv' constructions in tests pass a
     -- fresh ref.
@@ -242,6 +250,8 @@ data TurnEnv = TurnEnv
     -- 'teAbortFlag'), so identical session reads across turns count
     -- against the same window.
   , teToolTimeout   :: ToolTimeoutConfig
+  , teStreamTimeout :: StreamTimeoutConfig
+    -- ^ The provider-stream watchdog windows (see 'aeStreamTimeout').
   }
 
 -- | Build the per-turn 'AgentEnv' from a 'TurnEnv'. The 'aeBackend' is
@@ -282,4 +292,5 @@ mkSessionAgentEnv te = AgentEnv
   , aeAbortFlag  = teAbortFlag te
   , aeRepeatTrack = teRepeatTrack te
   , aeToolTimeout = teToolTimeout te
+  , aeStreamTimeout = teStreamTimeout te
   }

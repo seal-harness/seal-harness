@@ -20,7 +20,15 @@ module Seal.Config.File
   , WorkdirConfig (..)
   , SkillsConfig (..)
   , AgentConfig (..)
+  , StreamTimeoutFileConfig (..)
   , ToolTimeoutFileConfig (..)
+  , AttachmentsFileConfig (..)
+  , emptyAttachmentsFileConfig
+  , LimitBounds (..)
+  , unsentMbBounds
+  , fileMbBounds
+  , filesPerMessageBounds
+  , resolveAttachmentLimits
   , defaultRuntimeConfig
   , defaultRetrievalConfig
   , defaultRetrievalMaxScanBytes
@@ -55,6 +63,8 @@ module Seal.Config.File
   , deleteChannel
   , toolTimeoutConfig
   , toolTimeoutConfigCodec
+  , streamTimeoutConfig
+  , streamTimeoutConfigCodec
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -73,6 +83,8 @@ import Toml ((.=))
 import Toml qualified
 import Toml.Type.Key (pattern (:||))
 
+import Seal.Attachment
+  ( AttachmentLimits (..), maxAttachmentBytes, maxAttachmentsPerMessage, maxUnsentBytesPerSession )
 import Seal.Signal.Config (SignalConfig (..), signalConfigCodec)
 import Seal.Telegram.Config (TelegramConfig (..), telegramConfigCodec)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), channelConfigCodec, keyChannelIdBiMap, fromSignalConfig, fromTelegramConfig)
@@ -81,6 +93,9 @@ import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Config (loadLegacyGatewayTable)
 import Seal.Tools.Timeout
   ( ToolTimeoutConfig (..), defaultToolTimeoutConfig )
+
+import Seal.Agent.StreamTimeout
+  ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
 
 -- | The agent/operator-tunable runtime configuration persisted in
 -- @config\/config.toml@. Every field is optional; a missing key decodes as
@@ -166,6 +181,12 @@ data RuntimeConfig = RuntimeConfig
     -- behavior for opcode dispatch). Absent means
     -- 'Seal.Tools.Timeout.defaultToolTimeoutConfig' applies at resolution
     -- time. Each field inside is optional too; the resolver fills defaults.
+  , rcStreamTimeout :: Maybe StreamTimeoutFileConfig
+    -- ^ Optional @[stream_timeout]@ section (the agent loop's
+    -- provider-stream watchdog: idle stall detection + total-cap
+    -- backstop). Absent means 'defaultStreamTimeoutConfig' applies at
+    -- resolution time ('streamTimeoutConfig'). Each field inside is
+    -- optional too; the resolver fills defaults.
   , rcEmbedding :: Maybe EmbeddingConfig
     -- ^ Optional @[embedding]@ section (semantic search backend for
     -- memory). Absent means the null backend is used (substring search
@@ -174,7 +195,73 @@ data RuntimeConfig = RuntimeConfig
     -- ^ Per-channel config sections (@[channels.\<id\>]@). Multi-instance
     -- chat channel management (design §3.1). Legacy @[signal]@\/@[telegram]@
     -- sections are migrated into this map at load time ('migrateLegacyChannels').
+  , rcAttachments :: Maybe AttachmentsFileConfig
+    -- ^ Optional @[attachments]@ section: limits on files people attach
+    -- to messages. Absent means the built-in limits apply. Changed only by
+    -- a person (the settings route or the file), never by an opcode.
   } deriving stock (Eq, Show)
+
+-- | The @[attachments]@ section. Every key is optional; an absent or
+-- out-of-range value means the built-in default ('resolveAttachmentLimits').
+data AttachmentsFileConfig = AttachmentsFileConfig
+  { afcMaxUnsentMbPerSession :: Maybe Int
+    -- ^ The most MB of uploaded-but-unsent files one session may hold.
+  , afcMaxFileMb :: Maybe Int
+    -- ^ The largest file, in MB.
+  , afcMaxFilesPerMessage :: Maybe Int
+    -- ^ The most files one message may carry.
+  } deriving stock (Eq, Show)
+
+emptyAttachmentsFileConfig :: AttachmentsFileConfig
+emptyAttachmentsFileConfig = AttachmentsFileConfig
+  { afcMaxUnsentMbPerSession = Nothing
+  , afcMaxFileMb = Nothing
+  , afcMaxFilesPerMessage = Nothing
+  }
+
+-- | The allowed range of one setting, both ends included.
+data LimitBounds = LimitBounds
+  { _limitBounds_min :: !Int
+  , _limitBounds_max :: !Int
+  } deriving stock (Eq, Show)
+
+-- | @max_unsent_mb_per_session@: 1 to 2048 MB.
+unsentMbBounds :: LimitBounds
+unsentMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 2048 }
+
+-- | @max_file_mb@: 1 to 200 MB (the storage ceiling).
+fileMbBounds :: LimitBounds
+fileMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 200 }
+
+-- | @max_files_per_message@: 1 to 50.
+filesPerMessageBounds :: LimitBounds
+filesPerMessageBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 50 }
+
+-- | The attachment limits in effect, and a warning for each configured
+-- value that is out of range (that value falls back to its default).
+resolveAttachmentLimits :: RuntimeConfig -> (AttachmentLimits, [Text])
+resolveAttachmentLimits cfg =
+  ( AttachmentLimits
+      { _attachmentLimits_maxFileBytes = mb fileMb
+      , _attachmentLimits_maxFilesPerMessage = files
+      , _attachmentLimits_maxUnsentBytesPerSession = mb unsentMb
+      }
+  , concat [fileWarn, filesWarn, unsentWarn] )
+  where
+    sec = fromMaybe emptyAttachmentsFileConfig (rcAttachments cfg)
+    mb n = n * 1024 * 1024
+    pick key bounds dflt = \case
+      Nothing -> (dflt, [])
+      Just n
+        | n >= _limitBounds_min bounds && n <= _limitBounds_max bounds -> (n, [])
+        | otherwise ->
+            ( dflt
+            , [ "[attachments] " <> key <> " = " <> T.pack (show n) <> " is outside "
+                <> T.pack (show (_limitBounds_min bounds)) <> ".." <> T.pack (show (_limitBounds_max bounds))
+                <> "; using the default " <> T.pack (show dflt) ] )
+    (fileMb, fileWarn) = pick "max_file_mb" fileMbBounds (maxAttachmentBytes `div` (1024 * 1024)) (afcMaxFileMb sec)
+    (files, filesWarn) = pick "max_files_per_message" filesPerMessageBounds maxAttachmentsPerMessage (afcMaxFilesPerMessage sec)
+    (unsentMb, unsentWarn) = pick "max_unsent_mb_per_session" unsentMbBounds (maxUnsentBytesPerSession `div` (1024 * 1024)) (afcMaxUnsentMbPerSession sec)
 
 -- | One @[providers.<label>]@ section: per-provider overrides.
 data ProviderConfig = ProviderConfig
@@ -247,6 +334,23 @@ data ToolTimeoutFileConfig = ToolTimeoutFileConfig
     -- ^ Abort-poll interval in microseconds (default 100_000).
   } deriving stock (Eq, Show)
 
+-- | The @[stream_timeout]@ section: the agent loop's provider-stream
+-- watchdog windows. Every field is optional at the TOML layer; a missing
+-- key decodes as 'Nothing' and the resolver ('streamTimeoutConfig') fills
+-- the compiled-in default at resolution time. Mirrors the @[tool_timeout]@
+-- pattern. Seconds are plain integers here (the way an operator writes
+-- them); the resolver converts to the runtime 'Double' form.
+data StreamTimeoutFileConfig = StreamTimeoutFileConfig
+  { stfcIdleSeconds  :: Maybe Int
+    -- ^ Kill a stream that has received no chunk for this long
+    -- (default 300 — unchanged stall detection).
+  , stfcTotalSeconds :: Maybe Int
+    -- ^ Backstop: kill a stream that has run this long, however actively
+    -- it is receiving. Default 1800 — raised from the old flat 5-minute
+    -- total cap, which killed every legitimately-long generation
+    -- (#369).
+  } deriving stock (Eq, Show)
+
 -- | The @[embedding]@ section: semantic search backend for the memory
 -- system. Every field is optional; a missing key decodes as 'Nothing' and
 -- the null backend is used (substring search only). Set @backend = "engram"@
@@ -316,8 +420,10 @@ defaultRuntimeConfig = RuntimeConfig
   , rcAgent            = Nothing
   , rcMaxTurns         = Nothing
   , rcToolTimeout      = Nothing
+  , rcStreamTimeout    = Nothing
   , rcEmbedding        = Nothing
   , rcChannels         = Map.empty
+  , rcAttachments      = Nothing
   }
 
 -- | 'WebConfig' with all fields absent (operator did not set them).
@@ -457,6 +563,24 @@ toolTimeoutConfig cfg = case rcToolTimeout cfg of
     , ttcMaxOutputBytes  = fromMaybe (ttcMaxOutputBytes  defaultToolTimeoutConfig) (ttfcMaxOutputBytes  ttfc)
     , ttcAbortPollMicros = fromMaybe (ttcAbortPollMicros defaultToolTimeoutConfig) (ttfcAbortPollMicros ttfc)
     }
+
+-- | Resolve the effective 'StreamTimeoutConfig': the config-file section
+-- if present (with defaults filling absent fields), else
+-- 'defaultStreamTimeoutConfig'. Values below 1 clamp to 1 — a
+-- non-positive window would kill every stream instantly, which is never
+-- what an operator meant to configure.
+streamTimeoutConfig :: RuntimeConfig -> StreamTimeoutConfig
+streamTimeoutConfig cfg = case rcStreamTimeout cfg of
+  Nothing   -> defaultStreamTimeoutConfig
+  Just stfc -> StreamTimeoutConfig
+    { stcIdleSeconds  = fromIntegral (clampMin (fromMaybe idleDefault  (stfcIdleSeconds  stfc)))
+    , stcTotalSeconds = fromIntegral (clampMin (fromMaybe totalDefault (stfcTotalSeconds stfc)))
+    }
+  where
+    idleDefault = truncate (stcIdleSeconds  defaultStreamTimeoutConfig) :: Int
+    totalDefault = truncate (stcTotalSeconds defaultStreamTimeoutConfig) :: Int
+    clampMin n = max n 1
+
 -- ---------------------------------------------------------------------------
 -- Codec
 -- ---------------------------------------------------------------------------
@@ -485,8 +609,17 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table agentConfigCodec "agent")     .= rcAgent
   <*> Toml.dioptional (Toml.int "max_turns")                    .= rcMaxTurns
   <*> Toml.dioptional (Toml.table toolTimeoutConfigCodec "tool_timeout") .= rcToolTimeout
+  <*> Toml.dioptional (Toml.table streamTimeoutConfigCodec "stream_timeout") .= rcStreamTimeout
   <*> Toml.dioptional (Toml.table embeddingConfigCodec "embedding")       .= rcEmbedding
   <*> Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) "channels" .= rcChannels
+  <*> Toml.dioptional (Toml.table attachmentsConfigCodec "attachments") .= rcAttachments
+
+-- | Bidirectional tomland codec for the @[attachments]@ section.
+attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
+attachmentsConfigCodec = AttachmentsFileConfig
+  <$> Toml.dioptional (Toml.int "max_unsent_mb_per_session") .= afcMaxUnsentMbPerSession
+  <*> Toml.dioptional (Toml.int "max_file_mb") .= afcMaxFileMb
+  <*> Toml.dioptional (Toml.int "max_files_per_message") .= afcMaxFilesPerMessage
 
 -- | Bidirectional tomland codec for one @[providers.<label>]@ section.
 providerConfigCodec :: Toml.TomlCodec ProviderConfig
@@ -510,6 +643,16 @@ toolTimeoutConfigCodec = ToolTimeoutFileConfig
   <*> Toml.dioptional (Toml.int    "kill_grace_micros") .= ttfcKillGraceMicros
   <*> Toml.dioptional (Toml.int    "max_output_bytes")  .= ttfcMaxOutputBytes
   <*> Toml.dioptional (Toml.int    "abort_poll_micros") .= ttfcAbortPollMicros
+
+-- | Bidirectional tomland codec for the @[stream_timeout]@ section. Every
+-- field is optional at the TOML layer; a missing key decodes as 'Nothing'
+-- and the resolver ('streamTimeoutConfig') fills the default at
+-- resolution time. This means an operator can set only the knob they care
+-- about (e.g. @[stream_timeout] total_seconds = 3600@) and inherit the rest.
+streamTimeoutConfigCodec :: Toml.TomlCodec StreamTimeoutFileConfig
+streamTimeoutConfigCodec = StreamTimeoutFileConfig
+  <$> Toml.dioptional (Toml.int "idle_seconds")  .= stfcIdleSeconds
+  <*> Toml.dioptional (Toml.int "total_seconds") .= stfcTotalSeconds
 
 -- | Bidirectional tomland codec for the @[retrieval]@ section.
 retrievalConfigCodec :: Toml.TomlCodec RetrievalConfig

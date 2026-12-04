@@ -52,11 +52,12 @@ module Seal.Session.Search
   , ripgrepSessionSearchBackend
   , engramSessionSearchBackend
   , resolveSessionSearchBackend
+  , firstMatchingText
   ) where
 
 import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
-import Data.Foldable (for_)
+import Data.Foldable (find, for_)
 import Data.Maybe (isNothing, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -75,14 +76,19 @@ import System.Process
 import Seal.Agent.Injection
   ( Author (..), MessageContext (..), classifyMessage )
 import Seal.Config.Paths
-  ( SealPaths, resolveChildSessionPath, sessionDir, sessionsRoot )
+  ( SealPaths, resolveChildSessionPath, sessionConversationIndexPath
+  , sessionConversationPath, sessionDir, sessionsRoot )
 import Seal.Core.Types (OpName (..), SessionId, ToolCallId, mkSessionId)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.Memory.Embedding (EmbeddingBackend (..))
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
+import Seal.Attachment
+  ( AttachmentKind (..), AttachmentRef (..), attachmentNote
+  , uploadRelPath )
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvIndexed)
+import Seal.Transcript.ConvIndex
+  ( convLineCount, ensureIndex, readConvIndexed, readConvLines )
 
 -- ---------------------------------------------------------------------------
 -- Types
@@ -190,6 +196,12 @@ snippetText (CbToolResult { cbParts = parts, cbIsError = isErr }) =
   let label = if isErr then "[tool error]" else "[tool result]"
       content = T.intercalate "\n" [t | TrpText t <- parts]
   in if T.null content then label else label <> " " <> content
+-- Attachments render by name and path only: the FILE CONTENTS are never
+-- part of the match surface, for the same reason cbInput is not — an
+-- attachment is user data, and search must not become an oracle over it.
+snippetText (CbAttachment { cbAttachment = ref }) = case _attachmentRef_kind ref of
+  KindImage -> "[attached image: " <> uploadRelPath (_attachmentRef_file ref) <> "]"
+  KindFile -> attachmentNote ref
 
 -- ---------------------------------------------------------------------------
 -- The engine
@@ -411,14 +423,22 @@ perSessionQuery m sq =
          sqFirstMessageHarness sq || smChannel m `elem` ["agent", "cron"]
      }
 
--- | A session is a result when a message matched, or when only its
--- description did. A session retained /solely/ by 'shOtherAuthor' is
--- deliberately kept: the opcode drops it from the rows but counts it in
--- the cross-filter hint, and that count would otherwise be computed from
--- sessions already discarded.
+-- | Should this session survive §6.2 step 5's drop?
+--
+-- The base rule is "a message matched, or only the description did". Two
+-- carve-outs are load-bearing, because both counts are built from sessions
+-- that render NO row:
+--
+-- * a session retained /solely/ by 'shOtherAuthor' feeds the cross-filter
+--   hint. Dropping it here would compute that count from sessions already
+--   discarded — it would always read zero.
+-- * an 'shUnreadable' session feeds the "could not be read — index corrupt"
+--   footer. It renders no row, but the caller must not silently omit a
+--   session it failed to search, or the operator reads the absence as
+--   "nothing matched there".
 keeps :: SessionHits -> Bool
-keeps h = shTotal h > 0 || shDescOnly h || shOtherAuthor h > 0
-
+keeps h =
+  shTotal h > 0 || shDescOnly h || shOtherAuthor h > 0 || shUnreadable h
 -- | The ripgrep tier: a CANDIDATE PREFILTER only.
 --
 -- @rg@ greps raw bytes, so it cannot be the judge of a match: it would
@@ -427,6 +447,83 @@ keeps h = shTotal h > 0 || shDescOnly h || shOtherAuthor h > 0
 -- sessions are decoded, and only for an ASCII query — a non-ASCII query
 -- matches its @\\uXXXX@ escape form in the file but not the raw bytes, so
 -- the prefilter would silently drop real hits (design §4, F-rg).
+-- ---------------------------------------------------------------------------
+-- First-matching-text API (main's web-UI consumer)
+--
+-- Kept alongside the engine: these scan a session for the FIRST matching
+-- rendered block and return it whole, which is what the web UI needs (it
+-- cuts its own excerpt). 'searchTranscriptDir' answers a different question
+-- — every hit, its author, its true index, and its redaction. Two callers,
+-- two questions.
+-- ---------------------------------------------------------------------------
+
+-- | The whole first piece of a session's transcript (a message's text, a
+-- thinking block, a tool call or result, rendered as in the search) that
+-- contains the query, case-insensitively; 'Nothing' when none does or the
+-- query is blank. Unlike the search snippet it is not shortened, so a
+-- caller can cut its own excerpt around the match.
+firstMatchingText :: SealPaths -> SessionId -> Text -> IO (Maybe Text)
+firstMatchingText paths sid query
+  | T.null qLower = pure Nothing
+  | otherwise = scanTranscript paths sid (find (T.isInfixOf qLower . T.toCaseFold))
+  where
+    qLower = T.toCaseFold (T.strip query)
+
+-- | Scan a session's conversation for the first batch where @pick@ finds
+-- something. Uses the conversation index to read in batches (avoid OOM on
+-- multi-GB sessions). The ripgrep backend is the primary search path for
+-- large sessions; this is the in-memory fallback.
+scanTranscript :: SealPaths -> SessionId -> ([Text] -> Maybe Text) -> IO (Maybe Text)
+scanTranscript paths sid pick = do
+  let convPath = sessionConversationPath paths sid
+      idxPath  = sessionConversationIndexPath paths sid
+  exists <- doesFileExist convPath
+  if not exists
+    then pure Nothing
+    else do
+      _ <- ensureIndex convPath idxPath
+      totalLines <- convLineCount idxPath
+      searchBatch convPath idxPath pick 0 totalLines
+
+-- | Search conversation lines in batches of 500, returning the first match.
+searchBatch :: FilePath -> FilePath -> ([Text] -> Maybe Text) -> Int -> Int -> IO (Maybe Text)
+searchBatch convPath idxPath pick start total
+  | start >= total = pure Nothing
+  | otherwise = do
+      let end = min (start + 500) total
+      eMsgs <- readConvLines convPath idxPath start end
+      let msgs = case eMsgs of Right ms -> ms; Left _ -> []
+          rendered = concatMap renderMsgForSearch msgs
+      case pick rendered of
+        Just snip -> pure (Just snip)
+        Nothing   -> searchBatch convPath idxPath pick end total
+
+-- | Render a message into searchable text blocks (role label + each
+-- content block rendered as text).
+renderMsgForSearch :: Message -> [Text]
+renderMsgForSearch msg =
+  let roleStr = case msgRole msg of
+        User      -> "User"
+        Assistant -> "Assistant"
+      blockText (CbText t)          = [t]
+      blockText (CbThinking t)      = ["[thinking] " <> t]
+      blockText (CbToolUse{cbName = OpName n}) = ["[tool call: " <> n <> "]"]
+      blockText (CbAttachment{cbAttachment = ref}) = ["[attachment] " <> _attachmentRef_name ref]
+      blockText (CbToolResult{cbParts = parts, cbIsError = isErr}) =
+        let label = if isErr then "[tool error]" else "[tool result]"
+            content = T.intercalate "\n" [t | TrpText t <- parts]
+        in [if T.null content then label else label <> " " <> content]
+  in [roleStr] <> concatMap blockText (msgContent msg)
+
+-- ---------------------------------------------------------------------------
+-- Ripgrep search (literal subprocess — fast for many sessions)
+-- ---------------------------------------------------------------------------
+
+-- | Ripgrep-based session search. Uses @rg -i -l -- <query> <root>@ to
+-- find matching @conversation.jsonl@ files, then loads metadata for
+-- matching sessions and extracts a snippet via a second @rg@ pass.
+-- Also checks session descriptions (which are in @session.json@, not
+-- @conversation.jsonl@). Falls back to in-memory search if @rg@ fails.
 ripgrepSessionSearchBackend :: SessionSearchBackend
 ripgrepSessionSearchBackend = SessionSearchBackend
   { ssbSearch = ripgrepSearch
