@@ -583,19 +583,18 @@ forbids in the visible product.
    partition (§2.4). This is new behaviour — they currently appear in Idle — and
    it is what makes requirement 8's second clause true rather than assumed.
 
-### 5.1 Open questions for the operator (NEW REQUIREMENTS)
+### 5.1 Operator decisions (NEW REQUIREMENTS, approved 2026-12-04)
 
 The reviewers raised behaviour questions the frozen requirements do not answer.
-Each is recorded with the decision this design takes. Per the triage rule these
-are **not** blockers; they need human sign-off, and the default is to decline
-the change and keep the design as written.
+The operator accepted all four defaults on 2026-12-04; they are now part of the
+baseline, not open questions.
 
 | # | Question | Decision taken here |
 |---|---|---|
-| 1 | Should marking a session Done also close its tab? (`/archived` does today.) | **No.** §2.5 keeps the tab. A Done row shows its tab badge; the tab set is not silently mutated by a status write. If the operator wants Done to close tabs, that is a one-line addition in the handler. |
-| 2 | The window filters by `lastActive`, so a session finished today but last touched last month disappears at `This week`. Acceptable? | **Yes, accepted and documented** (§3.3). The alternative is stamping the status file's mtime, which is the status-timestamp feature the requirements put out of scope. |
-| 3 | The trigger is invisible until hover. On a touch device there is no visible affordance. | **Out of scope**, consistent with requirement 3's wording ("hover and keyboard focus"). The rail is a desktop surface today. |
-| 4 | Should a Backlog session still receive automatic turns (cron, chat channel), and would it then be invisible? | **Automatic turns are unchanged** and the session renders in Backlog with its tab badge (§2.4). No invisibility, because status wins over the tab. |
+| 1 | Should marking a session Done also close its tab? (`/archived` does today.) | **No — approved.** §2.5 keeps the tab. A Done row shows its tab badge; the tab set is not silently mutated by a status write. |
+| 2 | The window filters by `lastActive`, so a session finished today but last touched last month disappears at `This week`. Acceptable? | **Yes — approved and documented** (§3.3). The alternative, stamping the status file's mtime, is the status-timestamp feature the requirements put out of scope. |
+| 3 | The trigger is invisible until hover. On a touch device there is no visible affordance. | **Out of scope — approved**, consistent with requirement 3's wording ("hover and keyboard focus"). The rail is a desktop surface today. |
+| 4 | Should a Backlog session still receive automatic turns (cron, chat channel), and would it then be invisible? | **Automatic turns unchanged — approved.** The session renders in Backlog with its tab badge (§2.4); no invisibility, because status wins over the tab. |
 
 ---
 

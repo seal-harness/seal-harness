@@ -9,6 +9,15 @@ request, not a review fix.
 existing user's bar changes until they touch it; (2) status is stored in its own
 small file beside `session.json`, not inside it; (3) the previous app is not
 modified at all.
+
+**Amended 2026-12-04** (operator approved, four additions from the design review;
+see the design's §5.1): (A1) marking a session Done or Canceled does **not** close
+its tab — the tab set is never mutated by a status change; (A2) the window filters
+by `lastActive`, so a session finished today but last touched last month drops out
+at `This week`, accepted as the crude stopgap's cost; (A3) the status control is
+invisible until hover or keyboard focus — touch devices are out of scope; (A4)
+automatic turns (cron, chat channels) are unchanged and a parked session running
+one renders in its own section with its tab badge.
 **Branch**: `session/sidebar-statuses`
 **Supersedes**: PR #379 (`feat/session-statuses`), abandoned by the operator.
 **Scope**: the new web app's left session bar and the session status it reads.
