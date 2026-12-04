@@ -351,9 +351,26 @@ Styles go in `src/styles/app.css` (`src/styles/seal.css` is not edited).
 
 ### 4.2 Rows — `ui/shell/SessionRail.tsx`
 
-`SessionRow` gains the menu at its `srow-end`, replacing nothing (there is no ✕
-in this file today; the ✕ the operator remembers is the previous app's). The
-`Group` component takes a `status` so rows know their own status.
+`SessionRow` gains the menu at its right edge. There is no ✕ in this file today;
+the ✕ the operator remembers is the previous app's. The `Group` component takes
+a `status` so rows know their own status.
+
+**The row must be restructured, not merely extended.** Today the whole row *is*
+an anchor (`AppLink` renders an `<a>`). A `<button>` inside an `<a>` is invalid
+HTML and gives nested interactive content that screen readers and click
+handling both get wrong. So the row becomes:
+
+```
+<div class="srow-wrap">              ← position: relative; carries :hover / :focus-within
+  <AppLink class="srow">…</AppLink>  ← unchanged, still fills the row
+  <StatusMenu class="srow-status" /> ← absolute at the right edge; SIBLING of the anchor
+</div>
+```
+
+The anchor keeps its `srow` class and its whole-row click area, so navigating to
+a session is unchanged; the menu is positioned over the row's right edge.
+`:hover` and `:focus-within` move to the wrapper, which is what lets the trigger
+fade in on hover *and* stay reachable by keyboard.
 
 Sections, in order: **Active**, **Harnesses** (unchanged), **Backlog**,
 **Done**, **Canceled** — each of the last three a collapsible header showing name
