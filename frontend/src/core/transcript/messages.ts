@@ -52,6 +52,12 @@ export type MessageRow = {
   thinking?: string[]
   /** Files the person attached; left out when there are none. */
   attachments?: RowAttachment[]
+  /**
+   * The agent's own message to the person (`SHOW_HUMAN`), not a reply about the
+   * work. Readable always keeps these: they are the one kind of agent prose
+   * written *to* a person rather than about the work. Left out otherwise.
+   */
+  shown?: true
   /** The reply was stopped before it was finished; left out otherwise. */
   stopped?: true
   /** The row says a turn failed; left out otherwise. */
@@ -243,7 +249,7 @@ function shownRow(call: Call, result: Result | undefined): MessageRow | null {
   if (had && had.result === result) return had.row
   const text = (call.input as { message?: unknown } | null)?.message
   const row: MessageRow | null = typeof text === 'string' && text.trim()
-    ? { kind: 'message', key: `${call.entry}-show-${call.id}`, entry: call.entry, from: 'agent', sender: null, at: call.at, model: null, tokens: null, text, streaming: false, ...forkPoint(call, result) }
+    ? { kind: 'message', key: `${call.entry}-show-${call.id}`, entry: call.entry, from: 'agent', sender: null, at: call.at, model: null, tokens: null, text, streaming: false, shown: true, ...forkPoint(call, result) }
     : null
   shownCache.set(call, { result, row })
   return row

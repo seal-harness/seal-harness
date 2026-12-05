@@ -1,4 +1,20 @@
 import type { WireEntry } from '../wire/entry'
+it('marks a message the agent showed you (SHOW_HUMAN) so Readable can always keep it', () => {
+  // The marker is what tells `readableRows` this is the agent addressing the
+  // person, not a reply about the work; a key-shape test would be fragile.
+  const call = replied('2', [{ type: 'tool_use', id: 'c1', name: 'SHOW_HUMAN', input: { message: 'Look at this.' } }])
+  const rows = messageRows('s1', [asked('1', 'hi'), call])
+  const shownRow = rows.find((r) => r.kind === 'message' && r.text === 'Look at this.')
+  expect(shownRow).toMatchObject({ kind: 'message', from: 'agent', shown: true })
+})
+
+it('does not mark an ordinary agent reply', () => {
+  const rows = messageRows('s1', [asked('1', 'hi'), replied('2', [{ type: 'text', text: 'Did it.' }])])
+  const reply = rows.find((r) => r.kind === 'message' && r.text === 'Did it.')
+  expect(reply).toBeDefined()
+  expect(reply).not.toHaveProperty('shown')
+})
+
 import { messageRows, messageTime, tokensSplitText, tokensText } from './messages'
 import { resetRenderersForTests } from './rows'
 
