@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, expect } from './fixtures'
+import { showEverything } from './transcriptView'
 
 /** The result's size in MB: 1 for every run; SEAL_E2E_LARGE_MB=50 for the full-size check. */
 const MB = Number(process.env.SEAL_E2E_LARGE_MB ?? 1)
@@ -35,12 +36,13 @@ test('a large tool result opens as a preview and loads the rest in parts', async
   await page.goto(`/sessions/${id}?ui=new`)
 
   const messages = page.getByRole('region', { name: 'Messages' })
+  await showEverything(page)
   const steps = messages.getByRole('article', { name: '1 step' })
   await expect(steps).toBeVisible()
   expect(loads.length).toBeGreaterThan(0)
   expect(loads.every((q) => q.includes('preview_bytes=16384'))).toBe(true)
 
-  await steps.getByRole('button', { name: /1 step/ }).click()
+  // Everything opens the list; nothing to click.
   const step = steps.getByRole('listitem').filter({ hasText: 'FILE_READ' })
   await expect(step).toContainText(line(0).trim())
   expect(parts).toEqual([])

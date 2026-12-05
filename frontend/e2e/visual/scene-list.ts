@@ -15,6 +15,17 @@ const schedulesApi = {
   ...appApi(), 'GET /api/cron': SCHEDULES, 'GET /api/cron/n1': NIGHTLY_WITH_NEXT, 'GET /api/agents': AGENTS, 'GET /api/providers/all': PROVIDERS,
 }
 
+/**
+ * Draws the session transcript in Everything: every reference for a session
+ * page shows all of it, opened. Readable is the default now, and a reference
+ * drawn in Readable would no longer show the steps and preambles these images
+ * exist to check.
+ */
+const everything = async (page: import('@playwright/test').Page) => {
+  await page.getByRole('group', { name: 'How much of the session to show' }).getByRole('button', { name: 'Everything' }).click()
+  await expect(page.getByRole('group', { name: 'How much of the session to show' }).getByRole('button', { name: 'Everything' })).toHaveAttribute('aria-pressed', 'true')
+}
+
 const heading = (name: string) => async (page: import('@playwright/test').Page) =>
   expect(page.getByRole('heading', { name }).first()).toBeVisible()
 
@@ -23,6 +34,7 @@ export const scenes: Scene[] = [
     name: 'WorkSession.light',
     path: '/sessions/s-cache?ui=new',
     ...cacheSession,
+    act: everything,
     ready: async (page) => {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cache provider model list')
       await expect(page.getByText('Do you want me to update the pull request description')).toBeVisible()
@@ -33,6 +45,7 @@ export const scenes: Scene[] = [
     name: 'WorkSessionFailed.light',
     path: '/sessions/s-nightly?ui=new',
     ...failedSession,
+    act: everything,
     ready: async (page) => {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nightly dependency check')
       await expect(page.getByRole('article', { name: 'Turn failed' }).getByRole('button', { name: 'Send again' })).toBeVisible()
@@ -202,6 +215,12 @@ scenes.push(
   },
 )
 
+// A WorkReadable scene — the view a reader sees without asking — is not added
+// here. `drawScene` throws for a name absent from reference/manifest.json, and
+// both that file and the reference PNGs are drawn from the design folder
+// outside this repository (see draw-references.ts), so the reference cannot be
+// produced in this change. Filed as a follow-up.
+
 // The narrow layouts: under 1,100 px the session list opens from the top bar; under 800 px list and editor are two steps.
 const agentsApi = {
   ...appApi(), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS,
@@ -212,7 +231,11 @@ scenes.push(
   {
     ...scenes[0]!,
     name: 'WorkNarrowList.light',
-    act: async (page) => { await page.getByRole('button', { name: 'Session list', exact: true }).click() },
+    // Its own act replaces the one it copies, so Everything must be asked for here too.
+    act: async (page) => {
+      await everything(page)
+      await page.getByRole('button', { name: 'Session list', exact: true }).click()
+    },
     ready: async (page) => { await expect(page.getByRole('dialog', { name: 'Session list' }).getByText('Cache provider model list')).toBeVisible() },
   },
   {

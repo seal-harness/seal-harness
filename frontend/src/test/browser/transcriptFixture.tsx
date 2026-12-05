@@ -4,8 +4,13 @@
  * draws the same page.
  */
 import '../../styles/seal.css'
+import '../../styles/app.css'
 import { useState } from 'react'
 import { render } from 'vitest-browser-react'
+import { createFakePorts } from '../../core/connection/fakePorts'
+import { PortsProvider } from '../../ui/bind/core'
+import { ViewControl } from '../../ui/session/ViewControl'
+import type { ViewMode } from '../../core/transcript/openness'
 import type { PlaceKeeper } from '../../core/scroll/position'
 import { createStore, type WritableStore } from '../../core/store'
 import type { MessageRow, TranscriptRow } from '../../core/transcript/messages'
@@ -150,6 +155,110 @@ export async function mountTranscript(
       const all = current()
       appended++
       setRows([...all, { kind: 'message', key: `new-${appended}`, entry: `new-${appended}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: text ?? words(r, 20), streaming: false }])
+    },
+  }
+}
+
+export type Density = {
+  /** The scroller, re-read after every toggle. */
+  readonly scroller: HTMLElement
+  rows(): readonly TranscriptRow[]
+  /** The view currently shown. */
+  mode(): ViewMode
+  /** Clicks the real control, as a reader would. */
+  toggle(to: ViewMode): Promise<void>
+  grow(n: number): void
+  append(): void
+  /** What is on the page, by key, in order. */
+  shownKeys(): string[]
+  /** The key of the row at the top of the view, or null. */
+  topKey(): string | null
+}
+
+/**
+ * The real transcript with a real view control, in a page laid out like the
+ * session page. Mounting the control (rather than calling `onChange`) is the
+ * point: it exercises the capture-before-change ordering that keeps the
+ * reader's place, which calling the setter directly would bypass.
+ */
+export async function mountDensity(
+  rows: readonly TranscriptRow[],
+  start: ViewMode = 'readable',
+  height = 600,
+): Promise<Density> {
+  const ports = createFakePorts().ports
+  const source = Object.assign(
+    createStore<TranscriptView>({ phase: 'ready', rows, older: 'start', gap: 'none', replaced: new Map() }),
+    { retry: () => {}, retryGap: () => {}, loadOlder: () => {} },
+  )
+  let mode: ViewMode = start
+  let setRows: (r: readonly TranscriptRow[]) => void = () => {}
+  // The same seam SessionPage uses: capture before the view changes.
+  const captureRef = { current: null as (() => void) | null }
+  const r = rand(77)
+  function Host() {
+    const [m, set] = useState<ViewMode>(start)
+    mode = m
+    setRows = useState<readonly TranscriptRow[]>(rows)[1]
+    return (
+      <PortsProvider ports={ports}>
+        <div className="seal" style={{ height, display: 'flex', flexDirection: 'column' }}>
+          <div className="page-head session-head">
+            <h1 className="t-head">Session</h1>
+            <ViewControl mode={m} onChange={set} beforeChange={() => captureRef.current?.()} />
+          </div>
+          <Transcript transcript={source} agent="seal-coder" density={m} captureRef={captureRef} />
+        </div>
+      </PortsProvider>
+    )
+  }
+  await render(<Host />)
+  await frames(3)
+  const current = () => {
+    const v = source.get()
+    return v.phase === 'ready' ? v.rows : []
+  }
+  const find = () => {
+    const all = document.querySelectorAll<HTMLElement>('section.transcript')
+    const el = all[all.length - 1]
+    if (!el) throw new Error('no transcript')
+    return scrollerOf(el)
+  }
+  return {
+    get scroller() {
+      return find()
+    },
+    rows: current,
+    mode: () => mode,
+    async toggle(to) {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent === (to === 'readable' ? 'Readable' : 'Everything'))
+      if (!button) throw new Error(`no ${to} button`)
+      button.click()
+      await frames(4)
+    },
+    grow(n) {
+      const all = current()
+      const last = all[all.length - 1]
+      if (last?.kind === 'message' && last.streaming) setRows([...all.slice(0, -1), { ...last, text: `${last.text} ${words(r, n)}` }])
+      else setRows([...all, { kind: 'message', key: `live-${all.length}`, entry: null, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
+    },
+    append() {
+      const all = current()
+      setRows([...all, { kind: 'message', key: `new-${all.length}`, entry: `new-${all.length}`, from: 'you', sender: 'You', at: '', model: null, tokens: null, text: words(r, 20), streaming: false }])
+    },
+    shownKeys() {
+      const el = find()
+      return [...el.querySelectorAll<HTMLElement>('[data-scroll-key]')].map((n) => n.dataset.scrollKey ?? '')
+    },
+    topKey() {
+      const el = find()
+      const box = el.getBoundingClientRect()
+      for (let dy = 0; dy < box.height; dy += 6) {
+        const hit = document.elementFromPoint(box.left + 40, box.top + dy)
+        const key = hit?.closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
+        if (key) return key
+      }
+      return null
     },
   }
 }

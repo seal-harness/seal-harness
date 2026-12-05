@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Ref } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { setDescription } from '../../core/api/sessions'
 import { startedText } from '../../core/sessions/list'
@@ -97,7 +97,7 @@ function CopyId({ sessionId }: { sessionId: string }) {
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
-export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab }: {
+export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab, className, view }: {
   sessionId: string
   session: SessionInfo | undefined
   /** The tab the session is in, if any: a chat channel reaches it by its character. */
@@ -110,6 +110,10 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
   onStopped: (turnId: string | null) => void
   files: FilesToggle
   archive: ArchiveControl
+  /** Extra class on the head itself, e.g. `session-head`, so a rule can be scoped to one page. */
+  className?: string
+  /** The view control, when the page shows a transcript this page owns the choice for. */
+  view?: ReactNode
 }) {
   const ports = usePorts()
   const [stop] = useState(() => createAction(async () => {
@@ -137,25 +141,26 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
     : state.s === 'failed' ? <span className="pill pill-bad"><Cross />Failed</span>
     : null
   return (
-    <div className="page-head">
+    <div className={['page-head', className].filter(Boolean).join(' ')}>
       <Title sessionId={sessionId} session={session} />
       {pill}
       <ChatAddress tab={tab} />
       {session?.branchedFrom && <ForkedFrom id={session.branchedFrom} title={original ? sessionTitle(original) : null} />}
+      {view ?? null}
       {state.s === 'working' && !offlineSince && (
-        <button type="button" className="btn btn-sm btn-danger push" disabled={stopping.phase === 'pending'} onClick={() => void stop.start(undefined)}>
+        <button type="button" className="btn btn-sm btn-danger" disabled={stopping.phase === 'pending'} onClick={() => void stop.start(undefined)}>
           Stop this turn
         </button>
       )}
       {state.s === 'stopping' && !offlineSince && (
-        <button type="button" className="btn btn-sm push" disabled>
+        <button type="button" className="btn btn-sm" disabled>
           <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Stopping…
         </button>
       )}
       <button
         ref={files.buttonRef}
         type="button"
-        className={['btn btn-sm', running && !offlineSince ? '' : 'push', files.open ? 'is-current' : ''].filter(Boolean).join(' ')}
+        className={['btn btn-sm', view === undefined && !running ? 'push' : '', files.open ? 'is-current' : ''].filter(Boolean).join(' ')}
         aria-expanded={files.open}
         aria-controls={files.open ? files.panelId : undefined}
         onClick={files.toggle}
