@@ -2,8 +2,12 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- 'Use fewer imports' is suppressed: the split import is a @#if@ so the
--- hardened build does not carry a symbol whose only user compiled out.
+-- Imports guarded by @#if@: a symbol whose only user compiles out under the
+-- hardened build must not be imported at all, or @-Wunused-imports@ fails the
+-- build. The guard sits INSIDE the import list rather than wrapping a second
+-- import line because hlint evaluates the CPP as if no macro were defined: it
+-- therefore still sees the @!defined@ branch, and two import lines for one
+-- module are reported as 'Use fewer imports'.
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
 module Seal.Gateway.SendSpec (spec, turnFailureSpec) where
@@ -42,7 +46,12 @@ import Options.Applicative qualified as Opt
 import Options.Applicative (ParserResult (..))
 import Test.Hspec
 
-import Seal.Agent.Def.Types (AgentDefId, agentDefIdText, mkAgentDefId)
+import Seal.Agent.Def.Types
+  ( AgentDefId, mkAgentDefId
+#if !defined(REMOTE_ONLY_UNTRUSTED)
+  , agentDefIdText
+#endif
+  )
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
@@ -97,7 +106,12 @@ import Seal.Handles.Transcript
   , itwReadConversation, itwReadEntries, pendingCompletionCount
   , withIndexedTranscript )
 import Data.ByteString qualified as BS
-import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Session.Meta
+  ( SessionMeta (..)
+#if !defined(REMOTE_ONLY_UNTRUSTED)
+  , readSessionMeta
+#endif
+  )
 import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
 import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)

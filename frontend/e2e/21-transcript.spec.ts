@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
+import { openSession } from './sameFacts'
 
 type Entry = { id: string; direction: string; payload: { content?: { type: string; id?: string; name?: string }[] } }
 
@@ -74,7 +75,11 @@ test("a step's whole input shows; a message's entry shows as recorded, as a tree
 test('a link to a message or a step opens the session there, marked; Copy link puts it in the address', async ({ page }) => {
   const id = await session(page, 'tool: first', ...Array.from({ length: 6 }, (_, i) => `filler ${i}`))
   await page.setViewportSize({ width: 1200, height: 600 })
-  await page.goto(`/sessions/${id}?ui=new`)
+  // openSession, not a bare goto: it waits for the transcript to finish
+  // loading (section.transcript no longer aria-busy). A raw goto renders the
+  // page before the fetch resolves, so the message this test clicks was not
+  // there yet — under CI load that fetch took 18s and the click timed out.
+  await openSession(page, id)
   const t = transcript(page)
   const reply = t.getByRole('article').filter({ hasText: /Received:.*filler 5/ })
   await reply.getByRole('button', { name: 'Copy link to this message' }).click()
