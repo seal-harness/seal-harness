@@ -157,7 +157,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
     <main className="main" aria-label="Session">
       <PageHead
         className="session-head"
-        view={<ViewControl mode={mode} onChange={view.set} />}
+        view={<ViewControl mode={mode} onChange={view.set} beforeChange={() => captureRef.current?.()} />}
         sessionId={id}
         session={session}
         original={lists && session?.branchedFrom ? findSession(lists, session.branchedFrom) : undefined}

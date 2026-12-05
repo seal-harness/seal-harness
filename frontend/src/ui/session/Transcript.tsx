@@ -183,7 +183,11 @@ export function Transcript({
   const placedAt = useRef<number | null>(null)
   // The place the reader was at when they changed the view: captured while the
   // old rows are still on the page, restored after the new ones are drawn.
-  const captured = useRef<{ key: string; offset: number; keysBefore: readonly string[] } | null>(null)
+  const captured = useRef<{ at: 'end' } | { at: 'row'; key: string; offset: number; keysBefore: readonly string[] } | null>(null)
+  // The keys as last drawn. The capture effect's deps leave the rows out on
+  // purpose (a dependency on them would tear the keeper down), so it reads the
+  // list through this ref rather than a stale closure.
+  const keysNow = useRef<readonly string[]>([])
   // The row a link in the address leads to; it wins over the remembered place.
   const [anchor, setAnchor] = useState(() => anchorFromHash(window.location.hash))
   // Where to go once the rows are there: the row a link leads to, or the start of the session.
@@ -234,7 +238,11 @@ export function Transcript({
         const top = rowAtTop(scroller, content)
         // A pure read: touching the controller here would leave `prepared` set
         // on a no-op click and corrupt the next settle.
-        captured.current = top === null ? null : { ...top, keysBefore: keys }
+        // Following, or at the very end: stay there. Anything else is a row.
+        const gap = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+        captured.current = controller.mode() === 'following' || gap <= 2
+          ? { at: 'end' }
+          : top === null ? null : { at: 'row', ...top, keysBefore: keysNow.current }
       }
     }
     // Subscribed before the page's own subscription, so the place is taken
@@ -288,7 +296,8 @@ export function Transcript({
   const display = useMemo(() => withRevealed(shown, rows, revealed), [shown, rows, revealed])
   const open = useMemo(() => opennessOf(density, display), [density, display])
   const everything = density === 'everything'
-  const keys = display.map((r) => r.key)
+  const keys = useMemo(() => display.map((r) => r.key), [display])
+  keysNow.current = keys
   // The revealed row must survive the window and the reading keys, or the link
   // would show it for one frame and then drop it.
   const pinned = useMemo(() => {
@@ -461,20 +470,28 @@ export function Transcript({
   const goToCaptured = () => {
     const want = captured.current
     if (!want) return
-    captured.current = null
     const scroller = boxRef.current
     const content = contentRef.current
     if (!scroller || !content) return
-    const stand = placeAfter(want.keysBefore, keys, want.key)
-    if (stand === null) return
-    const at = keys.indexOf(stand)
-    if (at < 0) return
-    // Not mounted yet: bring it onto the page first, or there is nothing to measure.
-    if (rowTop(scroller, content, stand) === null) {
-      showRange(around(keys, at))
-      pending.current = null
-      keeper.current?.apply()
+    if (want.at === 'end') {
+      captured.current = null
+      keeper.current?.jumpToEnd()
+      return
     }
+    const stand = placeAfter(want.keysBefore, keys, want.key)
+    if (stand === null) {
+      captured.current = null
+      return
+    }
+    // Not on the page yet: widen the window around it and go on next render.
+    // `showRange` is not used here because it flushes synchronously, which a
+    // layout effect must not do.
+    if (rowTop(scroller, content, stand) === null) {
+      range.current = around(keys, keys.indexOf(stand))
+      redraw((n) => n + 1)
+      return
+    }
+    captured.current = null
     const top = rowTop(scroller, content, stand)
     if (top === null) return
     const offset = stand === want.key ? want.offset : 0

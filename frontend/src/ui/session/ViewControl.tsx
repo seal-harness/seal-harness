@@ -13,10 +13,21 @@ const HINT = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', cl
  * glance, and either is one click away. A click on the view already shown
  * reports nothing, so it can never leave the page in a state it was not in.
  */
-export function ViewControl({ mode, onChange }: { mode: ViewMode; onChange: (mode: ViewMode) => void }) {
+export function ViewControl({ mode, onChange, beforeChange }: {
+  mode: ViewMode
+  onChange: (mode: ViewMode) => void
+  /**
+   * Called before the view changes, while the rows it measures are still on the
+   * page. The transcript uses it to remember the reader's place: a layout
+   * effect cannot, because by then it would measure the new rows.
+   */
+  beforeChange?: () => void
+}) {
   const hint = useId()
   const pick = (next: ViewMode) => {
-    if (next !== mode) onChange(next)
+    if (next === mode) return
+    beforeChange?.()
+    onChange(next)
   }
   return (
     <>
