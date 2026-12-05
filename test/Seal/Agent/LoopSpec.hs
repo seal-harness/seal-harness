@@ -87,6 +87,20 @@ instance Provider ScriptProvider where
       (x:xs) -> writeIORef ref xs >> pure (Right x)
       [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
 
+-- | A provider that returns a scripted list of responses, one per call,
+-- and records the messages of every request it is given. Lets a test
+-- assert what the model actually saw on each request of a turn.
+newtype RecordingProvider = RecordingProvider (IORef [CompletionResponse], IORef [[Message]])
+
+instance Provider RecordingProvider where
+  listModels _ = pure (Right [])
+  complete (RecordingProvider (scriptRef, seenRef)) req = do
+    modifyIORef' seenRef (++ [crMessages req])
+    rs <- readIORef scriptRef
+    case rs of
+      (x:xs) -> writeIORef scriptRef xs >> pure (Right x)
+      [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
+
 -- | A provider that returns a scripted list of responses (one per call)
 -- and counts how many times it was called. Used to assert the loop does
 -- not recurse into a second LLM call after a mid-turn abort.
@@ -3554,6 +3568,166 @@ spec = describe "Seal.Agent.Loop" $ do
           resp = aggregateStreamEvents evs (StreamOutcome StopEnd (Usage 1 2))
           tools = [b | b <- rsContent resp, case b of CbToolUse{} -> True; _ -> False]
       tools `shouldBe` []
+
+  -- ── Mid-turn sub-agent completion delivery ─────────────────────────────
+  --
+  -- A background sub-agent's completion is appended to
+  -- @<sessionDir>/agent-completions.jsonl@ by the gateway. It used to be
+  -- drained only at the START of a turn ('Seal.Core.TurnEngine.runTurnBody'),
+  -- so a completion that arrived while a turn was already running had to
+  -- wait for the next turn. When the parent is mid-turn for a long time
+  -- (polling with a sleep, say) the model never learns its child finished
+  -- and keeps waiting — the stranding in session 20261204-040229-700, and
+  -- cause 1 in docs/plans/2026-10-22-subagent-completion-delivery-diagnosis.md.
+  --
+  -- The loop's drain point is the action 'runTurnWithCompletions' takes: the
+  -- turn engine passes 'readAndClearCompletions', which returns the pending
+  -- messages and empties the sidecar. The loop calls it before every model
+  -- request, so a completion lands in the very next request of the turn
+  -- that is already running.
+  describe "mid-turn sub-agent completions" $ do
+
+    it "a completion arriving mid-turn reaches the model in the next request" $ do
+      approvals <- newApprovalCache
+      seen <- newIORef ([] :: [[Message]])
+      -- The completion arrives WHILE the tool call runs — the shape of the
+      -- incident session, where the parent was inside a long `sleep` when
+      -- its three reviewers finished. Nothing may be delivered mid-call
+      -- (the turn is held by the opcode); it must arrive in the very next
+      -- request of the SAME turn.
+      pendingRef <- newIORef ([] :: [Message])
+      let enqueueCompletion =
+            writeIORef pendingRef [Message User [CbText "[subagent cto completed] status=CsCompleted"]]
+          caps = def { ccSend = \_ -> pure () }
+          stubOp = TrustedOpcode (OpName "PING") Trusted "p" (object []) (object [])
+                     (const (Right ())) False
+                    (\_ _ -> do
+                       liftIO enqueueCompletion
+                       pure (OpResult [TrpText "pong"] False Null))
+          script =
+            [ CompletionResponse
+                [CbToolUse (ToolCallId "t1") (OpName "PING") (object [])]
+                StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0)
+            ]
+      ref <- newIORef script
+      (h, _) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (RecordingProvider (ref, seen))
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = mkRegistry [stubOp]
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Full
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing
+                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                  , aeOnStop = Nothing
+                  , aeStopFanoutDone = stopFanoutDoneRef
+                  , aeOnToolCall = \_ _ -> pure ()
+                  , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeStreamTimeout = defaultStreamTimeoutConfig
+                  }
+      let drain = do
+            cs <- readIORef pendingRef
+            writeIORef pendingRef []
+            pure cs
+      runTestApp (runTurnWithCompletions env drain "hello" [])
+      reqs <- readIORef seen
+      -- The turn made two model requests: the first is what woke the loop,
+      -- the second follows the tool result. The completion must be in the
+      -- SECOND one — it arrived mid-turn and there is no third request.
+      length reqs `shouldBe` 2
+      case reqs of
+        [firstReq, secondReq] -> do
+          let textsOf = [ t | Message User blocks <- secondReq, CbText t <- blocks ]
+              isCompletion t = "cto completed" `T.isInfixOf` t
+          -- Not in the request already in flight when it arrived ...
+          ([ t | Message User blocks <- firstReq, CbText t <- blocks ])
+            `shouldSatisfy` not . any isCompletion
+          -- ... and exactly once in the next.
+          length (filter isCompletion textsOf) `shouldBe` 1
+        other -> expectationFailure ("expected 2 requests, got " <> show (length other))
+      -- The sidecar was drained: a third drain yields nothing.
+      readIORef pendingRef `shouldReturn` []
+
+    -- The turn engine already drains the sidecar once, at turn start, and
+    -- records a durable @subagent-completion@ entry for what it finds. The
+    -- loop's drain runs on the very first @go@ of the same turn, so the two
+    -- must not both deliver the same completion.
+    it "delivers a completion drained by the turn engine exactly once" $ do
+      approvals <- newApprovalCache
+      seen <- newIORef ([] :: [[Message]])
+      pendingRef <- newIORef
+        ([Message User [CbText "[subagent pm completed] status=CsCompleted"]] :: [Message])
+      let caps = def { ccSend = \_ -> pure () }
+          script = [ CompletionResponse [CbText "done"] StopEnd (Usage 0 0) ]
+      ref <- newIORef script
+      (h, _) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+                  { aeProvider = SomeProvider (RecordingProvider (ref, seen))
+                  , aeProviderLabel = "ollama"
+                  , aeModel = ModelId "m"
+                  , aeSystem = Nothing
+                  , aeRegistry = mkRegistry []
+                  , aeTranscript = h
+                  , aeBackend = localBackend
+                  , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+                  , aeCaps = caps
+                  , aeSession = either (error "sid") id (mkSessionId "s1")
+                  , aeMaxTurns = 8
+                  , aeChannel = "test"
+                  , aeMessageSource = Nothing
+                  , aeAutonomy = Full
+                  , aeApprovals = approvals
+                  , aeDebugRequestsPath = Nothing
+                  , aeDebugResponsePath = Nothing
+                  , aeOnEntry = pure ()
+                  , aeMaxModelRetries = 3
+                  , aeRetryBaseDelayMs = 1000
+                  , aeOnUserMessage = Nothing
+                  , aeOnStop = Nothing
+                  , aeStopFanoutDone = stopFanoutDoneRef
+                  , aeOnToolCall = \_ _ -> pure ()
+                  , aeOnTextDelta = Nothing
+                  , aeOnDemandSchemas = False
+                  , aeLogPath = Nothing
+                  , aeAbortFlag = testAbortFlag
+                  , aeRepeatTrack = testRepeatTrack
+                  , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeStreamTimeout = defaultStreamTimeoutConfig
+                  }
+          drain = do
+            cs <- readIORef pendingRef
+            writeIORef pendingRef []
+            pure cs
+      runTestApp (runTurnWithCompletions env drain "hello" [])
+      reqs <- readIORef seen
+      case reqs of
+        [r] ->
+          length [ () | Message User blocks <- r
+                       , CbText t <- blocks
+                       , "pm completed" `T.isInfixOf` t ] `shouldBe` 1
+        other -> expectationFailure ("expected 1 request, got " <> show (length other))
 
 -- | A Telegram 'MessageSource' for the requestMeta tests.
 requestMetaSampleSource :: Maybe Text -> MessageSource

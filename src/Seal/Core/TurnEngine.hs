@@ -57,7 +57,7 @@ import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Types (adSystem, AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
-import Seal.Agent.Loop (runTurnWithAttachments, defaultMaxTokens)
+import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
 import Seal.Attachment (AttachmentRef)
 import Seal.Agent.PromptParts (injectAvailableAgents, injectStaticGuidance, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
@@ -973,7 +973,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
           }
     recordHandoff tHandle (IndexedTranscriptWrite fullMsgs entry)
   eResult <- withExceptionLoggingRef (tdLogger td) (Just (sessionLogPath paths sid)) "turn" $
-    runApp appEnv (runTurnWithAttachments env t attachments)
+    runApp appEnv (runTurnWithCompletions env (readAndClearCompletions paths sid) t attachments)
   -- [completion-diag] A completion still sitting in the sidecar when the
   -- turn ends may have no delivery scheduled: the idle wake-up was skipped
   -- because a turn was in flight, and nothing may pick the message up until

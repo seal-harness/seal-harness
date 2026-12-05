@@ -5,6 +5,7 @@
 module Seal.Agent.Loop
   ( runTurn
   , runTurnWithAttachments
+  , runTurnWithCompletions
   , defaultMaxTokens
   , gateRePromptLimit
   , ChildStopKind (..)
@@ -200,7 +201,25 @@ runTurn env userText = runTurnWithAttachments env userText []
 -- one 'CbAttachment' per attachment, then the text (left out when empty, so
 -- an attachments-only message sends no empty text block).
 runTurnWithAttachments :: AgentEnv -> Text -> [AttachmentRef] -> App ()
-runTurnWithAttachments env userText attachments = do
+runTurnWithAttachments env = runTurnWithCompletions env (pure [])
+
+-- | 'runTurnWithAttachments' with a drain for background sub-agent
+-- completions.
+--
+-- @drainCompletions@ is called before EVERY model request, so a sub-agent
+-- that finishes while the turn is already running is delivered in the next
+-- request of that same turn. Draining only at turn start
+-- ('Seal.Core.TurnEngine.runTurnBody') left a completion that arrived
+-- mid-turn waiting for the next turn — and when the parent was polling for
+-- it, no next turn ever came. That is the stranding in
+-- @docs/plans/2026-10-22-subagent-completion-delivery-diagnosis.md@ §4
+-- (session 20261204-040229-700: three completions, never delivered).
+--
+-- The drained messages are carried in the loop's own conversation rather
+-- than written to the transcript behind its back, so the writer's
+-- positional diff stays aligned by construction (diagnosis §6, option C).
+runTurnWithCompletions :: AgentEnv -> IO [Message] -> Text -> [AttachmentRef] -> App ()
+runTurnWithCompletions env drainCompletions userText attachments = do
   -- Clear the per-turn abort flag at turn entry, before any tool call; a
   -- mid-turn abort keeps the flag set until the next turn begins. A Stop
   -- that arrived after this message was accepted (while the turn waited
@@ -335,7 +354,12 @@ runTurnWithAttachments env userText attachments = do
             <$> uioReadUpload (uieUntrustedIO (aeUIOEnv env)) name limit
       }
     go :: ImageCache -> Int -> Int -> [Message] -> App ()
-    go ic n l m = goWithRetry ic n l m (aeMaxModelRetries env)
+    go ic n l m = do
+      -- Deliver any sub-agent completion that arrived since the last
+      -- request (see 'runTurnWithCompletions').
+      completions <- liftIO drainCompletions
+      let m' = if null completions then m else m <> completions
+      goWithRetry ic n l m' (aeMaxModelRetries env)
 
     goWithRetry :: ImageCache -> Int -> Int -> [Message] -> Int -> App ()
     goWithRetry _ 0 _ msgs _ = liftIO $ do
