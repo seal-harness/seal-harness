@@ -213,11 +213,14 @@ other `.page-head` users are untouched.
 `Transcript.test.tsx` (new; mount with a `TranscriptStore` over fixed rows, the
 way `Transcript.browser.test.tsx` does):
 1. `density="readable"`: no steps row, no preamble, **no `Thinking` control at
-   all** (not merely no text — `getByRole('button', { name: 'Thinking' })` is
-   null), and no thinking text. The design's §10 wiring must be
-   `show={density === 'everything' || row.key === open.thinking}`, *not*
-   `|| hasThinking(row)`, which would render a closed control and violate
-   "absent, not collapsed".
+   all** for a reply that **has prose** (`getByRole('button', { name: 'Thinking' })`
+   is null; no thinking text). The design's §10 wiring must be
+   `show={density === 'everything' || row.key === open.thinking || row.text.trim() === ''}`
+   — *not* `|| hasThinking(row)`, which would put a closed control on prose
+   replies and violate "absent, not collapsed".
+1a. `density="readable"`, **two prose-less replies**: the newest shows its
+   thinking **expanded**, the earlier one shows a **closed** `Thinking` control.
+   Neither renders a bare meta line — this is the DoD 7 / A1a regression test.
 2. `density="everything"`: the steps row is present **and its list is open**
    (round-2 CTO blocker), the preamble is present **and open**, and the thinking
    text is visible.
@@ -378,9 +381,10 @@ Wait for what the page shows, never a fixed time.
 
 **Files** (paths are under `frontend/`, as everywhere else):
 `e2e/21-transcript.spec.ts`, `e2e/03-new-app.spec.ts`, `e2e/13-fork.spec.ts`,
-`e2e/13-large-results.spec.ts`, `e2e/22-composer.spec.ts`.
+`e2e/13-large-results.spec.ts`, `e2e/22-composer.spec.ts`,
+`e2e/35-transcript-notes.spec.ts`.
 
-**Readable is the default, and five existing specs assume the old all-visible
+**Readable is the default, and six existing specs assume the old all-visible
 default.** `make e2e` runs the whole directory (`playwright.config.ts:19`), so
 the branch cannot go green until these are updated. Each one must first click
 **Everything**, which is the honest repair: the spec is testing steps and
@@ -388,6 +392,7 @@ preamble rows, and that is what Everything is for. Verified locations:
 
 | Spec | What breaks |
 |---|---|
+| `35-transcript-notes.spec.ts:83-91` | asserts a loaded skill's `group` is visible and opens to its `<pre>` — a `preamble` row, which Readable never keeps |
 | `21-transcript.spec.ts:41-42` | clicks the `Thinking` button and expects its text |
 | `21-transcript.spec.ts:44-48` | `group` named `System prompt` and `Tools` (preambles) |
 | `21-transcript.spec.ts:56` | clicks `/2 steps/` |
@@ -518,6 +523,8 @@ before acceptance.
 | 11 | "Every `Work*` scene gets an Everything click" is impossible for `WorkFirstSession` and `WorkFork`, and dropped for `WorkNarrowList` | Feasibility | Fixed: **new Unit 10** names the scenes that do need it and why the others cannot |
 | 12 | `WorkReadable` cannot be created: `scene.ts:78` throws for a name absent from `manifest.json`, and no reference artefacts exist | Feasibility | Fixed: Unit 10 defers the scene to a follow-up issue; the operator's "keep it" is honoured as a filed issue, not a silent omission |
 | 13 | No rollback/backward-compatibility statement | Completeness | Fixed: §Rollback above |
+| 14 | An earlier prose-less turn renders a bare meta line: A1 keeps the row, A3 closes its thinking, DoD 7 says no empty rows | Scope (round 2) | Fixed by **A3a**: a non-newest prose-less reply keeps its thinking **closed**, per the operator's own word "collapse". Design §6 table, requirements A3a, Unit 6 test 1a |
+| 15 | Unit 9 missed `35-transcript-notes.spec.ts:83-91` (a loaded skill's preamble asserted visible) | Scope (round 2) | Fixed: added to Unit 9's repair list |
 
 Two reviewer claims were **rejected after checking the source**:
 

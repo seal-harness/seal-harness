@@ -1,4 +1,18 @@
 # Transcript View Density — Requirements
+**A3. Only the newest thinking is expanded, and it slides.** At most **one**
+thinking block is expanded in Readable: the newest one there is. When a new
+thinking block appears below, the previous one collapses and the new one
+expands — so a long session is a moving window of thought, not an ever-growing
+wall of it. Everything is unaffected: every thinking block is expanded there.
+
+**A3a. "Collapse", not "remove".** A thinking block that has slid out of the
+newest position stays on the page as a **closed one-line "Thinking"** control.
+This matters for a turn that wrote no prose: without it the turn would render
+nothing but a timestamp, which is the empty row the whole feature exists to
+remove. So in Readable, a reply with prose shows no thinking line at all; a
+prose-less reply always shows one, expanded if it is the newest and closed
+otherwise.
+
 
 **Status**: approved & frozen (2026-12-05, operator: "defaults"), amended 2026-12-05 (operator: two changes, see Amendment).
 **Branch**: `web/transcript-view-density`

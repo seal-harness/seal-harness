@@ -296,17 +296,23 @@ collapsed view hides. A test asserts it (§10).
 
 ## 6. What `Thinking` does in Readable
 
-**How A1 and A3 combine.** A1 says a prose-less ending shows its thinking; A3
-says at most one thinking block is expanded, the newest. They do not conflict —
-they are the same block whenever the newest thinking is on a prose-less ending,
-which is the common case in a tool-heavy run. Read it as one rule:
+**How A1 and A3 combine.** A1 says a prose-less turn shows its thinking; A3 says
+at most one thinking block is *expanded*, the newest. Read as one rule:
 
-> In Readable, the newest thinking block in the list is expanded; every other
-> one is closed, and a reply with prose shows no thinking line at all.
+| The agent reply | Readable shows |
+|---|---|
+| has prose | the prose; **no** thinking line (DoD 2's "not shown at all") |
+| no prose, is the newest | its thinking, **expanded** |
+| no prose, is not the newest | its thinking, **closed** — one line, not an empty row |
+| no prose, stopped | the "Stopped at …" marker |
 
-So nothing is "expanded because it has no prose" *and* nothing else is expanded
-at the same time. Reading a long session is a single moving window of thought,
-which is the cost the operator named when accepting A1.
+The third row is what reconciles A1 with DoD 7. The operator said the previous
+block should **collapse**, not disappear, and collapse is exactly what keeps a
+turn from reducing to a bare meta line. A first draft of this section said
+thinking was absent except the newest, which left every earlier prose-less turn
+rendering nothing at all; the plan review gate caught it. A long session is
+therefore one moving window of *expanded* thought, with earlier thought one
+click away.
 
 `MessageRow` keeps rendering; its `Thinking` child takes `show`. In Readable
 `show` is false and `Thinking` returns `null` — thinking is **absent**, not
@@ -601,9 +607,20 @@ bug in this file.
    to `MessageRow` → `Thinking`:
 
    ```tsx
-   show={density === 'everything' || row.key === open.thinking}
+   show={density === 'everything' || row.key === open.thinking || row.text.trim() === ''}
    open={density === 'everything' || row.key === open.thinking}
    ```
+
+   The `row.text.trim() === ''` term is load-bearing: it stops a **prose-less
+   reply that is not the newest** from becoming an empty row. The operator's
+   words were "collapse the previous one", not "remove it" — so a thinking block
+   that has slid out of the newest position stays **present and closed**, and a
+   reply whose only content is thinking always draws its one-line `Thinking`
+   control. Without this term it would draw nothing but its `.msg-meta` line,
+   breaking DoD 7 and amendment A1.
+
+   A reply that *has* prose shows no thinking in Readable at all, which keeps
+   DoD 2's "not shown at all" for the ordinary case.
 
    **Not** `|| hasThinking(row)`. That was a bug in an earlier revision of this
    section: it would render a closed `Thinking` control on every kept reply that
