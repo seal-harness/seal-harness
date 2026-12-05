@@ -15,9 +15,9 @@
    Only the final reply and a failed turn's card report failures there;
    debugging a turn means switching to Everything.
 
-## Amendment (2026-12-05, operator — scope change, approved)
+## Amendments (2026-12-05, operator — scope changes, approved)
 
-Two changes the operator made after reading the design review:
+Three changes the operator made after reading the design review:
 
 **A1. A turn never reduces to nothing.** If the turn's final agent message has
 no prose — it thought and called tools but wrote nothing — Readable shows that
@@ -25,6 +25,12 @@ message **with its thinking expanded**. This replaces "A reply whose only
 content is thinking is not shown" below, and means thinking is *not* always
 absent in Readable: it is absent except on the final message of a turn that
 produced no prose. A turn therefore always carries at least one visible row.
+
+**A3. Only the newest thinking is expanded, and it slides.** At most **one**
+thinking block is expanded in Readable: the newest one there is. When a new
+thinking block appears below, the previous one collapses and the new one
+expands — so a long session is a moving window of thought, not an ever-growing
+wall of it. Everything is unaffected: every thinking block is expanded there.
 
 **A2. `SHOW_HUMAN` messages are always kept.** The agent's own direct messages
 to the reader are never hidden by Readable, however many a turn has and

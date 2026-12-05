@@ -124,14 +124,60 @@ it is kept and Readable shows the reply as it is written.
 ## 3. Openness — `core/transcript/openness.ts`
 
 ```ts
-export type Openness = { thinking: boolean; steps: boolean; preamble: boolean }
-export const opennessOf = (mode: ViewMode): Openness =>
-  mode === 'everything' ? { thinking: true, steps: true, preamble: true }
-                        : { thinking: false, steps: false, preamble: false }
+export type Openness = {
+  /** Every step list and preamble is open. */
+  all: boolean
+  /** The key of the one agent row whose thinking is expanded, in Readable; null in Everything. */
+  thinking: string | null
+}
+export const opennessOf = (mode: ViewMode, rows: readonly TranscriptRow[]): Openness =>
+  mode === 'everything' ? { all: true, thinking: null } : { all: false, thinking: newestThinking(rows) }
 ```
 
 Two modes must not mean two ad-hoc booleans threaded through JSX; they mean one
 mapping that can be unit-tested without a DOM.
+
+### Amendment A3 — one moving window of thought
+
+The operator's rule: in Readable **at most one** thinking block is expanded, and
+it is the newest. As a new one appears below, the previous collapses. So the
+`open` state of a thinking block is not local to the block — it is *derived from
+the row list*, which is why it belongs here and not in `Thinking`'s `useState`.
+
+```ts
+/** The key of the last row in `rows` that has thinking; null when none has. */
+export function newestThinking(rows: readonly TranscriptRow[]): string | null
+```
+
+One backward scan, `O(n)`, no allocation. "Newest" is by position in the
+displayed list, so it follows the reply being written: while a new turn streams,
+the row that gains thinking becomes the newest and the previous block collapses
+in the same render. A row that keeps thinking but is later filtered out simply
+stops being the newest.
+
+This is why `Thinking` takes its expanded state **as a prop** rather than owning
+it: a component cannot collapse itself because a sibling appeared below it.
+
+**The reader's own toggle must survive a re-render, but not a slide.** `Thinking`
+keeps a `useState` seeded from the prop and re-seeds only when the *prop*
+changes — the `if (opened !== was)` shape `Disclosure` already uses, made
+two-way:
+
+```tsx
+const [open, setOpen] = useState(opened)
+const [was, setWas] = useState(opened)
+if (opened !== was) { setWas(opened); setOpen(opened) }   // both directions: A3 must close
+```
+
+A reader who expands an older thinking block keeps it expanded through any
+number of renders; it closes only when the newest thinking moves elsewhere —
+exactly A3's rule, and the one thing allowed to override them. A streaming reply
+updating on every chunk does not flip any block, because `opened` for it stays
+true while it is newest.
+
+`Thinking` stays distinct from `Disclosure` on purpose: `Disclosure` is open-only
+(a link opens it; nothing closes it from outside), which is still right for
+preambles. Only `Thinking` needs the two-way seed.
 
 **Revised from round 1 (S5): the view change mounts and unmounts, it does not
 re-seed.** Revision 1 proposed re-seeding `useState` inside `Disclosure`,
@@ -249,6 +295,18 @@ time and `steps.ts:83` sets `parts: null` — so Everything cannot open what the
 collapsed view hides. A test asserts it (§10).
 
 ## 6. What `Thinking` does in Readable
+
+**How A1 and A3 combine.** A1 says a prose-less ending shows its thinking; A3
+says at most one thinking block is expanded, the newest. They do not conflict —
+they are the same block whenever the newest thinking is on a prose-less ending,
+which is the common case in a tool-heavy run. Read it as one rule:
+
+> In Readable, the newest thinking block in the list is expanded; every other
+> one is closed, and a reply with prose shows no thinking line at all.
+
+So nothing is "expanded because it has no prose" *and* nothing else is expanded
+at the same time. Reading a long session is a single moving window of thought,
+which is the cost the operator named when accepting A1.
 
 `MessageRow` keeps rendering; its `Thinking` child takes `show`. In Readable
 `show` is false and `Thinking` returns `null` — thinking is **absent**, not
@@ -538,8 +596,12 @@ bug in this file.
 3. `const display = revealed ? spliceRevealed(shown, revealed, rows) : shown`;
 4. uses `display` for rendering and `display`'s keys for `keys`, the window,
    reading keys, `EdgeLine` and `JumpToLatest` counts;
-5. passes `thinking={opennessOf(density).thinking}` to `MessageRow`, and the
-   per-row open flags for a revealed row.
+5. computes `const open = opennessOf(density, display)` once and passes
+   `open.all` to `StepsRow`/`PreambleRow` as `openDefault`, and
+   `show={density === 'everything' || hasThinking(row)}` plus
+   `open={row.key === open.thinking || density === 'everything'}` to
+   `MessageRow` → `Thinking` (amendment A3). One `newestThinking` scan per
+   render, not one per row.
 
 `keys` is `useMemo`'d on `display`; `target` resolves against unfiltered `rows`
 (§7). The empty-state check becomes `display.length === 0` (round-1 S4), so a
@@ -589,6 +651,11 @@ Unit (`core/`, Vitest):
   only last (A2); a turn of tools only, with no agent message at all, still
   yields no row — §12's risk note covers that shape.
 - `openness.test.ts` — the two mappings.
+  **Amendment A3:** `newestThinking` returns the last row with thinking; null
+  when none; null in Everything (all open instead); with two thinking rows only
+  the second is expanded; when a third arrives the second **closes** and the
+  third opens — the slide, which is the whole point; a prose-less ending that is
+  newest is expanded (A1 ∩ A3).
 - `view.test.ts` — parse/default/round-trip/storage-failure, including
   `'Everything'` and `'"everything"'` → `readable`.
 - `reveal.test.ts` — step anchor; preamble anchor; already-shown anchor; no
@@ -623,6 +690,9 @@ UI (jsdom):
 - `PageHead.test.tsx` ⬅ (**DoD 1**) — the control renders inside `.page-head`,
   in both the boxed and slim layouts, and the group carries `aria-describedby`.
 - `MessageRow.test.tsx` — thinking absent in Readable, open in Everything.
+  **A3:** with `open={false}` the thinking text is not in the DOM; with
+  `open={true}` it is; flipping `open` false→true expands, and true→false
+  **collapses** — the seed is two-way for `Thinking`, unlike `Disclosure`.
 - `StepsRow.test.tsx` (new file — none exists today) — the step list opens with
   Everything; a step's own Show input / Show result stays independent.
 - `StepsRow.test.tsx` / `PreambleRow.test.tsx` — `openDefault` seeds the initial
@@ -712,16 +782,22 @@ Add that click, add a `WorkReadable` scene, and re-approve once, by a person.
 | 28 | The revealed row is evicted by `nextRange`/`fix` (blocker 3) | Architect | IN SCOPE | §7 pins it |
 | 29 | No capture on the cross-tab path (B4) | Architect | IN SCOPE | §8 documents the anchor-shift fallback + test |
 | 30 | `SHOW_HUMAN` rows are `from: 'agent'`, so a turn's direct addresses to the reader are hidden unless one is the closing reply | PM | NEW REQUIREMENT | **awaiting operator** — the frozen text authorises the current rule ("the last agent message before each of your messages") |
+| 31 | A1's expanded thinking on every prose-less turn is a lot of text on a long session | operator (on reading the design) | APPROVED AMENDMENT | **A3** — at most one thinking block expanded, the newest; the previous collapses as the next appears |
+| 32 | A2 needs a marker to tell a `SHOW_HUMAN` row from an ordinary reply | orchestrator (self-check) | IN SCOPE | §2 adds `shown?: true` to `MessageRow`; key-shape sniffing rejected |
 
-### Awaiting the operator (one line each)
+### Decided by the operator
 
-1. **§10's empty-state copy** — "Nothing to read here. This session's turns left
-   no message for this view to show. [Show everything]" — accept, or give
-   different words.
-2. **Finding 30** — should Readable keep every `SHOW_HUMAN` message always (the
-   agent's direct words to the reader), or only when one happens to be the
-   turn's closing reply, as the frozen requirement says? Default: **keep the
-   frozen rule**; changing it is a scope change to requirement §Behaviour 2.
+Both open questions were answered on 2026-12-05, and both changed the feature:
+
+1. **Finding 30 → amendment A2.** `SHOW_HUMAN` messages are always kept.
+2. **Empty state → §10.** The operator's own words for it were "show the last
+   non-tool-call step"; asked which of four readings they meant, they chose
+   *the turn's last agent message with its thinking expanded*, which became
+   amendment **A1**, and the empty-state sentence in §10 remains as written.
+   On reading it back they then added **A3** — only the newest thinking expanded
+   — which is why A1 and A3 are stated together in §6.
+
+Nothing is outstanding from the review.
 | 17 | "a permalink to a thinking block" — thinking carries no anchor | orchestrator (self-check) | CONSTRAINT CORRECTION | the requirement named a row type that cannot be linked (no `RowTools` on `Thinking`); §7 stays kind-agnostic and simply never sees one |
 
 ## 14. Out of scope, restated
