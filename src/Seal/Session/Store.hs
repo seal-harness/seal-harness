@@ -14,6 +14,9 @@ module Seal.Session.Store
   , listArchivedSessions
   , listChildSessions
   , updateSessionArchived
+  , writeFileAtomic0600
+  , readSessionStatus
+  , updateSessionStatus
   , defaultSessionSelection
   , resolveDefaultAgent
   , initSession
@@ -29,8 +32,11 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
+import Control.Exception (IOException, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Aeson (encode)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -39,10 +45,12 @@ import Data.Maybe (catMaybes, fromMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Text.Encoding.Error (lenientDecode)
 import Data.Time
   ( UTCTime (..), defaultTimeLocale, diffTimeToPicoseconds, formatTime, getCurrentTime )
 import System.Directory
-  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
+  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist
   , listDirectory, removeFile, renameFile )
 import System.FilePath ((</>), takeBaseName, takeDirectory)
 import System.IO
@@ -54,11 +62,13 @@ import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkA
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
   ( SealPaths, agentSessionDir, sessionArchivedMarkerPath
-  , sessionMetaPath, sessionsRoot )
+  , sessionMetaPath, sessionStatusPath, sessionsRoot )
 import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
 import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Config.Machines (MachineName)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Status
+  ( SessionStatus (..), parseSessionStatus, sessionStatusWire )
 import Seal.Store.Markdown (decodeDoc, fmLookup)
 import Seal.Tools.Exec.WorkdirFs (WorkdirFs)
 import Seal.Util.StrictIO (decodeFileStrict)
@@ -154,6 +164,146 @@ writeMetaFileAtomic path meta = do
   hClose h
   setFileMode tmp 0o600
   renameFile tmp path
+
+-- | Write @bs@ to @path@ atomically: create the containing directory (0700),
+-- write a unique temp file in it, chmod the temp file 0600, rename it over the
+-- destination.
+--
+-- __Two distinct security properties, neither redundant.__
+--
+--   * The /temp side/'s property is @O_EXCL@, not uniqueness.
+--     'openBinaryTempFile' opens with @O_CREAT|O_EXCL@, so a pre-planted symlink
+--     at a guessed temp name makes the open fail ("already exists") instead of
+--     being followed and written through. "Unique per call" only describes the
+--     anti-collision purpose, which matters because concurrent handlers write
+--     this file.
+--   * The /destination side/'s property is the rename's no-follow:
+--     'renameFile' unlinks a symlink sitting at @path@ and puts the new inode in
+--     its place, rather than following it and writing into whatever the link
+--     pointed at.
+--
+-- The write's safety rests on those two together with the 0700 directory, not on
+-- any one of them.
+--
+-- The directory is re-chmod'd 0700 on every write, so an operator-widened
+-- session directory is narrowed on each save. That is what 'writeMetaFileAtomic'
+-- already does for @session.json@; matching it keeps one rule for both files.
+writeFileAtomic0600 :: FilePath -> ByteString -> IO ()
+writeFileAtomic0600 path bs = do
+  let dir = takeDirectory path
+  createDirectoryIfMissing True dir
+  setFileMode dir 0o700
+  (tmp, h) <- openBinaryTempFile dir (takeBaseName path <> ".tmp")
+  BS.hPut h bs
+  hClose h
+  setFileMode tmp 0o600
+  renameFile tmp path
+
+-- | Read a session's status. __Total by construction: no throw path at all.__
+--
+-- Resolution order — the existence of the status file decides whether the
+-- legacy marker is consulted /at all/:
+--
+-- 1. something exists at the status path ('doesPathExist', which is true for a
+--    directory as well as a regular file): 'parseSessionStatus' of its contents
+--    after 'T.stripEnd', falling back to 'StActive' when the word is unknown or
+--    the path cannot be read.
+-- 2. no status file, @archived@ marker present (a session archived before
+--    statuses existed): 'StDone'.
+-- 3. neither: 'StActive'.
+--
+-- An existing-but-unreadable status file — bad permissions, invalid UTF-8, or a
+-- directory where the file goes — yields 'StActive'. None of them falls through
+-- to the marker: a status file shadows the marker, which is what makes "set
+-- Active" un-park a legacy-archived session without deleting anything. Note the
+-- gate is 'doesPathExist' rather than 'doesFileExist' precisely because
+-- 'doesFileExist' is false for a directory, which would let that case slip
+-- through to rule 2.
+--
+-- @T.stripEnd@ runs before the parser because the writer appends a single
+-- newline (see 'updateSessionStatus'); without it every status ever written
+-- would read back as 'StActive', a total no-op. Stripping all trailing
+-- whitespace also tolerates a hand-edited file (@\"done\\n\\n\"@).
+--
+-- The read goes through 'ByteString' and 'lenientDecode' rather than
+-- 'Data.Text.IO.readFile', which throws 'UnicodeException' on invalid UTF-8 — an
+-- exception class an 'IOException'-only handler would miss, while a handler wide
+-- enough to cover both would also swallow async exceptions. This runs on the
+-- list-render path for every session, so one unreadable directory must not take
+-- the sidebar down; having no throw path is how that is guaranteed rather than
+-- hoped for. A read that nonetheless fails (a @chmod 000@ file passes
+-- 'doesFileExist' but cannot be opened) is caught at 'IOException' only.
+readSessionStatus :: SealPaths -> SessionId -> IO SessionStatus
+readSessionStatus paths sid = do
+  let sp = sessionStatusPath paths sid
+  -- 'doesPathExist', NOT 'doesFileExist': 'doesFileExist' is False for a
+  -- directory, so a directory sitting where the status file goes would look
+  -- absent and fall through to the legacy marker. Any inode at this path means
+  -- "a status was written here", so it shadows the marker whatever it turns out
+  -- to be — which is the precedence rule this whole read rests on.
+  present <- doesPathExist sp
+  if present
+    then do
+      mBytes <- try (BS.readFile sp) :: IO (Either IOException ByteString)
+      case mBytes of
+        -- The status file EXISTS, so it shadows the legacy marker whatever it
+        -- holds. An unknown word, an empty file, a directory or a read failure
+        -- all resolve to 'StActive'; none of them consults the marker. That is
+        -- the branch that makes "set Active" un-park a legacy-archived session
+        -- without deleting anything.
+        Right bs ->
+          case parseSessionStatus (T.stripEnd (TE.decodeUtf8With lenientDecode bs)) of
+            Just s' -> pure s'
+            Nothing -> pure StActive
+        -- Also covers EISDIR: reading a directory fails at the handle level.
+        Left _ -> pure StActive
+    -- No status file at all: the legacy marker is the only evidence there is.
+    else do
+      legacy <- doesFileExist (sessionArchivedMarkerPath paths sid)
+      pure (if legacy then StDone else StActive)
+
+-- | Set a session's status. The result distinguishes the two failures so that
+-- 404 keeps exactly one meaning:
+--
+--   * @Right True@ — written.
+--   * @Right False@ — no @session.json@ on disk, so there is no such session
+--     (the caller surfaces 404).
+--   * @Left e@ — the session exists but the write failed (the caller surfaces
+--     500 with a fixed message).
+--
+-- A bare 'Bool' could not carry that distinction, and the alternatives are both
+-- wrong: letting the 'IOException' escape skips the frontend's rollback, while
+-- folding it into 'False' would report "session not found" — a fabricated fact
+-- about the session — in response to a full disk. Only 'IOException' is caught:
+-- that is what 'writeFileAtomic0600' can raise, and it deliberately does not
+-- swallow async exceptions.
+--
+-- Ordering is load-bearing. The @session.json@ existence check comes __before__
+-- any directory creation, so a status set against an unknown id creates no
+-- directory and no file. The check is existence, not decodability: a corrupt
+-- @session.json@ is skipped by 'listSessions', so a status write against one
+-- succeeds and writes a file no list will surface. That is accepted — the
+-- alternative is refusing to set a status on a session whose transcript still
+-- reads, which is worse — but it is a decision, not an oversight.
+--
+-- 'StActive' is __written__ as the word @active@ rather than deleting the file,
+-- and no branch deletes the legacy marker. Writing the word means (a) every
+-- write is the same code path, so there is no "delete" branch to get wrong, and
+-- (b) the marker survives for its other two readers — 'listArchivedSessions'
+-- (the previous app's archived list) and @SESSION_MANAGE@ / @SESSION_SEARCH@
+-- @archived=true@ — while the status file shadows it for this feature's read.
+updateSessionStatus :: SealPaths -> SessionId -> SessionStatus -> IO (Either Text Bool)
+updateSessionStatus paths sid status = do
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure (Right False)
+    else do
+      result <- try (writeFileAtomic0600 (sessionStatusPath paths sid) word)
+      pure $ case result of
+        Right () -> Right True
+        Left e -> Left ("status write failed: " <> T.pack (show (e :: IOException)))
+  where
+    word = TE.encodeUtf8 (sessionStatusWire status <> "\n")
 
 -- | All non-archived sessions, newest 'smLastActive' first. Corrupt/undecodable
 -- session.json files are silently skipped (a partial write never breaks the

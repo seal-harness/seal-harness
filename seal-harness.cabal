@@ -220,6 +220,7 @@ library
         Seal.Session.Branch
         Seal.Session.Machine
         Seal.Session.Meta
+        Seal.Session.Status
         Seal.Session.Store
         Seal.Session.Workdir
         Seal.Session.Search
@@ -690,6 +691,7 @@ test-suite tests
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
         Seal.Session.MetaSpec
+        Seal.Session.StatusSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec
         Seal.Session.SearchSpec
