@@ -1,6 +1,7 @@
 import { formatAge } from '../time'
 import type { SessionInfo } from '../wire/session'
-import { groupSessions, markListed, noSessions, originParts, sessionKind, sessionOrigin, startedText } from './list'
+import { groupSessions, markListed, noSessions, originParts, sessionKind, sessionOrigin, startedText, visible } from './list'
+import { HISTORY_WINDOWS } from './history'
 import type { Lists, ParkingStatus } from '../wire/session'
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
@@ -171,4 +172,64 @@ it('says who started a session: the browser, an agent or a chat channel', () => 
   expect(startedText(s('a', '', { machine: 'local' }))).toBe('Started in the web app · on local')
   expect(startedText(s('a', '', { channel: 'agent', agent: 'Coder' }))).toBe('Started by an agent · Coder')
   expect(startedText(s('a', '', { channel: 'telegram', repoUrl: 'git@github.com:x/seal.git' }))).toBe('Started from Telegram · seal')
+})
+
+// Requirement 9: the history window. It governs Active-without-a-tab, Done and
+// Canceled; never Backlog; never a session with an open tab or one waiting for a
+// person. `now` is passed in, so none of this needs a frozen clock.
+const weeks = (n: number) => Date.parse('2026-11-25T12:00:00Z') - n * 7 * 24 * 60 * 60 * 1000
+const NOW = weeks(0)
+const ids = (rows: SessionInfo[]) => rows.map((r) => r.id)
+const ago = (n: number) => new Date(weeks(n)).toISOString()
+
+const groupsOf = (extra: Partial<Lists> = {}) => groupSessions(listsOf([
+  s('recent', ago(0)),
+  s('old', ago(40)),
+  s('parked', ago(400), { sessionStatus: 'backlog' }),
+  s('finished', ago(40), { sessionStatus: 'done' }),
+  s('dropped', ago(40), { sessionStatus: 'canceled' }),
+], extra))
+
+it('the window never thins the Backlog: not decaying is what Backlog is for', () => {
+  const g = groupsOf()
+  expect(ids(g.backlog)).toEqual(['parked'])
+  for (const w of HISTORY_WINDOWS) expect(ids(visible(g, w, NOW, new Set()).backlog)).toEqual(['parked'])
+})
+
+it('the window thins Active, Done and Canceled alike', () => {
+  const g = groupsOf()
+  expect(ids(g.active)).toEqual(['recent', 'old'])
+  const today = visible(g, 'today', NOW, new Set())
+  expect(ids(today.active)).toEqual(['recent'])
+  expect(ids(today.done)).toEqual([])
+  expect(ids(today.canceled)).toEqual([])
+  expect(ids(visible(g, 'month', NOW, new Set()).done)).toEqual([])
+  expect(ids(visible(g, 'all', NOW, new Set()).done)).toEqual(['finished'])
+  expect(ids(visible(g, 'all', NOW, new Set()).canceled)).toEqual(['dropped'])
+})
+
+it('a tabbed or waiting Done session stays at every setting: closing the tab is the lever', () => {
+  const g = groupsOf()
+  expect(ids(visible(g, 'today', NOW, new Set()).done)).toEqual([])
+  // An open tab keeps it listed under Done: its badge says it is still open.
+  expect(ids(visible(g, 'today', NOW, new Set(['finished'])).done)).toEqual(['finished'])
+  // So does waiting for a person — and that half is derivable without a parameter.
+  const waiting = groupSessions(listsOf([
+    s('finished', ago(40), { sessionStatus: 'done' }),
+  ], { needsYouSessionIds: ['finished'] }))
+  expect(ids(waiting.done)).toEqual(['finished'])
+  expect(ids(visible(waiting, 'today', NOW, new Set()).done)).toEqual(['finished'])
+  // A tabbed Active session is kept too, so its badge never loses its row.
+  expect(ids(visible(g, 'today', NOW, new Set(['old'])).active)).toEqual(['recent', 'old'])
+})
+
+it('all is the identity for every section it is allowed to touch', () => {
+  const g = groupsOf()
+  const all = visible(g, 'all', NOW, new Set())
+  expect(all.active).toEqual(g.active)
+  expect(all.backlog).toEqual(g.backlog)
+  expect(all.done).toEqual(g.done)
+  expect(all.canceled).toEqual(g.canceled)
+  // needsYou is an ordering aid, not a section: untouched, at every setting.
+  for (const w of HISTORY_WINDOWS) expect(visible(g, w, NOW, new Set()).needsYou).toEqual(g.needsYou)
 })

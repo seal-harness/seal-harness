@@ -1,5 +1,6 @@
 import { harnessSessionIds } from '../harness/tabs'
 import type { Lists, ParkingStatus, SessionInfo } from '../wire/session'
+import { withinWindow, type HistoryWindow } from './history'
 import type { SessionStatus } from './status'
 
 export type SessionGroups = {
@@ -125,4 +126,40 @@ export function markListed(status: SessionStatus, l: Lists, id: string): Session
   if (status.state.s !== 'idle' || status.waiting > 0) return status
   if (l.needsYouSessionIds.includes(id)) return { ...status, waiting: 1 }
   return l.failedSessionIds?.includes(id) ? { ...status, state: { s: 'failed' } } : status
+}
+
+/**
+ * The groups as the history window leaves them.
+ *
+ * The window governs `active` (the sessions without a tab), `done` and
+ * `canceled`, by the same rule in all three — uniformity is the point: a tabbed
+ * Done session stays listed under Done at every setting, because its tab badge
+ * says it is still open and its section says where it is parked, and CLOSING
+ * THE TAB is the lever that lets the window thin it.
+ *
+ * It NEVER governs `backlog` (not decaying is what Backlog is for) and never
+ * `needsYou` (an ordering aid, not a section).
+ *
+ * `tabbed` has to be passed in: tab presence is not on `SessionInfo` at all — it
+ * lives on `Lists.tabs`, which this function never sees. The other half of
+ * `keep` needs no parameter, because `SessionGroups.needsYou` already holds it.
+ * That distinction is why this signature is satisfiable.
+ */
+export function visible(
+  g: SessionGroups,
+  w: HistoryWindow,
+  now: number,
+  tabbed: ReadonlySet<string>,
+): SessionGroups {
+  if (w === 'all') return g
+  const keep = new Set([...tabbed, ...g.needsYou.map((s) => s.id)])
+  const shown = (rows: SessionInfo[]) => rows.filter((s) => keep.has(s.id) || withinWindow(w, now, s.lastActive))
+  return {
+    active: shown(g.active),
+    // Never filtered: see above.
+    needsYou: g.needsYou,
+    backlog: g.backlog,
+    done: shown(g.done),
+    canceled: shown(g.canceled),
+  }
 }

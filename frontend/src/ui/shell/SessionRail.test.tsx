@@ -226,3 +226,83 @@ it('a row is a link to its session; Ctrl or Cmd click opens it the browser\'s wa
   expect(add).toHaveAttribute('href', '/')
   expect(fireEvent.click(add, { ctrlKey: true })).toBe(true)
 })
+
+// Requirement 9, rendered: the window control at the foot of the rail. The
+// session fixture's `lastActive` is 2026-11-30, so a `now` weeks later is needed
+// for `today` to hide it.
+const LONG_AGO = Date.parse('2027-06-01T12:00:00Z')
+
+const radio = (name: string) => within(screen.getByRole('radiogroup', { name: 'Show history' })).getByRole('radio', { name })
+
+function showAt(list: Lists, now: number) {
+  const fake = createFakePorts()
+  const unread: Unread = { get: () => 0, subscribe: () => () => {}, isUnread: () => false }
+  const view = render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={list} unread={unread} now={now} />
+    </PortsProvider>,
+  )
+  return { fake, view }
+}
+
+it('the rail offers a Show history group of four, All chosen, even when it lists nothing', () => {
+  showAt({ ...lists, recentSessions: [], statusSections: [] }, LONG_AGO)
+  const group = screen.getByRole('radiogroup', { name: 'Show history' })
+  const choices = within(group).getAllByRole('radio').map((r) => r.textContent ?? r.getAttribute('aria-label'))
+  expect(choices).toEqual(['Today', 'This week', 'This month', 'All'])
+  expect(radio('All')).toBeChecked()
+  expect(radio('Today')).not.toBeChecked()
+  // An account with no sessions at all says so, and must NOT be told the window
+  // is empty: these are two different states.
+  expect(screen.getByText(/No sessions yet/)).toBeInTheDocument()
+  expect(screen.queryByText(/Nothing in this window/)).toBeNull()
+})
+
+it('choosing Today hides an old Done session and says so; choosing All brings it back', () => {
+  const list: Lists = {
+    ...lists,
+    recentSessions: [], tabSessions: [], archivedSessions: [],
+    statusSections: [{ status: 'done', sessions: [s('d', { sessionStatus: 'done' })] }],
+  }
+  showAt(list, LONG_AGO)
+  // The Done fold is closed, so open it to see the rows it holds.
+  fireEvent.click(screen.getByRole('button', { name: /Done \(1\)/ }))
+  expect(row('d')).toBeInTheDocument()
+  fireEvent.click(radio('Today'))
+  expect(screen.queryByRole('link', { name: /session d / })).toBeNull()
+  // The filtered-empty copy is announced, and it is NOT the "no sessions" copy.
+  expect(screen.getByRole('status')).toHaveTextContent('Nothing in this window. Show all history.')
+  expect(screen.queryByText(/No sessions yet/)).toBeNull()
+  fireEvent.click(radio('All'))
+  // Widening brings the row back, and the fold the person opened is still open.
+  expect(row('d')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /Done \(1\)/ })).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.queryByText(/Nothing in this window/)).toBeNull()
+})
+
+it('a Backlog session stays listed at Today', () => {
+  const list: Lists = {
+    ...lists,
+    recentSessions: [], tabSessions: [], archivedSessions: [],
+    statusSections: [{ status: 'backlog', sessions: [s('p', { sessionStatus: 'backlog' })] }],
+  }
+  showAt(list, LONG_AGO)
+  fireEvent.click(radio('Today'))
+  fireEvent.click(screen.getByRole('button', { name: /Backlog \(1\)/ }))
+  expect(row('p')).toBeInTheDocument()
+  expect(screen.queryByText(/Nothing in this window/)).toBeNull()
+})
+
+it('the choice is kept in this browser, so it survives a remount', () => {
+  const { fake, view } = showAt(lists, LONG_AGO)
+  fireEvent.click(radio('This month'))
+  view.unmount()
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={lists} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={LONG_AGO} />
+    </PortsProvider>,
+  )
+  expect(radio('This month')).toBeChecked()
+  // Kept through the browser's shared store, which is what outlives a reload.
+  expect(fake.ports.sharedStore.get('history-window')).toBe('month')
+})

@@ -155,6 +155,14 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15); max-height: 320px; overflow-y: auto; }
 .seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
 .seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
+/* The history window at the foot of the rail: four choices in a row, the chosen one raised. Segmented,
+   because the four are one setting, not four buttons. */
+.seal .history-window { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.seal .history-window-btn { flex: 1; min-width: 0; padding: 4px 2px; border: none; border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.seal .history-window-btn:hover { background: var(--raised); color: inherit; }
+.seal .history-window-btn.is-selected { background: var(--raised); color: inherit; font-weight: 600; }
+.seal .history-window-btn:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
 .seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
 /* the reply count and the tab's character share the line under the age */
 .seal .srow-marks { display: flex; align-items: center; gap: 4px; }

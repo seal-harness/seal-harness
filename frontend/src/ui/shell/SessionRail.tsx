@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
 import { AppLink } from '../kit/AppLink'
-import { groupSessions, sessionKind, type SessionGroups, type SessionKind } from '../../core/sessions/list'
+import { groupSessions, sessionKind, visible, type SessionGroups, type SessionKind } from '../../core/sessions/list'
+import { createHistoryWindow, HISTORY_WINDOW_LABELS, HISTORY_WINDOWS, type HistoryWindow } from '../../core/sessions/history'
 import { createParking, parkingChoices, PARKING_LABELS } from '../../core/sessions/parking'
 import { setSessionStatus } from '../../core/api/sessions'
 import type { ParkingStatus } from '../../core/wire/session'
@@ -291,6 +292,59 @@ function Fold({ label, rows, open, needsYou, onToggle, kind, look, headRef }: {
   )
 }
 
+/**
+ * The history window: one of four, at the foot of the rail.
+ *
+ * A radiogroup of buttons rather than a native select, because this is a
+ * single-of-four choice (the same idiom AppearancePage uses for the theme), and
+ * because the chosen one has to read as chosen to a screen reader — `aria-checked`
+ * on a `role="radio"` says that, a styled button does not.
+ *
+ * Never gated on the rail being empty: a window that emptied the rail must not
+ * also remove the control that could widen it again.
+ */
+function HistoryChooser({ choice, onChange }: { choice: HistoryWindow; onChange: (w: HistoryWindow) => void }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([])
+  // Right/Left move through the four, as a radio group does; Home/End go to the ends.
+  const keys = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const at = HISTORY_WINDOWS.indexOf(choice)
+    const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? (at + 1) % HISTORY_WINDOWS.length
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? (at - 1 + HISTORY_WINDOWS.length) % HISTORY_WINDOWS.length
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? HISTORY_WINDOWS.length - 1
+      : null
+    if (to === null) return
+    e.preventDefault()
+    const next = HISTORY_WINDOWS[to]!
+    onChange(next)
+    refs.current[to]?.focus()
+  }
+  return (
+    <div className="history-window" role="radiogroup" aria-label="Show history">
+      {HISTORY_WINDOWS.map((w, i) => (
+        <button
+          key={w}
+          ref={(el) => { refs.current[i] = el }}
+          type="button"
+          role="radio"
+          aria-checked={w === choice}
+          tabIndex={w === choice ? 0 : -1}
+          className={w === choice ? 'history-window-btn is-selected' : 'history-window-btn'}
+          onKeyDown={keys}
+          onClick={() => onChange(w)}
+        >
+          {HISTORY_WINDOW_LABELS[w]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** The sessions with an open tab, which the window never hides: tab presence is on `Lists.tabs`, not on a session. */
+function tabbedSessionIds(l: Lists): ReadonlySet<string> {
+  return new Set((l.tabs ?? []).flatMap((t) => (t.sessionId === null ? [] : [t.sessionId])))
+}
+
 /** Which parked section is open, if any. Only one at a time keeps the rail bounded. */
 type OpenSection = 'backlog' | 'done' | 'canceled' | null
 
@@ -300,7 +354,16 @@ type OpenSection = 'backlog' | 'done' | 'canceled' | null
  * than in the core, because they are view state.
  */
 type RailModel = {
+  /** What the window leaves of the groups: this is what is rendered and what the keys walk. */
   groups: SessionGroups
+  /**
+   * True when this ACCOUNT has no sessions at all — computed before the window
+   * filter, because "this account has none" and "this window has none" are two
+   * different states and only the first is allowed to say "No sessions yet".
+   */
+  none: boolean
+  /** True when the window hid everything there was: the rail must say so, not look empty. */
+  emptyWindow: boolean
   open: OpenSection
   /** True when a fold's rows are on screen, for the keyboard order. */
   shown: { backlog: boolean; done: boolean; canceled: boolean }
@@ -317,6 +380,10 @@ export function SessionRail(props: RailProps) {
   // The optimistic status store outlives the narrow list opening and closing,
   // so a change in flight is not lost when the panel is dismissed.
   const [parking] = useState(() => createParking((id, to) => setSessionStatus(ports, id, to)))
+  // Here, not in RailList: a choice made in the narrow layout must survive the
+  // panel closing, exactly as the row-details choice does.
+  const [history] = useState(() => createHistoryWindow(ports.sharedStore))
+  const choice = useStore(history)
   const [open, setOpen] = useState<OpenSection>(null)
   // Subscribe HERE, not only inside RailList: the model (the groups the row is
   // placed in, and the problem line) is computed from the optimistic store, so
@@ -335,13 +402,14 @@ export function SessionRail(props: RailProps) {
       if (s.sessionStatus) parking.listed(s.id, s.sessionStatus)
     }
   }, [props.lists, parking])
-  const model = props.lists ? railModel(props, parking, open) : null
+  const model = props.lists ? railModel(props, parking, open, choice) : null
   // Here, not in the list: the keys work while the narrow list is closed too.
-  // The same view model the rail renders, so Alt-↓ walks exactly what is on screen.
+  // The same view model the rail renders — ALREADY narrowed by the window — so
+  // Alt-↓ walks exactly what is on screen.
   useSessionKeys(model?.groups ?? null, props.activeId, model?.shown)
-  if (!layout.narrow) return <RailList {...props} fields={fields} parking={parking} open={open} setOpen={setOpen} model={model} />
+  if (!layout.narrow) return <RailList {...props} fields={fields} parking={parking} open={open} setOpen={setOpen} model={model} history={history} />
   if (!layout.railOpen) return null
-  return <RailPanel onClose={layout.hideRail}><RailList {...props} fields={fields} parking={parking} open={open} setOpen={setOpen} model={model} style={IN_PANEL} /></RailPanel>
+  return <RailPanel onClose={layout.hideRail}><RailList {...props} fields={fields} parking={parking} open={open} setOpen={setOpen} model={model} history={history} style={IN_PANEL} /></RailPanel>
 }
 
 /**
@@ -351,15 +419,25 @@ export function SessionRail(props: RailProps) {
  * is on screen, and the order depends on the window, the tabbed set and the
  * expanded folds — none of which `Lists` alone knows.
  */
-function railModel(props: RailProps, parking: ReturnType<typeof createParking>, open: OpenSection): RailModel {
+function railModel(props: RailProps, parking: ReturnType<typeof createParking>, open: OpenSection, choice: HistoryWindow): RailModel {
   const l = props.lists
   if (!l) throw new Error('railModel without lists')
   const effective = (s: SessionInfo) => parking.effective(s.id, s.sessionStatus ?? 'active')
   // `groupSessions` takes the effective-status map as a per-session function.
-  const groups = groupSessions(l, (s) => props.unread.isUnread(s), effective)
+  const all = groupSessions(l, (s) => props.unread.isUnread(s), effective)
+  // `none` counts the UNFILTERED groups: it means "this account has no
+  // sessions", not "this window is empty". Conflated, a 400-session account
+  // would be told "No sessions yet" the moment someone chose Today.
+  const harness = harnessTabs(l).length
+  const none = all.active.length + all.backlog.length + all.done.length + all.canceled.length + harness === 0
+  // The window narrows Active-without-a-tab, Done and Canceled; never Backlog,
+  // never a session with an open tab, never one waiting for a person.
+  const groups = visible(all, choice, props.now, tabbedSessionIds(l))
+  const rows = groups.active.length + groups.backlog.length + groups.done.length + groups.canceled.length
+  const emptyWindow = choice !== 'all' && !none && rows === 0 && harness === 0
   const shown = { backlog: open === 'backlog', done: open === 'done', canceled: open === 'canceled' }
   const p = parking.problem()
-  return { groups, open, shown, problem: p ? problemText(p.error) : null }
+  return { groups, none, emptyWindow, open, shown, problem: p ? problemText(p.error) : null }
 }
 
 /** What to say when a row's change did not take. */
@@ -371,9 +449,10 @@ function problemText(error: ApiError): string {
 
 const EMPTY_STORE = { get: () => NO_COUNTS, subscribe: () => () => {} }
 
-function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex, shownAsOf, parking, open, setOpen, model }: RailProps & {
+function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex, shownAsOf, parking, open, setOpen, model, history }: RailProps & {
   fields: ReturnType<typeof createRowFields>; style?: CSSProperties
   parking: ReturnType<typeof createParking>; open: OpenSection; setOpen: (o: OpenSection) => void; model: RailModel | null
+  history: ReturnType<typeof createHistoryWindow>
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   // Expanding a fold at the foot of a long list would otherwise expand its rows
@@ -388,6 +467,7 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   useStore(parking)
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
+  const choice = useStore(history)
   const effective = (s: SessionInfo) => parking.effective(s.id, s.sessionStatus ?? 'active')
   const look: RowLook = {
     activeId, unread: (s) => record.isUnread(s), counts, fields, now,
@@ -396,11 +476,10 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   }
   if (!lists || !model) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = model.groups
-  // `none` is computed BEFORE the window filter, so a rail emptied by the window
-  // is not told "No sessions yet" and does not lose the controls that could undo
-  // it. That is why this is a count of the groups rather than a `rows.length === 0`
-  // check on what is rendered.
-  const none = g.active.length + g.backlog.length + g.done.length + g.canceled.length + harnessTabs(lists).length === 0
+  // `none` comes from the model, computed BEFORE the window filter: a rail
+  // emptied by the window is not told "No sessions yet" and does not lose the
+  // controls that could undo it.
+  const none = model.none
   const kindOf = (s: SessionInfo) => sessionKind(lists, s.id)
   const waitingIn = (rows: SessionInfo[]) => rows.filter((s) => sessionKind(lists, s.id) === 'needs-you').length
   const toggle = (which: Exclude<OpenSection, null>) => setOpen(open === which ? null : which)
@@ -427,8 +506,11 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
       )}
       <div className="rail-foot">
         {model.problem ? <p className="t-meta rail-problem" role="status">{model.problem}</p> : null}
-        {/* Never gated on `none`: a filter that emptied the rail must not also
-            remove the control that could widen it again. */}
+        {/* Neither control is gated on `none` or on `emptyWindow`: a filter that
+            emptied the rail must not also remove the control that could widen
+            it again. */}
+        {model.emptyWindow ? <p className="t-meta rail-problem" role="status">Nothing in this window. Show all history.</p> : null}
+        <HistoryChooser choice={choice} onChange={(w) => history.set(w)} />
         <RowFieldsChooser fields={fields} onChange={(f) => fieldStore.set(f)} />
       </div>
     </nav>
