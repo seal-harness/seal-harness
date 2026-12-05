@@ -8,6 +8,10 @@
 Work units are ordered so that each is independently testable and leaves the
 branch green. Nothing here is server-side; the whole change is `frontend/src`.
 
+Ten units. Units 1–4 are pure `core/` modules; 5–7 are the UI wiring; 8–10 are
+the real-layout, e2e and visual suites. **Revision 2** — incorporates the plan
+review gate; the findings and how each was resolved are at the end.
+
 ---
 
 ## Unit 1 — `core/transcript/readable.ts`: the Readable filter
@@ -141,6 +145,7 @@ so declare it in `openness.ts` and re-export from `view.ts`).
 **Files**: `ui/session/ViewControl.tsx` (new), `ViewControl.test.tsx` (new),
 `ui/session/PageHead.tsx`, `ui/session/SessionPage.tsx`,
 `ui/session/PageHead.test.tsx` (new), `styles/app.css`.
+`ui/session/SessionPage.test.tsx` (new).
 
 ### RED
 
@@ -160,16 +165,39 @@ so declare it in `openness.ts` and re-export from `view.ts`).
 8. `push` is on the control, and off Files — so its slot does not move between
    idle and running.
 
+`SessionPage.test.tsx` (new) — **DoD 8's tab half**. `createRowFields` is the
+wrong model here: `rowFields.ts:78-94` reads once and writes on `set`, with no
+`onChange`, so mirroring it would silently drop "changing it in one tab changes
+it in the others" (requirements' DoD 8, and design §9).
+9. `fakePorts.changeElsewhere('seal.transcriptView', 'everything')` flips the
+   rendered view.
+10. `fakePorts.changeElsewhere('seal.lastSeen.s1', '…')` does **not** re-render —
+    the listener is key-guarded, because `lastSeen` writes on every scroll
+    settle.
+
 ### GREEN
+
+**`PageHead` gains a `className` seam.** `PageHead.tsx:140` hardcodes
+`<div className="page-head">` and takes no class prop, and `SessionPage` renders
+it unwrapped (`SessionPage.tsx:159-172`) — so "SessionPage adds `session-head` to
+the head's class list" is not possible. `PageHead` instead takes an optional
+`className` and renders `['page-head', className].filter(Boolean).join(' ')`;
+`SessionPage` passes `className="session-head"`. ForkDraftPage's own head
+(`ForkDraftPage.tsx:116`) is untouched.
 
 `ViewControl` per design §4 (`row push` + `.chip`/`is-active`, no new `seal.css`
 rule). `PageHead` gains the control and loses `push` from Files/Stop;
-`SessionPage` adds `session-head` to the head's class list and owns the mode.
+`SessionPage` adds `session-head` to the head's class list and owns the mode:
+`createViewMode(ports.sharedStore)` in a `useState`, **plus a key-guarded**
+`ports.sharedStore.onChange` subscription (`key === KEY || key === null`, as
+`PerfPanel.tsx:48` does) that re-reads the store and sets state. That
+subscription is the part `rowFields.ts` has no precedent for, and is why this
+is not a straight mirror of it.
 
 `app.css`: `.seal .session-head{flex-wrap:wrap;row-gap:8px}` — scoped, so the ~20
 other `.page-head` users are untouched.
 
-**DoD covered**: 1. **Verify**: `npm test -- ViewControl PageHead`.
+**DoD covered**: 1, 8 (tab half). **Verify**: `npm test -- ViewControl PageHead SessionPage`.
 
 ---
 
@@ -184,7 +212,12 @@ other `.page-head` users are untouched.
 
 `Transcript.test.tsx` (new; mount with a `TranscriptStore` over fixed rows, the
 way `Transcript.browser.test.tsx` does):
-1. `density="readable"`: no steps row, no preamble, and no thinking text.
+1. `density="readable"`: no steps row, no preamble, **no `Thinking` control at
+   all** (not merely no text — `getByRole('button', { name: 'Thinking' })` is
+   null), and no thinking text. The design's §10 wiring must be
+   `show={density === 'everything' || row.key === open.thinking}`, *not*
+   `|| hasThinking(row)`, which would render a closed control and violate
+   "absent, not collapsed".
 2. `density="everything"`: the steps row is present **and its list is open**
    (round-2 CTO blocker), the preamble is present **and open**, and the thinking
    text is visible.
@@ -198,6 +231,12 @@ way `Transcript.browser.test.tsx` does):
 7. A `#tc-…` anchor in Readable renders that one steps row, opened.
 8. A8/A3: with two thinking rows in Readable, only the newest one's text is in
    the DOM.
+9. **The "New since you last looked" separator.** With the last-seen entry on a
+   step row, the separator appears before the first **shown** row after it —
+   not at `rows[at + 1]`, which is hidden (the completeness reviewer's gap).
+10. **A2 end to end.** A turn whose only agent row is a `SHOW_HUMAN` message
+    (`shown: true`) renders that message in Readable — the row survives
+    filtering and reaches the page, not just the filter's unit test.
 
 `StepsRow.test.tsx` / `PreambleRow.test.tsx` (new):
 9. `openDefault` seeds the initial state; a reader's close is then honoured
@@ -209,10 +248,33 @@ way `Transcript.browser.test.tsx` does):
 
 ### GREEN
 
+**The "New since you last looked" separator.** `newSince` (`Transcript.tsx:417-425`)
+resolves the mark by exact entry match against **unfiltered** `rows` and returns
+`rows[at + 1]?.key`, which in Readable is usually a hidden step row — so the
+separator would vanish. It joins §8's rule: resolve the mark's position in the
+unfiltered list, then take the first following row present in `display`. Tested
+in Unit 7 case 2 and rendered in `Transcript.test.tsx` case 9.
+
+**The new props are optional, so every existing call site still compiles.**
+This is not incidental: `ForkDraftPage.tsx:136-139` renders `MessageRow`,
+`DecisionRow`, `PreambleRow` and `StepsRow` **directly**, with no `Transcript`
+and no view control, and `ImageViewer.test.tsx`, `RowTools.test.tsx` and
+`test/browser/transcriptFixture.tsx` render them too. So:
+
+| Component | New prop | Default | Effect on the fork page |
+|---|---|---|---|
+| `MessageRow` | `show` | `false` | no thinking line — the fork page's copy is read-only context, and today it shows none either |
+| `MessageRow` | `open` | `false` | irrelevant while `show` is false |
+| `StepsRow` | `openDefault` | `false` | unchanged (it defaults closed today) |
+| `PreambleRow` | `openDefault` | `false` | unchanged |
+| `Transcript` | `density` | `'everything'` | the fork draft is *unchanged from today*: everything visible and collapsible. That is the right default for a page whose job is "here is what will be copied" |
+
+`ForkDraftPage` therefore needs no code change at all, and that is the acceptance
+criterion: its existing render must compile and behave identically. A test
+asserts the fork page still renders its steps rows with no view control present.
+
 `Transcript` computes `shown` → `display` (with one revealed row) → `open`, and
 uses `display` for `keys`, the window, `EdgeLine`, `JumpToLatest` and the empty
-check. `MessageRow`/`StepsRow`/`PreambleRow` take the props the tests demand;
-`Thinking` gets the two-way seed.
 
 `reveal()`'s `at < 0` guard lands here (a key absent from `keys` returns `true`
 rather than redrawing) — its regression test is in Unit 4's `window.test.ts`
@@ -225,7 +287,8 @@ plus the browser test in Unit 8.
 ## Unit 7 — place-keeping across a toggle
 
 **Files**: `core/scroll/controller.ts`, `controller.test.ts`,
-`ui/session/Transcript.tsx`, `core/transcript/newBelow.ts` (mark resolution).
+`ui/session/Transcript.tsx`, `core/transcript/newBelow.ts` (mark resolution),
+`core/transcript/window.ts` (the `nearTop` guard), `Transcript.test.tsx`.
 
 ### RED
 
@@ -245,15 +308,35 @@ plus the browser test in Unit 8.
    ancestor.
 5. Following stays following: the captured place is not applied.
 
+6. **The remembered place is hidden in the current view (scope blocker 3).**
+   With a saved reading place on a step row and Readable on, opening the session
+   does **not** call `loadOlder`; it places the reader at the nearest shown row.
+   The existing branch at `Transcript.tsx:317-324` treats "key not found" as
+   "older messages exist", which is wrong when the key exists but is filtered
+   out — `goToPlace` must consult the **unfiltered** rows first.
+
+7. **A short Readable page does not walk the history (scope blocker 2).**
+   `Transcript.tsx:278-280` calls `transcript.loadOlder()` whenever the shown
+   range starts at index 0 and the content above is under one screen — which a
+   short Readable page always is. Readable is the **default**, so today that
+   means every long-session open pulls the whole history. The load must trigger
+   only when the reader can actually scroll further up (the content is taller
+   than the view), not merely because the first shown row is the first row.
+   Asserted as: `loadOlder` is not called when the displayed rows fit the view,
+   and is still called when they overflow and the reader is at the top.
+
 ### GREEN
 
 `captureRef` (Transcript-owned snapshot of `{key, offset, keysBefore}`), the
 `capturePlace` pure read, `goToCaptured()` between `goToPlace()` and
 `keeper.apply()`, reading `controller.mode()`; the `newBelow` mark resolved
-against unfiltered rows; `mode` through a ref, never the effect's deps.
+against unfiltered rows; `mode` through a ref, never the effect's deps;
+`goToPlace` consulting unfiltered rows before `loadOlder`; and the `nearTop`
+load guarded by "the content is taller than the view".
 
-**DoD covered**: 4, 8 (cross-tab falls back to the anchor shift). **Verify**:
-`npm test -- controller newBelow Transcript`.
+**DoD covered**: 4, 8 (the anchor-shift fallback for the cross-tab path is
+covered in Unit 5; this unit covers place-keeping). **Verify**:
+`npm test -- controller newBelow window Transcript`.
 
 ---
 
@@ -261,7 +344,16 @@ against unfiltered rows; `mode` through a ref, never the effect's deps.
 
 **Files**: `ui/session/Transcript.browser.test.tsx` (extend),
 `test/browser/transcriptFixture.tsx` (extend with a density harness that clicks
-the **real** control).
+the **real** control), plus the `PortsProvider`/`app.css` the harness needs.
+
+**The harness needs more than the fixture has today.** `transcriptFixture.tsx`
+mounts `Transcript` alone (`:100`) and imports only `seal.css` (`:6`); it has no
+`PortsProvider`. Mounting the real `ViewControl` inside `PageHead` pulls in
+`Title`/`CopyId`/`ChatAddress`, all of which call `usePorts()`
+(`PageHead.tsx:107,140-160`, `ui/harness/ChatAddress.tsx:21`,
+`ui/bind/core.tsx:11-15`), and the `session-head` rule lives in `app.css`. The
+harness therefore wraps head and transcript in a `PortsProvider`
+over `createFakePorts()` and imports `app.css` as well as `seal.css`.
 
 ### RED
 
@@ -282,22 +374,82 @@ Wait for what the page shows, never a fixed time.
 
 ---
 
-## Unit 9 — the e2e journey, then the human gate
+## Unit 9 — repairing the e2e suite for the new default
 
-**Files**: `e2e/21-transcript.spec.ts` (extend), `e2e/visual/scene-list.ts`.
+**Files** (paths are under `frontend/`, as everywhere else):
+`e2e/21-transcript.spec.ts`, `e2e/03-new-app.spec.ts`, `e2e/13-fork.spec.ts`,
+`e2e/13-large-results.spec.ts`, `e2e/22-composer.spec.ts`.
 
-1. E2E against a real gateway: open a session, confirm Readable hides steps,
-   click Everything, confirm the steps are listed, reload, confirm the choice
-   stuck (DoD 8, end to end).
-2. Every existing `Work*` scene gets an explicit **Everything** click in its
-   `act:`, since the default is now Readable; a `WorkReadable` scene is added.
-3. `npm run visual:approve -- --by "<name>"` — **this step is a human's**, per
-   AGENTS.md. The visual gate reports rather than fails
-   (`UNAPPROVED_REPORT_ONLY = true`), so it cannot be a failing-first test and
-   must not be treated as one.
+**Readable is the default, and five existing specs assume the old all-visible
+default.** `make e2e` runs the whole directory (`playwright.config.ts:19`), so
+the branch cannot go green until these are updated. Each one must first click
+**Everything**, which is the honest repair: the spec is testing steps and
+preamble rows, and that is what Everything is for. Verified locations:
 
-**DoD covered**: 8 (e2e half). **Verify**: `make e2e`, then a person approves the
-references and runs the change.
+| Spec | What breaks |
+|---|---|
+| `21-transcript.spec.ts:41-42` | clicks the `Thinking` button and expects its text |
+| `21-transcript.spec.ts:44-48` | `group` named `System prompt` and `Tools` (preambles) |
+| `21-transcript.spec.ts:56` | clicks `/2 steps/` |
+| `03-new-app.spec.ts:288-313` | `article` named `2 steps, 1 failed`, then its steps list |
+| `13-fork.spec.ts:72,79` | clicks `/2 steps/` on the session page; asserts the copied steps row |
+| `13-large-results.spec.ts:38-44` | `article` named `1 step`, then `Show input` |
+| `22-composer.spec.ts:165` | depends on steps/summary text |
+
+1. Each of the above gets a `click Everything` step before it touches a step
+   row or a preamble, via a shared helper (e.g. `showEverything(page)`) so the
+   selector lives in one place.
+2. One **new** journey (DoD 8, end to end): open a session, confirm Readable
+   hides steps, click Everything, confirm the steps are listed, reload, confirm
+   the choice stuck.
+
+**DoD covered**: 8 (e2e half). **Verify**: `make e2e`.
+
+---
+
+## Unit 10 — the visual references, and the human gate
+
+**Files**: `e2e/visual/scene-list.ts`.
+
+Two corrections the plan review forced, both factual:
+
+1. **Not every `Work*` scene may be given an Everything click.**
+   `WorkFirstSession.light` is the new-session page (`scene-list.ts:52-53` →
+   `NewSessionPage.tsx:335`) and `WorkFork.light` is `ForkDraftPage`
+   (`scene-list.ts:42-43` → `ForkDraftPage.tsx:116-142`); neither renders a
+   transcript or a view control, so there is nothing to click. `WorkNarrowList`
+   is `{...scenes[0], act: …}` with its own `act` (`scene-list.ts:213-217`), so a
+   click added to `scenes[0].act` is silently dropped there and must be added to
+   its own `act` too. The scenes that *do* need the click are the ones that draw
+   a session transcript: `WorkSession`, `WorkSessionFailed`, and the narrow
+   session scenes.
+2. **A `WorkReadable` scene cannot be added in this change.** `drawScene` throws
+   for a name absent from `reference/manifest.json` (`scene.ts:78`), and
+   `reference()` needs `reference/<platform>/<name>.png` in `SHA256SUMS`
+   (`scene.ts:53-60`); neither exists, and `draw-references.ts` reads an
+   **external** design folder (`:5-9`) that is not in the repo. The operator
+   chose to keep the scene, so it is added as a **stub scene in a follow-up
+   issue** once the reference artefacts exist; this plan adds the Everything
+   clicks only. Filing that issue is part of this unit.
+3. **Approval is a human step with a specific command.**
+   `approve.ts:22` prints the usage — one scene positional, `--by` **and**
+   `--why`, and a TTY (`:47`); it also needs a prior `npm run test:visual`,
+   because it reads that run's report (`:36-38`). An earlier revision of this
+   plan omitted the scene and `--why`. The exact invocation is per scene:
+
+   ```
+   npm run test:visual
+   npm run visual:approve -- WorkSession.light --by "Doug" --why "head gained the view control"
+   ```
+
+   This is a human's step, per AGENTS.md ("a human must have run the change").
+   The visual gate only **reports** (`UNAPPROVED_REPORT_ONLY = true`,
+   `approval.ts:39`; `approved.json` is `{}`), so it cannot serve as a
+   failing-first test and must not be treated as one.
+
+**DoD covered**: none of its own; it is the honesty pass on the visual suite.
+**Verify**: `npm run test:visual` reports only the expected scenes, and a person
+has approved them.
 
 ---
 
@@ -313,15 +465,65 @@ references and runs the change.
 
 ## Risks carried from the design (§12)
 
-- Switching to Readable on a long session can walk the history, because a short
-  page puts the reader near the top and `nearTop` fires `loadOlder`. Not fixed;
-  watch it in the e2e journey and raise it if it bites.
 - A turn that called only tools and wrote no agent message at all is still
   invisible in Readable. Rare; the operator chose "last agent message + its
-  thinking" over "last steps row, closed".
+  thinking" over "last steps row, closed". Carried, not fixed.
+
+Two risks from the design's §12 are **no longer carried**: the plan fixes both
+in Unit 7, because the plan review gate showed they were frozen obligations
+rather than acceptable risks.
+
+- *Switching to Readable walks the history* is requirement §Constraints ("a long
+  session stays usable in both views … same responsiveness as today") and is
+  fixed by Unit 7's `nearTop` guard.
+- *A remembered place on a hidden row loads everything* is a case the
+  requirements name explicitly (§Notes for the design phase) and is fixed by
+  Unit 7's unfiltered-row check in `goToPlace`.
 
 ## Deliberately not in this plan
 
 Failed-step detail auto-expanded; a keyboard shortcut for the control; sticky
 head in slim windows; per-session or per-channel defaults; a third view
 position; `?ui=old`.
+
+## Rollback
+
+The change is a filter and a preference, not a migration — nothing is written
+to disk except one localStorage key (`seal.transcriptView`), and removing that
+key restores first-visit behaviour. Reverting the commits restores today's
+transcript exactly, because the row builders are untouched apart from
+`MessageRow.shown` (an optional marker) and every new prop is optional with a
+default that reproduces current behaviour (see Unit 6).
+
+The one thing a revert forces is **re-approving the visual references**, since
+the approved PNGs are hashed per scene. Say so in the PR.
+
+## Plan review gate — findings and disposition
+
+Round 1: three reviewers, all FAIL. Every finding was verified against source
+before acceptance.
+
+| # | Finding | Reviewer | Disposition |
+|---|---|---|---|
+| 1 | DoD 8's cross-tab half neither wired nor tested; `rowFields.ts` has no `onChange` to mirror | Scope | Fixed: Unit 5 gains `SessionPage.test.tsx` + a key-guarded `onChange` subscription |
+| 2 | A frozen usability constraint knowingly shipped broken: a short Readable page fires `loadOlder` and walks the history (`Transcript.tsx:278-280`) | Scope | Fixed: Unit 7 test 7 + the "content taller than the view" guard |
+| 3 | The remembered place on a hidden row is not addressed (`Transcript.tsx:317-324`) | Scope | Fixed: Unit 7 test 6 + `goToPlace` consulting unfiltered rows |
+| 4 | Empty-state copy and `WorkReadable` scene are not in the frozen baseline | Scope | **Operator kept both** (asked explicitly); recorded here so it is not re-litigated |
+| 5 | `ForkDraftPage` renders `MessageRow`/`StepsRow`/`PreambleRow` directly and the plan never mentions it | Completeness | Fixed: Unit 6 states every new prop is optional with a today-preserving default; a test pins the fork page |
+| 6 | Five existing e2e specs assert step rows, preambles and `Thinking` on the default view; `make e2e` cannot pass | Feasibility + Completeness | Fixed: **new Unit 9** repairs them |
+| 7 | DoD 2's "thinking absent" asserted only as absence of text | Completeness | Fixed: Unit 6 test 1 asserts no `Thinking` button; **and a design bug fixed** — §10 said `show=… || hasThinking(row)`, which would render a closed control |
+| 8 | The "New since you last looked" separator is unmapped and untested | Completeness | Fixed: §10 wiring note, Unit 6 test 9, Unit 7 test 2 |
+| 9 | A2 has no rendered-level coverage | Completeness | Fixed: Unit 6 test 10 |
+| 10 | `SessionPage` cannot add `session-head`: `PageHead.tsx:140` hardcodes the class, no prop | Feasibility | Fixed: Unit 5 adds a `className` seam to `PageHead` |
+| 11 | "Every `Work*` scene gets an Everything click" is impossible for `WorkFirstSession` and `WorkFork`, and dropped for `WorkNarrowList` | Feasibility | Fixed: **new Unit 10** names the scenes that do need it and why the others cannot |
+| 12 | `WorkReadable` cannot be created: `scene.ts:78` throws for a name absent from `manifest.json`, and no reference artefacts exist | Feasibility | Fixed: Unit 10 defers the scene to a follow-up issue; the operator's "keep it" is honoured as a filed issue, not a silent omission |
+| 13 | No rollback/backward-compatibility statement | Completeness | Fixed: §Rollback above |
+
+Two reviewer claims were **rejected after checking the source**:
+
+- "`--by` does not parse" — it does; `approve.ts:22` requires `--by` *and*
+  `--why`. The real defect was the missing scene positional, which is what the
+  plan now says.
+- "Unit 2's `ViewMode` ordering is a forward reference" — it is not; Unit 2
+  declares it and Unit 3's `view.ts` re-exports it, a backward import. The
+  feasibility reviewer confirmed this itself.

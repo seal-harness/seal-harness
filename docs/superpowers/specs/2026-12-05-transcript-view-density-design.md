@@ -598,10 +598,19 @@ bug in this file.
    reading keys, `EdgeLine` and `JumpToLatest` counts;
 5. computes `const open = opennessOf(density, display)` once and passes
    `open.all` to `StepsRow`/`PreambleRow` as `openDefault`, and
-   `show={density === 'everything' || hasThinking(row)}` plus
-   `open={row.key === open.thinking || density === 'everything'}` to
-   `MessageRow` → `Thinking` (amendment A3). One `newestThinking` scan per
-   render, not one per row.
+   to `MessageRow` → `Thinking`:
+
+   ```tsx
+   show={density === 'everything' || row.key === open.thinking}
+   open={density === 'everything' || row.key === open.thinking}
+   ```
+
+   **Not** `|| hasThinking(row)`. That was a bug in an earlier revision of this
+   section: it would render a closed `Thinking` control on every kept reply that
+   carries thinking, contradicting "thinking is *absent* in Readable, not
+   collapsed" (§6 and the requirements' "Not shown at all"). The only thinking
+   Readable renders is the newest one, and it is expanded — A1 and A3 are the
+   same block. One `newestThinking` scan per render, not one per row.
 
 `keys` is `useMemo`'d on `display`; `target` resolves against unfiltered `rows`
 (§7). The empty-state check becomes `display.length === 0` (round-1 S4), so a
