@@ -110,10 +110,20 @@ describe('merging a proposal into the form', () => {
     expect(a.guessed.size).toBe(0)
   })
 
-  it('a guess of the default agent with a repository pins it, because the repository may bring its own', () => {
+  it('an agent guess is NOT applied while a repository is set: the repository owns its agent', () => {
+    // The repository decides its agent -- its `.agents/agents.md` when it has one,
+    // Seal's default when it does not -- and which of those it is only becomes
+    // known after the clone. Pinning an id here would silently disable the
+    // repository's agent with a marker claiming it was merely a guess.
     const { values, guessed } = mergeGuesses(blank({ repo: A }), {}, { agent: { value: 'coder', probability: 0.9 } }, {}, {}, baseCtx({ hasRepo: true }), new Set())
-    expect(values.agentId).toBe('coder')
+    expect(values.agentId).toBeNull()
     expect(values.noAgent).toBe(false)
+    expect([...guessed]).toEqual([])
+  })
+
+  it('"None" IS applied with a repository, because a repository does not override that choice', () => {
+    const { values, guessed } = mergeGuesses(blank({ repo: A }), {}, { agent: { value: NONE_AGENT, probability: 0.9 } }, {}, {}, baseCtx({ hasRepo: true }), new Set())
+    expect(values.noAgent).toBe(true)
     expect([...guessed]).toEqual(['agent'])
   })
 
@@ -167,18 +177,18 @@ describe('merging a proposal into the form', () => {
     expect(after.values).toEqual(first.values)
   })
 
-  it('a repository guessed in the same answer makes the agent guess beside it a real one', () => {
-    // Judged against the form as it will be after the merge: with a repository the
-    // default agent id is no longer what the picker shows, so the guess does change
-    // the session and must be marked.
+  it('a repository guessed in the same answer leaves the agent alone, so the repository keeps its own', () => {
+    // The repository is applied first, and a repository owns its agent. Naming a
+    // specific agent in the same answer would pin it and disable the repository's
+    // .agents/agents.md -- which Seal only discovers after the clone.
     const both: Suggestions = {
       repo: { value: A, probability: 0.9 },
       agent: { value: 'coder', probability: 0.9 },
     }
     const { values, guessed } = mergeGuesses(blank(), {}, both, {}, {}, baseCtx(), new Set())
     expect(values.repo).toBe(A)
-    expect(values.agentId).toBe('coder')
-    expect([...guessed]).toEqual(['repo', 'agent'])
+    expect(values.agentId).toBeNull()
+    expect([...guessed]).toEqual(['repo'])
   })
 
   it('a summary of what stands is answered from the merge, never stored', () => {
@@ -235,9 +245,11 @@ describe('the synthetic "no agent" candidate', () => {
     expect(out.guessed.size).toBe(0)
   })
 
-  it('a real agent id is still written as an id', () => {
-    const out = mergeGuesses(blank({ repo: 'https://github.com/acme/w' }), {}, { agent: { value: 'coder', probability: 0.9 } }, {}, {}, baseCtx(), new Set())
-    expect(out.values.agentId).toBe('coder')
+  it('a real agent id is written as an id when there is NO repository to own it', () => {
+    // 'reviewer' differs from the default ('coder'), so this is a genuine change
+    // rather than the no-op a guess of the default would be.
+    const out = mergeGuesses(blank(), {}, { agent: { value: 'reviewer', probability: 0.9 } }, {}, {}, baseCtx(), new Set())
+    expect(out.values.agentId).toBe('reviewer')
     expect(out.values.noAgent).toBe(false)
   })
 })
@@ -255,6 +267,12 @@ describe('the fields worth asking about', () => {
   })
   it('no agent once the person asked for none', () => {
     expect(openFields(blank({ noAgent: true }), {}, {}, all)).toEqual(['repo', 'model', 'machine'])
+  })
+  it('no agent once a repository is set, because the repository owns its agent', () => {
+    // Seal picks between the repository's .agents/agents.md and its own default
+    // only after the clone, so an agent question cannot be answered correctly
+    // before Start -- and asking spends an option on an answer we discard.
+    expect(openFields(blank({ repo: A }), {}, {}, all)).toEqual(['repo', 'model', 'machine'])
   })
   it('no field the person set or cleared', () => {
     expect(openFields(blank(), { repo: true }, { model: true }, all)).toEqual(['agent', 'machine'])

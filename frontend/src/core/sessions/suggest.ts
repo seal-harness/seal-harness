@@ -96,7 +96,14 @@ export function openFields(
   // hand-set state whose agent picker would otherwise read a guess as an un-set.
   return ORDER.filter((g) => {
     if (t[g] === true || c[g] === true) return false
-    if (g === 'agent') return !shown.agentFile && !v.noAgent
+    // A repository owns its agent, so with one set there is no agent question to
+    // ask: Seal decides between the repository's `.agents/agents.md` and its own
+    // default only after the clone. Asking would spend an option on an answer
+    // that is always discarded, and (with a small agent list) could be the whole
+    // reason the request's option budget is spent.
+    if (g === 'agent') {
+      return !shown.agentFile && !v.noAgent && v.repo.trim() === ''
+    }
     if (g === 'machine') return shown.machine
     return true
   })
@@ -241,6 +248,14 @@ export function mergeGuesses(
     const guess = s[g]
     if (guess === undefined || guess.value === '') continue
     const here: EffectiveCtx = { ...ctx, hasRepo: ctx.hasRepo || values.repo.trim() !== '' }
+    // A repository OWNS its agent. With a repository set and no agent chosen by
+    // hand, the effective agent is "the repository's own" -- its
+    // `.agents/agents.md` when it has one, Seal's default when it does not -- and
+    // Seal only discovers which AFTER the clone. So naming a specific agent here
+    // cannot be right: it would pin an id and silently disable the repository's
+    // agent, which is the hazard design §8.1 set out to avoid. Only "None"
+    // survives, because that is a real choice a repository does not override.
+    if (g === 'agent' && here.hasRepo && guess.value !== NONE_AGENT) continue
     if (guess.value === effective(g, values, here)) continue
     const next = applyGuess(g, values, guess.value)
     if (next === null) continue
