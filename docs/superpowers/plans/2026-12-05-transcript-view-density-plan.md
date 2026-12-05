@@ -241,6 +241,25 @@ way `Transcript.browser.test.tsx` does):
     (`shown: true`) renders that message in Readable — the row survives
     filtering and reaches the page, not just the filter's unit test.
 
+`ForkDraftPage.test.tsx` (new) — the fork page's behaviour is the acceptance
+criterion for the `show`-default fix and had no test, which is exactly how that
+default came to be wrong once:
+12. Renders its steps rows and its **closed** `Thinking` disclosure, with **no**
+    view control anywhere on the page.
+13. Compiles with no new props passed — a compile-level assertion via the test
+    rendering it unchanged.
+
+`SessionPage.test.tsx` also carries (completeness finding 5):
+11. The **question dock** renders in both densities — the dock lives outside
+    `Transcript` (`SessionPage.tsx:162-…`) and is untouched by the filter, but
+    the plan states the property rather than assuming it.
+
+`JumpToLatest`'s "N new" count (rendered, `Transcript.tsx:562`) gets a
+rendered-level assertion in `Transcript.test.tsx` case 11, not only the pure
+`newBelow` unit test — the count must describe what the reader can see:
+11. In Readable, with three new messages one of which is a filtered step row,
+    the jump control reads "2 new messages below".
+
 `StepsRow.test.tsx` / `PreambleRow.test.tsx` (new):
 9. `openDefault` seeds the initial state; a reader's close is then honoured
    after a re-render.
@@ -391,29 +410,39 @@ Wait for what the page shows, never a fixed time.
 
 **Files** (paths are under `frontend/`, as everywhere else):
 `e2e/21-transcript.spec.ts`, `e2e/03-new-app.spec.ts`, `e2e/13-fork.spec.ts`,
-`e2e/13-large-results.spec.ts`, `e2e/22-composer.spec.ts`,
-`e2e/35-transcript-notes.spec.ts`.
+`e2e/13-large-results.spec.ts`, `e2e/35-transcript-notes.spec.ts`,
+`e2e/10-same-facts.spec.ts`, `e2e/sameFacts.ts`.
 
-**Readable is the default, and six existing specs assume the old all-visible
-default.** `make e2e` runs the whole directory (`playwright.config.ts:19`), so
-the branch cannot go green until these are updated. Each one must first click
-**Everything**, which is the honest repair: the spec is testing steps and
-preamble rows, and that is what Everything is for. Verified locations:
+**Readable is the default, and seven existing specs assume the old all-visible
+default.** `make e2e` runs the whole directory (`playwright.config.ts:16`), so
+the branch cannot go green until these are updated.
+
+**The repair is not a one-line "click Everything".** In Everything a steps row
+and a `Thinking` block mount **open**, so every "assert closed, then click to
+open" sequence inverts: the assertion becomes `aria-expanded="true"`, and the
+click would *close* what it was meant to open. Each site must be rewritten, not
+prefixed. Verified locations:
 
 | Spec | What breaks |
 |---|---|
+| `10-same-facts.spec.ts:68,86,175,222` | `headButtons` (`sameFacts.ts:71`) collects **every** button in `.page-head` outside `h1`/`.chat-address`, so the two new view buttons join all four expected arrays. Fix in `sameFacts.ts:71` by excluding the group, so a future head control cannot break them again |
+| `03-new-app.spec.ts:293-296` | asserts `aria-expanded="false"` and `list Steps` count 0, then clicks to open — Everything mounts it open |
 | `35-transcript-notes.spec.ts:83-91` | asserts a loaded skill's `group` is visible and opens to its `<pre>` — a `preamble` row, which Readable never keeps |
-| `21-transcript.spec.ts:41-42` | clicks the `Thinking` button and expects its text |
+| `21-transcript.spec.ts:41-42` | clicks `Thinking` then expects its text — already open in Everything |
 | `21-transcript.spec.ts:44-48` | `group` named `System prompt` and `Tools` (preambles) |
-| `21-transcript.spec.ts:56` | clicks `/2 steps/` |
-| `03-new-app.spec.ts:288-313` | `article` named `2 steps, 1 failed`, then its steps list |
-| `13-fork.spec.ts:72,79` | clicks `/2 steps/` on the session page; asserts the copied steps row |
-| `13-large-results.spec.ts:38-44` | `article` named `1 step`, then `Show input` |
-| `22-composer.spec.ts:165` | depends on steps/summary text |
+| `21-transcript.spec.ts:56` | clicks `/2 steps/` to open — already open |
+| `13-fork.spec.ts:72` | clicks `/2 steps/` on the session page — already open |
+| `13-large-results.spec.ts:43` | clicks `/1 step/` to open, then reads a `listitem` — already open |
 
-1. Each of the above gets a `click Everything` step before it touches a step
-   row or a preamble, via a shared helper (e.g. `showEverything(page)`) so the
-   selector lives in one place.
+Two entries from an earlier revision are **withdrawn as false**:
+`22-composer.spec.ts:165` matches `Tools used.`, the agent's closing *prose*
+(`steps.test.ts:18`), which Readable keeps; and `13-fork.spec.ts:79` asserts
+inside `region "Copied messages"`, which is `ForkDraftPage.tsx:125-142` — a page
+with no `Transcript` and no view control, so no step can be added there.
+
+1. Each spec above gets a shared `showEverything(page)` helper, and its
+   closed→open assertions rewritten to "already open". Nothing else in those
+   specs changes.
 2. One **new** journey (DoD 8, end to end): open a session, confirm Readable
    hides steps, click Everything, confirm the steps are listed, reload, confirm
    the choice stuck.
