@@ -47,25 +47,33 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Command.Provider (ProviderRuntime (..))
-import Seal.Config.Paths (SealPaths (..), sessionDir, sessionWorkdir, sshAgentsDir)
+import Seal.Config.Paths (SealPaths (..), sessionDir, sessionStatusPath, sessionWorkdir, sshAgentsDir)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
-import Seal.Gateway.Attachments (newAttachmentStore)
+import Seal.Gateway.Attachments (newAttachmentStore, handleUpload, UploadRequest (..))
+import Katip (Severity (..), Scribe (..), Verbosity (V2), jsonFormat, permitItem)
+import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
 import Seal.Gateway.Send
   ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
-  , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
+  , handleAnswerTextDelivery, handleAnswerDelivery, handleAskCancel, parseAnswerBody
+  , newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
   , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
+  , handlePromotionResult
+  , handleSendTurnWithAttachments, newTurnId
   , SendMode (..), parseSendMode, webTurnCaps, hostKeyConfirmWeb )
+import Seal.Attachment (AttachmentRef (..), defaultAttachmentLimits)
+import Seal.Security.Path (WorkspaceRoot (..))
+import Seal.Tools.Exec.UntrustedIO (mkLocalUntrustedIO)
 import Seal.Tools.Args (branchNameText)
 import Seal.Tools.Exec.HostKeyAdoption (ConfirmOutcome (..))
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), failedSessions, needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
-import Seal.Logging.Logger (testSealLogger)
+import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe, testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Handles.AskReply
   ( AskOutcome (..), AskReply (..), AskReplyStore, ApprovalScope (..)
@@ -2588,6 +2596,279 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
         entries `shouldBe` []
 
+
+  -- Requirement 8: a message a PERSON sent promotes the session to Active, so
+  -- the session appears under Active at once instead of staying parked. There
+  -- are three entry points and all three are covered here: the plain (and
+  -- plain-with-attachment) turn, the chat-channel answer branch, and the web
+  -- answer routes that never reach 'startPlainTurnWith' at all.
+  --
+  -- The assertions read the status FILE, not the rail: nothing groups by
+  -- status yet, so no row would move even if the write were wrong.
+  describe "send promotes the session to active" $ do
+    let promotePaths tmp = SealPaths
+          { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+          , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        statusOf paths sid = do
+          let p = sessionStatusPath paths sid
+          present <- doesFileExist p
+          if present then Just . T.strip . T.pack <$> readFile p else pure Nothing
+        -- A session parked in Backlog, with the status the sidebar would show.
+        seedParked paths sid = do
+          seedSession paths sid
+          BS.writeFile (sessionStatusPath paths sid) "backlog\n"
+        blockingResolve mv _ =
+          pure (Right (SomeProvider (BlockingProvider mv), ModelId "llama3.2"))
+        isSnap = \case
+          BeListsSnapshot _ -> True
+          _                 -> False
+        -- Register a pending question and return its id text once it is in
+        -- the store (no threadDelay: 'askHumanCore' registers before notify).
+        forkPendingAsk store sid q = do
+          registered <- newEmptyMVar
+          answered   <- newEmptyMVar
+          _ <- forkIO $ do
+            r <- askHumanWithOptions store sid q [] (\_ -> putMVar registered ())
+            putMVar answered r
+          takeMVar registered
+          pure (takeMVar answered)
+
+    it "promotes a parked session on a plain send, before the turn ends" $
+      withSystemTempDirectory "seal-promote-plain" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-801"
+        blockMVar <- newEmptyMVar
+        baseDeps <- mkSendDepsWith paths (blockingResolve blockMVar)
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        seedParked paths sid
+        _ <- handleSend deps sid Nothing "hello"
+        -- Asserted while the provider's MVar is STILL EMPTY. 'handleSend'
+        -- returns before the forked turn runs, so this is the promotion and
+        -- not the turn's completion; a promotion inside the fork would race
+        -- this assertion instead of satisfying it.
+        statusOf paths sid `shouldReturn` Just "active"
+        putMVar blockMVar ()
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+
+    it "promotes a parked session on a send that carries an attachment" $
+      withSystemTempDirectory "seal-promote-att" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-802"
+            wd = sessionWorkdir paths sid
+            req = UploadRequest
+              { _uploadRequest_name = Just "report.txt"
+              , _uploadRequest_uploadId = Just "u1"
+              , _uploadRequest_declaredType = "text/plain"
+              , _uploadRequest_declaredLength = Just 5
+              }
+        createDirectoryIfMissing True wd
+        blockMVar <- newEmptyMVar
+        baseDeps <- mkSendDepsWith paths (blockingResolve blockMVar)
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        seedParked paths sid
+        -- The attachments path returns via 'startPlainTurnWith' at the
+        -- 'takeAttachments' call site, NOT through the 'Plain' branch, so it
+        -- would never promote if the write lived in the branch.
+        eref <- handleUpload (sdAttachments deps) defaultAttachmentLimits
+                  (mkLocalUntrustedIO (WorkspaceRoot wd)) sid req
+                  (\_ -> pure (Right "hello"))
+        case eref of
+          Left e -> expectationFailure ("upload failed: " <> show e)
+          Right ref -> do
+            tid <- newTurnId
+            outcome <- handleSendTurnWithAttachments deps tid SendAnswersQuestion
+                         sid Nothing "here you go" [_attachmentRef_id ref]
+            outcome `shouldBe` SendAssistant
+            statusOf paths sid `shouldReturn` Just "active"
+            putMVar blockMVar ()
+            timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+
+    it "promotes on a chat-channel answer (the SendAnswer branch, which starts no turn)" $
+      withSystemTempDirectory "seal-promote-answer" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-803"
+        recRef <- newIORef []
+        firstRef <- newIORef True
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing), ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        seedParked paths sid
+        getAnswer <- forkPendingAsk (sdAskReply deps) sid "which branch?"
+        outcome <- handleSend deps sid Nothing "main"
+        outcome `shouldBe` SendAnswer "main"
+        -- The answer is the person's message: promoted even though no turn
+        -- was started (the recording provider proves that).
+        statusOf paths sid `shouldReturn` Just "active"
+        mAnswer <- timeout 2000000 getAnswer
+        mAnswer `shouldBe` Just (Right "main")
+        readIORef recRef `shouldReturn` []
+
+    it "promotes on a web text answer (handleAnswerTextDelivery)" $
+      withSystemTempDirectory "seal-promote-webanswer" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-804"
+        baseDeps <- mkSendDeps paths =<< newIORef ([] :: [CompletionResponse])
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply deps
+        seedParked paths sid
+        getAnswer <- forkPendingAsk store sid "which branch?"
+        ps <- pendingForSession store sid
+        case ps of
+          [info] -> do
+            res <- handleAnswerTextDelivery deps sid (askIdText (pqiId info)) "main"
+            res `shouldBe` Right True
+            -- The web app answers through this route, which never reaches
+            -- 'startPlainTurnWith' and never returns 'SendAnswer'.
+            statusOf paths sid `shouldReturn` Just "active"
+          _ -> expectationFailure "expected one pending ask"
+        mAnswer <- timeout 2000000 getAnswer
+        mAnswer `shouldBe` Just (Right "main")
+
+    it "promotes on a web scope answer (handleAnswerDelivery)" $
+      withSystemTempDirectory "seal-promote-webgate" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-805"
+        baseDeps <- mkSendDeps paths =<< newIORef ([] :: [CompletionResponse])
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply deps
+        seedParked paths sid
+        registered <- newEmptyMVar
+        answered   <- newEmptyMVar
+        _ <- forkIO $ do
+          r <- askGate store sid "Allow it?" Nothing (\_ -> putMVar registered ())
+          putMVar answered r
+        takeMVar registered
+        ps <- pendingForSession store sid
+        case ps of
+          [info] -> do
+            res <- handleAnswerDelivery deps sid (askIdText (pqiId info)) ScopeOnce
+            res `shouldBe` Right True
+            statusOf paths sid `shouldReturn` Just "active"
+          _ -> expectationFailure "expected one pending gate"
+        mReply <- timeout 2000000 (takeMVar answered)
+        mReply `shouldSatisfy` isJust
+
+    it "does not promote on an answer that was refused" $
+      withSystemTempDirectory "seal-promote-refused" $ \tmp -> do
+        let paths = promotePaths tmp
+            answeredSid = mkSid "20261204-100000-806"
+            parkedSid = mkSid "20261204-100000-807"
+        baseDeps <- mkSendDeps paths =<< newIORef ([] :: [CompletionResponse])
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply deps
+        seedSession paths answeredSid
+        seedParked paths parkedSid
+        getAnswer <- forkPendingAsk store answeredSid "which branch?"
+        ps <- pendingForSession store answeredSid
+        qidTxt <- case ps of
+          [info] -> pure (askIdText (pqiId info))
+          _      -> expectationFailure "expected one pending ask" >> pure ""
+        -- Consume the question on the first session so the same id is refused
+        -- on the second: a refused answer is not a message that landed.
+        accepted <- handleAnswerTextDelivery deps answeredSid qidTxt "main"
+        accepted `shouldBe` Right True
+        refused <- handleAnswerTextDelivery deps parkedSid qidTxt "main"
+        refused `shouldBe` Right False
+        statusOf paths parkedSid `shouldReturn` Just "backlog"
+        _ <- timeout 2000000 getAnswer
+        pure ()
+
+    it "does not promote a /bg session (it must never reach the rail)" $
+      withSystemTempDirectory "seal-promote-bg" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-808"
+        providerRef <- newIORef [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        seedSessionChannel paths "bg" sid
+        BS.writeFile (sessionStatusPath paths sid) "backlog\n"
+        _ <- handleSend deps sid Nothing "hello"
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+        -- The turn ran and completed; the status is untouched.
+        statusOf paths sid `shouldReturn` Just "backlog"
+
+    it "writes nothing and broadcasts nothing for a session already active" $
+      withSystemTempDirectory "seal-promote-active" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-809"
+        blockMVar <- newEmptyMVar
+        baseDeps <- mkSendDepsWith paths (blockingResolve blockMVar)
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        done <- newEmptyMVar
+        _ <- subscribe broker (mkSid "any") (\e -> modifyIORef' eventsRef (e :)) (pure ())
+        let deps = baseDeps
+              { sdTabsHandle = tabsH, sdBroker = Just broker
+              , sdTurnComplete = \_ r -> putMVar done r }
+        -- No status file at all: 'readSessionStatus' says active, so the
+        -- short-circuit must leave the file unwritten and broadcast nothing.
+        seedSession paths sid
+        _ <- handleSend deps sid Nothing "hello"
+        doesFileExist (sessionStatusPath paths sid) `shouldReturn` False
+        snaps <- filter isSnap <$> readIORef eventsRef
+        null snaps `shouldBe` True
+        putMVar blockMVar ()
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+        -- Non-vacuity: the same subscription does see the turn-end snapshot,
+        -- so "no snapshot" above was a real absence, not a dead listener.
+        seen <- waitFor 5000000 (readIORef eventsRef) (any isSnap)
+        seen `shouldBe` True
+
+    -- A failed promotion must never lose the message. The failure ARM is
+    -- exercised directly against a 'Left', because forcing a real 'Left'
+    -- through the filesystem is impossible here: every situation that makes the
+    -- write fail (a directory at the status path, a mode-000 file) is one that
+    -- 'readSessionStatus' already resolves to 'StActive', so the already-active
+    -- short-circuit skips the write and the arm never runs. An earlier version
+    -- of this test planted a directory and therefore proved nothing at all.
+    it "logs a failed promotion at WarningS and does not rethrow" $ do
+      withSystemTempDirectory "seal-promote-fail" $ \tmp -> do
+        let paths = promotePaths tmp
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        -- Capture the global logger so the assertion is about the WARNING being
+        -- emitted, not merely about the call returning. Without this, a
+        -- `Left _ -> pure ()` that silently dropped the error would pass, which
+        -- is precisely the failure this case exists to catch.
+        ((), logLines) <- withCapturedLog $ do
+          -- 'handlePromotionResult' must swallow the error: a thrown exception
+          -- here would fail the test.
+          handlePromotionResult baseDeps (Left "disk full")
+        logLines `shouldSatisfy` any (T.isInfixOf "could not promote session to active")
+        logLines `shouldSatisfy` any (T.isInfixOf "disk full")
+
+    it "still sends and runs the turn with a directory sitting at the status path" $
+      -- Integration guard for the shape above: whatever 'readSessionStatus'
+      -- decides about that directory, the person's message is never rejected
+      -- and the turn always completes. (It does NOT exercise the write-failure
+      -- arm -- see the case above for why that is impossible via the filesystem.)
+      withSystemTempDirectory "seal-promote-fail" $ \tmp -> do
+        let paths = promotePaths tmp
+            sid = mkSid "20261204-100000-810"
+        providerRef <- newIORef [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        done <- newEmptyMVar
+        let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
+        seedSession paths sid
+        createDirectoryIfMissing True (sessionStatusPath paths sid)
+        outcome <- handleSend deps sid Nothing "hello"
+        case outcome of
+          SendAssistant -> pure ()
+          other -> expectationFailure ("expected SendAssistant, got " <> show other)
+        timeout 5000000 (takeMVar done) `shouldReturn` Just (Right ())
+
 -- | Discriminate a ParserResult Success for informative failure messages.
 isSuccess :: ParserResult a -> Bool
 isSuccess (Success _) = True
@@ -3089,3 +3370,23 @@ readFirstRequestMeta paths sid = do
       pure (case reqs of
               (e : _) -> Just (erMeta e)
               []      -> Nothing)
+
+-- | Install a capturing scribe as the global logger for the duration of an
+-- action, then restore the no-op default. Returns the action's result and the
+-- captured lines, so a test can assert a WARNING was actually emitted rather
+-- than only that the call returned.
+withCapturedLog :: IO a -> IO (a, [Text])
+withCapturedLog action = do
+  ref <- newIORef []
+  let scribe = Scribe
+        { liPush = \item -> modifyIORef' ref (T.pack (show (jsonFormat False V2 item)) :)
+        , scribePermitItem = permitItem DebugS
+        , scribeFinalizer = pure ()
+        }
+  logger <- newSealLoggerWithScribe scribe DebugS
+  setGlobalLogger logger
+  result <- action
+  closeSealLogger logger
+  captured <- readIORef ref
+  unsetGlobalLogger
+  pure (result, captured)
