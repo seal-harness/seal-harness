@@ -323,6 +323,18 @@ export function SessionRail(props: RailProps) {
   // the component that computes it must be the one that re-renders. Subscribing
   // lower down left the row in its old section until an unrelated render.
   useStore(parking)
+  // The handshake that stops the optimistic value outliving the server's answer:
+  // once `sessionStatus` agrees with what we asked for, drop the override, so a
+  // later change from another client is not masked forever. Here rather than in
+  // RailList, because SessionRail outlives the narrow panel closing — otherwise
+  // a change made in the narrow layout would keep overriding the server until
+  // the panel was reopened.
+  useEffect(() => {
+    if (!props.lists) return
+    for (const s of props.lists.statusSections?.flatMap((g) => g.sessions) ?? []) {
+      if (s.sessionStatus) parking.listed(s.id, s.sessionStatus)
+    }
+  }, [props.lists, parking])
   const model = props.lists ? railModel(props, parking, open) : null
   // Here, not in the list: the keys work while the narrow list is closed too.
   // The same view model the rail renders, so Alt-↓ walks exactly what is on screen.
@@ -374,16 +386,6 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   }, [open])
   useStore(record)
   useStore(parking)
-  // The handshake that stops the optimistic value outliving the server's answer:
-  // once `sessionStatus` agrees with what we asked for, drop the override so a
-  // later change from another client is not masked forever. Runs on every list
-  // push, which is exactly when the server's answer can have changed.
-  useEffect(() => {
-    if (!lists) return
-    for (const s of lists.statusSections?.flatMap((g) => g.sessions) ?? []) {
-      if (s.sessionStatus) parking.listed(s.id, s.sessionStatus)
-    }
-  }, [lists, parking])
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
   const effective = (s: SessionInfo) => parking.effective(s.id, s.sessionStatus ?? 'active')
