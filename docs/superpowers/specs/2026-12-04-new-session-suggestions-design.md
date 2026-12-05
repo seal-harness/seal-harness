@@ -7,7 +7,8 @@ answers to that document.
 **Branch**: `web/new-session-suggestions`
 
 **Revision history.** Three review rounds ran against five reviewers; this header
-previously lagged behind the text and is now accurate.
+previously lagged behind the text and is now accurate. One further round followed
+the first build (A4, A5 below).
 
 - **rev 2** — round 1: one decision-model call, always-200, generation counter,
   marker moved out of `<label>`, `state.recent` allow-list, SSRF rule.
@@ -18,6 +19,10 @@ previously lagged behind the text and is now accurate.
   (a real credential-leak path); proxy-free manager.
 - **rev 5** — round 3: the `effective()` seam, `EffectiveCtx` completed, `::`
   filtering given a producer, `cleared` ownership settled.
+- **rev 6** — after the first build ran: the unguessed marker stops reserving width
+  (A4), and the form, its files and the suggestion store move out of the page so a
+  visit to another tab keeps them (A5). Both were reported by the operator against
+  the running build.
 
 Every blocker raised is either fixed here or recorded in the last section as
 declined, with a reason. Facts marked "verified" were checked against the tree,
@@ -25,7 +30,7 @@ not taken from a reviewer's report.
 
 ---
 
-## 1. What the requirements force, and the three operator amendments
+## 1. What the requirements force, and the operator amendments
 
 Five decisions set the architecture:
 
@@ -50,6 +55,35 @@ Amendments agreed during review (all operator-approved):
 - **A3 — precedence is: hand-set > guess > remembered > Seal default.** Clearing a
   guess restores the **remembered** value (`ui_state.last_options` /
   `restoredModel`) — not empty.
+
+Amendments agreed by the operator after the first build ran (2026-12-05):
+
+- **A4 — an unguessed field's marker takes no space** (supersedes §8.4's reserved
+  width and its ban on `display: none`). The marker sits after each picker's
+  chevron, so a reserved-width slot left a visible gap to the right of *every*
+  dropdown — about 65 px on the Agent picker — which read as a missing control and
+  stopped the dropdowns lining up with the rest of the composer. The marker is now
+  `display: none` until it is marked, and the layout is exactly what it was before
+  the feature whenever a field holds no guess. The two properties reserved width
+  was there for still hold: the marker is **rendered** from the first paint (so a
+  guess arriving cannot remount the control beside it), and the ✕ is
+  `tabIndex={-1}` while unmarked (so nothing steals a tab stop). Reserved width was
+  never what kept it out of the tab order — `tabIndex` was. Cost: a marked field's
+  chip grows by the marker's own width at the moment of the guess. That is the
+  intended reading — the field visibly gains a marking — and it happens once, on
+  the same settle that fills the field.
+- **A5 — the New session form outlives the page.** The page is unmounted on every
+  route change, so the form lived in `useState` and was lost the moment a person
+  looked at another tab: the message survived (a draft, kept in the tab's storage)
+  but the repository, agent, model, branch, machine, the attached files and every
+  guess did not — and coming back asked the decision model the same question
+  again. The form, its attachments and the suggestion store now live in
+  `core/sessions/newSession.ts`, one instance per `Ports`, as
+  `attachmentLimits` already is. A suggestion is keyed on the message alone, so
+  revisiting with the message unchanged reuses the standing answer instead of
+  spending a second call; `reset()` (a session was started) is what makes the next
+  visit a first visit. §8.3's page-local `useState` list and §8.2's "the page asks
+  on every mount" assumption are superseded.
 
 Two structural consequences:
 
@@ -650,16 +684,19 @@ Which `core/api` module hosts the POST: **`core/api/suggest.ts`** — oxlint con
 
 ### 8.3 Page changes
 
-- Extend the `touched` ref to all four guessed fields (`repo`, `agent`, `model`,
-  `machine`). Round 1 said it "becomes a
-  mirrored state value"; that is unnecessary — the ask runs inside an effect and can
-  read the ref, so no render-path mirror is added (Architect suggestion).
+- ~~Extend the `touched` ref to all four guessed fields (`repo`, `agent`, `model`,
+  `machine`).~~ **Superseded by A5:** the whole form, `touched` included, now lives
+  in `core/sessions/newSession.ts` rather than in page-local state, because the page
+  is unmounted on every route change. `touched` is still plain data read inside the
+  merge effect, so the round-1 "no render-path mirror" decision stands.
 - **The Agent picker's `NONE` branch marks `touched.agent` too.** `noAgent` is a
   distinct hand-set state (the picker renders `NONE` and `setupFor` honours it), and
   today neither `setNoAgent` nor `setAgentId` marks anything — so "None" would be
   the one hand-set state a guess could overwrite. Both branches go through one
   setter that marks it.
-- One effect calls `suggestions.ask(...)`.
+- One effect calls `suggestions.ask(...)`. It runs on each visit, but the store
+  answers nothing for a message whose answer already stands (A5), so a revisit
+  costs no decision-model call.
 `cleared` is owned by the store (§8.1), not the page; it is in-memory only and is
 **never** written to `ports.tabStore`. The assertion for that lives in the store
 test (§11), which is the only place that can observe it.
@@ -695,16 +732,13 @@ wrapper with the marker as a sibling of the `<label>`.
   *which* fields changed ("Repository guessed: acme/widgets. Model guessed:
   claude-sonnet-4."), announced once per settle and only for values that actually
   changed — not once per field.
-- **The marker slot is kept in the DOM, and hidden, whenever `useFeature('suggest')`
-  is on** — rather than inserted when a guess arrives. That fixes the two things
-  reserved width cannot: tab order (a new `<button>` appearing mid-composer can
-  steal the tab stop a person was heading for) and layout stability. With the
-  flag off nothing is rendered at all, so the page stays byte-identical to today.
-  Implement the slot with `visibility: hidden` + `pointer-events: none`, not the
-  `hidden` attribute or `display: none` — the latter two reserve no width and also
-  leave the ✕ in the tab order, defeating both properties the slot exists for.
-  `aria-describedby` is present only while the field is actually marked, so the
-  unguessed state never carries a dangling reference.
+- **The marker is hidden with `display: none` while the field holds no guess**
+  (amendment A4, below). It is still *rendered* whenever `useFeature('suggest')` is
+  on — never inserted on the first guess — so a guess arriving never remounts the
+  control beside it; it simply stops being hidden. `aria-describedby` is present
+  only while the field is actually marked, so the unguessed state never carries a
+  dangling reference. The ✕ keeps `tabIndex={-1}` and a hidden marker `aria-hidden`,
+  so an unmarked marker is unreachable whether or not it takes up room.
   (Done-when 5).
 - Clear-all is an inline text button in the summary row, labelled
   "Clear all guesses" — no dialog (constraints), and it sits where the summary
@@ -881,7 +915,7 @@ field is ever filled from the message.
 | Risk | Mitigation |
 | --- | --- |
 | The configured model is bad and confident | Threshold is the operator's knob; every guess is marked and individually clearable; nothing persisted |
-| A late guess disturbs typing | Debounce, generation counter, skip focused/open controls, reserved marker width, no focus or caret change |
+| A late guess disturbs typing | Debounce, generation counter, skip focused/open controls, the marker rendered but `display: none` until marked (A4), no focus or caret change |
 | 26-option cap hides the right repo | Trim after ranking, 24-cap from an already-32-capped history |
 | Vendor changes the decision API shape | Surfaces as `unreadable` ⇒ nothing suggested; the feature quietly stops rather than misbehaving |
 | `POST /api/ui/repos` stores whatever it is given, so a pasted token can sit in repo history | Candidacy strips userinfo from every outbound repo string and §7 rejects any that still carries it. **Pre-existing**: that endpoint validates nothing at all, and should gain validation separately |
