@@ -875,7 +875,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- find it. The status and body go to the gateway log only: 'DecisionRefused'
   -- carries no remote text, which is why this sink exists at all.
   let decisionRefusalSink code body =
-        globalLogIO DebugS $ ls $ "[decision] endpoint refused: HTTP "
+        -- WarningS, not DebugS: the default log level is InfoS, so a debug line
+        -- would be filtered out exactly when someone needs it.
+        globalLogIO WarningS $ ls $ "[decision] endpoint refused: HTTP "
           <> T.pack (show code) <> " " <> TE.decodeUtf8With TEE.lenientDecode body
   let decisionRt = case resolveDecision startupCfg of
         Nothing -> Nothing
