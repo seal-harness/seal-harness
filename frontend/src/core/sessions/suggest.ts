@@ -40,6 +40,11 @@ export type Baseline = {
   machine?: string | null
 }
 
+/** The wire value of the server's synthetic "no agent" candidate. It is a page
+ *  STATE, not an id: the picker's own sentinel is a different string, on purpose,
+ *  so a real agent def can never be mistaken for it. */
+export const NONE_AGENT = 'none'
+
 /** Fields the person has set by hand, which no guess ever changes. */
 export type Touched = Partial<Record<Guessable, true>>
 
@@ -133,10 +138,11 @@ export function effective(g: Guessable, v: FormValues, ctx: EffectiveCtx): strin
     case 'repo':
       return v.repo
     case 'agent':
-      // "None" is the same page state as `v.noAgent`, carried in the context too
-      // because the design names it there. Either saying so is enough, and reading
-      // both can only make the comparison stricter, never wrongly call it a no-op.
-      if (v.noAgent || ctx.noAgent) return null
+      // A guessed `none` is the page's "None" state, so it compares in that state's
+      // own encoding -- otherwise guessing "None" on a page already showing "None"
+      // would look like a change and be marked (and the summary row would claim a
+      // guess for a field nobody changed).
+      if (v.noAgent || ctx.noAgent) return NONE_AGENT
       if (v.agentId !== null) return v.agentId
       return ctx.hasRepo ? null : ctx.defaultAgentId
     case 'model':
@@ -169,7 +175,14 @@ function applyGuess(g: Guessable, v: FormValues, value: string): FormValues | nu
       // Whitespace is never part of an address, so a blank one names nothing.
       return value.trim() === '' ? null : { ...v, repo: value.trim() }
     case 'agent':
-      return { ...v, agentId: value, noAgent: false }
+      // The server's agent list ends with a synthetic `none` candidate: "run
+      // without an agent at all". It is a page STATE (`noAgent`), not an agent
+      // id -- writing `agentId: 'none'` would name a def that does not exist, and
+      // the picker would render a blank. So `none` maps to the state, and every
+      // other value is a real id.
+      return value === NONE_AGENT
+        ? { ...v, agentId: null, noAgent: true }
+        : { ...v, agentId: value, noAgent: false }
     case 'model': {
       const at = value.indexOf('::')
       if (at <= 0) return null

@@ -2,7 +2,7 @@ import type { Agent } from '../api/agents'
 import type { Suggestions } from '../api/suggest'
 import type { MachinePicker } from '../machines/picker'
 import type { ModelFacts, ProviderFacts } from './modelBox'
-import { clearGuess, effective, mergeGuesses, openFields, worthAsking, type Baseline, type EffectiveCtx, type FormValues } from './suggest'
+import { clearGuess, effective, mergeGuesses, openFields, worthAsking, NONE_AGENT, type Baseline, type EffectiveCtx, type FormValues } from './suggest'
 
 const agent = (id: string, more: Partial<Agent> = {}): Agent => ({
   id, displayName: null, provider: null, model: null, instructions: null, tools: 'all', group: null, isDefault: false, ...more,
@@ -217,6 +217,31 @@ describe('merging a proposal into the form', () => {
   })
 })
 
+describe('the synthetic "no agent" candidate', () => {
+  it('applies as the "None" page state, never as an agent id', () => {
+    // The server's agent list ends with a `none` option meaning "run without an
+    // agent". Writing `agentId: 'none'` would name a def that does not exist and
+    // render a blank picker, so it must become the page's own state.
+    const out = mergeGuesses(blank({ repo: 'https://github.com/acme/w' }), {}, { agent: { value: NONE_AGENT, probability: 0.9 } }, {}, {}, baseCtx(), new Set())
+    expect(out.values.noAgent).toBe(true)
+    expect(out.values.agentId).toBeNull()
+    expect([...out.guessed]).toEqual(['agent'])
+  })
+
+  it('is a no-op when the page is already "None", so nothing is claimed', () => {
+    const already = blank({ repo: 'https://github.com/acme/w', noAgent: true })
+    const out = mergeGuesses(already, {}, { agent: { value: NONE_AGENT, probability: 0.9 } }, {}, {}, baseCtx(), new Set())
+    expect(out.values).toEqual(already)
+    expect(out.guessed.size).toBe(0)
+  })
+
+  it('a real agent id is still written as an id', () => {
+    const out = mergeGuesses(blank({ repo: 'https://github.com/acme/w' }), {}, { agent: { value: 'coder', probability: 0.9 } }, {}, {}, baseCtx(), new Set())
+    expect(out.values.agentId).toBe('coder')
+    expect(out.values.noAgent).toBe(false)
+  })
+})
+
 describe('the fields worth asking about', () => {
   const all = { machine: true, agentFile: false }
   it('every field with a markable control', () => {
@@ -281,12 +306,15 @@ describe('what each field is effectively set to', () => {
     expect(effective('repo', blank({ repo: A }), baseCtx())).toBe(A)
     expect(effective('repo', blank(), baseCtx())).toBe('')
   })
-  it('none means no agent at all', () => {
-    expect(effective('agent', blank({ noAgent: true }), baseCtx())).toBeNull()
+  it('"None" compares in the guess\'s own encoding, so guessing it changes nothing', () => {
+    // A `none` guess is the page's "None" state. If `effective` said `null` here, a
+    // guess of "None" on a page already showing "None" would look like a change,
+    // be marked, and put a "guessed" marker on a field nobody changed.
+    expect(effective('agent', blank({ noAgent: true }), baseCtx())).toBe(NONE_AGENT)
   })
 
   it('the context can carry "None" as well, and says the same thing', () => {
-    expect(effective('agent', blank({ agentId: 'reviewer' }), baseCtx({ noAgent: true }))).toBeNull()
+    expect(effective('agent', blank({ agentId: 'reviewer' }), baseCtx({ noAgent: true }))).toBe(NONE_AGENT)
   })
 })
 

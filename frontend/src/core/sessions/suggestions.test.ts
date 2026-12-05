@@ -31,11 +31,11 @@ describe('the suggestion store', () => {
 
   it('ignores an answer for an older ask, so a slow model cannot land a stale guess', async () => {
     const f = createFakePorts()
-    let release: ((v: { status: number; body: unknown }) => void) | null = null
+    const pending: Array<(v: { status: number; body: unknown }) => void> = []
     let call = 0
     f.answerHttp(() => {
       call += 1
-      if (call === 1) return new Promise((resolve) => { release = resolve })
+      if (call === 1) return new Promise<{ status: number; body: unknown }>((resolve) => { pending.push(resolve) })
       return { status: 200, body: { suggestions: { repo: { value: 'newer', probability: 0.9 } }, skipped: {} } }
     })
     const s = createSuggestions(f.ports, true)
@@ -47,7 +47,7 @@ describe('the suggestion store', () => {
     await settle()
     expect(s.get().suggestions.repo?.value).toBe('newer')
     // The stale answer arrives late and changes nothing.
-    release?.({ status: 200, body: { suggestions: { repo: { value: 'older', probability: 0.9 } }, skipped: {} } })
+    pending[0]?.({ status: 200, body: { suggestions: { repo: { value: 'older', probability: 0.9 } }, skipped: {} } })
     await settle()
     expect(s.get().suggestions.repo?.value).toBe('newer')
   })
