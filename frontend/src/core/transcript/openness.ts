@@ -53,19 +53,26 @@ export function opennessOf(mode: ViewMode, rows: readonly TranscriptRow[]): Open
 /**
  * Whether Readable should render a reply's `Thinking` control at all.
  *
- * Absent for a reply that has prose — DoD 2's "not shown at all" — except the
- * newest, whose thought is expanded. Always present for a reply with no prose:
- * it has nothing else to show, and A3a says a block that slides out of the
- * newest position **collapses**, not disappears, so the turn keeps its one
- * line instead of reducing to a bare timestamp.
+ * A reply that has prose shows **no** thinking line: its own words are the
+ * answer, and the thought behind them is working, not a message (DoD 2's "not
+ * shown at all"). A reply with no prose is the opposite case — the thought is
+ * all there is, so it always gets its one line (A1), and A3a says a block that
+ * slides out of the newest position **collapses** rather than disappearing, so
+ * a turn never reduces to a bare timestamp.
  */
-export function showsThinking(row: MessageRow, open: Openness, everything: boolean): boolean {
+export function showsThinking(row: MessageRow, _open: Openness, everything: boolean): boolean {
   if (everything) return true
   if (row.thinking === undefined || row.thinking.length === 0) return false
-  return row.key === open.thinking || row.text.trim() === ''
+  return row.text.trim() === ''
 }
 
-/** Whether a reply's `Thinking` starts expanded. */
+/**
+ * Whether a reply's `Thinking` starts expanded.
+ *
+ * Only one is, in Readable: the newest of the prose-less replies whose thought
+ * is the whole of what they say (A3). Everything expands every block.
+ */
 export function thinkingExpanded(row: MessageRow, open: Openness, everything: boolean): boolean {
-  return everything || row.key === open.thinking
+  if (everything) return true
+  return row.key === open.thinking && row.text.trim() === ''
 }

@@ -58,11 +58,13 @@ it('a prose-less reply that is not newest shows its thinking closed, not absent 
   expect(thinkingExpanded(thought('a'), open, false)).toBe(false)
 })
 
-it('a reply that has prose shows no thinking in Readable unless it is newest', () => {
-  const rows = [msg({ key: 'old', text: 'did it', thinking: ['hmm'] }), thought('newest')]
+it('a reply that has prose shows no thinking line in Readable, even when it is newest', () => {
+  // Its own words are the answer; the thought behind them is working, not a message.
+  const rows = [msg({ key: 'spoken', text: 'did it', thinking: ['hmm'] })]
   const open = opennessOf('readable', rows)
-  expect(showsThinking(msg({ key: 'old', text: 'did it', thinking: ['hmm'] }), open, false)).toBe(false)
-  expect(showsThinking(thought('newest'), open, false)).toBe(true)
+  expect(open.thinking).toBe('spoken')
+  expect(showsThinking(msg({ key: 'spoken', text: 'did it', thinking: ['hmm'] }), open, false)).toBe(false)
+  expect(thinkingExpanded(msg({ key: 'spoken', text: 'did it', thinking: ['hmm'] }), open, false)).toBe(false)
 })
 
 it('Everything shows thinking on every reply and expands it all', () => {
