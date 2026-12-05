@@ -9,6 +9,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure)
 import System.Directory (getTemporaryDirectory)
+import System.Posix.Process (getProcessID)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -82,9 +83,17 @@ tempSealPaths = do
   -- ("no machine recorded" saw a session written by an earlier test), which is
   -- a real hazard here because 'newSession' persists to disk and the assertions
   -- read back every session under the root.
+  --
+  -- The counter alone is NOT enough: it restarts at 0 in every process, and
+  -- 'getTemporaryDirectory' can return the same directory to two processes (two
+  -- concurrent test runs, e.g. a focused run beside 'make check'). Then both mint
+  -- "seal-new-spec-0" and see each other's sessions. So the per-process counter is
+  -- salted with the pid, which is unique among live processes; withTemporaryDirectory
+  -- still removes it, because the root is under the temp dir.
   tmp <- getTemporaryDirectory
   uniq <- getUniqueSuffix
-  let root = tmp </> ("seal-new-spec-" <> uniq)
+  pid <- getProcessID
+  let root = tmp </> ("seal-new-spec-" <> show pid <> "-" <> uniq)
   pure SealPaths
     { spHome   = root
     , spConfig = root </> "config"

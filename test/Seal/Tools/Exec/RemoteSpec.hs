@@ -9,6 +9,7 @@ import System.Directory (getHomeDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (counterexample, (===), (.&&.))
 
 import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
 import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
@@ -69,7 +70,18 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
     prop "never includes -c (no shell interpreter for the remote command)" $ \cmd ->
       let cfg = sshCfg
           argv = sshExecArgv cfg (cmd :: Text)
-      in "-c" `notElem` argv
+      -- The command is appended VERBATIM as the single trailing argument
+      -- (`... <> [userAtHost, "--", T.unpack cmd]`), so a generated command that
+      -- IS "-c" legitimately puts "-c" in argv. What this guards is a shell
+      -- INTERPRETER: `-c` among the options the builder CONSTRUCTS, which would
+      -- make ssh run the command through a shell. Assert on the built prefix, and
+      -- separately that the command is passed through as exactly one trailing
+      -- argument -- which is what keeps a generated `-c` harmless.
+      in counterexample (show argv) $
+           let built = init argv
+               passed = drop (length argv - 1) argv
+           in "-c" `notElem` built
+                .&&. passed === [T.unpack cmd]
 
   -- -----------------------------------------------------------------------
   -- W2: opt-in -A invariant (design §5.6)

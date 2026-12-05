@@ -254,6 +254,13 @@ hasStatus expected = any (\e -> harnessStatus e == Just expected)
 
 -- | Poll an IO action until the predicate holds, or timeout after the
 -- given microseconds (retrying every 10ms).
+-- | Read a file, treating "not there yet" as no content rather than an error.
+-- The log is written by another thread, so its absence is a normal moment.
+safeRead :: FilePath -> IO (Maybe Text)
+safeRead p = do
+  ok <- doesFileExist p
+  if not ok then pure Nothing else Just . T.pack <$> readFile p
+
 waitFor :: Int -> IO a -> (a -> Bool) -> IO Bool
 waitFor totalWaitUs readAction predicate = go totalWaitUs
   where
@@ -947,13 +954,12 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         seedSession paths sid
         _ <- handleSend sendDeps sid Nothing "hello"
         let logFile = sessionDir paths sid </> "seal.log"
-        -- The turn runs async; wait for the log file to appear (the
-        -- throwing provider crashes quickly, but we need to give the
-        -- background thread time to write the log entry).
-        logExists <- waitFor 5000000 (doesFileExist logFile) id
-        logExists `shouldBe` True
-        content <- readFile logFile
-        content `shouldSatisfy` \s -> "ERROR" `T.isInfixOf` T.pack s
+        -- The turn runs async. Waiting for the FILE to exist is not enough: it is
+        -- created before the line is appended, so under load the read below can
+        -- win the race and see an empty file. Wait for the CONTENT this test is
+        -- about, within the same budget.
+        wroteError <- waitFor 5000000 (safeRead logFile) (maybe False ("ERROR" `T.isInfixOf`))
+        wroteError `shouldBe` True
 
   describe "handleSend async plain turn" $ do
     it "returns SendAssistant immediately without waiting for the LLM turn" $ do
