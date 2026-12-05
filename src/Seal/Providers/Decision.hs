@@ -72,6 +72,7 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap (KeyMap)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
+import Data.ByteString.Lazy qualified as BL
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -159,7 +160,9 @@ data DecisionError
   | DecisionUnreachable
     -- ^ Transport failure, timeout, or a redirect we refused to follow.
   | DecisionRefused
-    -- ^ The endpoint answered a non-2xx status.
+    -- ^ The endpoint answered a non-2xx status. The status and body do not ride
+    -- on this value: they would be remote text reaching an error. They go to
+    -- 'dcOnRefusal' instead, which is a log sink, not a wire shape.
   | DecisionUnreadable
     -- ^ The body was not the strict shape documented above.
   deriving stock (Eq, Show)
@@ -184,6 +187,13 @@ data DecisionClient = DecisionClient
     -- ^ Per-request 'responseTimeoutMicro'. @5_000_000@ in production; small in
     -- tests, so the "slow endpoint" case does not wait 5 s. Per-request rather
     -- than a manager setting, because the shared manager is chat-tuned.
+  , dcOnRefusal :: !(Int -> ByteString -> IO ())
+    -- ^ Called with the status and body when the endpoint refuses. This exists
+    -- because 'DecisionRefused' deliberately carries no remote text, which left
+    -- a misconfigured endpoint indistinguishable from a model that would not
+    -- answer: every non-2xx read as the same word. A refusal is a configuration
+    -- problem, so it is reported where an operator can see it -- and never to
+    -- the browser.
   }
 
 -- | The wiring record: what a caller holds for the process lifetime. A plain
@@ -195,12 +205,16 @@ data DecisionRuntime = DecisionRuntime
   }
 
 -- | Convert the long-lived wiring record into a per-call client with a deadline.
-runtimeToClient :: DecisionRuntime -> Int -> DecisionClient
-runtimeToClient runtime deadline = DecisionClient
+--
+-- The refusal sink is a parameter because it is the caller's business where a
+-- log goes: this module holds no logger, and a test can pass one that records.
+runtimeToClient :: (Int -> ByteString -> IO ()) -> DecisionRuntime -> Int -> DecisionClient
+runtimeToClient onRefusal runtime deadline = DecisionClient
   { dcBaseUrl = drBaseUrl runtime
   , dcModel = drModel runtime
   , dcManager = drManager runtime
   , dcDeadlineMicro = deadline
+  , dcOnRefusal = onRefusal
   }
 
 -- ---------------------------------------------------------------------------
@@ -348,8 +362,8 @@ askDecision dc mKey state questions = case decisionUrlProblem (dcBaseUrl dc) of
   Left _ -> pure (Left DecisionNotConfigured)
   Right _ -> do
     attempt <- try (send (decisionUrl (dcBaseUrl dc)))
-    pure $ case attempt of
-      Left (_ :: HttpException) -> Left DecisionUnreachable
+    case attempt of
+      Left (_ :: HttpException) -> pure (Left DecisionUnreachable)
       Right response -> classify response
   where
     send target = do
@@ -371,11 +385,14 @@ askDecision dc mKey state questions = case decisionUrlProblem (dcBaseUrl dc) of
 
     classify response
       | code >= 200 && code <= 299 =
-          case eitherDecode (responseBody response) of
+          pure $ case eitherDecode (responseBody response) of
             Left _  -> Left DecisionUnreadable
             Right v -> decodeAnswers questions v
-      | code >= 300 && code <= 399 = Left DecisionUnreachable   -- a redirect we refused
-      | otherwise = Left DecisionRefused
+      | code >= 300 && code <= 399 = pure (Left DecisionUnreachable)   -- a redirect we refused
+      | otherwise = do
+          -- Report where an operator can see it; the error value stays text-free.
+          dcOnRefusal dc code (BL.toStrict (responseBody response))
+          pure (Left DecisionRefused)
       where
         code = statusCode (responseStatus response)
 

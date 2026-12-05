@@ -28,7 +28,8 @@ import Seal.Config.Machines
   , mkMachineName )
 import Seal.Core.Types (ModelId (..), mkSystemSessionId)
 import Seal.Providers.Decision
-  ( Answer (..), DecisionError (..), Question (..), mkOptionKey, optionKeyText )
+  ( Answer (..), DecisionError (..), Question (..), mkOptionKey, optionKeyText
+  , questionKeyText )
 import Seal.Security.Policy (AllowList (..))
 import Seal.Gateway.Stream (gatewayFeatures)
 import Seal.Gateway.Suggest
@@ -152,6 +153,12 @@ mkInputs f answer = defaultSuggestInputs
               ]
       pure (Right (Map.fromList (concatMap pick questions)))
   }
+
+questionName :: Question -> Text
+questionName (ChoiceQ k _ _) = questionKeyText k
+
+questionOptions :: Question -> Int
+questionOptions (ChoiceQ _ _ opts) = length opts
 
 firstOption :: Question -> Text
 firstOption (ChoiceQ _ _ opts) = case opts of
@@ -351,6 +358,32 @@ spec = describe "Seal.Gateway.Suggest.handleSuggest" $ do
         let wire = valueText (aState a)
             qs = T.pack (show (aQuestions a))
         (wire <> qs) `shouldNotSatisfy` T.isInfixOf tok
+
+  -- A choice question needs 2 to 26 options (the endpoint's own limit). Asking a
+  -- 1-option question makes the WHOLE request invalid, so every field would lose
+  -- its guess -- and one registered repo, or one provider with one model, is
+  -- ordinary. This was the bug that made a real local-Ollama install answer
+  -- "model-refused": Ollama 400s on a 1-option choice.
+  it "asks no question for a field with a single candidate, so the request stays valid" $ do
+    f <- emptyFake
+    let inputs = (mkInputs f (\q -> Just (firstOption q, 0.9)))
+          { siRegisteredRepos = ["https://github.com/acme/only"]  -- one repo
+          , siSessions = []                                       -- no session repos
+          , siUiState = baseUiState { usRepoHistory = [] }        -- no history
+          , siAgentDefs = [mkDef "coder"]
+          , siProviders = [("anthropic", ["claude-sonnet-4"])]
+          , siMachines = emptyRegistry                            -- one machine
+          }
+    _ <- handleSuggest inputs (reqBody "add a retry to the cron parser")
+    asks <- readIORef (fAsks f)
+    case asks of
+      [] -> expectationFailure "no ask was recorded"
+      (a : _) -> do
+        -- Every question sent must carry at least two options, or the endpoint
+        -- rejects the request outright.
+        map questionOptions (aQuestions a) `shouldSatisfy` all (>= 2)
+        -- And the single-candidate repo is not sent at all.
+        map questionName (aQuestions a) `shouldNotContain` ["repo"]
 
   -- The two per-field skips whose producers the plan review demanded.
   it "reports only-one-machine when fewer than two machines are selectable" $ do

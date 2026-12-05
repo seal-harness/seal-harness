@@ -39,6 +39,7 @@ import Katip (Severity (..), ls)
 import qualified Seal.Signal.Config
 import qualified Seal.Telegram.Config
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.Encoding.Error as TEE
 import Seal.Channels.Chat.Loop
   ( ChatChannelConfig (cccStartWs), runChatChannel, defaultChatChannelConfig
   , WatchState, newPersistingWatchState, seedWatchState )
@@ -79,6 +80,7 @@ import Seal.Gateway.Send
   ( SendDeps (..), handleSend, handleSetupRepo, mkHostKeyAdoptionWeb
   , newSessionWakeMutex )
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Logging.Logger (SealLogger, logIO)
 import Seal.Config.File
   ( RuntimeConfig (..), DecisionConfig (..), defaultRuntimeConfig
@@ -869,6 +871,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- default (see Seal.Providers.Ollama's own per-request override).
   let decisionDeadlineMicro = 5_000_000
   startupCfg <- loadCfg
+  -- A refusal is a configuration problem, so it is reported where an operator can
+  -- find it. The status and body go to the gateway log only: 'DecisionRefused'
+  -- carries no remote text, which is why this sink exists at all.
+  let decisionRefusalSink code body =
+        globalLogIO DebugS $ ls $ "[decision] endpoint refused: HTTP "
+          <> T.pack (show code) <> " " <> TE.decodeUtf8With TEE.lenientDecode body
   let decisionRt = case resolveDecision startupCfg of
         Nothing -> Nothing
         Just dec -> Just DecisionRuntime
@@ -923,7 +931,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- The injectable seam. Both fields are PURE values, so
             -- 'stubSetupDeps' stays a pure CAF and this needs no unsafePerformIO.
             , sdAskDecision = \runtime mKey state questions ->
-                askDecision (runtimeToClient runtime decisionDeadlineMicro) mKey state questions
+                askDecision (runtimeToClient decisionRefusalSink runtime decisionDeadlineMicro) mKey state questions
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef

@@ -28,7 +28,7 @@ import Network.HTTP.Client
 -- test/Seal/SourceControl/AccessCheckSpec.hs:28 imports 'ResponseTimeout' from
 -- this same internal module to observe a value with no public accessor.
 import Network.HTTP.Client.Internal (mSetProxy)
-import Network.HTTP.Types (status200, status302, status500)
+import Network.HTTP.Types (status200, status302, status400, status500)
 import Network.Wai (Application, responseLBS)
 import Network.Wai qualified as Wai
 import Network.Wai.Handler.Warp (testWithApplication)
@@ -93,7 +93,8 @@ choiceAnswer choice probs conf = object $
 proxyFreeManager :: IO Manager
 proxyFreeManager = newManager (managerSetProxy noProxy defaultManagerSettings)
 
--- | A client pointed at a local fake, with an injectable deadline.
+-- | A client pointed at a local fake, with an injectable deadline. The refusal
+-- sink records nothing here: a test that cares passes its own.
 clientAt :: Int -> Int -> IO DecisionClient
 clientAt port deadlineMicro = do
   mgr <- proxyFreeManager
@@ -102,6 +103,7 @@ clientAt port deadlineMicro = do
     , dcModel = "nimble"
     , dcManager = mgr
     , dcDeadlineMicro = deadlineMicro
+    , dcOnRefusal = \_ _ -> pure ()
     }
 
 jsonApp :: BL.ByteString -> Application
@@ -312,11 +314,30 @@ spec = describe "Seal.Providers.Decision" $ do
         ["repo" .= choiceAnswer "r0" (object ["r0" .= (0.9 :: Double)]) Nothing])) $ \dc ->
         askDecision dc Nothing sampleState [qRepo] >>= (`shouldSatisfy` isRight)
 
+  describe "a refused request reports the status and body to the sink, never to the error" $ do
+    it "hands the status and body to dcOnRefusal and still answers DecisionRefused" $ do
+      seen <- newIORef []
+      let refusing _ respond =
+            respond (responseLBS status400
+                      [("content-type", "application/json")]
+                      "{\"error\":\"model 'nope' not found, try pulling it first\"}")
+      testWithApplication (pure refusing) $ \port -> do
+        dc0 <- clientAt port 2_000_000
+        let dc = dc0 { dcOnRefusal = \code body -> modifyIORef' seen (++ [(code, body)]) }
+        askDecision dc Nothing sampleState [qRepo] `shouldReturn` Left DecisionRefused
+        got <- readIORef seen
+        map fst got `shouldBe` [400]
+        -- The body reaches the LOG SINK (so an operator can read the real reason),
+        -- and is deliberately not part of the error value that reaches the page.
+        map (TE.decodeUtf8 . snd) got
+          `shouldSatisfy` any (T.isInfixOf "not found")
+
   describe "a base URL that fails the destination rule" $ do
     it "fails closed as DecisionNotConfigured without dialling out" $ do
       mgr <- proxyFreeManager
       let dc = DecisionClient
             { dcBaseUrl = "http://example.com/v1"
+            , dcOnRefusal = \_ _ -> pure ()
             , dcModel = "nimble"
             , dcManager = mgr
             , dcDeadlineMicro = 50_000

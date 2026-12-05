@@ -693,12 +693,17 @@ handleSuggest inputs body
           -- A field the page cannot accept a guess for, and a field with no
           -- candidate at all, contribute no question — which is exactly what
           -- makes @no-control@ and @only-one-machine@ reachable.
+          -- A choice question needs 2 to 26 options (the endpoint's own limit,
+          -- design §6/§9). A field with ONE candidate is not a question: asking it
+          -- makes the whole request invalid, so every field would lose its guess.
+          -- That is reachable in ordinary use -- one registered repository, or one
+          -- provider with one model -- which is exactly the local-Ollama case.
           plan =
             [ (f, key, cs)
             | f <- openFields
             , not (f == FieldAgent && agentFileInUse)
             , let cs = candidatesOf sets f
-            , not (null cs)
+            , length cs >= 2
             , key <- maybeToListText (mkQuestionKey (fieldName f))
             ]
           questions =
