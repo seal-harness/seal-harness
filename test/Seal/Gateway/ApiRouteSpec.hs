@@ -14,7 +14,7 @@ import Seal.Gateway.Route (allRoutes, routeMeta, SealRoute (..))
 
 -- | The expected route count: one per 'SealRoute' constructor.
 expectedRouteCount :: Int
-expectedRouteCount = 93
+expectedRouteCount = 94
 
 spec :: Spec
 spec = do
@@ -68,4 +68,18 @@ spec = do
 
     it "RouteMachineDefault maps to PUT" $
       case routeMeta RouteMachineDefault of
+        Meta _ _ _ _ m -> m `shouldBe` M.put
+
+    -- ── Session status route (WU2) ───────────────────────────────────────
+    -- The runtime does NOT use the typed route table: 'dispatchApi' matches
+    -- on path segments itself. So a wrong method here is caught by no other
+    -- test (the OpenAPI document pins the PATH, and the dispatch arm pins the
+    -- handler, but neither pins 'routeMeta'). This asserts the method half of
+    -- design §2.5's "five edits, all required".
+    it "RouteSessionStatus maps to PUT" $
+      case routeMeta RouteSessionStatus of
+        Meta _ _ _ _ m -> m `shouldBe` M.put
+
+    it "RouteSessionArchived still maps to PUT (the legacy route is untouched)" $
+      case routeMeta RouteSessionArchived of
         Meta _ _ _ _ m -> m `shouldBe` M.put

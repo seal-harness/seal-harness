@@ -82,6 +82,7 @@ import Seal.Providers.Class
 import Seal.Command.Spec (CommandSpec (..), mkRegistry)
 import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.Security.Vault (VaultHandle)
+import Seal.TestHelpers.BlockingProvider (BlockingProvider (..))
 import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
@@ -204,14 +205,6 @@ instance Provider ThrowingProvider where
 newtype FailingProvider = FailingProvider Text
 instance Provider FailingProvider where
   complete (FailingProvider err) _ = pure (Left err)
-  listModels _ = pure (Right [ModelId "llama3.2"])
-
--- | A fake provider that blocks forever on `complete`. Used to test that
--- the bracket-based idle broadcast fires when the turn thread is killed
--- (async exception) mid-turn.
-newtype BlockingProvider = BlockingProvider (MVar ())
-instance Provider BlockingProvider where
-  complete (BlockingProvider mv) _ = takeMVar mv >> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
   listModels _ = pure (Right [ModelId "llama3.2"])
 
 -- | A fake provider that captures the CompletionRequest's crSystem field

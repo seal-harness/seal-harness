@@ -27,6 +27,13 @@ spec = describe "Seal.Gateway.OpenApi" $ do
       Just item -> item ^. post `shouldSatisfy` isJust
       Nothing -> pure ()
 
+  it "includes PUT /api/sessions/{capture0}/status" $ do
+    let mItem = sealOpenApi ^. paths . at "/api/sessions/{capture0}/status"
+    mItem `shouldSatisfy` isJust
+    case mItem of
+      Just item -> item ^. put `shouldSatisfy` isJust
+      Nothing -> pure ()
+
   it "includes GET /api/agents" $ do
     let mItem = sealOpenApi ^. paths . at "/api/agents"
     mItem `shouldSatisfy` isJust
