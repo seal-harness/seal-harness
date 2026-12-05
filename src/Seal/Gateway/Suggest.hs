@@ -67,7 +67,7 @@ import Data.Foldable (toList)
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -669,12 +669,40 @@ handleSuggest inputs body
       -- no guess for it.
       Nothing -> pure (nothingToSuggest BadOpen)
       Just [] -> pure (nothingToSuggest NoOpenFields)
-      Just openFields -> case siDecision inputs of
-        Nothing -> pure (nothingToSuggest NotConfigured)
-        Just setup
-          | FieldModel `elem` openFields && null (siProviders inputs) ->
-              pure (nothingToSuggest NoUsableProvider)
-          | otherwise -> ask setup openFields
+      Just openFields ->
+        let sets = candidateSets message mKnownRepo inputs
+            -- A field with exactly ONE candidate is not a question, but it is
+            -- still an answer: there is nothing to choose between, so filling it
+            -- is deterministic and needs no model at all. Dropping it (as an
+            -- earlier revision did) is why a single registered repository never
+            -- got a repo guess, which is the ordinary small install.
+            forced0 =
+              [ (f, cs) | f <- openFields, let cs = candidatesOf sets f, length cs == 1 ]
+            forced = [ (f, c) | (f, cs) <- forced0, Just c <- [listToMaybe cs] ]
+            forcedFields = map fst forced
+            rest = [ f | f <- openFields, f `notElem` forcedFields ]
+            -- The forced fields still obey the belt-and-braces check, so a rotten
+            -- single candidate is dropped with a reason rather than offered.
+            forcedOk =
+              [ (f, c) | (f, c) <- forced, candidateStillValid inputs f c ]
+            forcedBad = [ f | (f, c) <- forced, not (candidateStillValid inputs f c) ]
+            forcedSkips = [ (f, InvalidCandidate) | f <- forcedBad ]
+            forcedSuggsOk =
+              [ (fieldName f, object [ "value" .= cValue c, "probability" .= (1.0 :: Double) ])
+              | (f, c) <- forcedOk
+              ]
+        in case siDecision inputs of
+          -- The model is only needed for what is left to choose between.
+          _ | null rest ->
+                pure (finish forcedSuggsOk forcedSkips Nothing)
+          Nothing ->
+            pure $ if null forcedSuggsOk
+                     then nothingToSuggest NotConfigured
+                     else finish forcedSuggsOk forcedSkips Nothing
+          Just setup
+            | FieldModel `elem` rest && null (siProviders inputs) ->
+                pure (finish forcedSuggsOk forcedSkips (Just NoUsableProvider))
+            | otherwise -> ask setup sets rest forcedSuggsOk forcedSkips
   where
     message = fromMaybe "" (textFieldOf "message" body)
     rawOpen = stringsOf "open" body
@@ -688,16 +716,10 @@ handleSuggest inputs body
     mKnownRepo = T.strip <$> textFieldOf "repo" known
     known = fromMaybe Null (fieldOf "known" body)
 
-    ask setup openFields = do
-      let sets = candidateSets message mKnownRepo inputs
-          -- A field the page cannot accept a guess for, and a field with no
-          -- candidate at all, contribute no question — which is exactly what
-          -- makes @no-control@ and @only-one-machine@ reachable.
-          -- A choice question needs 2 to 26 options (the endpoint's own limit,
-          -- design §6/§9). A field with ONE candidate is not a question: asking it
-          -- makes the whole request invalid, so every field would lose its guess.
-          -- That is reachable in ordinary use -- one registered repository, or one
-          -- provider with one model -- which is exactly the local-Ollama case.
+    ask setup sets openFields forcedSuggs forcedSkips = do
+      let -- A choice question needs 2 to 26 options (the endpoint's own limit,
+          -- design §6/§9). A field with ONE candidate is filled above, not asked;
+          -- a field with none contributes no question at all.
           plan =
             [ (f, key, cs)
             | f <- openFields
@@ -717,11 +739,17 @@ handleSuggest inputs body
             , "recent"  .= recentPayload (siSessions inputs)
             ]
       if null questions
-        then pure (finish [] preSkips Nothing)
+        then pure (finish forcedSuggs (forcedSkips <> preSkips) Nothing)
         else do
           answered <- siAskDecision inputs (dsApiKey setup) state questions
           pure $ case answered of
-            Left err -> nothingToSuggest (whyOfError err)
+            -- A failed model call must not throw away a field that needed no
+            -- model at all: the forced answer still stands, and the reason is
+            -- reported only when there is nothing to show.
+            Left err ->
+              if null forcedSuggs
+                then nothingToSuggest (whyOfError err)
+                else finish forcedSuggs (forcedSkips <> preSkips) Nothing
             Right answers ->
               let gated =
                     [ (f, gatedField (dsThreshold setup) inputs answers f key cs)
@@ -729,9 +757,10 @@ handleSuggest inputs body
                     ]
                   suggs = [ (fieldName f, v) | (f, Just (Right (v, _))) <- gated ]
                   skips =
-                    preSkips
+                    forcedSkips
+                      <> preSkips
                       <> [ (f, r) | (f, Just (Left r)) <- gated ]
-              in finish suggs skips Nothing
+              in finish (forcedSuggs <> suggs) skips Nothing
       where
         preSkips =
           [ (FieldMachine, OnlyOneMachine)

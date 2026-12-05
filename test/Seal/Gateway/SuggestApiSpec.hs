@@ -154,6 +154,14 @@ mkInputs f answer = defaultSuggestInputs
       pure (Right (Map.fromList (concatMap pick questions)))
   }
 
+-- | Whether a suggestion object's @"value"@ is the expected text.
+isJustValue :: Text -> Maybe Value -> Bool
+isJustValue want (Just (Object o)) =
+  case KeyMap.lookup "value" o of
+    Just (String got) -> got == want
+    _                 -> False
+isJustValue _ _ = False
+
 questionName :: Question -> Text
 questionName (ChoiceQ k _ _) = questionKeyText k
 
@@ -364,6 +372,36 @@ spec = describe "Seal.Gateway.Suggest.handleSuggest" $ do
   -- its guess -- and one registered repo, or one provider with one model, is
   -- ordinary. This was the bug that made a real local-Ollama install answer
   -- "model-refused": Ollama 400s on a 1-option choice.
+  it "FILLS a field with exactly one candidate, because there is nothing to choose" $ do
+    -- One registered repository and no history: the repo answer is not a guess,
+    -- it is forced. The earlier revision asked nothing and filled nothing, which
+    -- is why a single-repository install never got a repo suggestion at all.
+    f <- emptyFake
+    let inputs = (mkInputs f (const Nothing))
+          { siRegisteredRepos = ["https://github.com/acme/only"]
+          , siSessions = []
+          , siUiState = baseUiState { usRepoHistory = [] }
+          , siAgentDefs = [mkDef "coder"]
+          , siProviders = [("anthropic", ["claude-sonnet-4"])]
+          , siMachines = emptyRegistry
+          -- No model configured at all: a forced field must not need one.
+          , siDecision = Nothing
+          }
+    out <- handleSuggest inputs (reqBody "add a retry to the cron parser")
+    lookup "repo" (bodySuggestions out) `shouldSatisfy` isJustValue "https://github.com/acme/only"
+
+  it "fills a forced field even when the decision model fails" $ do
+    -- The forced answer needed no model, so a model outage must not discard it.
+    f <- emptyFake
+    let inputs = (mkInputs f (const Nothing))
+          { siRegisteredRepos = ["https://github.com/acme/only"]
+          , siSessions = []
+          , siUiState = baseUiState { usRepoHistory = [], usCustomModels = [] }
+          , siAskDecision = \_ _ _ -> pure (Left DecisionUnreachable)
+          }
+    out <- handleSuggest inputs (reqBody "add a retry to the cron parser")
+    lookup "repo" (bodySuggestions out) `shouldSatisfy` isJustValue "https://github.com/acme/only"
+
   it "asks no question for a field with a single candidate, so the request stays valid" $ do
     f <- emptyFake
     let inputs = (mkInputs f (\q -> Just (firstOption q, 0.9)))
