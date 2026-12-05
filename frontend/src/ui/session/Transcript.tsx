@@ -1,10 +1,13 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { Route } from '../../core/routes'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
 import type { PlaceKeeper, ReadingPlace } from '../../core/scroll/position'
 import type { TranscriptRow as Row } from '../../core/transcript/messages'
 import { anchorFromHash, anchorTarget, entryJson, permalink } from '../../core/transcript/audit'
+import { opennessOf, showsThinking, thinkingExpanded, type ViewMode } from '../../core/transcript/openness'
+import { readableRows } from '../../core/transcript/readable'
+import { placeAfter, revealedRow, withRevealed } from '../../core/transcript/reveal'
 import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/keys'
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { GapState } from '../../core/stream/reduce'
@@ -134,6 +137,9 @@ export function Transcript({
   cont = null,
   onFork,
   empty,
+  density = 'everything',
+  captureRef,
+  onChangeDensity,
 }: {
   transcript: TranscriptStore
   agent: string
@@ -147,6 +153,16 @@ export function Transcript({
   onFork?: (at: number) => Route
   /** Shown instead of "No messages yet." while there are none, e.g. the session's setup. */
   empty?: ReactNode
+  /**
+   * Readable keeps an outline, Everything every row opened. Defaults to
+   * Everything so a caller that does not offer the choice (the fork draft) is
+   * unchanged.
+   */
+  density?: ViewMode
+  /** Set by the page that owns the choice: called before the view changes, while the old rows are on the page. */
+  captureRef?: MutableRefObject<(() => void) | null>
+  /** Lets the empty state offer the other view; absent where the page offers no choice. */
+  onChangeDensity?: (mode: ViewMode) => void
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   // What scrolls the transcript: the transcript itself, or the page in a slim window.
@@ -165,6 +181,13 @@ export function Transcript({
   const pending = useRef<ReadingPlace | null>(initialPlace?.at === 'row' ? initialPlace : null)
   // Where a remembered place that could only partly be shown left the view.
   const placedAt = useRef<number | null>(null)
+  // The place the reader was at when they changed the view: captured while the
+  // old rows are still on the page, restored after the new ones are drawn.
+  const captured = useRef<{ at: 'end' } | { at: 'row'; key: string; offset: number; keysBefore: readonly string[] } | null>(null)
+  // The keys as last drawn. The capture effect's deps leave the rows out on
+  // purpose (a dependency on them would tear the keeper down), so it reads the
+  // list through this ref rather than a stale closure.
+  const keysNow = useRef<readonly string[]>([])
   // The row a link in the address leads to; it wins over the remembered place.
   const [anchor, setAnchor] = useState(() => anchorFromHash(window.location.hash))
   // Where to go once the rows are there: the row a link leads to, or the start of the session.
@@ -210,6 +233,18 @@ export function Transcript({
       setMode(now)
     })
     keeper.current = k
+    if (captureRef) {
+      captureRef.current = () => {
+        const top = rowAtTop(scroller, content)
+        // A pure read: touching the controller here would leave `prepared` set
+        // on a no-op click and corrupt the next settle.
+        // Following, or at the very end: stay there. Anything else is a row.
+        const gap = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+        captured.current = controller.mode() === 'following' || gap <= 2
+          ? { at: 'end' }
+          : top === null ? null : { at: 'row', ...top, keysBefore: keysNow.current }
+      }
+    }
     // Subscribed before the page's own subscription, so the place is taken
     // from the page as it was, just before the new rows are drawn.
     const off = transcript.subscribe(() => k.prepare())
@@ -254,7 +289,22 @@ export function Transcript({
   const gap = view.phase === 'ready' ? view.gap : 'none'
   const replaced = view.phase === 'ready' ? view.replaced : NO_REPLACED
   const [nearTop, setNearTop] = useState(false)
-  const keys = useMemo(() => rows.map((r) => r.key), [rows])
+  // What the view shows, in transcript order. Readable drops the working; a row
+  // a link names is spliced back where it belongs, whatever the view keeps.
+  const shown = useMemo(() => (density === 'readable' ? readableRows(rows) : rows), [rows, density])
+  const revealed = useMemo(() => (density === 'readable' ? revealedRow(rows, shown, anchor) : null), [rows, shown, anchor, density])
+  const display = useMemo(() => withRevealed(shown, rows, revealed), [shown, rows, revealed])
+  const open = useMemo(() => opennessOf(density, display), [density, display])
+  const everything = density === 'everything'
+  const keys = useMemo(() => display.map((r) => r.key), [display])
+  keysNow.current = keys
+  // The revealed row must survive the window and the reading keys, or the link
+  // would show it for one frame and then drop it.
+  const pinned = useMemo(() => {
+    const set = new Set<string>()
+    if (revealed) set.add(revealed.key)
+    return set
+  }, [revealed])
   const { start, end } = place(keys, range.current)
   range.current = fix(keys, range.current)
   const target = useMemo(() => (anchor ? anchorTarget(rows, anchor) : null), [rows, anchor])
@@ -271,13 +321,21 @@ export function Transcript({
       remember()
       const view = viewInContent(scroller, content)
       // Past every row on the page: put the rows the reader went to there.
+      const keep = pinnedKeys(content)
+      for (const key of pinned) keep.add(key)
       const next = view.missed
-        ? around(keys, indexAt(keys.map(heightOf), GAP, view.top), pinnedKeys(content))
-        : nextRange(keys, range.current, measureEdges(scroller, content), pinnedKeys(content))
+        ? around(keys, indexAt(keys.map(heightOf), GAP, view.top), keep)
+        : nextRange(keys, range.current, measureEdges(scroller, content), keep)
       if (next) showRange(next)
-      const near = measureEdges(scroller, content).above < scroller.clientHeight && place(keys, range.current).start === 0
+      // A short page (Readable often is) starts at row 0 without the reader
+      // having scrolled anywhere, so "at the top" alone would walk the whole
+      // history on every open. Only ask for older messages when there is
+      // content above to scroll into.
+      const edges = measureEdges(scroller, content)
+      const near = edges.above < scroller.clientHeight && place(keys, range.current).start === 0
       setNearTop(near)
-      if (near && older === 'more') transcript.loadOlder()
+      const scrolledPast = edges.above > 0 || scroller.scrollHeight > scroller.clientHeight + 1
+      if (near && older === 'more' && scrolledPast) transcript.loadOlder()
       const fresh = seen.current && firstNew(shownRows.current, seen.current)
       const freshTop = fresh ? rowTop(scroller, content, fresh) : null
       if (freshTop !== null && freshTop < scroller.scrollTop + scroller.clientHeight) {
@@ -319,6 +377,17 @@ export function Transcript({
     if (!want || want.at !== 'row' || !content || rows.length === 0) return
     const at = keys.indexOf(want.key)
     if (at < 0) {
+      // The row exists but this view hides it: loading earlier messages would
+      // never find it and would walk the whole history. Go to the nearest
+      // shown row instead.
+      if (rows.some((r) => r.key === want.key)) {
+        pending.current = null
+        const shownKeys = new Set(keys)
+        const above = rows.slice(0, rows.findIndex((r) => r.key === want.key)).reverse().find((r) => shownKeys.has(r.key))
+        const stand = above?.key ?? keys[0]
+        if (stand !== undefined) keeper.current?.toRow(stand, false)
+        return
+      }
       if (older === 'more') transcript.loadOlder()
       else if (older === 'start') pending.current = null
       return
@@ -390,6 +459,45 @@ export function Transcript({
     }
   }
 
+  /**
+   * Puts the reader back where they were after the view changed. The captured
+   * place is a row key and an offset, taken while the old rows were on the
+   * page; here the new ones are drawn, so the row is found again (or the
+   * nearest shown one above it) and the view is placed there.
+   *
+   * Consumed once and cleared: this effect runs on every render.
+   */
+  const goToCaptured = () => {
+    const want = captured.current
+    if (!want) return
+    const scroller = boxRef.current
+    const content = contentRef.current
+    if (!scroller || !content) return
+    if (want.at === 'end') {
+      captured.current = null
+      keeper.current?.jumpToEnd()
+      return
+    }
+    const stand = placeAfter(want.keysBefore, keys, want.key)
+    if (stand === null) {
+      captured.current = null
+      return
+    }
+    // Not on the page yet: widen the window around it and go on next render.
+    // `showRange` is not used here because it flushes synchronously, which a
+    // layout effect must not do.
+    if (rowTop(scroller, content, stand) === null) {
+      range.current = around(keys, keys.indexOf(stand))
+      redraw((n) => n + 1)
+      return
+    }
+    captured.current = null
+    const top = rowTop(scroller, content, stand)
+    if (top === null) return
+    const offset = stand === want.key ? want.offset : 0
+    keeper.current?.placeAt(top + offset, controller.mode() === 'reading')
+  }
+
   /** Takes the reader to the very start of the session, loading what is not loaded yet. */
   const toStart = (focus: boolean) => {
     goal.current = { to: 'start', asked: false, focus }
@@ -415,14 +523,20 @@ export function Transcript({
   const helpId = useId()
   // The first row newer than what was seen before; fixed while the page is open.
   const [seenBefore] = useState(() => seenRecord?.before ?? null)
+  // The first row the reader can see that follows the last entry they saw. The
+  // mark is resolved in the full transcript, then the first following row that
+  // this view shows stands in — otherwise a filtered-out step row would drop
+  // the separator entirely.
   const newSince = useMemo(() => {
     if (seenBefore === null) return null
     let at = -1
     rows.forEach((r, i) => {
       if (r.entry === seenBefore) at = i
     })
-    return at >= 0 ? (rows[at + 1]?.key ?? null) : null
-  }, [rows, seenBefore])
+    if (at < 0) return null
+    const after = new Set(rows.slice(at + 1).map((r) => r.key))
+    return display.find((r) => after.has(r.key))?.key ?? null
+  }, [rows, display, seenBefore])
 
   /** Puts the row on the page when it isn't, then gives it focus. */
   const focusRow = (key: string) => {
@@ -488,6 +602,7 @@ export function Transcript({
     remember()
     goToGoal()
     goToPlace()
+    goToCaptured()
     keeper.current?.apply()
   })
   useRenderTiming('transcript', rows.length)
@@ -521,10 +636,18 @@ export function Transcript({
               <Failed message={view.message} onRetry={transcript.retry} />
             ) : view.rows.length === 0 ? (
               <div className="empty" style={EMPTY}>{empty ?? <span className="muted">No messages yet.</span>}</div>
+            ) : display.length === 0 ? (
+              // Rows exist but this view shows none: say so, and name the other
+              // view rather than claim the session is empty.
+              <div className="empty" style={EMPTY} role="status">
+                <span className="strong">Nothing to read here.</span>
+                <span className="muted">This session&apos;s turns left no message for this view to show.</span>
+                <button type="button" className="btn btn-sm" onClick={() => onChangeDensity?.('everything')}>Show everything</button>
+              </div>
             ) : (
               <>
               {start > 0 ? <div aria-hidden="true" style={{ flexShrink: 0, height: spanOf(keys.slice(0, start).map(heightOf), GAP) }} /> : null}
-              {rows.slice(start, end).map((row) => {
+              {display.slice(start, end).map((row) => {
                 const tab = row.key === tabStop ? 0 : -1
                 const targeted = target?.key === row.key
                 return (
@@ -533,13 +656,20 @@ export function Transcript({
                     {row.kind === 'message' && row.failed ? (
                       <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} cont={cont} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'message' ? (
-                      <MessageRow row={row} agent={agent} tabIndex={tab} targeted={targeted} />
+                      <MessageRow
+                        row={row}
+                        agent={agent}
+                        tabIndex={tab}
+                        targeted={targeted}
+                        show={row.thinking !== undefined && showsThinking(row, open, everything)}
+                        open={thinkingExpanded(row, open, everything)}
+                      />
                     ) : row.kind === 'decision' ? (
                       <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'preamble' ? (
-                      <PreambleRow row={row} tabIndex={tab} targeted={targeted} />
+                      <PreambleRow row={row} tabIndex={tab} targeted={targeted} openDefault={open.all || targeted} />
                     ) : (
-                      <StepsRow row={row} tabIndex={tab} target={targeted ? target.step ?? NO_STEP : null} />
+                      <StepsRow row={row} tabIndex={tab} target={targeted ? target.step ?? NO_STEP : null} openDefault={open.all} />
                     )}
                   </Fragment>
                 )

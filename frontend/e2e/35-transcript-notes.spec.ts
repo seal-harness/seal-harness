@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { FAKE_MODEL } from './fake-ollama'
 import { test, expect } from './fixtures'
+import { showEverything } from './transcriptView'
 
 /**
  * What the transcript shows besides the conversation: a model change as a
@@ -82,10 +83,16 @@ test('a loaded skill is its own row, named, and opens to the skill', async ({ pa
   await box(page).fill(`/skill load ${skill}`)
   await page.getByRole('button', { name: 'Send', exact: true }).click()
 
+  // A loaded skill is a preamble, which Readable does not keep. In Everything it
+  // is already open, so its body shows without a click.
+  await showEverything(page)
   const row = transcript(page).getByRole('group', { name: `Skill ${skill}` })
   await expect(row).toBeVisible()
   await expect(row).toContainText('Notes for the test')
-  await expect(row).not.toContainText('Write tidy notes.')
+  await expect(row.locator('pre')).toContainText('Write tidy notes.')
+  // Closing and opening it still works, which is what the row is for.
+  await row.getByRole('button', { name: new RegExp(`Skill ${skill}`) }).click()
+  await expect(row.locator('pre')).toHaveCount(0)
   await row.getByRole('button', { name: new RegExp(`Skill ${skill}`) }).click()
   await expect(row.locator('pre')).toContainText('Write tidy notes.')
 })

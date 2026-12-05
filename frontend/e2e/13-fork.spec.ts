@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
+import { showEverything } from './transcriptView'
 
 /** A session with one finished turn, made through the API; resolves once the reply is written. */
 async function sessionWithReply(page: Page, message: string): Promise<string> {
@@ -69,7 +70,7 @@ test('Branch at a step: the fork copies the turn up to that step and its result'
   const t = page.getByRole('region', { name: 'Messages' })
   // Wait for the whole turn: the reply after the steps.
   await expect(t.getByRole('article').filter({ hasText: 'Tools used.' })).toHaveCount(1)
-  await t.getByRole('button', { name: /2 steps/ }).click()
+  await showEverything(page)
   const step = t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' })
   await step.getByRole('link', { name: 'Branch session from here' }).click()
 

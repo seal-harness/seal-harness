@@ -18,6 +18,7 @@ import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
+import { createViewMode, followViewMode } from '../../core/transcript/view'
 import type { openTranscript } from '../../core/transcript/session'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
@@ -36,6 +37,7 @@ import { PageHead } from './PageHead'
 import { SessionSetupPanel } from './SessionSetupPanel'
 import { StatusBar, WorkingLine } from './StatusBar'
 import { Transcript } from './Transcript'
+import { ViewControl } from './ViewControl'
 
 export function SessionPage({ id, lists, drafts, transcripts }: {
   id: string; lists: Lists | undefined; drafts: Drafts
@@ -45,6 +47,13 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const ports = usePorts()
   const live = useLive()
   const [transcript] = useState(() => transcripts.open(id))
+  // Readable or Everything, remembered in this browser and shared with its tabs.
+  const [view] = useState(() => createViewMode(ports.sharedStore))
+  const mode = useStore(view)
+  useEffect(() => followViewMode(ports.sharedStore, view.set), [ports, view])
+  // Taken by Transcript; the control calls it before the view changes, while the
+  // rows it measures are still on the page.
+  const captureRef = useRef<(() => void) | null>(null)
   const [place] = useState(() => readingPlace(ports.tabStore, id))
   const [seen] = useState(() => {
     const record = lastSeenFor(ports.sharedStore)
@@ -147,6 +156,8 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   return (
     <main className="main" aria-label="Session">
       <PageHead
+        className="session-head"
+        view={<ViewControl mode={mode} onChange={view.set} beforeChange={() => captureRef.current?.()} />}
         sessionId={id}
         session={session}
         original={lists && session?.branchedFrom ? findSession(lists, session.branchedFrom) : undefined}
@@ -160,7 +171,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
+          <Transcript transcript={transcript} agent={agent} density={mode} captureRef={captureRef} onChangeDensity={view.set} place={place} seen={seen} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">

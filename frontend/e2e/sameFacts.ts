@@ -68,7 +68,8 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const head = main?.querySelector('.page-head')
     const pill = head?.querySelector('.pill')
     // The title's own button is the title, read below; the chat channel's Copy belongs to the tab, not the state.
-    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1, .chat-address')).map((b) => {
+    // The view control is a reading preference, not a fact about the session.
+    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1, .chat-address, [aria-label="How much of the session to show"]')).map((b) => {
       // The Files button carries "open" while the panel is open: that is this tab's own layout.
       const name = fold(b.childNodes.length ? Array.from(b.childNodes).filter((n) => !(n instanceof Element && n.classList.contains('t-meta'))).map((n) => n.textContent).join('') : b.textContent)
       return b.disabled ? `${name} (off)` : name

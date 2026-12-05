@@ -29,8 +29,12 @@ const toggled = (was: ReadonlySet<string>, key: string) => {
  * step a link leads to: the row opens with that step's input and result
  * shown.
  */
-export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null }: { row: Row; tabIndex?: number; target?: string | null }) {
-  const [open, setOpen] = useState(target !== null)
+export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null, openDefault = false }: {
+  row: Row; tabIndex?: number; target?: string | null
+  /** The list starts open. Everything passes true; every other caller is unchanged. */
+  openDefault?: boolean
+}) {
+  const [open, setOpen] = useState(openDefault || target !== null)
   const none = () => new Set<string>()
   const only = () => (target === null ? none() : new Set([target]))
   const [shown, setShown] = useState<ReadonlySet<string>>(only)
