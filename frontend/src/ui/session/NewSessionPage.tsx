@@ -293,6 +293,18 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   // Only a finished start leaves the page, and only while the page is still shown.
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
+  /**
+   * A start takes its message out of the box at once: from then on the page is
+   * for the next session. Clearing only once the gateway answered would leave
+   * the text behind whenever the page is left while the start is underway — a
+   * reload or another session destroys the page, so nothing clears it later.
+   * A start that turns out not to have taken the message puts it back, unless
+   * something was typed since.
+   */
+  const finish = (s: StartState, sent: string) => {
+    if (s.phase !== 'started') drafts.restore(NEW_SESSION_DRAFT, sent)
+    leaveIfStarted(s)
+  }
   // A repository brings its own agent unless one (or None) is chosen; an agent file only counts without a repository.
   const setup = setupFor({ repo: hasRepo ? { url: repo, branch } : null, agent: agentId, noAgent, agentFile, frontMatter })
   const chosenAgent = setup.agent
@@ -320,9 +332,18 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const submit = async (anyway = false) => {
     if (blank || filesStop || setupProblem || noProvider) return
     const prepare = needsSetup(setup) ? (id: string) => prepareSession(setupApi, id, setup) : undefined
-    const s = await start.start(draft.text, onMachine(startChoice(agents, chosenAgent, model), machine), { anyway, prepare })
+    const sent = draft.text
+    // Out of the box now: this page is for the next session from this moment.
+    drafts.set(NEW_SESSION_DRAFT, '')
+    const s = await start.start(sent, onMachine(startChoice(agents, chosenAgent, model), machine), { anyway, prepare })
     if ('sessionId' in s) rememberChoices()
-    leaveIfStarted(s)
+    finish(s, sent)
+  }
+  /** Send the message that is still here again, to the session that was already made. */
+  const retry = async (send: (message: string) => Promise<StartState>) => {
+    const message = draft.text
+    drafts.set(NEW_SESSION_DRAFT, '')
+    finish(await send(message), message)
   }
   const def = defaultAgentId(agents)
   const provider = startChoice(agents, chosenAgent, model).provider ?? defaultProvider
@@ -410,8 +431,8 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
         <Outcome
           state={state}
           onAnyway={() => void submit(true)}
-          onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)}
-          onSendAnyway={() => void start.sendAnyway(draft.text).then(leaveIfStarted)}
+          onSendAgain={() => void retry((message) => start.sendAgain(message))}
+          onSendAnyway={() => void retry((message) => start.sendAnyway(message))}
           onOpen={(id) => open(id, state.phase === 'not-sent' || state.phase === 'not-prepared')}
         />
         <div className="row-16">

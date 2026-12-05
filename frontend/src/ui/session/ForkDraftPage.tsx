@@ -82,6 +82,15 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
   const shown = useRef(true)
   useEffect(() => { shown.current = true; return () => { shown.current = false } }, [])
   const leaveIfStarted = (s: StartState) => { if (s.phase === 'started' && shown.current) open(s.sessionId, false) }
+  /**
+   * A fork takes its message out of the box at once (see NewSessionPage), so
+   * leaving while it starts cannot leave the text behind; one that turns out
+   * not to have taken it puts it back.
+   */
+  const finish = (s: StartState, sent: string) => {
+    if (s.phase !== 'started') drafts.restore(key, sent)
+    leaveIfStarted(s)
+  }
   // The fork keeps the original's model unless another is chosen; it is changed before the first message.
   const originalProvider = providerName(original)
   const originalModel: ModelOption | null = originalProvider && original ? { provider: originalProvider, model: original.model } : null
@@ -91,7 +100,15 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
   const submit = async (anyway = false) => {
     if (blank) return
     const prepare = switchTo ? (sessionId: string) => sendMessage(ports, sessionId, switchTo) : undefined
-    leaveIfStarted(await start.start(draft.text, {}, { anyway, prepare }))
+    const sent = draft.text
+    drafts.set(key, '')
+    finish(await start.start(sent, {}, { anyway, prepare }), sent)
+  }
+  /** Send the message that is still here again, to the session that was already made. */
+  const retry = async (send: (message: string) => Promise<StartState>) => {
+    const message = draft.text
+    drafts.set(key, '')
+    finish(await send(message), message)
   }
   // Opens at the end, where the fork starts, and stays there while rows take their size, until the reader scrolls.
   const box = useRef<HTMLElement>(null)
@@ -150,7 +167,7 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
               </div>
             </section>
           </div>
-          <Outcome state={state} onAnyway={() => void submit(true)} onSendAgain={() => void start.sendAgain(draft.text).then(leaveIfStarted)} onSendAnyway={() => void start.sendAnyway(draft.text).then(leaveIfStarted)} onOpen={(sid) => open(sid, state.phase === 'not-sent' || state.phase === 'not-prepared')} />
+          <Outcome state={state} onAnyway={() => void submit(true)} onSendAgain={() => void retry((message) => start.sendAgain(message))} onSendAnyway={() => void retry((message) => start.sendAnyway(message))} onOpen={(sid) => open(sid, state.phase === 'not-sent' || state.phase === 'not-prepared')} />
           <div className="composer">
             <textarea
               rows={1}

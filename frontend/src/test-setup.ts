@@ -10,6 +10,16 @@ if (typeof Element !== 'undefined' && !Element.prototype.scrollTo) {
   Element.prototype.scrollTo = function scrollTo() {}
 }
 
+// jsdom does not implement ResizeObserver either; the fork page watches its
+// copied rows for size so it can keep the reader at the end.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+}
+
 
 // Override WebSocket with a no-op stub so hooks that use streamClient()
 // (e.g. useAgents) don't attempt real WS connections during tests.

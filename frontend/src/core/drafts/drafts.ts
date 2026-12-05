@@ -14,6 +14,11 @@ export interface Drafts {
   sent(sessionId: string, text: string): void
   /** The gateway refused the Send: the text stays, the mark goes. */
   notSent(sessionId: string): void
+  /**
+   * A message a start didn't take goes back in the box, unless something was
+   * typed there since; what is there then is the person's own.
+   */
+  restore(sessionId: string, text: string): void
   /** The person has seen the mark and put it away. */
   dismiss(sessionId: string): void
 }
@@ -69,6 +74,11 @@ export function createDrafts(tabStore: KeyValuePort): Drafts {
       setUnsure(id, false)
     },
     notSent: (id) => setUnsure(id, false),
+    restore(id, text) {
+      // Taken at the start, the text is gone from the box; a start that kept the
+      // message here puts it back, and never over something typed since.
+      if (text !== '' && storeFor(id).get().text === '') setText(id, text)
+    },
     dismiss: (id) => setUnsure(id, false),
   }
 }

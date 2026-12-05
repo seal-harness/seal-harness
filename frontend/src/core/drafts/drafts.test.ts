@@ -78,3 +78,25 @@ it('after a Send, text that no longer starts with what was sent is left as it is
   expect(afterSend('hellO there', 'hello')).toBe('hellO there')
   expect(afterSend('', 'hello')).toBe('')
 })
+
+it('a message a start took at once goes back only when the start kept it here, and never over a newer draft', () => {
+  const tab = memory()
+  const d = createDrafts(tab)
+  d.set('new-session', 'Start this')
+  // Cleared the moment Start is pressed.
+  d.set('new-session', '')
+  // The gateway refused: the text comes back, and is stored for a reload.
+  d.restore('new-session', 'Start this')
+  expect(d.draft('new-session').get().text).toBe('Start this')
+  expect(createDrafts(tab).draft('new-session').get().text).toBe('Start this')
+
+  d.set('new-session', '')
+  d.set('new-session', 'The next one')
+  d.restore('new-session', 'Start this')
+  expect(d.draft('new-session').get().text).toBe('The next one')
+
+  // Nothing typed, nothing to put back: the box stays empty.
+  d.set('new-session', '')
+  d.restore('new-session', '')
+  expect(d.draft('new-session').get().text).toBe('')
+})
