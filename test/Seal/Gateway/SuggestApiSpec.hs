@@ -372,6 +372,37 @@ spec = describe "Seal.Gateway.Suggest.handleSuggest" $ do
   -- its guess -- and one registered repo, or one provider with one model, is
   -- ordinary. This was the bug that made a real local-Ollama install answer
   -- "model-refused": Ollama 400s on a 1-option choice.
+  it "never proposes an agent when it is proposing a repository: the repository owns its agent" $ do
+    -- "The repository's, else none" is the page's default state, so the correct
+    -- action is to leave the agent ALONE. Asking the model puts a different -- and
+    -- wrong -- agent beside a correct repository, which is what the operator saw.
+    f <- emptyFake
+    let inputs = mkInputs f (\q -> Just (firstOption q, 0.9))
+    _ <- handleSuggest inputs (reqBody "add a retry to the cron parser")
+    asks <- readIORef (fAsks f)
+    case asks of
+      [] -> expectationFailure "no ask was recorded"
+      (a : _) -> do
+        -- A repository is on offer in this request...
+        map questionName (aQuestions a) `shouldContain` ["repo"]
+        -- ...so no agent question may be asked at all.
+        map questionName (aQuestions a) `shouldNotContain` ["agent"]
+
+  it "still proposes an agent when no repository is on offer, since nothing else decides it" $ do
+    f <- emptyFake
+    let inputs = (mkInputs f (\q -> Just (firstOption q, 0.9)))
+          { siRegisteredRepos = []            -- no repository candidates at all
+          , siSessions = []
+          , siUiState = baseUiState { usRepoHistory = [] }
+          }
+    _ <- handleSuggest inputs (reqBody "add a retry to the cron parser")
+    asks <- readIORef (fAsks f)
+    case asks of
+      [] -> expectationFailure "no ask was recorded"
+      (a : _) -> do
+        map questionName (aQuestions a) `shouldNotContain` ["repo"]
+        map questionName (aQuestions a) `shouldContain` ["agent"]
+
   it "FILLS a field with exactly one candidate, because there is nothing to choose" $ do
     -- One registered repository and no history: the repo answer is not a guess,
     -- it is forced. The earlier revision asked nothing and filled nothing, which

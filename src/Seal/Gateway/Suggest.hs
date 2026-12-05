@@ -669,8 +669,22 @@ handleSuggest inputs body
       -- no guess for it.
       Nothing -> pure (nothingToSuggest BadOpen)
       Just [] -> pure (nothingToSuggest NoOpenFields)
-      Just openFields ->
+      Just openFields0 ->
         let sets = candidateSets message mKnownRepo inputs
+            -- A repository OWNS its agent. If this request will propose a
+            -- repository, the agent answer is already determined: leave the field
+            -- alone so the page shows "the repository's, else none", which is what
+            -- a person starting that session would actually get. Asking the model
+            -- would put a different (and wrong) agent beside a correct repository.
+            --
+            -- The page applies the same rule, but it cannot enforce it here: the
+            -- ask fires before the repository guess is merged, so the page still
+            -- reports agent as open. The decision has to be made where both facts
+            -- are known, which is here.
+            repoInPlay = FieldRepo `elem` openFields0 && not (null (csRepo sets))
+            openFields
+              | repoInPlay = filter (/= FieldAgent) openFields0
+              | otherwise  = openFields0
             -- A field with exactly ONE candidate is not a question, but it is
             -- still an answer: there is nothing to choose between, so filling it
             -- is deterministic and needs no model at all. Dropping it (as an
