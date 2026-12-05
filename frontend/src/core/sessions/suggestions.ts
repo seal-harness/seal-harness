@@ -2,6 +2,7 @@ import { askSuggest, type Guessable, type SuggestAnswer } from '../api/suggest'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
 import type { Cleared } from './suggest'
+import { readSuggestDebug, suggestDebug } from './suggestDebug'
 
 /**
  * The suggestion store: it decides *when* to ask (after the message settles, not
@@ -42,17 +43,25 @@ export type SuggestionsStore = Store<SuggestAnswer> & {
   cleared(): Cleared
 }
 
+/** The message's word count, for the trace only: the page decides whether to ask. */
+const wordCount = (text: string): number =>
+  text.trim().split(/\s+/).filter((w) => w !== '').length
+
 /** What the store says before anyone has asked anything, and after a reset. */
 const emptyAnswer: SuggestAnswer = { suggestions: {}, skipped: {} }
 
 /**
- * @param enabled whether the `suggest` feature is on. When it is off nothing is
- *   ever asked, so no message leaves the process (constraint 6). This is a plain
- *   boolean dep rather than a `useFeature` call because `core/` has no React and
- *   no browser globals.
+ * @param enabled whether the `suggest` feature is on right now. This is read at
+ *   ASK time, not captured when the store is built: the gateway's feature list
+ *   arrives over the socket a moment after the page's first render, so a value
+ *   captured at construction is always `false` in a real page and the feature
+ *   would never ask anything. Pass a thunk.
  */
-export function createSuggestions(ports: Ports, enabled: boolean): SuggestionsStore {
+export function createSuggestions(ports: Ports, enabled: () => boolean): SuggestionsStore {
   const store = createStore<SuggestAnswer>(emptyAnswer)
+  // Read the trace switch once, from the port that owns storage. Off unless the
+  // person set it, so a normal page logs nothing.
+  readSuggestDebug(ports.tabStore)
   /**
    * The generation counter, the repo's idiom (`branches.ts`, `resource.ts`).
    * `abandonPending` is always followed by `++latest`, so a superseded answer —
@@ -78,16 +87,33 @@ export function createSuggestions(ports: Ports, enabled: boolean): SuggestionsSt
 
   const ask = (input: AskInput) => {
     abandonPending()
-    if (!enabled) return
+    if (!enabled()) {
+      suggestDebug('ask skipped: the suggest feature is not advertised', { words: wordCount(input.message) })
+      return
+    }
     const mine = ++latest
+    suggestDebug('ask scheduled', { words: wordCount(input.message), open: input.open.join(','), knownRepo: input.known.repo !== undefined })
     cancelTimer = ports.clock.setTimer(SUGGEST_DEBOUNCE_MS, () => {
       cancelTimer = null
       if (mine !== latest) return
       const abort = new AbortController()
       inFlight = abort
+      suggestDebug('POST /api/sessions/suggest')
       void askSuggest(ports, input, abort.signal).then((r) => {
-        if (mine !== latest) return
+        if (mine !== latest) {
+          suggestDebug('answer dropped: a newer ask superseded it')
+          return
+        }
         inFlight = null
+        if (r.ok) {
+          suggestDebug('answer', {
+            guesses: Object.keys(r.value.suggestions).join(',') || 'none',
+            why: r.value.why,
+            skipped: Object.entries(r.value.skipped).map(([k, v]) => `${k}:${v}`).join(','),
+          })
+        } else {
+          suggestDebug('answer failed, treated as nothing to suggest', { kind: r.error.kind, message: r.error.message })
+        }
         // A failure reads as "nothing to suggest", never as an error the page
         // may surface: the requirements forbid showing a failed proposal as a
         // problem. The person sees the form exactly as it was.
@@ -97,6 +123,7 @@ export function createSuggestions(ports: Ports, enabled: boolean): SuggestionsSt
   }
 
   const reset = () => {
+    suggestDebug('reset: standing answer and cleared fields discarded')
     latest++
     abandonPending()
     clearedFields = {}

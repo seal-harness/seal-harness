@@ -16,8 +16,11 @@ import { NewSessionPage } from './NewSessionPage'
  * compile-time constant, so "off" is only reachable by stubbing it here), and the
  * fake clock is moved by hand so the settle delay is deterministic.
  */
-function show({ features = ['suggest'], answer }: {
+function show({ features = ['suggest'], greetLater = false, answer }: {
   features?: string[]
+  /** Start with the server's feature list unset, then announce it: this is what a
+   *  real page sees, because the socket's hello arrives after the first render. */
+  greetLater?: boolean
   answer?: (message: string) => unknown
 } = {}) {
   const f = createFakePorts()
@@ -53,11 +56,12 @@ function show({ features = ['suggest'], answer }: {
     }
     return { status: 200, body: {} }
   })
+  const featuresStore = createStore<readonly string[] | null>(greetLater ? null : features)
   const live = {
     state: createStore<ConnState>({ s: 'live' }),
     catchingUp: createStore(false),
     onFrame: () => () => {},
-    features: createStore(features),
+    features: featuresStore,
   } as unknown as LiveConnection
   const drafts = createDrafts(f.ports.tabStore)
   const page = () => (
@@ -80,7 +84,9 @@ function show({ features = ['suggest'], answer }: {
       for (let i = 0; i < 12; i += 1) await Promise.resolve()
     })
   }
-  return { f, view, drafts, typeAndSettle }
+  /** The server's hello arrives, naming the features it offers. */
+  const greet = () => { featuresStore.set(features) }
+  return { f, view, drafts, typeAndSettle, greet }
 }
 
 it('fills the fields the message and the history support, and marks them as guessed', async () => {
@@ -163,4 +169,18 @@ it('never answers for a message too short to be a task, so nothing is asked', as
   const { f, typeAndSettle } = show({ answer: () => ({ suggestions: {}, skipped: {} }) })
   await typeAndSettle('fix build')
   expect(f.requests.filter((r) => r.path === '/api/sessions/suggest')).toHaveLength(0)
+})
+
+it('asks once the server greets, even though the page rendered before the hello arrived', async () => {
+  // The real page renders before the socket's hello, so `useFeature('suggest')` is
+  // false on the first render. If the store captured that, the feature would ask
+  // nothing, ever -- which is exactly what happened in a real build.
+  const { f, typeAndSettle, greet } = show({
+    greetLater: true,
+    answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+  })
+  greet()
+  await typeAndSettle('add a retry to the cron parser and cover it with tests')
+  expect(f.requests.filter((r) => r.path === '/api/sessions/suggest')).toHaveLength(1)
+  expect(await screen.findByDisplayValue('https://github.com/acme/widgets')).toBeInTheDocument()
 })

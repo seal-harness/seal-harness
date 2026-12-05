@@ -275,7 +275,12 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   // The feature flag is a compile-time constant on the server today, so in a real
   // build it is always on; "off" is exercised by stubbing the features list.
   const suggestOn = useFeature('suggest')
-  const [suggestions] = useState(() => createSuggestions(ports, suggestOn))
+  // The store outlives this render, so it must read the flag live: `suggestOn` is
+  // false on the first render (the server's feature list has not arrived) and true
+  // a moment later. Capturing it here would build the store disabled forever.
+  const suggestOnRef = useRef(suggestOn)
+  suggestOnRef.current = suggestOn
+  const [suggestions] = useState(() => createSuggestions(ports, () => suggestOnRef.current))
   const answer = useStore(suggestions)
   const [guessed, setGuessed] = useState<ReadonlySet<Guessable>>(new Set())
   const [announce, setAnnounce] = useState('')
