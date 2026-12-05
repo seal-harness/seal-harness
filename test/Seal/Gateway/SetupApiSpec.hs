@@ -636,6 +636,10 @@ harnessAppWith config paths ref calls tested = do
             , sdListedModels = listedStore
             , sdCheckRepo = sdCheckRepo stubSetupDeps
             , sdRepoBranches = sdRepoBranches stubSetupDeps
+            -- The decision-model seam, inherited from the stub so it fails
+            -- closed: this spec exercises /api/setup, not the suggest route.
+            , sdDecision = sdDecision stubSetupDeps
+            , sdAskDecision = sdAskDecision stubSetupDeps
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adSecurityConfig = defaultSecurityConfig

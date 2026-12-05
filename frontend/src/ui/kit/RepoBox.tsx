@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import { NO_REPOSITORY, repoLabel, repoRows, resolveRepo, type RepoFacts, type RepoRow } from '../../core/sessions/repo'
 import { useListPlace } from './useListPlace'
+import { GuessMark, guessMarkId } from '../session/GuessMark'
 
 const BARE = { border: 0, background: 'transparent', color: 'inherit', font: 'inherit', padding: 0, outline: 'none' } as const
 
@@ -18,12 +19,15 @@ const Down = () => (
  * focus; or type any git address. ↑/↓ move, Enter picks, Esc closes. The
  * value is the address; a repository from Settings shows its name.
  */
-export function RepoBox({ facts, value, onChange, disabled, label = 'Repository' }: {
+export function RepoBox({ facts, value, onChange, disabled, label = 'Repository', mark }: {
   facts: RepoFacts
   value: string
   onChange: (url: string) => void
   disabled?: boolean
   label?: string
+  /** The "guessed" marking, if this field holds a guess. A sibling of the control,
+   *  never inside a label: a button in a label activates the labelled control. */
+  mark?: { marked: boolean; onClear: () => void }
 }) {
   const shown = repoLabel(facts, value)
   const [draft, setDraft] = useState('')
@@ -74,6 +78,7 @@ export function RepoBox({ facts, value, onChange, disabled, label = 'Repository'
         type="text"
         role="combobox"
         aria-label={label}
+        aria-describedby={mark?.marked ? guessMarkId('repository') : undefined}
         aria-expanded={open}
         aria-controls={listId}
         aria-autocomplete="list"
@@ -101,6 +106,7 @@ export function RepoBox({ facts, value, onChange, disabled, label = 'Repository'
       >
         <Down />
       </button>
+      {mark && <GuessMark field="repository" marked={mark.marked} onClear={mark.onClear} />}
       {open && place && (
         <div id={listId} role="listbox" aria-label={`${label.replace(/y$/, 'ie')}s`} className="model-box-list" style={place}>
           {rows.map((r, i) => {

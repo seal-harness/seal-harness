@@ -25,7 +25,7 @@ import Data.X509.CertificateStore
 import Network.Connection (TLSSettings (..))
 import Network.HTTP.Client
   ( Manager, ManagerSettings (..), Request (..), defaultManagerSettings
-  , newManager )
+  , managerSetProxy, newManager, noProxy )
 import Network.HTTP.Client.TLS
   ( mkManagerSettings, newTlsManager, tlsManagerSettings )
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
@@ -39,6 +39,7 @@ import Katip (Severity (..), ls)
 import qualified Seal.Signal.Config
 import qualified Seal.Telegram.Config
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.Encoding.Error as TEE
 import Seal.Channels.Chat.Loop
   ( ChatChannelConfig (cccStartWs), runChatChannel, defaultChatChannelConfig
   , WatchState, newPersistingWatchState, seedWatchState )
@@ -79,8 +80,11 @@ import Seal.Gateway.Send
   ( SendDeps (..), handleSend, handleSetupRepo, mkHostKeyAdoptionWeb
   , newSessionWakeMutex )
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Logging.Logger (SealLogger, logIO)
-import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
+import Seal.Config.File
+  ( RuntimeConfig (..), DecisionConfig (..), defaultRuntimeConfig
+  , loadRuntimeConfig, resolveDecision )
 import Seal.Config.Migrate (migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
@@ -116,6 +120,8 @@ import Seal.Gateway.Server (runGateway)
 import Seal.Providers.OllamaReadinessProbe
   ( ProbesConfig (..), mkOllamaProbes, defaultProbesConfig, defaultTtlMicro, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
+import Seal.Providers.Decision
+  ( DecisionRuntime (..), askDecision, runtimeToClient )
 
 import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceCronWrites, broadcastChanged, restoreFailedLastTurns, restoreOpenQuestions)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
@@ -854,6 +860,32 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   iconCache <- newIconCache
   partCache <- newPartCache
   listedModels <- newListedModels
+  -- The decision model's runtime, built ONCE because its inputs are startup
+  -- config and its manager must own a process-lifetime connection pool (a
+  -- per-request pool is never closed). The manager is deliberately proxy-free:
+  -- the destination rule has to govern the connection, not only the URL, or an
+  -- inherited HTTP_PROXY would re-route http://localhost:11434 off this machine
+  -- (design §9). Nothing here touches the vault; the key is read per request.
+  decisionMgr <- newManager (managerSetProxy noProxy tlsManagerSettings)
+  -- One small forward pass, so 5s is generous; per-request, never the manager's
+  -- default (see Seal.Providers.Ollama's own per-request override).
+  let decisionDeadlineMicro = 5_000_000
+  startupCfg <- loadCfg
+  -- A refusal is a configuration problem, so it is reported where an operator can
+  -- find it. The status and body go to the gateway log only: 'DecisionRefused'
+  -- carries no remote text, which is why this sink exists at all.
+  let decisionRefusalSink code body =
+        -- WarningS, not DebugS: the default log level is InfoS, so a debug line
+        -- would be filtered out exactly when someone needs it.
+        globalLogIO WarningS $ ls $ "[decision] endpoint refused: HTTP "
+          <> T.pack (show code) <> " " <> TE.decodeUtf8With TEE.lenientDecode body
+  let decisionRt = case resolveDecision startupCfg of
+        Nothing -> Nothing
+        Just dec -> Just DecisionRuntime
+          { drBaseUrl = fromMaybe "" (decBaseUrl dec)
+          , drModel   = fromMaybe "" (decModel dec)
+          , drManager = decisionMgr
+          }
   let deps = ApiDeps
         { adSessionRuntime  = sr
         , adTabsHandle      = tabsH
@@ -897,6 +929,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             , sdListedModels = listedModels
             , sdCheckRepo = checkRepo
             , sdRepoBranches = repoBranches
+            , sdDecision = decisionRt
+            -- The injectable seam. Both fields are PURE values, so
+            -- 'stubSetupDeps' stays a pure CAF and this needs no unsafePerformIO.
+            , sdAskDecision = \runtime mKey state questions ->
+                askDecision (runtimeToClient decisionRefusalSink runtime decisionDeadlineMicro) mKey state questions
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef

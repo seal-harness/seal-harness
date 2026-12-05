@@ -130,6 +130,7 @@ library
         Seal.Providers.Anthropic.OAuth
         Seal.Providers.Class
         Seal.Providers.ContextWindow
+        Seal.Providers.Decision
         Seal.Providers.Ollama
         Seal.Providers.OllamaReadiness
         Seal.Providers.OllamaReadinessProbe
@@ -296,6 +297,7 @@ library
          Seal.Gateway.OpenApi
          Seal.Gateway.Health
          Seal.Gateway.Stream
+        Seal.Gateway.Suggest
          Seal.Gateway.StreamBroker
          Seal.Gateway.ToolResultPreview
          Seal.Gateway.Transcript
@@ -550,6 +552,8 @@ test-suite tests
         Seal.Gateway.ServerSpec
         Seal.Gateway.StreamBrokerSpec
         Seal.Gateway.StreamSpec
+        Seal.Gateway.SuggestCandidatesSpec
+        Seal.Gateway.SuggestApiSpec
         Seal.Gateway.StreamHealthSpec
         Seal.Gateway.TranscriptSpec
         Seal.Gateway.OpenApiSpec
@@ -757,6 +761,7 @@ test-suite tests
         Seal.Providers.AnthropicSpec
         Seal.Providers.Anthropic.OAuthSpec
         Seal.Providers.ClassSpec
+        Seal.Providers.DecisionSpec
         Seal.Providers.OllamaSpec
         Seal.Providers.OllamaCopySpec
         Seal.Agent.Runtime.Delegation.ProviderIdentitySpec

@@ -82,7 +82,7 @@ import Seal.Providers.Class (ContentBlock (..), Message (..))
 import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
-import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
+import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), DecisionConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel, resolveDecision)
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
@@ -97,7 +97,7 @@ import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget (..), localMachineName
   , machineNameText, mkMachineName, resolveRegistryForSecurity
   , MachinesConfig(..), MachineFileConfig(..), loadMachinesConfig, saveMachinesConfig
-  , isLoopbackHost, RejectReason(..) )
+  , isLoopbackHost, RejectReason(..), emptyRegistry )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir
   ( mkSessionExecFor, remoteSessionWorkdirPath, SessionExec (..) )
@@ -169,10 +169,15 @@ import Seal.Providers.Registry
   , parseProvider, providerLabel, vaultKeyName
   , customProviderNames, configuredCustomProviderNames, validateProviderName
   , providerRequiresBaseUrl, providerRequiresName
-  , vaultKeyNameForName )
+  , vaultKeyNameForName
+  , configuredProviders )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, ollamaNeedsKey)
 import Seal.Providers.OllamaReadiness
   ( OllamaReadiness (..), readinessWire )
+import Seal.Providers.Decision (DecisionError (..))
+import Seal.Gateway.Suggest
+  ( DecisionSetup (..), SuggestInputs (..), defaultSuggestInputs, handleSuggest )
+import Seal.Security.Secrets (mkApiKey)
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
@@ -452,6 +457,12 @@ dispatchApi deps req respond =
       machineFallback <- resolveFallbackMachine paths
       infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
+    -- POST /api/sessions/suggest -> the four field proposals for a message the
+    -- person has typed but not sent. A plain dispatch arm, not an opcode: no
+    -- agent can reach it. Placed HERE, ahead of every @["api","sessions",sid,…]@
+    -- capture, so the literal @suggest@ can never be read as a session id.
+    (m', ["api", "sessions", "suggest"]) | m' == methodPost ->
+      respond =<< handleSessionSuggest deps req
     -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
     -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are
     -- skipped.
@@ -4513,6 +4524,185 @@ handleProvidersAll deps = do
     custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
     listed <- lmRecall (sdListedModels (adSetup deps))
     pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
+
+-- ---------------------------------------------------------------------------
+-- POST /api/sessions/suggest
+-- ---------------------------------------------------------------------------
+
+-- | The byte ceiling for the suggest body. The message cap is
+-- 'maxMessageChars' /characters/; what surrounds it is one small string array and
+-- one small object, so this is generous. A body over the ceiling is treated as
+-- empty — nothing to suggest — and never as an error: this route has no error
+-- status (constraint 1).
+maxSuggestBodyBytes :: Int
+maxSuggestBodyBytes = 64 * 1024
+
+-- | Answer @POST \/api\/sessions\/suggest@.
+--
+-- This handler owns the /corpus assembly/ (design §4): every input is read here,
+-- per request, and each read that fails leaves its own half empty rather than
+-- failing the request (§4's failure table). 'handleSuggest' then runs purely over
+-- the record it is handed, which is what makes its security rules assertable
+-- without a vault, a corpus, a registry or a network.
+--
+-- Nothing here is an error status. The answer is always @200@ with a JSON body,
+-- because a failed proposal must never change the form or the flow.
+handleSessionSuggest :: ApiDeps -> Request -> IO Response
+handleSessionSuggest deps req = do
+  eBody <- collectBodyLimited maxSuggestBodyBytes req
+  let body = case eBody of
+        Right raw -> fromMaybe (object []) (A.decodeStrict raw :: Maybe Value)
+        Left ()   -> object []
+  inputs <- gatherSuggestInputs deps
+  answer <- handleSuggest inputs body
+  pure (jsonLBS status200 (A.encode answer))
+
+emptyUiState' :: UiState
+emptyUiState' = UiState
+  { usLastOptions = Nothing, usCustomModels = [], usRepoHistory = [] }
+
+-- | Read every corpus the suggestions need, tolerating each one's failure.
+--
+-- The rule for every row is §4's table: a failed read narrows the corpus and
+-- never empties all four fields, and no single failure can produce an error
+-- status.
+gatherSuggestInputs :: ApiDeps -> IO SuggestInputs
+gatherSuggestInputs deps = do
+  let paths = srPaths (adSessionRuntime deps)
+      cfgPath = srConfigPath (adSessionRuntime deps)
+      mHandle0 = vrHandleRef (adVault deps)
+
+  -- Registered repositories. On failure the registered half is empty;
+  -- @repo_history@ and the session corpus still offer candidates.
+  eRepos <- rrhList (adRepoRegistry deps)
+  let registered = case eRepos of
+        Right rs -> [ srUrl r | r <- rs ]
+        Left _   -> []
+
+  -- Sessions and UI state. On failure that half is empty.
+  eSessions <- try @SomeException (listSessions paths)
+  let sessions = fromRight [] eSessions
+  eUiState <- try @SomeException (getUiState (adUiState deps))
+  let uiState = fromRight emptyUiState' eUiState
+
+  -- Agent defs, for the agent field's options.
+  eDefs <- try @SomeException (adbList (adAgentDefs deps))
+  let defs = fromRight [] eDefs
+
+  -- The machine registry. On failure no machine candidates at all, which reads
+  -- as @only-one-machine@ rather than as an error.
+  eReg <- try @SomeException
+    (resolveRegistryForSecurity paths (adSecurityConfig deps))
+  let machines = case eReg of
+        Right (Right reg) -> reg
+        _                 -> emptyRegistry
+
+  -- Config, then the usable providers. An unreadable settings file means no
+  -- providers and no decision configuration: nothing is offered and @why@ says
+  -- so — the same outcome as an unconfigured box.
+  eCfg <- loadRuntimeConfig cfgPath
+  let cfg = fromRight defaultRuntimeConfig eCfg
+
+  mHandle <- readIORef mHandle0
+  -- @configuredProviders@ is the repo's existing authority on "usable": a
+  -- provider whose key is present, plus a keyless local Ollama. A locked vault
+  -- simply leaves a keyed provider unoffered (the failure table's @vhList@ row).
+  eConfigured <- try @SomeException (configuredProviders mHandle cfg)
+  let configured = fromRight [] eConfigured
+  eCustoms <- try @SomeException (configuredCustomProviderNames mHandle cfg)
+  let customs = fromRight [] eCustoms
+
+  -- Ollama readiness. @not-installed@ contributes no models; @not-running@
+  -- does, because it is one command away from working (the rule the page's own
+  -- model box uses). A failed readiness read is treated as "may work" — the safe
+  -- direction, since it can only add options.
+  eReadiness <- try @SomeException (adOllamaReadiness deps)
+  let readiness = fromRight RdPending eReadiness
+      ollamaUsable = case readiness of
+        RdNotInstalled -> False
+        _              -> True
+
+  -- What each provider last really listed, so a model the person has already
+  -- seen in a picker is offerable here too.
+  eListed <- try @SomeException (lmRecall (sdListedModels (adSetup deps)))
+  let listed = fromRight Map.empty eListed
+
+  let -- A keyless local Ollama is `configured` but may not be installed; every
+      -- other label has already passed `configuredProviders`.
+      offeredLabels =
+        [ name
+        | name <- dedupeText (map providerLabel configured <> customs)
+        , name /= "ollama" || ollamaUsable
+        ]
+      modelsFor name =
+        dedupeText $
+          providerModels cfg name
+            <> maybe [] _listed_names (Map.lookup name listed)
+            <> [ t | kp <- configured
+                   , providerLabel kp == name
+                   , ModelId t <- [defaultModelFor kp] ]
+
+  decision <- decisionSetupFor cfg mHandle
+  pure defaultSuggestInputs
+    { siRegisteredRepos = registered
+    , siSessions = sessions
+    , siUiState = uiState
+    , siAgentDefs = defs
+    , siMachines = machines
+    , siProviders = [ (name, modelsFor name) | name <- offeredLabels ]
+    , siDecision = decision
+    -- The asker is the injectable seam on 'SetupDeps': a plain function holding
+    -- a proxy-free manager built once at startup (@Serve.hs@), so this route
+    -- creates no connection pool and no 'unsafePerformIO' CAF. A stub fails
+    -- closed with 'DecisionNotConfigured'.
+    , siAskDecision = case sdDecision (adSetup deps) of
+        -- No 'DecisionRuntime' means no '[decision]' table, or one that names
+        -- no base_url: the route then answers "not-configured" and no message
+        -- leaves the process. This is the fail-closed branch, not an error.
+        Nothing  -> \_ _ _ -> pure (Left DecisionNotConfigured)
+        Just rt  -> sdAskDecision (adSetup deps) rt
+    }
+
+-- | The resolved @[decision]@ configuration as the handler's own record, or
+-- 'Nothing' when the feature is off.
+--
+-- The vault key is read /here/, per request, and only when the table names one:
+-- a keyless local endpoint reads no secret at all. The key then travels as an
+-- argument to the asker and never enters a record that outlives the call, so
+-- "one continuation, never in a record" (design §3.3) holds.
+--
+-- A named key with a locked vault yields 'Nothing' — @not-configured@, zero
+-- model calls. That is design §9's "off by default" applied to a vault that
+-- cannot supply what the config asked for.
+decisionSetupFor :: RuntimeConfig -> Maybe VaultHandle -> IO (Maybe DecisionSetup)
+decisionSetupFor cfg mHandle = case resolveDecision cfg of
+  Nothing -> pure Nothing
+  Just dec -> case decKeyName dec of
+    Nothing -> pure (Just (DecisionSetup threshold Nothing))
+    Just keyName -> case mHandle of
+      Nothing -> pure Nothing
+      Just vh -> do
+        eKey <- vhGet vh keyName
+        pure $ case eKey of
+          -- An empty secret is no secret: sending `Bearer ` would be a
+          -- malformed request dressed as a configured one.
+          Right bytes | not (BS.null bytes) ->
+            Just (DecisionSetup threshold (Just (mkApiKey bytes)))
+          _ -> Nothing
+  where
+    -- 'resolveDecision' has already clamped and defaulted the threshold, so
+    -- reading it back is total; the fallback is unreachable and kept only so
+    -- this stays a pure function of the config.
+    threshold = fromMaybe 0.6 (decThreshold =<< resolveDecision cfg)
+
+-- | Remove repeated strings, keeping the first occurrence.
+dedupeText :: [Text] -> [Text]
+dedupeText = go Set.empty
+  where
+    go _ [] = []
+    go seen (x : xs)
+      | x `Set.member` seen = go seen xs
+      | otherwise           = x : go (Set.insert x seen) xs
 
 -- | Add what a provider last really listed (@listedModels@, in its order,
 -- and @listedAt@) to its row. A provider never listed since the gateway

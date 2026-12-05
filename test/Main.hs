@@ -39,6 +39,8 @@ import qualified Seal.Gateway.SendSpec
 import qualified Seal.Gateway.ServerSpec
 import qualified Seal.Gateway.StreamBrokerSpec
 import qualified Seal.Gateway.StreamSpec
+import qualified Seal.Gateway.SuggestApiSpec
+import qualified Seal.Gateway.SuggestCandidatesSpec
 import qualified Seal.Gateway.StreamHealthSpec
 import qualified Seal.Gateway.TranscriptSpec
 import qualified Seal.Util.AppendLogSpec
@@ -235,6 +237,7 @@ import qualified Seal.Providers.Anthropic.OAuthSpec
 import qualified Seal.Providers.ClassSpec
 import qualified Seal.Channels.ConfigSpec
 import qualified Seal.Providers.OpenRouterSpec
+import qualified Seal.Providers.DecisionSpec
 import qualified Seal.Providers.OpenAIStreamSpec
 import qualified Seal.Providers.OllamaSpec
 import qualified Seal.Providers.OllamaCopySpec
@@ -310,6 +313,8 @@ specs = do
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
   Seal.Gateway.StreamSpec.spec
+  Seal.Gateway.SuggestApiSpec.spec
+  Seal.Gateway.SuggestCandidatesSpec.spec
   Seal.Gateway.StreamHealthSpec.spec
   Seal.Gateway.TranscriptSpec.spec
   Seal.Gateway.OpenApiSpec.spec
@@ -506,6 +511,7 @@ specs = do
   Seal.Providers.AnthropicSpec.spec
   Seal.Providers.Anthropic.OAuthSpec.spec
   Seal.Providers.ClassSpec.spec
+  Seal.Providers.DecisionSpec.spec
   Seal.Providers.ContextWindowSpec.spec
   Seal.Providers.OllamaSpec.spec
   Seal.Providers.OllamaCopySpec.spec

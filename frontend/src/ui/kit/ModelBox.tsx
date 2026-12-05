@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react'
+import { GuessMark, guessMarkId } from '../session/GuessMark'
 import type { ModelOption } from '../../core/sessions/choices'
 import { enterChoice, firstModel, modelRows, providerHeading, type ModelFacts, type ModelRow } from '../../core/sessions/modelBox'
 import { useListPlace } from './useListPlace'
@@ -19,12 +20,15 @@ const pickable = (r: ModelRow): r is Pickable => r.kind === 'pick' || r.kind ===
  * list names; a newly chosen provider starts on its default model. Leaving
  * the box keeps what was typed, as the old app's model box did.
  */
-export function ModelBox({ facts, value, onChange, disabled, label = 'Model' }: {
+export function ModelBox({ facts, value, onChange, disabled, label = 'Model', markModel }: {
   facts: ModelFacts
   value: ModelOption | null
   onChange: (m: ModelOption | null) => void
   disabled?: boolean
   label?: string
+  /** The "guessed" marking for the model half. A sibling of the control, never
+   *  inside a label: a button in a label activates the labelled control. */
+  markModel?: { marked: boolean; onClear: () => void }
 }) {
   // A provider chosen that has no model yet to start on: the box waits for a typed name.
   const [waiting, setWaiting] = useState<string | null>(null)
@@ -88,14 +92,17 @@ export function ModelBox({ facts, value, onChange, disabled, label = 'Model' }: 
   const placeholder = provider === '' ? 'Default' : 'Type a model name'
   return (
     <>
-      <label className="chip">
-        <span className="muted">Provider</span>
-        <select aria-label="Provider" className="mono" style={{ ...BARE, appearance: 'none', maxWidth: 260 }} value={provider} disabled={disabled} onChange={(e) => pickProvider(e.target.value)}>
-          <option value="">{facts.defaultText}</option>
-          {providers.map((p) => <option key={p.name} value={p.name}>{providerHeading(p)}</option>)}
-        </select>
-        <Down />
-      </label>
+      <span className="chip">
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'inherit' }}>
+          <span className="muted">Provider</span>
+          <select aria-label="Provider" className="mono" style={{ ...BARE, appearance: 'none', maxWidth: 260 }} value={provider} disabled={disabled} onChange={(e) => pickProvider(e.target.value)}>
+            <option value="">{facts.defaultText}</option>
+            {providers.map((p) => <option key={p.name} value={p.name}>{providerHeading(p)}</option>)}
+          </select>
+          <Down />
+        </label>
+        {markModel && <GuessMark field="model" marked={markModel.marked} onClear={markModel.onClear} />}
+      </span>
       <span ref={wrap} className="chip" style={{ position: 'relative' }}>
         <span className="muted">{label}</span>
         <input
@@ -103,6 +110,7 @@ export function ModelBox({ facts, value, onChange, disabled, label = 'Model' }: 
           type="text"
           role="combobox"
           aria-label={label}
+          aria-describedby={markModel?.marked ? guessMarkId('model') : undefined}
           aria-expanded={open}
           aria-controls={listId}
           aria-autocomplete="list"

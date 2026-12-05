@@ -228,3 +228,16 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* New session: repository box */
 .seal .repo-box-chevron { display: inline-flex; align-items: center; border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
 .seal .repo-box-chevron:disabled { cursor: default; }
+
+/* New session: a guessed field's marking. The slot is always in the DOM while the
+   feature is on, so it reserves its width and never inserts a tab stop mid-composer. */
+.seal .guessmark { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px;
+  visibility: hidden; pointer-events: none; }
+.seal .guessmark.guessed { visibility: visible; pointer-events: auto; }
+.seal .guessmark button { border: 0; background: transparent; color: inherit; font: inherit;
+  padding: 0 2px; cursor: pointer; line-height: 1; }
+/* Plain text, not colour alone: the marking must survive a monochrome screen. */
+.seal .guessmark .muted { font-size: 11px; }
+.seal .guessrow { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-height: 20px; }
+.seal .guessrow .linkish { border: 0; background: transparent; color: var(--muted); font: inherit;
+  font-size: 12px; padding: 0; cursor: pointer; text-decoration: underline; }

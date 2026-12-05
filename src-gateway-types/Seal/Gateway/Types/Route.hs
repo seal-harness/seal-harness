@@ -114,6 +114,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionAskCancel :: SealRoute '[SessionIdOrErr, AskIdOrErr] '[] Bodyless Resp
   RouteSessionNew    :: SealRoute '[] '[] (Body Req) Resp
   RouteSessionNewFrom :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
+  RouteSessionSuggest :: SealRoute '[] '[] (Body Req) Resp
   -- Harnesses
   RouteHarnesses      :: SealRoute '[] '[] Bodyless Resp
   RouteHarnessDiscover :: SealRoute '[] '[] Bodyless Resp
@@ -232,6 +233,7 @@ routeMeta = \case
   RouteSessionAskCancel -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ capture askIdCapture ./ match "cancel" ./ end) qend bodyless (resp (one respCodec)) M.post
   RouteSessionNew -> Meta (match "sessions" ./ match "new" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteSessionNewFrom -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "new" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteSessionSuggest -> Meta (match "sessions" ./ match "suggest" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteHarnesses -> Meta (match "harnesses" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteHarnessDiscover -> Meta (match "harnesses" ./ match "discover" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteAgentsList -> Meta (match "agents" ./ end) qend bodyless (resp (one respCodec)) M.get
@@ -331,6 +333,7 @@ allRoutes =
   , Constructed RouteSessionAskCancel
   , Constructed RouteSessionNew
   , Constructed RouteSessionNewFrom
+  , Constructed RouteSessionSuggest
   , Constructed RouteHarnesses
   , Constructed RouteHarnessDiscover
   , Constructed RouteAgentsList

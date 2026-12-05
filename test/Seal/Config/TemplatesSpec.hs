@@ -39,7 +39,7 @@ import Toml qualified
 
 import Seal.Config.File
   ( AgentConfig (..), AttachmentsFileConfig (..), DelegationFileConfig (..), EmbeddingConfig (..), StreamTimeoutFileConfig (..)
-  , ProviderConfig (..), RetrievalConfig (..), RuntimeConfig (..)
+  , DecisionConfig (..), ProviderConfig (..), RetrievalConfig (..), RuntimeConfig (..)
   , SkillsConfig (..), ToolTimeoutFileConfig (..), WebConfig (..)
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
   , defaultModelRetryBaseDelayMs, defaultRetrievalMaxScanBytes
@@ -49,6 +49,7 @@ import Seal.Config.File
   , resolvedAvailableSkills, resolvedCredentialToolGuidance
   , resolvedParallelToolGuidance, resolvedTaskCompletionGuidance
   , resolvedToolUseEnforcement, retrievalMaxScanBytes, runtimeConfigCodec
+  , resolveDecision
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
@@ -184,6 +185,7 @@ spec = describe "Seal.Config.Templates" $ do
       resolvedTaskCompletionGuidance tpl `shouldBe` resolvedTaskCompletionGuidance absent
       resolvedCredentialToolGuidance tpl `shouldBe` resolvedCredentialToolGuidance absent
       resolvedAvailableAgents tpl `shouldBe` resolvedAvailableAgents absent
+      resolveDecision tpl `shouldBe` resolveDecision absent
 
     it "agrees on the delegation tuple" $ withDecodedTemplate $ \tpl ->
       resolveDelegationConfig (fromFileConfig (rcDelegation tpl))
@@ -199,6 +201,10 @@ spec = describe "Seal.Config.Templates" $ do
       -- operator never chose.
       rcSignal tpl `shouldBe` Nothing
       rcTelegram tpl `shouldBe` Nothing
+      -- [decision] sends what a person types to an endpoint, so the template
+      -- must leave it off. Writing an active base_url here would opt every
+      -- fresh install in on its first boot.
+      resolveDecision tpl `shouldBe` Nothing
       rcWorkdir tpl `shouldBe` Nothing
       rcProviders tpl `shouldBe` Map.empty
       rcDefaultProvider tpl `shouldBe` Nothing
@@ -336,6 +342,8 @@ sampleRuntimeConfig = RuntimeConfig
   , rcProviders       = Map.fromList
       [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]))]
   , rcRetrieval       = Just (RetrievalConfig (Just 1024))
+  , rcDecision        = Just (DecisionConfig (Just True) (Just "http://localhost:11434/v1")
+                               (Just "sample-model") (Just "sample-key") (Just 0.6))
   , rcSignal          = Just (SignalConfig (Just "+15551230000") (Just 1998)
                                (AllowOnly (Set.singleton "+15551230001")))
   , rcTelegram        = Just (TelegramConfig (Just "sample-token") (Just 3900)
