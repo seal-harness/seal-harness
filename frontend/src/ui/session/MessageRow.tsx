@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { formatSize } from '../../core/files/format'
 import { clockTime, messageTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
+import { firstLine } from '../../core/transcript/tools'
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
@@ -81,10 +82,13 @@ function Stopped({ at }: { at: string }) {
 
 const THOUGHT = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 } as const
 
-/** What the model thought before it replied, closed until asked for. */
+/**
+ * What the model thought before it replied, closed until asked for; closed,
+ * the first line of it says whether the rest is worth opening.
+ */
 function Thinking({ text }: { text: string }) {
   return (
-    <Disclosure label="Thinking">
+    <Disclosure label="Thinking" summary={firstLine(text)}>
       <p className="muted" style={THOUGHT}>{text}</p>
     </Disclosure>
   )

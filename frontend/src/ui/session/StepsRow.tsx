@@ -5,6 +5,8 @@ import { RowTools } from './RowTools'
 import { StepResult } from './StepResult'
 
 const MARK = { display: 'flex' }
+// An outcome and its count read as one token, tighter than the row's own gap.
+const TALLY = { gap: 4 } as const
 const TEXT = { minWidth: 0 }
 const ROW = { flexWrap: 'wrap' } as const
 const INPUT = { margin: 0, padding: '8px 12px', lineHeight: '20px', background: 'var(--sunken)', overflow: 'auto', maxHeight: 360, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', flexBasis: '100%', minWidth: 0 } as const
@@ -22,12 +24,12 @@ const toggled = (was: ReadonlySet<string>, key: string) => {
 }
 
 /**
- * The tools used between two messages, closed: how many, how many failed,
- * how long. Opened, one line per step: its name, a short line of its input
- * and the first line of its result, as text. A step's whole input and whole
- * result show when asked for, and go again when hidden. `target` names a
- * step a link leads to: the row opens with that step's input and result
- * shown.
+ * The tools used between two messages, closed: how many, how many worked and
+ * how many failed (as icons), how long, and what ran ("git ×3 · rg"). Opened,
+ * one line per step: its name, a short line of its input and the first line
+ * of its result, as text. A step's whole input and whole result show when
+ * asked for, and go again when hidden. `target` names a step a link leads to:
+ * the row opens with that step's input and result shown.
  */
 export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null }: { row: Row; tabIndex?: number; target?: string | null }) {
   const [open, setOpen] = useState(target !== null)
@@ -46,13 +48,17 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
   }
   const listId = useId()
   const count = stepsText(row.steps.length)
+  // Steps with no result yet are neither done nor failed, so they are not counted either way.
+  const ok = row.steps.filter((s) => s.done && !s.failed).length
   return (
     <article className={target !== null ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.failed > 0 ? `${count}, ${row.failed} failed` : count}>
       <button type="button" className="step" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(none()); setInputs(none()) }}>
         {open ? <ChevronDown /> : <ChevronRight />}
-        <span className="strong">{count}</span>
-        {row.failed > 0 ? <span className="bad strong">{row.failed} failed</span> : null}
-        {row.ms !== null ? <span className="muted">{durationText(row.ms)}</span> : null}
+        <span className="strong nowrap">{count}</span>
+        {ok > 0 ? <span className="ok row" role="img" aria-label={`${ok} done`} style={TALLY}><Check />{ok}</span> : null}
+        {row.failed > 0 ? <span className="bad row" role="img" aria-label={`${row.failed} failed`} style={TALLY}><Cross />{row.failed}</span> : null}
+        {row.ms !== null ? <span className="muted nowrap">{durationText(row.ms)}</span> : null}
+        {row.ran ? <span className="muted clip">{row.ran}</span> : null}
       </button>
       {open ? (
         <ul id={listId} className="card" aria-label="Steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>

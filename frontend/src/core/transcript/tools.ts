@@ -17,7 +17,7 @@ import { tryParsePayload } from './rows'
 export const HIDDEN: ReadonlySet<string> = new Set(['SECRET_MANAGE'])
 
 /** The input fields that say what a tool did, most telling first. */
-const TELLING = ['command', 'cmd', 'file_path', 'path', 'pattern', 'query', 'url', 'question', 'action', 'name', 'id']
+const TELLING = ['command', 'cmd', 'binary', 'file_path', 'path', 'pattern', 'query', 'url', 'question', 'action', 'name', 'id']
 
 const LINE = 120
 
@@ -47,12 +47,32 @@ export function inputText(name: string, input: unknown): string {
 
 /** The first line of a result with text, marked when there is more. */
 export function resultLine(name: string, text: string): string | null {
-  if (HIDDEN.has(name)) return null
+  return HIDDEN.has(name) ? null : firstLine(text)
+}
+
+/** The first line with text, as one short line, marked when more follow; empty when there is none. */
+export function firstLine(text: string): string {
   const lines = text.split('\n').filter((l) => l.trim())
   const first = lines[0]
   if (first === undefined) return ''
   const line = oneLine(first)
   return lines.length > 1 && !line.endsWith('…') ? `${line} …` : line
+}
+
+// The longest a call's label runs in a summary line.
+const LABEL = 32
+
+/**
+ * What a tool use ran, in a word or two: the binary BIN_EXEC ran (its last
+ * path segment), otherwise the tool's own name.
+ */
+export function callLabel(name: string, input: unknown): string {
+  if (name !== 'BIN_EXEC' || typeof input !== 'object' || input === null) return name
+  const binary = (input as { binary?: unknown }).binary
+  if (typeof binary !== 'string') return name
+  const file = (binary.trim().split('/').pop() ?? '').trim()
+  if (!file) return name
+  return file.length > LABEL ? `${file.slice(0, LABEL - 1)}…` : file
 }
 
 /** A tool use, as the response that asked for it records it. */

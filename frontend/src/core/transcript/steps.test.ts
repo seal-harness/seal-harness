@@ -1,8 +1,8 @@
 import type { WireEntry } from '../wire/entry'
 import { messageRows, type StepsRow, type TranscriptRow } from './messages'
 import { resetRenderersForTests } from './rows'
-import { durationText, stepsText } from './steps'
-import { inputLine, resultLine } from './tools'
+import { durationText, ranText, stepsText } from './steps'
+import { callLabel, inputLine, resultLine } from './tools'
 
 const base = { harness: null, model: null, convLen: null, channel: null, userId: null, internal: null, raw: '' }
 
@@ -28,10 +28,11 @@ it('tool uses between two messages are one steps row, with each step, its result
   expect(shape(rows)).toEqual(['you: tool: look around', 'steps', 'agent: **Tools used for:** look around'])
   expect(rows[1]).toEqual({
     kind: 'steps', key: 'steps-1-call_0', sessionId: 's1', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003,
+    ran: 'HARNESS_LIST · NO_SUCH_TOOL',
     steps: [
-      { key: '1-call_0', name: 'HARNESS_LIST', input: '', full: '', anchor: 'tc-call_0', entry: '1', result: '[]', parts: [{ text: '[]', more: null }], done: true, failed: false },
+      { key: '1-call_0', name: 'HARNESS_LIST', label: 'HARNESS_LIST', input: '', full: '', anchor: 'tc-call_0', entry: '1', result: '[]', parts: [{ text: '[]', more: null }], done: true, failed: false },
       {
-        key: '1-call_1', name: 'NO_SUCH_TOOL', input: 'nothing', full: '{\n  "path": "nothing"\n}', anchor: 'tc-call_1', entry: '1', result: 'OpNotFound (OpName "NO_SUCH_TOOL")',
+        key: '1-call_1', name: 'NO_SUCH_TOOL', label: 'NO_SUCH_TOOL', input: 'nothing', full: '{\n  "path": "nothing"\n}', anchor: 'tc-call_1', entry: '1', result: 'OpNotFound (OpName "NO_SUCH_TOOL")',
         parts: [{ text: 'OpNotFound (OpName "NO_SUCH_TOOL")', more: null }], done: true, failed: true,
       },
     ],
@@ -101,4 +102,23 @@ it('input and result lines are one short line of plain text', () => {
 it('counts and durations read like the design', () => {
   expect([stepsText(1), stepsText(23)]).toEqual(['1 step', '23 steps'])
   expect([durationText(40), durationText(1200), durationText(42_000), durationText(372_000), durationText(3_900_000)]).toEqual(['under 1 s', '1.2 s', '42 s', '6 min 12 s', '1 h 5 min'])
+})
+
+it('a call is labelled by the binary BIN_EXEC ran, or else by its own name', () => {
+  expect(callLabel('BIN_EXEC', { binary: 'git', args: ['status'] })).toBe('git')
+  expect(callLabel('BIN_EXEC', { binary: '/nix/store/x/bin/gh', args: ['pr', 'view'] })).toBe('gh')
+  expect(callLabel('BIN_EXEC', { binary: 'x'.repeat(60) })).toBe(`${'x'.repeat(31)}…`)
+  expect(callLabel('BIN_EXEC', { binary: '   ' })).toBe('BIN_EXEC')
+  expect(callLabel('BIN_EXEC', { args: [] })).toBe('BIN_EXEC')
+  expect(callLabel('BIN_EXEC', 'not an object')).toBe('BIN_EXEC')
+  expect(callLabel('SHELL_EXEC', { command: 'make test' })).toBe('SHELL_EXEC')
+})
+
+it('a closed row sums up what ran: labels in order, each repeated one counted, the tail counted', () => {
+  expect(ranText([])).toBe('')
+  expect(ranText(['FILE_READ'])).toBe('FILE_READ')
+  expect(ranText(['git', 'rg', 'git'])).toBe('git ×2 · rg')
+  expect(ranText(['a', 'b', 'c', 'd', 'e'])).toBe('a · b · c · d · and 1 more')
+  // The first four labels cover five calls; the other two are counted.
+  expect(ranText(['a', 'a', 'b', 'c', 'd', 'e', 'f'])).toBe('a ×2 · b · c · d · and 2 more')
 })
