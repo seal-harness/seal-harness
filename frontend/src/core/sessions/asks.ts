@@ -159,6 +159,16 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
 
   const start = () => {
     offFrames = live.onFrame((f) => {
+      // `ask_resolved` is broadcast exactly once. A page whose ask subscription began
+      // after that broadcast never sees it, and would show a question that no longer
+      // exists for ever. The `lists` snapshot is re-sent on every change and is
+      // authoritative about what is waiting, so a snapshot that no longer lists this
+      // session as needing you is a second, always-present signal. Checked before the
+      // session guard, because `lists` is a global frame with no `sessionId`.
+      if (f.type === 'lists') {
+        if (!f.needsYouSessionIds.includes(sessionId) && store.get().length > 0) reload()
+        return
+      }
       if (!('sessionId' in f) || f.sessionId !== sessionId) return
       if (f.type === 'ask') {
         arrived?.add(f.ask.id)

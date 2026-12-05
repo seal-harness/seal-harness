@@ -264,6 +264,7 @@ test('a question cancelled without an answer shows as not answered, live and aft
   const card = page.getByRole('region', { name: 'Question' })
   await expect(card).toContainText('Merge now?')
   // Closed elsewhere (another client, or a timeout): the turn goes on without an answer.
+  //
   const [q] = await (await page.request.get(`/api/sessions/${id}/questions`)).json()
   expect(await (await page.request.post(`/api/sessions/${id}/questions/${q.id}/cancel`)).json()).toMatchObject({ cancelled: true })
   await expect(card).toHaveCount(0)
@@ -1137,7 +1138,10 @@ test('text typed while Send is on its way stays in the box; only the sent text i
   const box = page.getByRole('textbox', { name: /Message to/ })
   await box.fill('First part.')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Sending' })).toBeVisible()
+  // The message box's OWN Send button: the rail's session rows and a failure row's
+  // "Send again" also match a loose 'Sending'/'Send' name, so this is scoped to the
+  // composer bar rather than the page.
+  await expect(page.locator('.composer-bar').getByRole('button', { name: 'Sending' })).toBeVisible()
   await box.press('End')
   await box.pressSequentially(' Second part.')
   release()

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -34,7 +34,14 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
   const bin = process.env.SEAL_BIN
   if (!bin) throw new Error('SEAL_BIN is not set; run through `playwright test`, whose global setup finds or builds it')
   const { port, staticDir } = opts
-  const home = await mkdtemp(join(tmpdir(), 'seal-e2e-'))
+  // The real path, not the one through a symlink. On macOS `os.tmpdir()` is
+  // `/var/folders/...`, and on some systems `/tmp` itself is a symlink
+  // (`/tmp -> private/tmp`). The Files view's folder tree walks down from `/`
+  // through REAL folders and deliberately never follows a symlink, so a home
+  // reached through one can never appear in the tree — which is exactly what
+  // the folder-tree journeys assert. Resolving here keeps the gateway home on a
+  // path the tree can actually reach, on every OS.
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'seal-e2e-')))
   const ollama = await startFakeOllama()
   const openai = await startFakeOpenAI()
   // github.com, as far as this gateway can tell: its HTTPS goes through a
