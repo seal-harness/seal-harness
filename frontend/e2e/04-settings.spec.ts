@@ -387,15 +387,25 @@ test('providers: a provider whose key sits in a locked vault says so and offers 
   })
   const reopened: string[] = []
   await page.route('**/api/setup/vault/reopen', (route) => { reopened.push(route.request().method()); return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
-  await page.goto('/settings/providers?ui=new')
-  const list = settings(page).getByRole('region', { name: 'Providers' })
-  const row = list.getByRole('button', { name: /^OpenAI/ }).first()
-  await expect(row).toContainText('Vault locked')
-  await row.click()
-  const card = settings(page).getByRole('alert').filter({ hasText: 'The vault is locked' })
-  await expect(card).toContainText('Nothing is lost')
-  await card.getByRole('button', { name: 'Reopen the vault' }).click()
-  await expect.poll(() => reopened).toEqual(['POST'])
+  try {
+    await page.goto('/settings/providers?ui=new')
+    const list = settings(page).getByRole('region', { name: 'Providers' })
+    const row = list.getByRole('button', { name: /^OpenAI/ }).first()
+    await expect(row).toContainText('Vault locked')
+    await row.click()
+    const card = settings(page).getByRole('alert').filter({ hasText: 'The vault is locked' })
+    await expect(card).toContainText('Nothing is lost')
+    await card.getByRole('button', { name: 'Reopen the vault' }).click()
+    await expect.poll(() => reopened).toEqual(['POST'])
+  } finally {
+    // The /api/providers/all handler reads a fetched response before
+    // fulfilling. Left registered, it can still be between route.fetch() and
+    // res.json() when the test ends; Playwright then disposes that response
+    // and the handler fails with "apiResponse.json: Response has been
+    // disposed". Unrouting first, ignoring errors from a request already
+    // cancelled, lets it drain.
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
 })
 
 test('secrets: a locked vault is not shown as an empty list, and Reopen the vault loads the names again', async ({ page }) => {

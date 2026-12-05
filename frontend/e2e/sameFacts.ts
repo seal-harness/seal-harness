@@ -174,11 +174,20 @@ export function differences(a: SessionFacts, b: SessionFacts, allow: readonly Al
   return out
 }
 
-/** The session page has drawn what it knows: title, list and transcript loaded. */
+/**
+ * The session page has drawn what it knows: title, list and transcript loaded.
+ *
+ * The transcript wait is 15s, not Playwright's 5s default. `DEFAULT_DEADLINE_MS`
+ * (core/api/client.ts) lets the app itself wait 15s for a transcript before it
+ * gives up, so a page still legitimately loading at 6s is not "settled but
+ * slow" — it is a page the helper gave up on, and the caller then interacts
+ * with a transcript that has not rendered. CI has served this fetch in 18s
+ * under load, which is what made click-a-late-message tests flake.
+ */
 export async function settled(page: Page): Promise<void> {
   const main = page.locator('main[aria-label="Session"]')
   await expect(main).toBeVisible()
-  await expect(main.locator('section.transcript')).not.toHaveAttribute('aria-busy', 'true')
+  await expect(main.locator('section.transcript')).not.toHaveAttribute('aria-busy', 'true', { timeout: 15_000 })
   await expect(page.locator('nav[aria-label="Sessions"] .srow, nav[aria-label="Sessions"] .hint').first()).toBeVisible()
   await expect(page.locator('.topbar .health')).not.toHaveText(/^(Connecting|Reconnecting)/)
 }

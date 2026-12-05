@@ -367,10 +367,14 @@ library
         Seal.Audit.Predicate
         Seal.Tools.Exec.Proc
         Seal.Version
-    other-modules:
-        Paths_seal_harness
-    autogen-modules:
-        Paths_seal_harness
+    -- Paths_seal_harness is deliberately NOT listed here (or imported
+    -- anywhere), and must not be brought back unless something genuinely
+    -- needs the install prefix. The module hard-codes that prefix as string
+    -- literals, and on aarch64-darwin GHC cannot split the unused ones back
+    -- out, so it puts /nix/store paths in the release artifact. Dropping the
+    -- declarations as well as the import means a reintroduced `import
+    -- Paths_seal_harness` fails to compile with `-Wmissing-home-modules`
+    -- (`-Werror`), pointing here. See Seal.Version for the full account.
     -- The local untrusted executor is omitted under -f remote-only-untrusted
     -- (the hardened build: untrusted execution can only run remotely).
     if !flag(remote-only-untrusted)
