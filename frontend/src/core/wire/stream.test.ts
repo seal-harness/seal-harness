@@ -157,6 +157,17 @@ it('keeps which sessions need a person in a lists frame', () => {
   expect(old).toMatchObject({ type: 'lists', needsYouSessionIds: [] })
 })
 
+it('carries the status sections through a lists frame, and defaults them to none', () => {
+  // A frame is rebuilt key by key, so a field left out of that list is dropped
+  // silently — and the live lists replace the whole list state from this frame,
+  // so a rail grouping from statusSections would go empty after the first one.
+  const sections = [{ status: 'backlog', sessions: [{ id: 's1' }] }]
+  const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], statusSections: sections }))
+  expect(f).toMatchObject({ type: 'lists', statusSections: sections })
+  const old = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [] }))
+  expect(old).toMatchObject({ type: 'lists', statusSections: [] })
+})
+
 it("reads an entry with only id, role and content as Seal's notice, not as damage", () => {
   const adoption = { id: 'adoption-builder', role: 'assistant', content: 'pinned host key for machine "builder".' }
   expect(decodeFrame(j({ type: 'entry', sessionId: 's1', entry: adoption }))).toEqual({ type: 'notice', sessionId: 's1', id: 'adoption-builder', text: 'pinned host key for machine "builder".' })

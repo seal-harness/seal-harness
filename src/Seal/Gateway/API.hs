@@ -193,6 +193,7 @@ import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
+  , readSessionStatus
   , saveSessionMeta, updateSessionAgent
   , updateSessionArchived, updateSessionSystemOverride
   , updateSessionStatus
@@ -444,7 +445,8 @@ dispatchApi deps req respond =
       let paths = srPaths (adSessionRuntime deps)
       metas <- listSessions paths
       machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
+      statused <- mapM (\m -> (,) <$> readSessionStatus paths (smId m) <*> pure m) metas
+      infos <- mapM (uncurry (sessionInfoJsonWithSnippet machineFallback paths)) statused
       respond (jsonLBS status200 (A.encode infos))
     -- GET /api/sessions/archived -> the archived sessions (those carrying an
     -- @archived@ marker file). Same shape as /api/sessions.
@@ -452,7 +454,8 @@ dispatchApi deps req respond =
       let paths = srPaths (adSessionRuntime deps)
       metas <- listArchivedSessions paths
       machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
+      statused <- mapM (\m -> (,) <$> readSessionStatus paths (smId m) <*> pure m) metas
+      infos <- mapM (uncurry (sessionInfoJsonWithSnippet machineFallback paths)) statused
       respond (jsonLBS status200 (A.encode infos))
     -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
     -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are

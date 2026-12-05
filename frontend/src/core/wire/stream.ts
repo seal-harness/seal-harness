@@ -31,6 +31,13 @@ export type ListsFrame = {
   recentSessions: (Obj & { id: string })[]
   archivedSessions: (Obj & { id: string })[]
   tabSessions: (Obj & { id: string })[]
+  /**
+   * Every session grouped by the status a person set on it (`[{status,
+   * sessions}]`, in status order, empty groups left out). The rail groups from
+   * this and only this, so a frame that dropped it would empty the rail after
+   * one message; absent from older servers, and then `[]`.
+   */
+  statusSections: StatusSectionFrame[]
   /** Sessions with a turn under way, waiting for a person or not. */
   workingSessionIds: string[]
   /** Sessions whose last turn failed; missing from older servers. */
@@ -38,6 +45,9 @@ export type ListsFrame = {
   /** Sessions waiting for a person; missing from older servers. */
   needsYouSessionIds: string[]
 }
+
+/** One status group of a `lists` frame; its sessions stay raw like the others. */
+export type StatusSectionFrame = { status: string; sessions: (Obj & { id: string })[] }
 
 /** A session event's number: counts that session's events since the server started. */
 export type Seq = { seq?: number }
@@ -315,17 +325,36 @@ function decodeLists(v: Obj): Decoded<ListsFrame> {
   const recentSessions = sessions(v.recentSessions)
   const archivedSessions = sessions(v.archivedSessions)
   const tabSessions = sessions(v.tabSessions)
+  const statusSections = statusGroups(v.statusSections)
   const working = v.workingSessionIds ?? []
   const failed = v.failedSessionIds ?? []
   const needsYou = v.needsYouSessionIds ?? []
   if (!Array.isArray(v.tabs) || !recentSessions || !archivedSessions || !tabSessions) return fail('lists')
+  if (statusSections === null) return fail('lists status sections')
   if (!isStrings(working)) return fail('lists working')
   if (!isStrings(failed)) return fail('lists failed')
   if (!isStrings(needsYou)) return fail('lists needs you')
   return ok({
-    type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions,
+    type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions, statusSections,
     workingSessionIds: working, failedSessionIds: failed, needsYouSessionIds: needsYou,
   })
+}
+
+/**
+ * The status sections of a `lists` frame. Absent means `[]` (an older server).
+ * Present but damaged is `null`, so the frame is dropped: a rail that groups
+ * from these would otherwise render empty while the sessions were still there.
+ */
+function statusGroups(v: unknown): StatusSectionFrame[] | null {
+  if (v === undefined) return []
+  if (!Array.isArray(v)) return null
+  const out: StatusSectionFrame[] = []
+  for (const g of v) {
+    if (!isObj(g) || !isNonEmptyString(g.status)) return null
+    if (!Array.isArray(g.sessions) || !g.sessions.every((s) => isObj(s) && isNonEmptyString(s.id))) return null
+    out.push({ status: g.status, sessions: g.sessions as (Obj & { id: string })[] })
+  }
+  return out
 }
 
 function isStrings(v: unknown): v is string[] {

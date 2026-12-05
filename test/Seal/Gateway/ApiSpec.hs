@@ -207,6 +207,29 @@ bodyField k body = case A.decode body of
 lookupK :: T.Text -> KeyMap.KeyMap A.Value -> Maybe A.Value
 lookupK key = KeyMap.lookup (Key.fromText key)
 
+-- | The status words of the @statusSections@ groups, in the order sent.
+groupsOf :: [A.Value] -> [T.Text]
+groupsOf = map (\v -> case v of
+  A.Object o -> case KeyMap.lookup (Key.fromText "status") o of
+    Just (A.String w) -> w
+    _ -> error ("statusSections group without a status: " ++ show v)
+  _ -> error ("statusSections group is not an object: " ++ show v))
+
+-- | Every @(session id, sessionStatus)@ pair carried by the @statusSections@
+-- groups, in the order sent.
+sessionWordsOf :: [A.Value] -> [(T.Text, T.Text)]
+sessionWordsOf = concatMap (\v -> case v of
+  A.Object o -> case KeyMap.lookup (Key.fromText "sessions") o of
+    Just (A.Array ss) -> map pair (V.toList ss)
+    _ -> error ("statusSections group without sessions: " ++ show v)
+  _ -> error ("statusSections group is not an object: " ++ show v))
+  where
+    pair (A.Object s) = case ( KeyMap.lookup (Key.fromText "id") s
+                             , KeyMap.lookup (Key.fromText "sessionStatus") s ) of
+      (Just (A.String i), Just (A.String w)) -> (i, w)
+      _ -> error ("session without id/sessionStatus: " ++ show (A.Object s))
+    pair v = error ("session is not an object: " ++ show v)
+
 -- | Predicate: the 'Value' is a JSON array.
 isJustArray :: Maybe A.Value -> Bool
 isJustArray (Just (A.Array _)) = True
@@ -2961,6 +2984,106 @@ spec = describe "Seal.Gateway.API" $ do
             other -> error ("unexpected archivedSessions: " ++ show other)
           -- NOT in tabSessions (an archived session stays archived)
           lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists carries statusSections (all four reachable) and a per-session sessionStatus" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+          fixtures =
+            [ ("20260703-090000-101", "active" :: T.Text)
+            , ("20260703-090000-102", "backlog")
+            , ("20260703-090000-103", "done")
+            , ("20260703-090000-104", "canceled") ]
+      forM_ fixtures $ \(sidTxt, word) -> do
+        let sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+            meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+                     Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                     Nothing
+                     (UTCTime (fromGregorian 2026 7 3) 0)
+                     (UTCTime (fromGregorian 2026 7 3) 0) False False
+        createDirectoryIfMissing True (sessionDir paths sid)
+        saveSessionMeta paths meta
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= word ]))
+        st <- runAppStatus app req
+        st `shouldBe` 200
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          case lookupK "statusSections" o of
+            Just (A.Array groups) -> do
+              -- One group per status present, in settableStatuses order.
+              groupsOf (V.toList groups) `shouldBe` map snd fixtures
+              -- Every session sits in its own status group, carrying the
+              -- matching per-session word: the projection is total.
+              sessionWordsOf (V.toList groups) `shouldBe` fixtures
+            other -> error ("unexpected statusSections: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists: a legacy-marker session is in archivedSessions AND under done" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260703-090000-201"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+                   Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                   Nothing
+                   (UTCTime (fromGregorian 2026 7 3) 0)
+                   (UTCTime (fromGregorian 2026 7 3) 0) False False
+      saveSessionMeta paths meta
+      writeFile (sdir </> "archived") ""
+      deps <- mkDepsFor paths
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          -- The previous app's Archived list: marker-derived, unchanged.
+          case lookupK "archivedSessions" o of
+            Just (A.Array xs) -> length xs `shouldBe` 1
+            other -> error ("unexpected archivedSessions: " ++ show other)
+          -- The new rail's Done group, from the status read (which falls back
+          -- to the marker when no status file exists).
+          case lookupK "statusSections" o of
+            Just (A.Array groups) ->
+              (sidTxt, "done" :: T.Text) `elem` sessionWordsOf (V.toList groups) `shouldBe` True
+            other -> error ("unexpected statusSections: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists: a session marked done in the new app does NOT appear in archivedSessions" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260703-090000-202"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+                   Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                   Nothing
+                   (UTCTime (fromGregorian 2026 7 3) 0)
+                   (UTCTime (fromGregorian 2026 7 3) 0) False False
+      saveSessionMeta paths meta
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      req <- testPut ["api", "sessions", sidTxt, "status"]
+        (A.encode (A.object [ "status" .= ("done" :: T.Text) ]))
+      st <- runAppStatus app req
+      st `shouldBe` 200
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          -- No marker was written, so the previous app's Archived list is
+          -- untouched: the status is invisible to it, by design.
+          lookupK "archivedSessions" o `shouldBe` Just (A.Array mempty)
+          case lookupK "statusSections" o of
+            Just (A.Array groups) ->
+              (sidTxt, "done" :: T.Text) `elem` sessionWordsOf (V.toList groups) `shouldBe` True
+            other -> error ("unexpected statusSections: " ++ show other)
         other -> error ("unexpected lists body: " ++ show other)
 
   it "PUT /api/sessions/<sid>/archived with archived:false unarchives (removes marker, returns to /sessions)" $
