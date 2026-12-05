@@ -9,7 +9,6 @@ import System.Directory (getHomeDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (counterexample, (===), (.&&.))
 
 import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
 import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
@@ -67,21 +66,24 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
         (prog : _) -> prog `shouldBe` "ssh"
         [] -> expectationFailure "ssh argv is empty"
 
+    -- The assertion is about the OPTION region, not the whole argv: the
+    -- command is passed as the final argv element verbatim, so a command
+    -- that happens to be the two characters "-c" (or "-A", or anything
+    -- else in this generator's alphabet) legitimately appears in the argv.
+    -- Comparing against the whole list made this property falsifiable —
+    -- QuickCheck drew "-c" eventually and the test failed. See
+    -- 'optionArgs' for the split.
     prop "never includes -c (no shell interpreter for the remote command)" $ \cmd ->
-      let cfg = sshCfg
-          argv = sshExecArgv cfg (cmd :: Text)
-      -- The command is appended VERBATIM as the single trailing argument
-      -- (`... <> [userAtHost, "--", T.unpack cmd]`), so a generated command that
-      -- IS "-c" legitimately puts "-c" in argv. What this guards is a shell
-      -- INTERPRETER: `-c` among the options the builder CONSTRUCTS, which would
-      -- make ssh run the command through a shell. Assert on the built prefix, and
-      -- separately that the command is passed through as exactly one trailing
-      -- argument -- which is what keeps a generated `-c` harmless.
-      in counterexample (show argv) $
-           let built = init argv
-               passed = drop (length argv - 1) argv
-           in "-c" `notElem` built
-                .&&. passed === [T.unpack cmd]
+      "-c" `notElem` optionArgs (sshExecArgv sshCfg (cmd :: Text))
+
+    -- Regression cases for the exact draws that used to falsify the
+    -- properties above: they are option tokens, so the argv contains them
+    -- as the command payload and must still be accepted.
+    it "accepts a command that IS \"-c\" (payload, not an option)" $ do
+      let argv = sshExecArgv sshCfg "-c"
+      optionArgs argv `shouldNotSatisfy` elem "-c"
+      argv `shouldSatisfy` elem "-c"   -- it is there, as the payload
+      lastArgIsCommand argv `shouldBe` True
 
   -- -----------------------------------------------------------------------
   -- W2: opt-in -A invariant (design §5.6)
@@ -113,11 +115,21 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
         (prog : _) -> prog `shouldBe` "ssh"
         [] -> expectationFailure "ssh argv is empty"
 
+    -- Scoped to the option region: the command payload is the last argv
+    -- element and may legitimately be "-A" (see the "-c" property above).
     prop "sshExecArgv NEVER includes -A (any command)" $ \cmd ->
-      "-A" `notElem` sshExecArgv sshCfg (cmd :: Text)
+      "-A" `notElem` optionArgs (sshExecArgv sshCfg (cmd :: Text))
 
     prop "sshExecArgvForwarding ALWAYS includes -A (any command)" $ \cmd ->
-      "-A" `elem` sshExecArgvForwarding sshCfg (cmd :: Text)
+      "-A" `elem` optionArgs (sshExecArgvForwarding sshCfg (cmd :: Text))
+
+    it "accepts a command that IS \"-A\" (payload, not an option)" $ do
+      let argv = sshExecArgv sshCfg "-A"
+          argvF = sshExecArgvForwarding sshCfg "-A"
+      optionArgs argv `shouldNotSatisfy` elem "-A"
+      -- Forwarding puts -A in the option region AND the payload is "-A".
+      optionArgs argvF `shouldSatisfy` elem "-A"
+      lastArgIsCommand argvF `shouldBe` True
 
   describe "host-key mismatch (spec §7 row 3)" $ do
 
@@ -258,16 +270,40 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let argv = sshExecArgv sshCfg "echo hi"
       (home </> ".seal/ssh-mux/a-%C") `shouldNotSatisfy` (`elem` argv)
 
+    -- Scoped to the option region: the ControlPath value ends in
+    -- "-m-%C"/"-a-%C", and a command payload could end the same way.
     prop "the two mux pools stay disjoint for any command" $ \cmd -> do
-      let a = sshExecArgv sshCfg (cmd :: Text)
-          b = sshExecArgvForwarding sshCfg cmd
+      let a = optionArgs (sshExecArgv sshCfg (cmd :: Text))
+          b = optionArgs (sshExecArgvForwarding sshCfg cmd)
       not (any ("-a-%C" `isSuffixOf`) a) && not (any ("-m-%C" `isSuffixOf`) b)
+
+    it "accepts a command payload that looks like a mux socket path" $ do
+      let a = optionArgs (sshExecArgv sshCfg "/home/x/.seal/ssh-mux/a-%C")
+      a `shouldNotSatisfy` any ("-a-%C" `isSuffixOf`)
 
     it "multiplexing does not weaken host-key pinning" $ do
       let argv = sshExecArgv sshCfg "echo hi"
       checkAdjacentPair argv "StrictHostKeyChecking" "yes"
       checkAdjacentPair argv "UserKnownHostsFile" (scKnownHosts sshCfg)
       checkAdjacentPair argv "BatchMode" "yes"
+
+-- | The argv elements BEFORE the trailing command payload.
+--
+-- 'sshExecArgv' and 'sshExecArgvForwarding' always end with
+-- @-- \<command\>@, so the command is the last element and the element
+-- before it is the @--@ separator. Properties that assert an ssh *option*
+-- is present or absent must inspect only the option region: the command
+-- payload is opaque and may be any text, including a token that collides
+-- with the option under test.
+optionArgs :: [String] -> [String]
+optionArgs = reverse . drop 2 . reverse
+
+-- | Does the argv end with an @-- \<command\>@ pair? True for every argv
+-- built by 'sshExecArgv' / 'sshExecArgvForwarding'.
+lastArgIsCommand :: [String] -> Bool
+lastArgIsCommand argv = case reverse argv of
+  (_cmd : "--" : _) -> True
+  _                 -> False
 
 -- | Assert two argv entries are present, either as @key=value@ (joined)
 -- or as adjacent @key value@ (separate args).

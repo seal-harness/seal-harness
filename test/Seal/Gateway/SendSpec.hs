@@ -266,15 +266,21 @@ turnFrame _ = Nothing
 hasStatus :: T.Text -> [BrokerEvent] -> Bool
 hasStatus expected = any (\e -> harnessStatus e == Just expected)
 
+-- | Read a file as 'T.Text' if it exists, else 'Nothing'. Used with
+-- 'waitFor' to poll a log for content that is written in several appends:
+-- waiting on 'doesFileExist' only proves the FIRST append happened, so an
+-- assertion on a later line needs to re-read the content, not the
+-- existence, and must tolerate the file appearing between the check and
+-- the read.
+readFileIfExists :: FilePath -> IO (Maybe T.Text)
+readFileIfExists path = do
+  exists <- doesFileExist path
+  if exists
+    then Just . T.pack <$> readFile path
+    else pure Nothing
+
 -- | Poll an IO action until the predicate holds, or timeout after the
 -- given microseconds (retrying every 10ms).
--- | Read a file, treating "not there yet" as no content rather than an error.
--- The log is written by another thread, so its absence is a normal moment.
-safeRead :: FilePath -> IO (Maybe Text)
-safeRead p = do
-  ok <- doesFileExist p
-  if not ok then pure Nothing else Just . T.pack <$> readFile p
-
 waitFor :: Int -> IO a -> (a -> Bool) -> IO Bool
 waitFor totalWaitUs readAction predicate = go totalWaitUs
   where
@@ -968,12 +974,15 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         seedSession paths sid
         _ <- handleSend sendDeps sid Nothing "hello"
         let logFile = sessionDir paths sid </> "seal.log"
-        -- The turn runs async. Waiting for the FILE to exist is not enough: it is
-        -- created before the line is appended, so under load the read below can
-        -- win the race and see an empty file. Wait for the CONTENT this test is
-        -- about, within the same budget.
-        wroteError <- waitFor 5000000 (safeRead logFile) (maybe False ("ERROR" `T.isInfixOf`))
-        wroteError `shouldBe` True
+        -- The turn runs async and writes the log in several appends: the
+        -- TURN/start line lands first, the ERROR line only once the
+        -- exception has been classified. Waiting for the FILE to exist is
+        -- therefore not enough — that is satisfied by the first append,
+        -- and a read then can (and intermittently did) miss the ERROR
+        -- line. Wait for the CONTENT the assertion is about.
+        logged <- waitFor 5000000 (readFileIfExists logFile)
+                    (maybe False ("ERROR" `T.isInfixOf`))
+        logged `shouldBe` True
 
   describe "handleSend async plain turn" $ do
     it "returns SendAssistant immediately without waiting for the LLM turn" $ do
@@ -2452,11 +2461,17 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           (do snap <- snapshotTabs tabsH; pure (map tRef (tlTabs snap)))
           (elem (BoundSession sid))
         tabSeen `shouldBe` True
-        logContent <- readFile (sessionDir paths sid </> "seal.log")
-        let logText = T.pack logContent
-        logText `shouldSatisfy` ("[WARN]" `T.isInfixOf`)
-        logText `shouldSatisfy` ("skipping (wake mutex held)" `T.isInfixOf`)
-        logText `shouldSatisfy` ("pendingCompletions=1" `T.isInfixOf`)
+        -- The skip line is appended by the wake-up turn's END, i.e. after
+        -- the third provider call that 'seen3' observed above — so a read
+        -- issued right after 'seen3' can outrun the append. Wait for the
+        -- content being asserted, not for a signal that precedes it.
+        let logFile = sessionDir paths sid </> "seal.log"
+            mentions needle = maybe False (T.isInfixOf needle)
+        logged <- waitFor 5000000 (readFileIfExists logFile)
+                    (\c -> mentions "[WARN]" c
+                        && mentions "skipping (wake mutex held)" c
+                        && mentions "pendingCompletions=1" c)
+        logged `shouldBe` True
 
   describe "end-of-turn hook (engine call-site semantics)" $ do
     -- These drive 'runSessionTurn' directly with 'tdOnTurnEnd' replaced
