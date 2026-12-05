@@ -37,8 +37,14 @@ function show({ features = ['suggest'], greetLater = false, answer }: {
         status: 200,
         body: {
           machines: [
-            { name: 'local', selectable: true },
-            { name: 'build-box', selectable: true },
+            {
+              name: 'local', host: null, user: null, port: null, workspace: null,
+              is_default: true, is_local: true, selectable: true, reason: null, summary: 'this machine',
+            },
+            {
+              name: 'build-box', host: 'build.example', user: 'zoe', port: 22, workspace: '/w',
+              is_default: false, is_local: false, selectable: true, reason: null, summary: 'build.example · zoe',
+            },
           ],
           rejected: [],
           default: 'local',
@@ -64,6 +70,7 @@ function show({ features = ['suggest'], greetLater = false, answer }: {
     features: featuresStore,
   } as unknown as LiveConnection
   const drafts = createDrafts(f.ports.tabStore)
+  /** The page as the router mounts it: a route change unmounts it outright. */
   const page = () => (
     <PortsProvider ports={f.ports}>
       <LiveProvider live={live}>
@@ -86,7 +93,17 @@ function show({ features = ['suggest'], greetLater = false, answer }: {
   }
   /** The server's hello arrives, naming the features it offers. */
   const greet = () => { featuresStore.set(features) }
-  return { f, view, drafts, typeAndSettle, greet }
+  /** Leave for another tab and come back: React unmounts and remounts the page. */
+  const visitAgain = () => { view.unmount(); return render(page()) }
+  const asks = () => f.requests.filter((r) => r.path === '/api/sessions/suggest').length
+  /** Let the settle window pass with no typing, as it does on a page that just mounted. */
+  const waitOutTheWindow = async () => {
+    await act(async () => {
+      f.advance(1000)
+      for (let i = 0; i < 12; i += 1) await Promise.resolve()
+    })
+  }
+  return { f, view, drafts, typeAndSettle, greet, visitAgain, asks, waitOutTheWindow }
 }
 
 it('fills the fields the message and the history support, and marks them as guessed', async () => {
@@ -111,9 +128,9 @@ it('fills the fields the message and the history support, and marks them as gues
 it('says nothing at all when no decision model is configured', async () => {
   const { typeAndSettle } = show({ answer: () => ({ suggestions: {}, skipped: {}, why: 'not-configured' }) })
   await typeAndSettle('add a retry to the cron parser and cover it with tests')
-  // The marker SLOT is always in the DOM while the feature is on (it reserves its
-  // width), so "marked" is a class, not presence. What must be absent is any
-  // marking: no visible guessmark, no summary row, no clear button.
+  // The marker is in the DOM while the feature is on and hidden while unmarked, so
+  // "marked" is a class, not presence. What must be absent is any marking: no
+  // visible guessmark, no summary row, no clear button.
   expect(document.querySelector('.guessmark.guessed')).toBeNull()
   expect(screen.queryByText(/Guessed from your message/)).toBeNull()
   expect(screen.queryByRole('button', { name: /^Clear the guessed/ })).toBeNull()
@@ -175,12 +192,75 @@ it('asks once the server greets, even though the page rendered before the hello 
   // The real page renders before the socket's hello, so `useFeature('suggest')` is
   // false on the first render. If the store captured that, the feature would ask
   // nothing, ever -- which is exactly what happened in a real build.
-  const { f, typeAndSettle, greet } = show({
+  const { typeAndSettle, greet, asks } = show({
     greetLater: true,
     answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
   })
   greet()
   await typeAndSettle('add a retry to the cron parser and cover it with tests')
-  expect(f.requests.filter((r) => r.path === '/api/sessions/suggest')).toHaveLength(1)
+  expect(asks()).toBe(1)
   expect(await screen.findByDisplayValue('https://github.com/acme/widgets')).toBeInTheDocument()
+})
+
+/**
+ * The page is unmounted whenever the person looks at another tab, so the form it
+ * shows cannot be `useState` inside it. These pin the two things the operator
+ * saw go wrong: the guessed repository went away, and the decision model ran
+ * again to put it back.
+ */
+describe('leaving New session for another tab and coming back', () => {
+  it('keeps the guessed repository, and does not ask the decision model a second time', async () => {
+    const { typeAndSettle, visitAgain, asks, waitOutTheWindow } = show({
+      answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+    })
+    await typeAndSettle('add a retry to the cron parser and cover it with tests')
+    expect(await screen.findByDisplayValue('https://github.com/acme/widgets')).toBeInTheDocument()
+    expect(asks()).toBe(1)
+
+    visitAgain()
+    expect(await screen.findByDisplayValue('https://github.com/acme/widgets')).toBeInTheDocument()
+    // Still marked, so it is still honest about where it came from and still clearable.
+    expect(screen.getByRole('button', { name: 'Clear the guessed repository' })).toBeInTheDocument()
+    await waitOutTheWindow()
+    // The answer stood, so the question was not put to the model again.
+    expect(asks()).toBe(1)
+  })
+
+  it('keeps a hand-set field, the front-matter switch and the branch, with their hand-set marks', async () => {
+    // A hand-set field stays the person's own across the visit: were the mark lost,
+    // the next proposal would silently overwrite a deliberate choice.
+    const { visitAgain } = show({
+      answer: () => ({ suggestions: { repo: { value: 'https://github.com/acme/widgets', probability: 0.9 } }, skipped: {} }),
+    })
+    fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'https://github.com/me/mine' } })
+    // Once a repository is set the toggle names the repository's agent, so that
+    // is the label to reach for here.
+    fireEvent.click(screen.getByLabelText("Add Seal's guidance to the repository's agent"))
+    const branch = await screen.findByLabelText('Branch')
+    fireEvent.change(branch, { target: { value: 'release/2' } })
+    visitAgain()
+
+    expect(screen.getByLabelText('Repository')).toHaveValue('https://github.com/me/mine')
+    expect(screen.getByLabelText("Add Seal's guidance to the repository's agent")).not.toBeChecked()
+    expect(await screen.findByLabelText('Branch')).toHaveValue('release/2')
+  })
+
+  it('keeps the guessed machine and its marking', async () => {
+    const { typeAndSettle, visitAgain } = show({
+      answer: () => ({ suggestions: { machine: { value: 'build-box', probability: 0.9 } }, skipped: {} }),
+    })
+    await typeAndSettle('add a retry to the cron parser and cover it with tests')
+    // The picker appears only once Seal has listed the machines.
+    expect(await screen.findByLabelText('Machine')).toHaveValue('build-box')
+    visitAgain()
+    expect(await screen.findByLabelText('Machine')).toHaveValue('build-box')
+    expect(screen.getByRole('button', { name: 'Clear the guessed machine' })).toBeInTheDocument()
+  })
+
+  it('shows no marking at all when nothing was guessed, which is the state a first visit is in', async () => {
+    const { visitAgain } = show({ answer: () => ({ suggestions: {}, skipped: {} }) })
+    visitAgain()
+    expect(document.querySelector('.guessmark.guessed')).toBeNull()
+    expect(screen.queryByText(/Guessed from your message/)).toBeNull()
+  })
 })

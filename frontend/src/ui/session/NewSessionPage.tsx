@@ -10,6 +10,7 @@ import { attachmentLimits } from '../../core/attachments/limits'
 import { sendRefusalText, TRAY_BLOCK_TEXT } from '../../core/attachments/tray'
 import { isCommand, type Drafts } from '../../core/drafts/drafts'
 import { chosenMachine, machinePicker } from '../../core/machines/picker'
+import { newSession } from '../../core/sessions/newSession'
 import { createResource } from '../../core/resources/resource'
 import { followChanges } from '../../core/settings/live'
 import { NO_AGENT } from '../../core/sessions/agentName'
@@ -21,9 +22,9 @@ import { agentFileFrom, needsSetup, PASTED_AGENT, prepareSession, setupFor, type
 import { createStart, onMachine, type StartState } from '../../core/sessions/start'
 import {
   clearGuess, mergeGuesses, openFields, worthAsking,
-  type Baseline, type EffectiveCtx, type FormValues, type Touched,
+  type Baseline, type EffectiveCtx, type FormValues,
 } from '../../core/sessions/suggest'
-import { createSuggestions } from '../../core/sessions/suggestions'
+import type { FormPatch } from '../../core/sessions/newSession'
 import type { Guessable } from '../../core/api/suggest'
 import { usePorts, useStore } from '../bind/core'
 import { useFeature, useLive } from '../bind/live'
@@ -33,7 +34,7 @@ import { ModelBox } from '../kit/ModelBox'
 import { RepoBox } from '../kit/RepoBox'
 import { navigate } from '../shell/router'
 import { GuessAnnouncer, GuessMark, guessMarkId } from './GuessMark'
-import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTray } from './Attachments'
+import { AttachButton, AttachedFiles, DropHint, useDropAndPaste, useTrayLimits } from './Attachments'
 
 /** The draft of the first message lives beside the sessions' own drafts. */
 export const NEW_SESSION_DRAFT = 'new-session'
@@ -202,12 +203,17 @@ function agentModelOf(agents: readonly Agent[], id: string | null): ModelOption 
 export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boolean }) {
   const ports = usePorts()
   const draft = useStore(drafts.draft(NEW_SESSION_DRAFT))
+  // The form, its files and its proposals outlive this page: leaving for another
+  // tab unmounts it, and coming back must find the form exactly as it was, and
+  // must not ask the decision model the same question again.
+  const [session] = useState(() => newSession(ports))
+  const { form: formStore, suggestions, tray } = session
+  const form = useStore(formStore)
+  const { repo, agentId, noAgent, model, branch, frontMatter, agentFile, announce } = form
+  const guessed = useMemo(() => new Set(form.guessed), [form.guessed])
   const [agentsRes] = useState(() => createResource(() => listAgents(ports)))
   const [modelsRes] = useState(() => createResource(() => listProviderModels(ports)))
   const agents = useStore(agentsRes).data ?? []
-  const [agentId, setAgentId] = useState<string | null>(null)
-  const [noAgent, setNoAgent] = useState(false)
-  const [model, setModelState] = useState<ModelOption | null>(null)
   const [providersRes] = useState(() => createResource(() => listProviders(ports)))
   const providersNow = useStore(providersRes)
   const modelsNow = useStore(modelsRes)
@@ -241,28 +247,28 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const [machinesRes] = useState(() => createResource(() => listMachines(ports)))
   useEffect(() => followChanges(live, 'machines', machinesRes.reload), [live, machinesRes])
   const picker = machinePicker(useStore(machinesRes).data)
-  const [machineChoice, setMachineChoice] = useState<string | null>(null)
+  const machineChoice = form.machine
   const machine = chosenMachine(picker, machineChoice)
-  const [repo, setRepoState] = useState('')
-  // What was chosen when a session was last started comes back, unless something was chosen here already.
-  // `touched` covers all four guessed fields: a hand-set field is never
-  // overwritten by a later proposal, and "None" is a hand-set state too (it is
-  // the one way to run without an agent, so a guess must not undo it).
-  const touched = useRef({ model: false, repo: false, agent: false, machine: false, restored: false })
-  const setModel = (m: ModelOption | null) => { touched.current.model = true; setModelState(m) }
-  const setRepo = (r: string) => { touched.current.repo = true; setRepoState(r) }
-  const setAgent = (id: string | null) => { touched.current.agent = true; setAgentId(id) }
-  const setNoAgentChosen = (on: boolean) => { touched.current.agent = true; setNoAgent(on) }
-  const setMachine = (m: string | null) => { touched.current.machine = true; setMachineChoice(m) }
+  // Setting a field by hand marks it as the person's own, which no proposal may
+  // then overwrite. `touched` lives in the form (see `newSession`) so that the
+  // mark survives a visit to another tab.
+  const setModel = formStore.setModel
+  const setRepo = formStore.setRepo
+  const setAgent = formStore.setAgent
+  const setNoAgentChosen = formStore.setNoAgent
+  const setMachine = formStore.setMachine
   const ready = remembered !== undefined && providersNow.phase === 'ready' && modelsNow.phase === 'ready'
   useEffect(() => {
-    if (!ready || touched.current.restored) return
-    touched.current.restored = true
+    if (!ready || formStore.get().restored) return
+    formStore.setRestored()
+    const was = formStore.get().touched
     const last = remembered?.last ?? null
-    if (!touched.current.model) setModelState(restoredModel(last, { providers: usable }))
-    if (!touched.current.repo && last && last.repo.trim() !== '') setRepoState(last.repo)
-  }, [ready, remembered, usable])
-  const [branch, setBranch] = useState('')
+    // A value the person set, or a guess already filled, is not replaced by what the
+    // last session used. The form keeps everything else across a visit, so this runs
+    // once per `generation`: `reset()` makes the remembered choices come back.
+    if (!was.model) formStore.put({ model: restoredModel(last, { providers: usable }) })
+    if (!was.repo && last && last.repo.trim() !== '') formStore.put({ repo: last.repo })
+  }, [ready, remembered, usable, formStore, form.generation])
   // A repository from Settings that signs in with a token offers its branches; they load when it is picked.
   const [branchLoader] = useState(() => createBranchLoader((id) => listBranches(ports, id)))
   // Shown again when the repositories from Settings change, so a listing that failed is tried again then.
@@ -270,20 +276,14 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const branchSource = useMemo(() => branchesFrom(registeredRepos ?? [], repo), [registeredRepos, repo])
   useEffect(() => branchLoader.show(branchSource), [branchLoader, branchSource])
   const branchList = useStore(branchLoader)
-  const [frontMatter, setFrontMatter] = useState(true)
-  const [agentFile, setAgentFile] = useState<AgentFile | null>(null)
   // The feature flag is a compile-time constant on the server today, so in a real
   // build it is always on; "off" is exercised by stubbing the features list.
   const suggestOn = useFeature('suggest')
-  // The store outlives this render, so it must read the flag live: `suggestOn` is
-  // false on the first render (the server's feature list has not arrived) and true
-  // a moment later. Capturing it here would build the store disabled forever.
-  const suggestOnRef = useRef(suggestOn)
-  suggestOnRef.current = suggestOn
-  const [suggestions] = useState(() => createSuggestions(ports, () => suggestOnRef.current))
+  // The store outlives this render, so it reads the flag live: it is false on the
+  // first render (the server's feature list has not arrived) and true a moment
+  // later. Handing it over on every render keeps that true across visits.
+  session.enableSuggest(suggestOn)
   const answer = useStore(suggestions)
-  const [guessed, setGuessed] = useState<ReadonlySet<Guessable>>(new Set())
-  const [announce, setAnnounce] = useState('')
   const hasRepo = repo.trim() !== ''
   const setupProblem = (hasRepo ? repoProblem(repo) : null) ?? (hasRepo ? branchProblem(branch) : null)
   const setupApi: SetupApi = {
@@ -294,7 +294,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     clearAgent: (id) => clearSessionAgent(ports, id),
   }
   // Files wait in the tray until the session exists; then they upload, and the first message names them.
-  const tray = useTray(null)
+  useTrayLimits()
   const files = useStore(tray)
   const [start] = useState(() => createStart({
     create: (choice) => createSession(ports, choice),
@@ -319,6 +319,9 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
   const open = (id: string, keepText: boolean) => {
     if (keepText) drafts.set(id, draft.text)
     drafts.set(NEW_SESSION_DRAFT, '')
+    // A session was made with this form, so the next visit starts fresh: nothing
+    // carried over, nothing marked as guessed, and the remembered choices restored.
+    formStore.reset()
     navigate({ page: 'session', id })
   }
   const shown = useRef(true)
@@ -377,7 +380,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
     // agent and machine have no remembered value, so clearing them empties them.
   }
   const shownControls = { machine: picker.shown, agentFile: fileUsed }
-  const openNow = openFields(formValues, touched.current as Touched, suggestions.cleared(), shownControls)
+  const openNow = openFields(formValues, form.touched, suggestions.cleared(), shownControls)
   const ctx: EffectiveCtx = {
     agents,
     picker,
@@ -414,32 +417,36 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
       // A control with its list open must not have its rows replaced under the pointer.
       for (const g of ['repo', 'model'] as const) skip.add(g)
     }
-    const merged = mergeGuesses(formValues, baseline, answer.suggestions, touched.current as Touched, suggestions.cleared(), ctx, skip)
+    const merged = mergeGuesses(formValues, baseline, answer.suggestions, form.touched, suggestions.cleared(), ctx, skip)
     const changed: string[] = []
-    if (merged.values.repo !== formValues.repo) { setRepoState(merged.values.repo); changed.push('Repository') }
+    const patch: FormPatch = {}
+    if (merged.values.repo !== formValues.repo) { patch.repo = merged.values.repo; changed.push('Repository') }
     if (merged.values.agentId !== formValues.agentId || merged.values.noAgent !== formValues.noAgent) {
-      setAgentId(merged.values.agentId); setNoAgent(merged.values.noAgent); changed.push('Agent')
+      patch.agentId = merged.values.agentId
+      patch.noAgent = merged.values.noAgent
+      changed.push('Agent')
     }
-    if (merged.values.model !== formValues.model) { setModelState(merged.values.model); changed.push('Model') }
-    if (merged.values.machine !== formValues.machine) { setMachineChoice(merged.values.machine); changed.push('Machine') }
+    if (merged.values.model !== formValues.model) { patch.model = merged.values.model; changed.push('Model') }
+    if (merged.values.machine !== formValues.machine) { patch.machine = merged.values.machine; changed.push('Machine') }
+    if (changed.length > 0) { formStore.put(patch); formStore.setAnnounce(`${changed.join(', ')} guessed.`) }
     // Carry a standing mark over when this answer changed nothing there, or the
-    // summary row would blink off between two identical answers.
-    setGuessed((prev) => new Set([...prev, ...merged.guessed]))
-    if (changed.length > 0) setAnnounce(`${changed.join(', ')} guessed.`)
-  }, [suggestOn, worthy, answer, settled, formValues.repo, formValues.agentId, formValues.noAgent, formValues.model, formValues.machine])
+    // summary row would blink off between two identical answers. `setGuessed`
+    // publishes only a real change, so merging the same answer twice is a no-op.
+    formStore.setGuessed([...new Set([...form.guessed, ...merged.guessed])])
+  }, [suggestOn, worthy, answer, settled, formValues.repo, formValues.agentId, formValues.noAgent, formValues.model, formValues.machine, form.touched, form.guessed, baseline, ctx, formStore])
   // Start is never delayed by a proposal, and nothing changes after it.
   useEffect(() => {
     if (!settled) suggestions.reset()
   }, [settled, suggestions])
   const clearOne = (g: Guessable) => {
     suggestions.clear(g)
-    setGuessed((prev) => { const next = new Set(prev); next.delete(g); return next })
-    setAnnounce(`Cleared the guessed ${g}.`)
+    formStore.setGuessed(form.guessed.filter((x) => x !== g))
+    formStore.setAnnounce(`Cleared the guessed ${g}.`)
   }
   const clearAllGuesses = () => {
-    suggestions.clearAll([...guessed])
-    setGuessed(new Set())
-    setAnnounce('')
+    suggestions.clearAll([...form.guessed])
+    formStore.setGuessed([])
+    formStore.setAnnounce('')
   }
 
   return (
@@ -467,14 +474,14 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
               value={repo}
               onChange={(u) => { setRepo(u); start.reset() }}
               disabled={busy}
-              mark={suggestOn ? { marked: guessed.has('repo'), onClear: () => { clearOne('repo'); setRepoState(clearGuess('repo', formValues, baseline).repo) } } : undefined}
+              mark={suggestOn ? { marked: guessed.has('repo'), onClear: () => { clearOne('repo'); formStore.put({ repo: clearGuess('repo', formValues, baseline).repo }) } } : undefined}
             />
             <Picker
               label="Agent"
               value={fileUsed ? '' : noAgent ? NONE : agentId ?? ''}
               onChange={(v) => { if (v === NONE) setNoAgentChosen(true); else { setNoAgentChosen(false); setAgent(v === '' ? null : v) } }}
               disabled={fileUsed}
-              mark={suggestOn ? { marked: guessed.has('agent'), onClear: () => { clearOne('agent'); const c = clearGuess('agent', formValues, baseline); setAgentId(c.agentId); setNoAgent(c.noAgent) } } : undefined}
+              mark={suggestOn ? { marked: guessed.has('agent'), onClear: () => { clearOne('agent'); const c = clearGuess('agent', formValues, baseline); formStore.put({ agentId: c.agentId, noAgent: c.noAgent }) } } : undefined}
               options={[
                 { value: '', text: fileUsed ? 'The agent file' : hasRepo ? `The repository's, else ${def ?? 'none'}` : def ? `Default (${def})` : NO_AGENT },
                 // With a default agent or a repository's own, "None" is the only way to start without one.
@@ -487,10 +494,10 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
               value={model}
               onChange={setModel}
               disabled={busy}
-              markModel={suggestOn ? { marked: guessed.has('model'), onClear: () => { clearOne('model'); setModelState(clearGuess('model', formValues, baseline).model) } } : undefined}
+              markModel={suggestOn ? { marked: guessed.has('model'), onClear: () => { clearOne('model'); formStore.put({ model: clearGuess('model', formValues, baseline).model }) } } : undefined}
             />
             {hasRepo && (
-              <BranchBox list={branchList} value={branch} onChange={(b) => { setBranch(b); start.reset() }} disabled={busy} />
+              <BranchBox list={branchList} value={branch} onChange={(b) => { formStore.setBranch(b); start.reset() }} disabled={busy} />
             )}
             {picker.shown && (
               <Picker
@@ -499,7 +506,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
                 value={machine ?? ''}
                 disabled={busy}
                 onChange={(v) => setMachine(v === '' ? null : v)}
-                mark={suggestOn ? { marked: guessed.has('machine'), onClear: () => { clearOne('machine'); setMachineChoice(clearGuess('machine', formValues, baseline).machine) } } : undefined}
+                mark={suggestOn ? { marked: guessed.has('machine'), onClear: () => { clearOne('machine'); formStore.put({ machine: clearGuess('machine', formValues, baseline).machine }) } } : undefined}
                 options={[{ value: '', text: picker.defaultName ? `Default (${picker.defaultName})` : 'Default' }, ...picker.names.map((n) => ({ value: n, text: n }))]}
               />
             )}
@@ -528,7 +535,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
           </p>
         )}
         <label className="check">
-          <input type="checkbox" checked={frontMatter} disabled={busy} onChange={(e) => setFrontMatter(e.target.checked)} />
+          <input type="checkbox" checked={frontMatter} disabled={busy} onChange={(e) => formStore.setFrontMatter(e.target.checked)} />
           {repoAgent ? "Add Seal's guidance to the repository's agent" : 'Add Seal Harness front matter'}
         </label>
         <p className="hint" style={{ marginTop: -8 }}>
@@ -538,7 +545,7 @@ export function NewSessionPage({ drafts, first }: { drafts: Drafts; first: boole
               : "The repository's .agents/agents.md is the whole prompt; its skills are not listed to the agent.")
             : (frontMatter ? "Seal's guidance and skills are added to the agent's prompt." : "The agent's prompt is used on its own, with nothing added.")}
         </p>
-        {!hasRepo && <AgentFileDrop file={agentFile} onFile={setAgentFile} disabled={busy || !settled} />}
+        {!hasRepo && <AgentFileDrop file={agentFile} onFile={formStore.setAgentFile} disabled={busy || !settled} />}
         {filesStop && <p className="t-meta warn" role="status">{TRAY_BLOCK_TEXT[filesStop]}</p>}
         <Outcome
           state={state}

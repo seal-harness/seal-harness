@@ -14,21 +14,27 @@ const Clip = () => (
 )
 
 /**
- * A tray of files for one message box, uploading to `sessionId` (or waiting
- * for one). Its files are checked against the limits set in Settings, loaded
- * when the first box opens.
+ * Keeps the attachment limits a tray checks against current, loaded when the
+ * box first opens and re-read when the gateway says they changed. The tray
+ * itself is built where it must outlive the page (see `newSession`).
  */
-export function useTray(sessionId: string | null): Tray {
+export function useTrayLimits(): void {
   const ports = usePorts()
   const live = useLive()
   const limits = attachmentLimits(ports)
+  useEffect(() => { limits.need(); return limits.follow(live) }, [limits, live])
+}
+
+/** A tray of files for one message box, uploading to `sessionId` (or waiting for one). */
+export function useTray(sessionId: string | null): Tray {
+  const ports = usePorts()
   const [tray] = useState(() => createTray({
     upload: (sid, file, uploadId, onProgress) => uploadAttachment(ports, sid, file, uploadId, onProgress),
     newId: ports.ids.next,
-    limits: limits.limits,
-    limitsReady: limits.ready,
+    limits: attachmentLimits(ports).limits,
+    limitsReady: attachmentLimits(ports).ready,
   }, sessionId))
-  useEffect(() => { limits.need(); return limits.follow(live) }, [limits, live])
+  useTrayLimits()
   return tray
 }
 

@@ -230,10 +230,11 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .repo-box-chevron:disabled { cursor: default; }
 
 /* New session: a guessed field's marking. The slot is always in the DOM while the
-   feature is on, so it reserves its width and never inserts a tab stop mid-composer. */
-.seal .guessmark { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px;
-  visibility: hidden; pointer-events: none; }
-.seal .guessmark.guessed { visibility: visible; pointer-events: auto; }
+   feature is on, so a guess appearing never remounts the control beside it. It takes
+   no space and is out of the tab order until it is marked: an unmarked field must
+   read exactly as it did before this feature, with no gap after its chevron. */
+.seal .guessmark { display: none; }
+.seal .guessmark.guessed { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
 .seal .guessmark button { border: 0; background: transparent; color: inherit; font: inherit;
   padding: 0 2px; cursor: pointer; line-height: 1; }
 /* Plain text, not colour alone: the marking must survive a monochrome screen. */

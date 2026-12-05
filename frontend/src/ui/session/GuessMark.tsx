@@ -17,12 +17,12 @@ export function guessMarkId(field: string): string {
  * and put the `<label>` inside, beside this.
  *
  * `marked` is false whenever the feature is on but this field holds no guess. The
- * slot stays in the DOM then — `visibility: hidden` and `pointer-events: none`,
- * never `display: none` or `hidden`, which would reserve no width and leave the
- * button in the tab order. That fixes tab order (a button appearing mid-composer
- * can steal the stop somebody was heading for) and keeps the layout still. With
- * the feature off the caller renders nothing at all, so the page is byte-identical
- * to before.
+ * slot then takes no space at all (`display: none`), so an unguessed picker's
+ * chevron sits flush with the right of its chip and the dropdowns line up with the
+ * rest of the composer. Reserving the width instead would leave a gap beside every
+ * unguessed dropdown, which reads as a missing control. Nothing is in the tab order
+ * either way: the button is `tabIndex={-1}` unless it is marked. With the feature
+ * off the caller renders nothing at all, so the page is byte-identical to before.
  */
 export function GuessMark({ field, marked, onClear }: {
   field: string
@@ -38,11 +38,11 @@ export function GuessMark({ field, marked, onClear }: {
         // The accessible name contains the visible text, so a voice user can say
         // what they see (WCAG 2.5.3).
         aria-label={`Clear the guessed ${field}`}
-        // The slot is always in the DOM to reserve its width, but an unmarked one
-        // must not be reachable at all: not tabbable and not exposed to assistive
+        // An unmarked marker is hidden, but it is in the DOM all the same, so it
+        // must also be unreachable: not tabbable and not exposed to assistive
         // technology, or a screen reader would read a "Clear" button for a field
         // holding no guess. `aria-hidden` on the slot plus `tabIndex` here is what
-        // makes the reserved slot invisible to every consumer.
+        // makes the unmarked marker invisible to every consumer.
         tabIndex={marked ? 0 : -1}
         aria-hidden={!marked}
         onClick={onClear}

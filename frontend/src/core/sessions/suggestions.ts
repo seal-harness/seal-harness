@@ -73,6 +73,19 @@ export function createSuggestions(ports: Ports, enabled: () => boolean): Suggest
   let cancelTimer: (() => void) | null = null
   let inFlight: AbortController | null = null
   let clearedFields: Cleared = {}
+  /**
+   * The message whose answer is standing (or on its way). The page is unmounted on
+   * every route change, and its ask effect runs again on the next visit; without
+   * this, coming back to New session would put the same message to the decision
+   * model a second time to be told what it was told already.
+   *
+   * Keyed on the message alone, not on the whole request: `open` and `known.repo`
+   * are *derived* from the form, so a guess filling the repository would otherwise
+   * change the key and spend a second call re-deriving the same answer. The
+   * requirements say a proposal is re-asked "as the message changes", and that is
+   * exactly what this key says. `reset()` forgets it.
+   */
+  let standing: string | null = null
 
   const abandonPending = () => {
     if (cancelTimer !== null) {
@@ -86,11 +99,20 @@ export function createSuggestions(ports: Ports, enabled: () => boolean): Suggest
   }
 
   const ask = (input: AskInput) => {
-    abandonPending()
     if (!enabled()) {
       suggestDebug('ask skipped: the suggest feature is not advertised', { words: wordCount(input.message) })
       return
     }
+    // The page asks again on every visit with the message unchanged. An answer
+    // already stands (or is on its way) for it, so ask nothing and leave it
+    // standing: that is what makes coming back to New session keep its guesses
+    // instead of discarding them and re-running the decision model.
+    if (input.message === standing) {
+      suggestDebug('ask skipped: the same message has already been asked about')
+      return
+    }
+    standing = input.message
+    abandonPending()
     const mine = ++latest
     suggestDebug('ask scheduled', { words: wordCount(input.message), open: input.open.join(','), knownRepo: input.known.repo !== undefined })
     cancelTimer = ports.clock.setTimer(SUGGEST_DEBOUNCE_MS, () => {
@@ -125,6 +147,7 @@ export function createSuggestions(ports: Ports, enabled: () => boolean): Suggest
   const reset = () => {
     suggestDebug('reset: standing answer and cleared fields discarded')
     latest++
+    standing = null
     abandonPending()
     clearedFields = {}
     store.set(emptyAnswer)

@@ -65,7 +65,7 @@ export type EffectiveCtx = {
 }
 
 /** The four fields, in the order the page shows them, so every result has one order. */
-const ORDER: readonly Guessable[] = ['repo', 'agent', 'model', 'machine']
+export const GUESS_ORDER: readonly Guessable[] = ['repo', 'agent', 'model', 'machine']
 
 /**
  * Whether a message says enough to propose fields for. A slash command is run
@@ -94,7 +94,7 @@ export function openFields(
   // control, not the choice: no marker can sit beside a control that is not
   // there. "None" is checked here as well as in `touched`, because it is a
   // hand-set state whose agent picker would otherwise read a guess as an un-set.
-  return ORDER.filter((g) => {
+  return GUESS_ORDER.filter((g) => {
     if (t[g] === true || c[g] === true) return false
     // A repository owns its agent, so with one set there is no agent question to
     // ask: Seal decides between the repository's `.agents/agents.md` and its own
@@ -243,7 +243,7 @@ export function mergeGuesses(
   void b
   let values = v
   const guessed = new Set<Guessable>()
-  for (const g of ORDER) {
+  for (const g of GUESS_ORDER) {
     if (t[g] === true || c[g] === true || skip.has(g)) continue
     const guess = s[g]
     if (guess === undefined || guess.value === '') continue

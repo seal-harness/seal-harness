@@ -130,6 +130,8 @@ export type Tray = Store<TrayState> & {
   block(text: string, isCommand: (text: string) => boolean): TrayBlock | null
   /** These files went out with a message: their chips go. */
   sent(ids: string[]): void
+  /** Start over with no files, waiting for a session again. */
+  reset(): void
 }
 
 /**
@@ -253,6 +255,14 @@ export function createTray(deps: TrayDeps, sessionId: string | null = null): Tra
       const gone = new Set(ids)
       for (const c of store.get().chips) if (c.state.s === 'done' && gone.has(c.state.attachment.attachmentId)) files.delete(c.key)
       store.update((t) => ({ ...t, chips: t.chips.filter((c) => !(c.state.s === 'done' && gone.has(c.state.attachment.attachmentId))) }))
+    },
+    reset() {
+      // The target goes with the files: the next session's id replaces it, and a
+      // chip left over from the last start must never be uploaded to it.
+      files.clear()
+      target = sessionId
+      idle = []
+      store.set({ chips: [], refused: [] })
     },
   }
 }
