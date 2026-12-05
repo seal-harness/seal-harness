@@ -424,8 +424,8 @@ test('the session list follows the gateway: new sessions and questions appear wi
   const row = rail.getByRole('link', { name: new RegExp(title.replace(/[?]/g, '\\?')) })
   await expect(row).toBeVisible()
   await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()
-  // What waits for you is on top of Active tabs, above the session open here.
-  await expect(rail.locator('.rail-group').first()).toContainText('Active tabs')
+  // What waits for you is on top of Active, above the session open here.
+  await expect(rail.locator('.rail-group').first()).toContainText('Active')
   await expect(rail.locator('a.srow').first()).toContainText(title)
   void other
 })
@@ -756,65 +756,59 @@ test('a session started here has its title in the page head and the list while i
   await expect(head.locator('.pill')).toHaveCount(0, { timeout: 15_000 })
 })
 
-test('Archive makes the session read-only and moves it to Archived; Restore brings it back', async ({ page }) => {
-  const title = `Archive me ${Date.now()}`
+test('a status control replaces Archive: it moves the session, keeps the page usable, and no Restore exists', async ({ page }) => {
+  const title = `Park me ${Date.now()}`
   const id = await sessionWithTurn(page, title)
   await replied(page, id)
-  const puts: string[] = []
-  const tabs: string[] = []
+  const puts: { path: string; body: string }[] = []
   page.on('request', (r) => {
-    if (r.method() === 'PUT' && r.url().endsWith(`/api/sessions/${id}/archived`)) puts.push(r.postData() ?? '')
-    if (new URL(r.url()).pathname.startsWith('/api/tabs')) tabs.push(`${r.method()} ${new URL(r.url()).pathname}`)
+    if (r.method() === 'PUT' && r.url().includes(`/api/sessions/${id}/`)) {
+      puts.push({ path: new URL(r.url()).pathname, body: r.postData() ?? '' })
+    }
   })
   await page.goto(`/sessions/${id}?ui=new`)
   const head = page.locator('.page-head')
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   await expect(rail.getByRole('link', { name: new RegExp(title) })).toBeVisible()
-  await head.getByRole('button', { name: 'Archive' }).click()
-  await expect(head.locator('.pill')).toHaveText('Archived')
-  await expect(head.getByRole('button', { name: 'Archive' })).toHaveCount(0)
-  await expect(page.getByText('This session is archived.')).toBeVisible()
-  await expect(page.getByRole('textbox', { name: /Message to/ })).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
-  await expect(rail.getByRole('link', { name: new RegExp(title) })).toHaveCount(0)
-  // Seal closed the session's tab itself; the page touched no tab.
-  expect(tabs).toEqual([])
-  expect((await (await page.request.get('/api/tabs')).json() as { session_id: string | null }[]).some((t) => t.session_id === id)).toBe(false)
-  await rail.getByRole('button', { name: /Archived \(\d+\)/ }).click()
-  await expect(rail.getByRole('link', { name: new RegExp(title) })).toBeVisible()
-  await page.getByRole('button', { name: 'Restore session' }).click()
-  await expect(page.getByText('This session is archived.')).toHaveCount(0)
-  await expect(head.getByRole('button', { name: 'Archive' })).toBeVisible()
+  // Requirement 6: the status control is there, and the Archive button, the
+  // Archived pill and the archived notice are gone.
+  await head.getByRole('button', { name: /^Change status for/ }).click()
+  await expect(head.getByRole('button', { name: /^Archive/ })).toHaveCount(0)
+  await expect(head.locator('.pill', { hasText: 'Archived' })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: 'Done' }).click()
+  // Requirement 4: it moves out of Active at once.
+  await expect(rail.getByRole('button', { name: /Done \(\d+\)/ })).toBeVisible()
+  // Requirement 7: no read-only state, and no Restore anywhere.
   await expect(page.getByRole('textbox', { name: /Message to/ })).toBeEnabled()
-  expect(puts.map((p) => JSON.parse(p))).toEqual([{ archived: true }, { archived: false }])
+  await expect(page.getByText(/Restore/)).toHaveCount(0)
+  await expect(page.getByText('This session is archived.')).toHaveCount(0)
+  // The one request is the status route; /archived is never touched.
+  expect(puts.map((p) => p.path)).toEqual([`/api/sessions/${id}/status`])
+  expect(JSON.parse(puts[0]!.body)).toEqual({ status: 'done' })
+  // Requirement 10: the status survives a reload.
+  await page.reload()
+  await expect(rail.getByRole('button', { name: /Done \(\d+\)/ })).toBeVisible()
 })
 
-test('Archive while working asks first: Cancel changes nothing, Stop and archive stops the turn and archives', async ({ page }) => {
-  const title = `Long job ${Date.now()}`
-  const id = await sessionWithTurn(page, title)
-  await replied(page, id)
+test('a status change during a turn stops nothing: the menu has no destructive action', async ({ page }) => {
+  // StopArchiveDialog existed only to warn that archiving a working session
+  // stops its turn. A status change stops nothing, so there is nothing to warn
+  // about — offering "Stop this turn" from a status menu would invent a
+  // destructive action the menu has no business performing. Stop stays on its
+  // own as the existing danger button.
+  const id = await sessionWithTurn(page, `Park while working ${Date.now()}`)
   await page.goto(`/sessions/${id}?ui=new`)
   const head = page.locator('.page-head')
-  await page.getByRole('textbox', { name: /Message to/ }).fill('slow: write a long report')
-  await page.getByRole('button', { name: 'Send' }).click()
-  await expect(head.locator('.pill')).toHaveText('Working')
-  const writes: string[] = []
-  page.on('request', (r) => { if (r.method() !== 'GET') writes.push(`${r.method()} ${new URL(r.url()).pathname}`) })
-  await head.getByRole('button', { name: 'Archive' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Stop before archiving?' })
-  await expect(dialog).toContainText(`"${title}" is working right now.`)
-  await expect(dialog).toContainText('The record and the files are kept.')
-  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(dialog).toHaveCount(0)
-  await expect(head.getByRole('button', { name: 'Archive' })).toBeFocused()
-  expect(writes).toEqual([])
-  await head.getByRole('button', { name: 'Archive' }).click()
-  await dialog.getByRole('button', { name: 'Stop and archive' }).click()
-  await expect(head.locator('.pill')).toHaveText('Archived')
-  await expect(page.getByText('This session is archived.')).toBeVisible()
-  expect(writes.slice(0, 2)).toEqual([`POST /api/sessions/${id}/stop`, `PUT /api/sessions/${id}/archived`])
-  await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/state`)).json()).turn, { timeout: 15_000 }).toBeNull()
+  await expect(head.getByRole('button', { name: 'Stop this turn' })).toBeVisible()
+  await head.getByRole('button', { name: /^Change status for/ }).click()
+  // No dialog appears, and the menu offers only statuses.
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const items = await page.getByRole('menuitem').allTextContents()
+  expect(items.sort()).toEqual(['Backlog', 'Canceled', 'Done'])
+  await page.getByRole('menuitem', { name: 'Backlog' }).click()
+  // The turn was not stopped by the status change.
+  await expect(head.getByRole('button', { name: 'Stop this turn' })).toBeVisible()
+  expect((await (await page.request.get(`/api/sessions/${id}/state`)).json() as { turn: unknown }).turn).not.toBeNull()
 })
 
 test('while a turn runs, a working line and "Working since" show; both go when it ends', async ({ page }) => {
@@ -987,7 +981,7 @@ test('Alt Down and Alt Up open the next and previous session in the list, never 
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   // Once their turns have ended the three are idle tabs, listed newest first: three, two, one.
   for (const n of ['one', 'two', 'three']) {
-    await expect(rail.getByRole('link', { name: new RegExp(`Keys ${n} ${stamp}`) }).locator('[aria-label="Idle"]')).toBeVisible()
+    await expect(rail.getByRole('link', { name: new RegExp(`Keys ${n} ${stamp}`) }).locator('[aria-label="No activity"]')).toBeVisible()
   }
   // Arriving puts the cursor in the empty message box; the keys still work there.
   await expect(page.getByRole('textbox', { name: /Message to/ })).toBeFocused()
@@ -1014,17 +1008,17 @@ test('a session whose turn ended while another was shown has an unread dot until
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   await page.goto(`/sessions/${a}?ui=new`)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
-  await expect(rail.getByRole('link', { name: new RegExp(`Unread old ${stamp}`) }).locator('[aria-label="Idle"]')).toBeVisible()
+  await expect(rail.getByRole('link', { name: new RegExp(`Unread old ${stamp}`) }).locator('[aria-label="No activity"]')).toBeVisible()
   await sessionWithTurn(page, `Unread B ${stamp}`)
   const rowB = rail.getByRole('link', { name: new RegExp(`Unread B ${stamp}`) })
-  await expect(rowB.locator('[aria-label="Idle, unread"]')).toBeVisible({ timeout: 15_000 })
+  await expect(rowB.locator('[aria-label="Unread reply"]')).toBeVisible({ timeout: 15_000 })
   await rowB.click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Unread B ${stamp}`)
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   await rail.getByRole('link', { name: new RegExp(`Unread A ${stamp}`) }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Unread A ${stamp}`)
-  await expect(rowB.locator('[aria-label="Idle"]')).toBeVisible()
-  await expect(rail.getByRole('link', { name: new RegExp(`Unread A ${stamp}`) }).locator('[aria-label="Idle, unread"]')).toHaveCount(0)
+  await expect(rowB.locator('[aria-label="No activity"]')).toBeVisible()
+  await expect(rail.getByRole('link', { name: new RegExp(`Unread A ${stamp}`) }).locator('[aria-label="Unread reply"]')).toHaveCount(0)
 })
 
 test('a turn that ends while no page of Seal is open still leaves an unread dot', async ({ page }) => {
@@ -1040,7 +1034,7 @@ test('a turn that ends while no page of Seal is open still leaves an unread dot'
   await rail.getByRole('link', { name: new RegExp(`Away B ${stamp}`) }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Away B ${stamp}`)
   // Seen to its end, so no dot.
-  await expect(rowA.locator('[aria-label="Idle"]')).toBeVisible()
+  await expect(rowA.locator('[aria-label="No activity"]')).toBeVisible()
   await page.goto('about:blank')
   expect((await page.request.post(`/api/sessions/${a}/send`, { data: { message: `Away again ${stamp}` } })).ok()).toBe(true)
   await expect.poll(async () => {
@@ -1048,11 +1042,11 @@ test('a turn that ends while no page of Seal is open still leaves an unread dot'
     return (entries as { direction: string }[]).filter((e) => e.direction === 'response').length
   }).toBe(2)
   await page.goto(`/sessions/${b}?ui=new`)
-  await expect(rowA.locator('[aria-label="Idle, unread"]')).toBeVisible()
+  await expect(rowA.locator('[aria-label="Unread reply"]')).toBeVisible()
   await rowA.click()
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(4)
   await rail.getByRole('link', { name: new RegExp(`Away B ${stamp}`) }).click()
-  await expect(rowA.locator('[aria-label="Idle"]')).toBeVisible()
+  await expect(rowA.locator('[aria-label="No activity"]')).toBeVisible()
 })
 
 test("the status bar says the session's token total, live and after a reload", async ({ page }) => {

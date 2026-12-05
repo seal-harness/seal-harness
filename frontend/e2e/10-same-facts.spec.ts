@@ -60,12 +60,12 @@ test('idle with a finished reply: the same live, after a reload and in a second 
     expected: (f) => {
       expect(f.title).toBe(title)
       expect(f.pill).toBeNull()
-      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
+      expect(f.list).toEqual({ group: 'Active', icon: 'No activity' })
       expect(f.transcript.rows).toHaveLength(4)
       expect(authors(f)[2]).toBe('You')
       expect(f.transcript.rows[3]!.text).toMatch(/^Received: (\[web\] )?Summarise the build log/)
       nothingWritten(f)
-      expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
+      expect(f.headButtons).toEqual(['Files', 'Copy ID', ''])
       expect(f.box.enabled).toBe(true)
       expect(f.box.note).toBe('Ctrl Enter sends')
     },
@@ -82,8 +82,8 @@ test('working: the same live, after a reload and in a second tab', async ({ page
     await expectSameFacts(page, id, {
       expected: (f) => {
         expect(f.pill).toBe('Working')
-        expect(f.list).toEqual({ group: 'Active tabs', icon: 'Working' })
-        expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Copy ID', 'Archive'])
+        expect(f.list).toEqual({ group: 'Active', icon: 'Working' })
+        expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Copy ID', ''])
         expect(f.statusBar).toMatch(/Working since \d\d:\d\d/)
         expect(f.workingLine).toMatch(/is working\. You can stop this turn at any time\./)
         expect(f.transcript.rows.at(-1)?.writing, 'the reply is shown while it is written').toBe(true)
@@ -105,7 +105,7 @@ test('waiting for an answer: the same live, after a reload and in a second tab',
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBe('Waiting for you')
-      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Needs you' })
+      expect(f.list).toEqual({ group: 'Active', icon: 'Needs you' })
       expect(f.cards).toHaveLength(1)
       expect(f.cards[0]!.kind).toBe('Question')
       expect(f.cards[0]!.head).toContain('Deploy to staging now?')
@@ -171,8 +171,8 @@ test('stopped: the same live, after a reload and in a second tab', async ({ page
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBeNull()
-      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
-      expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
+      expect(f.list).toEqual({ group: 'Active', icon: 'No activity' })
+      expect(f.headButtons).toEqual(['Files', 'Copy ID', ''])
       expect(f.statusBar ?? '').not.toContain('Working since')
       expect(f.workingLine).toBeNull()
       nothingWritten(f)
@@ -196,7 +196,7 @@ test('failed: the same live, after a reload and in a second tab', async ({ page 
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBe('Failed')
-      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Failed' })
+      expect(f.list).toEqual({ group: 'Active', icon: 'Failed' })
       expect(f.transcript.state).toBe('rows')
       const after = f.transcript.rows.slice(2)
       expect(after[0]?.text).toBe('fail: tidy the changelog')
@@ -208,24 +208,28 @@ test('failed: the same live, after a reload and in a second tab', async ({ page 
   })
 })
 
-test('archived: the same live, after a reload and in a second tab', async ({ page }) => {
-  const id = await openedSession(page, `Same facts archived ${stamp()}`)
-  await page.locator('.page-head').getByRole('button', { name: 'Archive' }).click()
-  await expect(page.locator('.page-head .pill')).toHaveText('Archived')
+test('parked: the same live, after a reload and in a second tab', async ({ page }) => {
+  const id = await openedSession(page, `Same facts parked ${stamp()}`)
+  // Park it. Requirement 7: a parked session is NOT read-only — the message box
+  // accepts text and there is no Restore control — so everything a person can do
+  // with an Active session still works here.
+  await page.locator('.page-head').getByRole('button', { name: /^Change status for/ }).click()
+  await page.getByRole('menuitem', { name: 'Backlog' }).click()
   await expectListFollowsHead(page, id)
   await expectSameFacts(page, id, {
     expected: (f) => {
-      expect(f.pill).toBe('Archived')
-      // Archived sessions are not in the open groups; the Archived group is folded away.
+      // No status pill: status is a section, never a pill.
+      expect(f.pill).toBeNull()
+      // It is in the Backlog fold, which is collapsed, so no row is rendered.
       expect(f.list).toEqual({ group: null, icon: null })
-      expect(f.notices).toContain('This session is archived.')
-      expect(f.headButtons).toEqual(['Files', 'Copy ID'])
+      expect(f.notices).not.toContain('This session is archived.')
+      expect(f.headButtons).toEqual(['Files', 'Copy ID', ''])
       expect(f.transcript.rows).toHaveLength(2)
-      expect(f.box.enabled).toBe(false)
-      expect(f.box.note).toBe('Archived sessions are read-only. Restore it to send.')
+      expect(f.box.enabled).toBe(true)
     },
   })
 })
+
 
 test('a reply a second tab asked for: the same in the first tab, after a reload and in another tab', async ({ page }) => {
   const id = await openedSession(page, `Same facts other tab ${stamp()}`)
@@ -244,7 +248,7 @@ test('a reply a second tab asked for: the same in the first tab, after a reload 
     await expectSameFacts(page, id, {
       expected: (f) => {
         expect(f.pill).toBeNull()
-        expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
+        expect(f.list).toEqual({ group: 'Active', icon: 'No activity' })
         expect(f.transcript.rows).toHaveLength(4)
         expect(f.transcript.rows[2]).toMatchObject({ author: 'You', text: 'List the open pull requests' })
         expect(f.transcript.rows[3]!.text).toMatch(/^Received: (\[web\] )?List the open pull requests/)
@@ -276,7 +280,7 @@ test('after an answer: the same live, after a reload and in a second tab', async
   await expectSameFacts(page, id, {
     expected: (f) => {
       expect(f.pill).toBeNull()
-      expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
+      expect(f.list).toEqual({ group: 'Active', icon: 'No activity' })
       expect(f.cards).toEqual([])
       expect(f.transcript.rows.at(-1)?.text).toMatch(/Answer received: .*Yes/)
       nothingWritten(f)

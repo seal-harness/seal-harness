@@ -1,10 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
-import { getContextWindow, sendMessage, setArchived } from '../../core/api/sessions'
+import { getContextWindow, sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { boxHasDraft, putBack } from '../../core/drafts/sendAgain'
 import type { Route } from '../../core/routes'
-import { createArchive } from '../../core/sessions/archive'
 import { agentName, providerName } from '../../core/sessions/agentName'
 import { openAsks, type OpenAsk } from '../../core/sessions/asks'
 import { createCommandOutputs, replyEffect, type SendReply } from '../../core/sessions/commands'
@@ -13,6 +12,8 @@ import { modelCommand } from '../../core/sessions/model'
 import { followOrphan } from '../../core/sessions/orphan'
 import { createResource } from '../../core/resources/resource'
 import { markListed } from '../../core/sessions/list'
+import { createParking } from '../../core/sessions/parking'
+import { setSessionStatus } from '../../core/api/sessions'
 import { sessionTab } from '../../core/harness/tabs'
 import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
@@ -23,7 +24,6 @@ import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useFeature, useLive } from '../bind/live'
 import { navigate } from '../shell/router'
-import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
 import { useTray } from './Attachments'
 import { CommandOutputs } from './CommandOutputs'
@@ -61,14 +61,10 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
   const filesButton = useRef<HTMLButtonElement>(null)
-  const [archive] = useState(() => createArchive((to) => setArchived(ports, id, to)))
-  const archiveState = useStore(archive)
-  // WU5: `isArchived` read the Archived group this feature removes. The
-  // full read-only removal lands in WU7; here the page only has to stop
-  // referring to the deleted field, so a session is never treated as archived.
-  const listedArchived = false
-  useEffect(() => archive.listed(listedArchived), [archive, listedArchived])
-  const archived = archive.shown(listedArchived)
+  // Requirement 7: there is no read-only state and no Restore. A session in
+  // Backlog, Done or Canceled is used exactly like any other — its transcript
+  // reads, its files open, and its message box accepts a message.
+  const [parking] = useState(() => createParking((sid, to) => setSessionStatus(ports, sid, to)))
   const tray = useTray(id)
   const box = useRef<HTMLTextAreaElement>(null)
   const [sendAgain] = useState<SendAgain>(() => {
@@ -135,7 +131,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   useEffect(() => { box.current?.focus({ preventScroll: true }) }, [])
   const blocked = sendBlock(state, open.length, offlineSince === null)
   const running = waitsForTurn(state)
-  const showOrphan = orphan !== null && open.length === 0 && state.waiting === 0 && !running && !archived
+  const showOrphan = orphan !== null && open.length === 0 && state.waiting === 0 && !running
   const orphanAsk: OpenAsk | null = orphan && {
     id: orphan.id, question: orphan.question, options: orphan.options, approval: null,
     state: orphanState.phase === 'pending' ? { phase: 'sending', answer: '' }
@@ -146,7 +142,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   // so a transcript that is still loading never shows the setup for a moment.
   const idle = state.state.s !== 'working' && state.state.s !== 'stopping'
   const noMessages = session !== undefined && !session.firstMessageSnippet && !session.lastEntryId
-  const setup = !archived && session && noMessages && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
+  const setup = session && noMessages && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -157,13 +153,12 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         offlineSince={offlineSince}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
-        archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
+        statusControl={{ parking, status: session?.sessionStatus ?? 'active', session }}
         tab={lists ? sessionTab(lists, id) : undefined}
       />
-      {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={sendAgain} cont={blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">
@@ -197,11 +192,10 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             box={box}
             label={agent}
             provider={provider}
-            readOnly={archived}
             blocked={blocked}
             turnRunning={running}
             onReply={onReply}
-            extra={!archived && provider && model ? (
+            extra={provider && model ? (
               <ModelPicker
                 current={{ provider, model }}
                 disabled={changing.phase === 'pending' || running || blocked !== null}

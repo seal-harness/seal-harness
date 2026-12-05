@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as 
 import { AppLink } from '../kit/AppLink'
 import { groupSessions, sessionKind, visible, type SessionGroups, type SessionKind } from '../../core/sessions/list'
 import { createHistoryWindow, HISTORY_WINDOW_LABELS, HISTORY_WINDOWS, type HistoryWindow } from '../../core/sessions/history'
-import { createParking, parkingChoices, PARKING_LABELS } from '../../core/sessions/parking'
+import { createParking } from '../../core/sessions/parking'
+import { ParkingMenu } from '../kit/ParkingMenu'
 import { setSessionStatus } from '../../core/api/sessions'
 import type { ParkingStatus } from '../../core/wire/session'
 import type { ApiError } from '../../core/api/client'
@@ -44,90 +45,12 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
   )
 }
 
-/**
- * One session's status menu.
- *
- * A menu, not a native select: the trigger is a small control that appears on
- * hover, and a native select cannot be styled to do that or sit at the row's
- * right edge without shifting the row.
- *
- * The trigger is a SIBLING of the row's anchor, never inside it: a `<button>`
- * inside an `<a>` is invalid HTML and gives nested interactive content that
- * screen readers and click handling both get wrong. The wrapper carries the
- * hover/focus-within, which is what lets the trigger fade in on hover and still
- * be reachable by keyboard (`opacity: 0` does not remove it from the tab order;
- * `display: none` would).
- *
- * The accessible name carries the session title and the current status, not the
- * status alone: every row would otherwise expose an identically named button and
- * a screen-reader user could not tell which session it belongs to.
- */
-function StatusMenu({ s, status, parking }: { s: SessionInfo; status: ParkingStatus; parking: ReturnType<typeof createParking> }) {
-  const [open, setOpen] = useState(false)
-  const wrap = useRef<HTMLSpanElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
-  const title = sessionTitle(s)
-  const choices = parkingChoices(status)
-  // Escape closes without acting and returns focus to the trigger; a press
-  // outside closes too. Listeners go on the document because the menu is
-  // portaled out of the row, so nothing in the wrapper sees these events.
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); trigger.current?.focus() } }
-    const onDown = (e: globalThis.MouseEvent) => {
-      if (!(e.target instanceof Node)) return
-      if (menu.current?.contains(e.target) || trigger.current?.contains(e.target)) return
-      setOpen(false)
-    }
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('mousedown', onDown)
-    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDown) }
-  }, [open])
-  // The first item takes focus on open, so the arrow keys have somewhere to start.
-  useEffect(() => { if (open) menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus() }, [open])
-  if (choices.length === 0) return null
-  return (
-    <span className="srow-wrap-end" ref={wrap}>
-      <button
-        ref={trigger}
-        type="button"
-        className="icon-btn srow-parking"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? `parking-${s.id}` : undefined}
-        aria-label={`Change status for ${title} (currently ${PARKING_LABELS[status]})`}
-        title={`Change status (currently ${PARKING_LABELS[status]})`}
-        onClick={() => setOpen((o) => !o)}
-      >
-        <ChevronDown />
-      </button>
-      {open ? (
-        <div className="parking-menu" role="menu" id={`parking-${s.id}`} ref={menu}>
-          {choices.map((to) => (
-            // NOT menuitemradio: the current status is filtered out, so a radio
-            // group would have no selected radio, which is invalid. A command menu.
-            <button
-              key={to}
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => { setOpen(false); void parking.set(s.id, to) }}
-            >
-              {PARKING_LABELS[to]}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </span>
-  )
-}
-
 function SessionRow({ s, kind, active, unread, count, fields, now, tab, status, parking }: {
   s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number; tab: OpenTab | undefined
   status: ParkingStatus; parking: ReturnType<typeof createParking>
 }) {
   const title = sessionTitle(s)
+  const statusDisplay = status
   return (
     <div className="srow-wrap">
       <AppLink
@@ -156,7 +79,7 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab, status, 
           </span>
         </span>
       </AppLink>
-      <StatusMenu s={s} status={status} parking={parking} />
+      <span className="srow-wrap-end"><ParkingMenu session={s} status={statusDisplay} parking={parking} /></span>
     </div>
   )
 }

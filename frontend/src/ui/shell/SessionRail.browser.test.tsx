@@ -134,7 +134,7 @@ describe('rows and headings', () => {
     await page.viewport(1280, 720)
     mount()
     await frame()
-    const trigger = document.querySelector<HTMLElement>('.rail-scroll .srow-wrap .srow-parking')!
+    const trigger = document.querySelector<HTMLElement>('.rail-scroll .srow-wrap .parking-trigger')!
     // Park the pointer away from every row first: the previous test leaves it
     // hovering one, and :hover is real state in a real browser.
     await userEvent.unhover(document.body)
