@@ -266,15 +266,25 @@ and no view control, and `ImageViewer.test.tsx`, `RowTools.test.tsx` and
 
 | Component | New prop | Default | Effect on the fork page |
 |---|---|---|---|
-| `MessageRow` | `show` | `false` | no thinking line — the fork page's copy is read-only context, and today it shows none either |
-| `MessageRow` | `open` | `false` | irrelevant while `show` is false |
+| `MessageRow` | `show` | **`true`** | keeps the closed `Thinking` disclosure it shows today |
+| `MessageRow` | `open` | `false` | closed, as today |
 | `StepsRow` | `openDefault` | `false` | unchanged (it defaults closed today) |
 | `PreambleRow` | `openDefault` | `false` | unchanged |
 | `Transcript` | `density` | `'everything'` | the fork draft is *unchanged from today*: everything visible and collapsible. That is the right default for a page whose job is "here is what will be copied" |
 
-`ForkDraftPage` therefore needs no code change at all, and that is the acceptance
-criterion: its existing render must compile and behave identically. A test
-asserts the fork page still renders its steps rows with no view control present.
+**`show` must default to `true`, not `false`.** An earlier revision of this plan
+defaulted it to `false` and claimed the fork page "shows none either" — which is
+wrong. `MessageRow.tsx:131` renders `<Thinking>` for any row carrying thinking,
+and `ForkDraftPage.tsx:136` renders `MessageRow` directly over copied response
+entries, whose thinking `rows.ts:675` extracts and `copiedEntries`
+(`fork.ts:4-6`) preserves. Defaulting `false` would have silently deleted the
+fork page's Thinking disclosure while the plan asserted it was unchanged.
+
+So every new prop defaults to **today's behaviour**, and `Transcript` is the only
+caller that passes them. `ForkDraftPage` needs no code change at all; the
+acceptance criterion is that its existing render compiles and behaves
+identically, and a test asserts it still renders its steps rows and its closed
+Thinking disclosure with no view control present.
 
 `Transcript` computes `shown` → `display` (with one revealed row) → `open`, and
 uses `display` for `keys`, the window, `EdgeLine`, `JumpToLatest` and the empty
