@@ -114,7 +114,12 @@ test.describe('session', () => {
       await openSession(other, id)
       await other.getByRole('region', { name: 'Question' }).getByRole('button', { name: 'Yes' }).click()
       await expect(card).toHaveCount(0)
-      await expect(head(page).locator('.pill')).not.toHaveText('Waiting for you')
+      // Asserts "no pill says Waiting for you", not ".pill says something
+      // else". The head renders no pill at all once the turn ends (idle is
+      // pill-free by design), so not.toHaveText fails on an absent element
+      // with "element(s) not found" — a race between the other tab's answer
+      // and this page catching up, not a wrong pill.
+      await expect(head(page).locator('.pill', { hasText: 'Waiting for you' })).toHaveCount(0)
       await turnEnded(page, id)
       await expect(head(page).locator('.pill')).toHaveCount(0)
       await expect(page.locator('.composer')).not.toContainText('Answer the question above first.')

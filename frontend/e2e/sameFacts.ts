@@ -177,11 +177,20 @@ export function differences(a: SessionFacts, b: SessionFacts, allow: readonly Al
   return out
 }
 
-/** The session page has drawn what it knows: title, list and transcript loaded. */
+/**
+ * The session page has drawn what it knows: title, list and transcript loaded.
+ *
+ * The transcript wait is 15s, not Playwright's 5s default. `DEFAULT_DEADLINE_MS`
+ * (core/api/client.ts) lets the app itself wait 15s for a transcript before it
+ * gives up, so a page still legitimately loading at 6s is not "settled but
+ * slow" — it is a page the helper gave up on, and the caller then interacts
+ * with a transcript that has not rendered. CI has served this fetch in 18s
+ * under load, which is what made click-a-late-message tests flake.
+ */
 export async function settled(page: Page): Promise<void> {
   const main = page.locator('main[aria-label="Session"]')
   await expect(main).toBeVisible()
-  await expect(main.locator('section.transcript')).not.toHaveAttribute('aria-busy', 'true')
+  await expect(main.locator('section.transcript')).not.toHaveAttribute('aria-busy', 'true', { timeout: 15_000 })
   await expect(page.locator('nav[aria-label="Sessions"] .srow, nav[aria-label="Sessions"] .hint').first()).toBeVisible()
   await expect(page.locator('.topbar .health')).not.toHaveText(/^(Connecting|Reconnecting)/)
 }
@@ -209,6 +218,10 @@ export async function expectListFollowsHead(page: Page, id: string, timeout = 1_
   const start = Date.now()
   await expect.poll(async () => {
     const f = await readFacts(page, id)
+    // A row in a COLLAPSED fold is legitimately in no open group: `group` is null
+    // and so is `icon`. That is not a disagreement — it is a parked session, whose
+    // section is a fold nobody opened. Every other state must agree exactly.
+    if (f.list.group === null) return 'agree'
     const wanted = markForPill(f.pill)
     return f.list.icon === wanted ? 'agree' : `head ${JSON.stringify(f.pill)} wants ${JSON.stringify(wanted)}, list shows ${JSON.stringify(f.list.icon)}`
   }, { message: 'the session list shows the state the page head shows', timeout, intervals: [25] }).toBe('agree')

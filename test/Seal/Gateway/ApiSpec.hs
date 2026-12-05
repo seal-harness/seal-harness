@@ -4,7 +4,6 @@
 {-# LANGUAGE PatternSynonyms #-}
 module Seal.Gateway.ApiSpec (spec) where
 
-import Control.Exception (try, SomeException)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, replicateM_, void, when)
@@ -36,8 +35,7 @@ import Network.Wai
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, emptyPermissions, findExecutable
-  , getFileSize, listDirectory, removeDirectoryRecursive, setOwnerReadable, setOwnerWritable
-  , setPermissions )
+  , getFileSize, listDirectory, setOwnerReadable, setOwnerWritable, setPermissions )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
@@ -7933,20 +7931,27 @@ spec = describe "Seal.Gateway.API" $ do
     -- Build a session.json + a workdir with a repo carrying
     -- .agents/agents.md + a sub-agent, plus a user agent-def backend with
     -- one def. @mDefault@ sets the configured default_agent (Nothing = none).
-    -- Returns an Application ready to query. The temp dir lives for the
-    -- test's duration (manual cleanup at start).
+    -- Returns an Application ready to query. The caller owns @tmp@ and
+    -- brackets it with 'withSystemTempDirectory', so concurrent suite
+    -- processes cannot collide.
+    --
+    -- This used to build a FIXED @/tmp/seal-api-session-agents-test@ and
+    -- @removeDirectoryRecursive@ it on every call. Two things then went
+    -- wrong under concurrency: a second suite process deleted the first
+    -- one's workdir mid-test (discovery returned no defs, so "marks
+    -- agents-md as default" intermittently saw @[]@), and the tests in THIS
+    -- process re-created the same tree under each other. Blanking a
+    -- well-known path in the shared temp tree is also a blast radius worth
+    -- avoiding.
     --
     -- Compiled out under the hardened flag, where the tests that use it are
     -- gated (they need a local workdir this build has no executor for).
 #if !defined(REMOTE_ONLY_UNTRUSTED)
-    let mkSessionAgentsApp :: Maybe T.Text -> IO (Application, T.Text)
-        mkSessionAgentsApp mDefault = do
-          -- Use a fixed temp dir under /tmp (cleaned at start; OS cleans /tmp).
-          let tmp = "/tmp/seal-api-session-agents-test"
-              stateRoot = tmp </> "state"
+    let mkSessionAgentsApp :: FilePath -> Maybe T.Text -> IO (Application, T.Text)
+        mkSessionAgentsApp tmp mDefault = do
+          let stateRoot = tmp </> "state"
               cacheRoot = tmp </> "cache"
               sessionRoot = stateRoot </> "sessions"
-          void (try (removeDirectoryRecursive tmp) :: IO (Either SomeException ()))
           createDirectoryIfMissing True stateRoot
           createDirectoryIfMissing True cacheRoot
           createDirectoryIfMissing True sessionRoot
@@ -8012,7 +8017,7 @@ spec = describe "Seal.Gateway.API" $ do
           pure (apiApp deps, sidTxt)
 #endif
 
-    it "returns 200 + the unioned agent list (workdir ⊕ user) for a known session with .agents/" $ do
+    it "returns 200 + the unioned agent list (workdir ⊕ user) for a known session with .agents/" $
 #if defined(REMOTE_ONLY_UNTRUSTED)
       -- This fixture seeds a LOCAL session workdir and expects repo agent defs
       -- discovered from it. The hardened artifact has no local untrusted
@@ -8020,56 +8025,59 @@ spec = describe "Seal.Gateway.API" $ do
       -- The remote-workdir variant below is the one that applies there.
       pendingWith "-f remote-only-untrusted has no local workdir"
 #else
-      (app, sid) <- mkSessionAgentsApp Nothing
-      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
-      status `shouldBe` 200
-      case A.decode body :: Maybe A.Value of
-        Just (A.Array xs) -> do
-          let names = [ n | A.Object o <- V.toList xs
-                          , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o] ]
-          -- Workdir defs: my-repo--agents-md, my-repo--foo-agent. User def: user-agent.
-          names `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent", "user-agent"]
-        _ -> expectationFailure "expected a JSON array"
+      withSystemTempDirectory "seal-api-session-agents" $ \tmp -> do
+        (app, sid) <- mkSessionAgentsApp tmp Nothing
+        (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Array xs) -> do
+            let names = [ n | A.Object o <- V.toList xs
+                            , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o] ]
+            -- Workdir defs: my-repo--agents-md, my-repo--foo-agent. User def: user-agent.
+            names `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent", "user-agent"]
+          _ -> expectationFailure "expected a JSON array"
 #endif
 
-    it "marks agents-md as default when no user default_agent is configured" $ do
+    it "marks agents-md as default when no user default_agent is configured" $
 #if defined(REMOTE_ONLY_UNTRUSTED)
       pendingWith "-f remote-only-untrusted has no local workdir"
 #else
-      (app, sid) <- mkSessionAgentsApp Nothing
-      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
-      status `shouldBe` 200
-      case A.decode body :: Maybe A.Value of
-        Just (A.Array xs) -> do
-          let defaults = [ (n, isDef)
-                       | A.Object o <- V.toList xs
-                       , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o]
-                       , Just (A.Bool isDef) <- [KeyMap.lookup (Key.fromText "isDefault") o]
-                       ]
-          -- Exactly one entry is marked default: my-repo--agents-md.
-          filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
-        _ -> expectationFailure "expected a JSON array"
+      withSystemTempDirectory "seal-api-session-agents" $ \tmp -> do
+        (app, sid) <- mkSessionAgentsApp tmp Nothing
+        (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Array xs) -> do
+            let defaults = [ (n, isDef)
+                         | A.Object o <- V.toList xs
+                         , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o]
+                         , Just (A.Bool isDef) <- [KeyMap.lookup (Key.fromText "isDefault") o]
+                         ]
+            -- Exactly one entry is marked default: my-repo--agents-md.
+            filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
+          _ -> expectationFailure "expected a JSON array"
 #endif
 
-    it "repo agents.md wins over a configured user default_agent (repo > user precedence)" $ do
+    it "repo agents.md wins over a configured user default_agent (repo > user precedence)" $
 #if defined(REMOTE_ONLY_UNTRUSTED)
       pendingWith "-f remote-only-untrusted has no local workdir"
 #else
-      (app, sid) <- mkSessionAgentsApp (Just "user-agent")
-      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
-      status `shouldBe` 200
-      case A.decode body :: Maybe A.Value of
-        Just (A.Array xs) -> do
-          let defaults = [ (n, isDef)
-                       | A.Object o <- V.toList xs
-                       , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o]
-                       , Just (A.Bool isDef) <- [KeyMap.lookup (Key.fromText "isDefault") o]
-                       ]
-          -- The repo's agents-md wins (repo > user default_agent); the
-          -- user's configured default (user-agent) is NOT marked default.
-          filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
-          defaults `shouldNotSatisfy` (("user-agent", True) `elem`)
-        _ -> expectationFailure "expected a JSON array"
+      withSystemTempDirectory "seal-api-session-agents" $ \tmp -> do
+        (app, sid) <- mkSessionAgentsApp tmp (Just "user-agent")
+        (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions", sid, "agents"])
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Array xs) -> do
+            let defaults = [ (n, isDef)
+                         | A.Object o <- V.toList xs
+                         , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o]
+                         , Just (A.Bool isDef) <- [KeyMap.lookup (Key.fromText "isDefault") o]
+                         ]
+            -- The repo's agents-md wins (repo > user default_agent); the
+            -- user's configured default (user-agent) is NOT marked default.
+            filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
+            defaults `shouldNotSatisfy` (("user-agent", True) `elem`)
+          _ -> expectationFailure "expected a JSON array"
 #endif
 
     it "returns 404 for an unknown session id" $ do
@@ -8086,12 +8094,13 @@ spec = describe "Seal.Gateway.API" $ do
     -- stubExec)) so handleSessionAgents bypasses the real mkSessionExec
     -- (which would shell out over SSH) and uses the in-memory WorkdirFs
     -- instead.
-    it "GET /api/sessions/:id/agents in mode=remote discovers ≥1 repo-local def via stub-remote WorkdirFs" $ do
-      let tmp = "/tmp/seal-api-session-agents-remote-test"
-          stateRoot = tmp </> "state"
+    -- Bracketed unique dir for the same reason the local variants above are
+    -- (this used to be a fixed /tmp path removed at the start of each call).
+    it "GET /api/sessions/:id/agents in mode=remote discovers ≥1 repo-local def via stub-remote WorkdirFs"
+      $ withSystemTempDirectory "seal-api-session-agents-remote" $ \tmp -> do
+      let stateRoot = tmp </> "state"
           cacheRoot = tmp </> "cache"
           sessionRoot = stateRoot </> "sessions"
-      void (try (removeDirectoryRecursive tmp) :: IO (Either SomeException ()))
       createDirectoryIfMissing True stateRoot
       createDirectoryIfMissing True cacheRoot
       createDirectoryIfMissing True sessionRoot

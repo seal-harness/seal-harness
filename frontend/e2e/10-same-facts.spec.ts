@@ -215,7 +215,11 @@ test('parked: the same live, after a reload and in a second tab', async ({ page 
   // with an Active session still works here.
   await page.locator('.page-head').getByRole('button', { name: /^Change status for/ }).click()
   await page.getByRole('menuitem', { name: 'Backlog' }).click()
-  await expectListFollowsHead(page, id)
+  // Wait for the rail to have taken the change: the row leaves Active and the
+  // Backlog fold appears. NOT expectListFollowsHead — a parked row is in a
+  // collapsed fold, so it belongs to no open group and "list shows null" is the
+  // correct agreement there, which is a different helper's job.
+  await expect(page.getByRole('navigation', { name: 'Sessions' }).getByRole('button', { name: /Backlog \(1\)/ })).toBeVisible()
   await expectSameFacts(page, id, {
     expected: (f) => {
       // No status pill: status is a section, never a pill.
