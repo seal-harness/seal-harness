@@ -1,14 +1,15 @@
 import { harnessSessionIds } from '../harness/tabs'
-import type { Lists, SessionInfo } from '../wire/session'
+import type { Lists, ParkingStatus, SessionInfo } from '../wire/session'
 import type { SessionStatus } from './status'
 
 export type SessionGroups = {
-  /** Open tabs, and any other session that waits for a person, works or failed; in the order below. */
+  /** Every session whose status is `active`, tab or not, in the order below. */
   active: SessionInfo[]
   /** The sessions waiting for a person, newest first. */
   needsYou: SessionInfo[]
-  idle: SessionInfo[]
-  archived: SessionInfo[]
+  backlog: SessionInfo[]
+  done: SessionInfo[]
+  canceled: SessionInfo[]
 }
 
 /** What a session is doing: waiting for a person comes before working, failed only when neither. */
@@ -24,34 +25,56 @@ export function sessionKind(l: Lists, id: string): SessionKind {
 const newestFirst = (a: SessionInfo, b: SessionInfo) => Date.parse(b.lastActive) - Date.parse(a.lastActive)
 
 /**
- * The Active tabs order: what needs a person on top, what is still working at
+ * The Active order: what needs a person on top, what is still working at
  * the bottom (it isn't waiting for anyone). Waiting for a person, then a
  * failed turn, then a reply not seen yet, then the rest; working last.
  */
 const RANK: Record<SessionKind | 'unread', number> = { 'needs-you': 0, failed: 1, unread: 2, idle: 3, working: 4 }
 
 /**
- * Sessions grouped for the list. Active tabs: the open tabs, and any session
- * that waits for a person, works or failed, ranked as above and newest first
- * within each rank. Idle: the rest, newest first. A session is listed once;
- * one a harness works in is listed under its harness in the Harnesses group.
+ * Sessions grouped for the list, by STATUS and only by status.
+ *
+ * `statusSections` is a total projection of the session space by status, so
+ * every session the server sent is in exactly one section here — except the two
+ * deliberate holes, both stated: a harness-held session is listed under its
+ * harness instead (the Harnesses section, which is live and is the only in-app
+ * link to the harness page), and a `/bg` session is not in `statusSections` at
+ * all, so it never appears in the rail.
+ *
+ * A tab is a BADGE (`sessionTab`), never a section: that is what makes "mark a
+ * tabbed session Done" move the row to Done rather than nowhere.
+ *
+ * `effective` supplies the optimistic status for a row whose change is still in
+ * flight; without it "the row moves immediately" (requirement 4) has no
+ * mechanism, because the server has not answered yet.
  */
-export function groupSessions(l: Lists, isUnread: (s: SessionInfo) => boolean = () => false): SessionGroups {
-  const seen = new Set<string>()
-  const open = [...l.tabSessions, ...l.recentSessions].filter((s) => !seen.has(s.id) && seen.add(s.id))
+export function groupSessions(
+  l: Lists,
+  isUnread: (s: SessionInfo) => boolean = () => false,
+  effective: (s: SessionInfo) => ParkingStatus = (s) => s.sessionStatus ?? 'active',
+): SessionGroups {
   const underHarness = harnessSessionIds(l)
-  const listed = open.filter((s) => !underHarness.has(s.id))
-  const inTab = new Set(l.tabSessions.map((s) => s.id))
+  // Deduplicated by id, in the order the server sent the sections. A session
+  // can legitimately appear in more than one wire section (statusSections
+  // overlaps tabSessions/recentSessions by design), so the status projection is
+  // the one that decides section membership.
+  const seen = new Set<string>()
+  const listed = (l.statusSections ?? [])
+    .flatMap((g) => g.sessions)
+    .filter((s) => !seen.has(s.id) && seen.add(s.id))
+    .filter((s) => !underHarness.has(s.id))
   const rank = (s: SessionInfo) => {
     const kind = sessionKind(l, s.id)
     return RANK[kind === 'idle' && isUnread(s) ? 'unread' : kind]
   }
-  const isActive = (s: SessionInfo) => inTab.has(s.id) || sessionKind(l, s.id) !== 'idle'
+  const byStatus = (want: ParkingStatus) =>
+    listed.filter((s) => effective(s) === want).sort(newestFirst)
   return {
-    active: listed.filter(isActive).sort((a, b) => rank(a) - rank(b) || newestFirst(a, b)),
+    active: listed.filter((s) => effective(s) === 'active').sort((a, b) => rank(a) - rank(b) || newestFirst(a, b)),
     needsYou: listed.filter((s) => sessionKind(l, s.id) === 'needs-you').sort(newestFirst),
-    idle: listed.filter((s) => !isActive(s)).sort(newestFirst),
-    archived: l.archivedSessions.filter((s) => !seen.has(s.id)).sort(newestFirst),
+    backlog: byStatus('backlog'),
+    done: byStatus('done'),
+    canceled: byStatus('canceled'),
   }
 }
 
@@ -81,14 +104,17 @@ export function startedText(s: SessionInfo): string {
   return [by, s.agent, o.repo, o.machine ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
 }
 
-/** True when there isn't a single session yet, archived ones included. */
+/**
+ * True when there isn't a single session yet.
+ *
+ * Counts `statusSections`, not the legacy buckets: a person whose only sessions
+ * are parked would otherwise be told "Setup is complete. Every session starts
+ * here" — which is false, and hides the very rows they came to find.
+ */
 export function noSessions(l: Lists): boolean {
+  const sections = l.statusSections ?? []
+  if (sections.length > 0) return sections.every((g) => g.sessions.length === 0)
   return l.tabSessions.length + l.recentSessions.length + l.archivedSessions.length === 0
-}
-
-/** Whether the session is in the Archived group of the lists. */
-export function isArchived(l: Lists, id: string): boolean {
-  return groupSessions(l).archived.some((s) => s.id === id)
 }
 
 /**

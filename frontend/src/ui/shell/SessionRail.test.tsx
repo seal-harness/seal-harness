@@ -13,7 +13,11 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
   lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', ...p,
 })
 
-const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
+// The rail groups from `statusSections`, the total projection the server sends.
+const lists: Lists = {
+  tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [],
+  statusSections: [{ status: 'active', sessions: [s('a'), s('b')] }],
+}
 
 function show(unreadIds: string[] = [], counts: Record<string, number> = {}) {
   const fake = createFakePorts()
@@ -71,7 +75,11 @@ it('an unread session shows how many replies came while it was out of sight', ()
 it("a row shows its tab's character; a session a harness works in is listed once, under the harness", () => {
   const tab = (index: number, kind: string, sessionId: string) =>
     ({ index, kind, label: kind === 'harness' ? 'hx' : null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
-  const withTabs: Lists = { ...lists, recentSessions: [s('a'), s('b'), s('c')], tabs: [tab(10, 'session:ai', 'a'), tab(2, 'harness', 'b')] }
+  const rows = [s('a'), s('b'), s('c')]
+  const withTabs: Lists = {
+    ...lists, recentSessions: rows, tabs: [tab(10, 'session:ai', 'a'), tab(2, 'harness', 'b')],
+    statusSections: [{ status: 'active', sessions: rows }],
+  }
   render(
     <PortsProvider ports={createFakePorts().ports}>
       <SessionRail lists={withTabs} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
@@ -103,14 +111,19 @@ it('while live updates are down the list says as of when it is shown', () => {
   expect(nav).not.toHaveTextContent('Shown as of')
 })
 
-it('Active tabs comes first: what waits for you or finished unseen above what is still working; the rest is Idle', () => {
+it('sections are the four statuses: Active first, then the parked folds, with no Idle', () => {
   const tab = (index: number, sessionId: string) =>
     ({ index, kind: 'session:ai', label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
   // The working session is the newest, so newest-first alone would put it on top.
+  const active = [s('w', { lastActive: '2026-11-30T10:04:00Z' }), s('u', { lastActive: '2026-11-30T10:01:00Z' }), s('n', { lastActive: '2026-11-30T09:00:00Z' }), s('r', { lastActive: '2026-11-30T10:03:00Z' })]
   const withTabs: Lists = {
-    tabSessions: [s('w', { lastActive: '2026-11-30T10:04:00Z' }), s('u', { lastActive: '2026-11-30T10:01:00Z' }), s('n', { lastActive: '2026-11-30T09:00:00Z' }), s('r', { lastActive: '2026-11-30T10:03:00Z' })],
-    recentSessions: [s('old')], archivedSessions: [], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
+    tabSessions: active, recentSessions: [], archivedSessions: [], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
     tabs: [tab(0, 'w'), tab(1, 'u'), tab(2, 'n'), tab(3, 'r')],
+    statusSections: [
+      { status: 'active', sessions: active },
+      { status: 'backlog', sessions: [s('p', { sessionStatus: 'backlog' })] },
+      { status: 'done', sessions: [s('d', { sessionStatus: 'done' })] },
+    ],
   }
   render(
     <PortsProvider ports={createFakePorts().ports}>
@@ -118,15 +131,86 @@ it('Active tabs comes first: what waits for you or finished unseen above what is
     </PortsProvider>,
   )
   const nav = screen.getByRole('navigation', { name: 'Sessions' })
+  // Four sections exist; only Active is expanded, so only its rows render.
   const headings = Array.from(nav.querySelectorAll('.rail-group')).map((h) => h.firstElementChild?.textContent)
-  expect(headings).toEqual(['Active tabs', 'Idle'])
-  expect(headings).not.toContain('Working')
+  expect(headings).toEqual(['Active', 'Backlog (1)', 'Done (1)'])
+  expect(headings).not.toContain('Idle')
+  expect(headings).not.toContain('Archived')
   const order = within(nav).getAllByRole('link', { name: /session \w+ / }).map((a) => /session (\w+) /.exec(a.textContent ?? '')?.[1])
-  expect(order).toEqual(['n', 'u', 'r', 'w', 'old'])
+  // needs-you first, then unread, then the rest newest-first, working last.
+  expect(order).toEqual(['n', 'u', 'r', 'w'])
   expect(within(row('n')).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
-  expect(within(row('u')).getByRole('img', { name: 'Idle, unread' })).toBeInTheDocument()
+  // The leading mark is ACTIVITY, never status: an Active row with nothing to
+  // report must not be labelled "Idle" while it sits in a section called Active.
+  expect(within(row('u')).getByRole('img', { name: 'Unread reply' })).toBeInTheDocument()
+  expect(within(row('r')).getByRole('img', { name: 'No activity' })).toBeInTheDocument()
   expect(within(row('w')).getByRole('img', { name: 'Working' })).toBeInTheDocument()
   expect(within(row('w')).getByRole('img', { name: 'Tab 0' })).toBeInTheDocument()
+})
+
+// Requirement 3 and 5, through the rendered menu: a row offers every status but
+// its own, and the trigger names the session and its current status.
+it('every session row carries a status menu that omits the row’s own status', () => {
+  render(
+    <PortsProvider ports={createFakePorts().ports}>
+      <SessionRail lists={lists} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const trigger = screen.getByRole('button', { name: /Change status for .*session a.*(currently Active)/ })
+  expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
+  fireEvent.click(trigger)
+  const menu = screen.getByRole('menu')
+  const items = within(menu).getAllByRole('menuitem').map((b) => b.textContent)
+  expect(items).toEqual(['Backlog', 'Done', 'Canceled'])
+  expect(items).not.toContain('Active')
+})
+
+// The section holding a session that waits for a person opens itself, or its
+// collapsed header carries the marker: status and turns are orthogonal, so a
+// parked session can be mid-turn and asking a question.
+// Requirement 4, rendered: choosing a status moves the row out of Active AT
+// ONCE, before the server has answered. This is the test that catches a model
+// computed in a component that does not subscribe to the optimistic store --
+// the row would sit in Active until an unrelated re-render.
+it('choosing a status moves the row at once, and a refusal reports it', async () => {
+  const fake = createFakePorts()
+  // The status route never settles: the only thing that can move the row is the
+  // optimistic value, not a server response.
+  let settle: ((r: { status: number; body: unknown }) => void) | undefined
+  fake.answerHttp((req) =>
+    req.path.endsWith('/status')
+      ? new Promise((resolve) => { settle = resolve })
+      : { status: 200, body: null })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={lists} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const nav = screen.getByRole('navigation', { name: 'Sessions' })
+  fireEvent.click(screen.getByRole('button', { name: /Change status for .*session a/ }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Backlog' }))
+  // It has left Active and the Backlog fold now holds it.
+  expect(within(nav).queryByRole('link', { name: /session a / })).toBeNull()
+  expect(within(nav).getByRole('button', { name: /Backlog \(1\)/ })).toBeInTheDocument()
+
+  // The server refuses: the row comes back to Active and the rail says why.
+  settle?.({ status: 400, body: { error: 'nope' } })
+  await screen.findByRole('status')
+  expect(screen.getByRole('status')).toHaveTextContent(/refused|did not save/i)
+})
+
+it('a collapsed fold says how many of its sessions are waiting for you', () => {
+  const rows = [s('p', { sessionStatus: 'backlog' })]
+  const l: Lists = {
+    ...lists, tabSessions: [], recentSessions: [], archivedSessions: [], needsYouSessionIds: ['p'],
+    statusSections: [{ status: 'backlog', sessions: rows }],
+  }
+  render(
+    <PortsProvider ports={createFakePorts().ports}>
+      <SessionRail lists={l} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  expect(screen.getByRole('img', { name: '1 waiting for you' })).toBeInTheDocument()
 })
 
 it('a row is a link to its session; Ctrl or Cmd click opens it the browser\'s way, a plain click in the app', () => {

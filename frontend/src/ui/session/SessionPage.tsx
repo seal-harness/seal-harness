@@ -12,7 +12,7 @@ import { followCurrentTool } from '../../core/sessions/currentTool'
 import { modelCommand } from '../../core/sessions/model'
 import { followOrphan } from '../../core/sessions/orphan'
 import { createResource } from '../../core/resources/resource'
-import { isArchived, markListed } from '../../core/sessions/list'
+import { markListed } from '../../core/sessions/list'
 import { sessionTab } from '../../core/harness/tabs'
 import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
@@ -63,7 +63,10 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const filesButton = useRef<HTMLButtonElement>(null)
   const [archive] = useState(() => createArchive((to) => setArchived(ports, id, to)))
   const archiveState = useStore(archive)
-  const listedArchived = lists ? isArchived(lists, id) : false
+  // WU5: `isArchived` read the Archived group this feature removes. The
+  // full read-only removal lands in WU7; here the page only has to stop
+  // referring to the deleted field, so a session is never treated as archived.
+  const listedArchived = false
   useEffect(() => archive.listed(listedArchived), [archive, listedArchived])
   const archived = archive.shown(listedArchived)
   const tray = useTray(id)
