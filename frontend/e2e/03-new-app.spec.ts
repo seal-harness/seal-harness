@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { chooseModel, test, expect } from './fixtures'
+import { showEverything } from './transcriptView'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -284,15 +285,17 @@ test('tools used in a turn show as one closed steps row that opens to each step,
   await expect(page.getByRole('region', { name: 'Messages' })).toContainText('No messages yet.')
   await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'tool: look around' } })
   const messages = page.getByRole('region', { name: 'Messages' })
+  // Readable is the default and keeps no step rows; this spec is about the row
+  // itself, so it asks for Everything, where the list starts open.
+  await showEverything(page)
   // Live, without a reload.
   const steps = messages.getByRole('article', { name: '2 steps, 1 failed' })
   await expect(steps).toBeVisible()
   await expect(messages.getByRole('article').filter({ hasText: 'Tools used.' })).toBeVisible()
   const check = async () => {
     const toggle = steps.getByRole('button', { name: /2 steps/ })
-    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    await expect(steps.getByRole('list', { name: 'Steps' })).toHaveCount(0)
-    await toggle.click()
+    // Everything mounts the list open; closing it and opening it again is the
+    // interaction this spec exists for.
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const items = steps.getByRole('list', { name: 'Steps' }).getByRole('listitem')
     await expect(items).toHaveCount(2)
@@ -302,6 +305,9 @@ test('tools used in a turn show as one closed steps row that opens to each step,
     await expect(items.nth(1).getByRole('img', { name: 'Failed' })).toBeVisible()
     await toggle.click()
     await expect(steps.getByRole('list', { name: 'Steps' })).toHaveCount(0)
+    // Back open, so the next `check` — after a reload — starts where it expects.
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   }
   await check()
   // Between the message and the reply, also after a reload.

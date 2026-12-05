@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
+import { showEverything } from './transcriptView'
 import { openSession } from './sameFacts'
 
 type Entry = { id: string; direction: string; payload: { content?: { type: string; id?: string; name?: string }[] } }
@@ -32,18 +33,18 @@ test('what the agent shows the person is a message; thinking, the system prompt 
   const id = await session(page, 'think: the plan', 'show: **Look** at the plan')
   await page.goto(`/sessions/${id}?ui=new`)
   const t = transcript(page)
+  await showEverything(page)
 
   // The person's own message says "show:"; the agent's shows the text alone, as Markdown.
   const shown = t.getByRole('article').filter({ hasText: 'Look at the plan' }).filter({ hasNotText: 'show:' })
   await expect(shown).toHaveCount(1)
   await expect(shown.locator('strong')).toHaveText('Look')
 
-  await t.getByRole('button', { name: 'Thinking' }).click()
+  // Everything opens thinking: no click, or it would close it.
   await expect(t).toContainText('Thinking about the plan')
 
   const system = t.getByRole('group', { name: 'System prompt' })
   await expect(system).toBeVisible()
-  await system.getByRole('button', { name: /System prompt/ }).click()
   await expect(system.locator('pre')).not.toBeEmpty()
   const tools = t.getByRole('group', { name: 'Tools' })
   await expect(tools.getByRole('button', { name: /Tools \d+ tools: / })).toContainText('SHOW_HUMAN')
@@ -53,7 +54,7 @@ test("a step's whole input shows; a message's entry shows as recorded, as a tree
   const id = await session(page, 'tool: look around')
   await page.goto(`/sessions/${id}?ui=new`)
   const t = transcript(page)
-  await t.getByRole('button', { name: /2 steps/ }).click()
+  await showEverything(page)
   await t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' }).getByRole('button', { name: 'Show input' }).click()
   await expect(t.getByLabel('Input of NO_SUCH_TOOL')).toContainText('"path": "nothing"')
 

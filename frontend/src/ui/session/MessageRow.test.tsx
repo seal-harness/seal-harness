@@ -66,3 +66,16 @@ it('a note from Seal is one small line, with no fork', () => {
   expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
   expect(screen.queryByRole('link', { name: /Branch/ })).toBeNull()
 })
+
+it('changing show on a mounted reply does not break the render (hooks stay in order)', () => {
+  // The view toggle flips `show` on rows that are already mounted. A hook after
+  // the early return would change the hook count and blank the page.
+  const thinking = { ...reply, thinking: ['First I check the tests.'] }
+  const { rerender } = render(<MessageRow row={thinking} agent="seal-coder" show={false} />)
+  expect(screen.queryByRole('button', { name: 'Thinking' })).toBeNull()
+  rerender(<MessageRow row={thinking} agent="seal-coder" show open />)
+  expect(screen.getByRole('button', { name: 'Thinking' })).toBeInTheDocument()
+  expect(screen.getByText('First I check the tests.')).toBeInTheDocument()
+  rerender(<MessageRow row={thinking} agent="seal-coder" show={false} />)
+  expect(screen.queryByRole('button', { name: 'Thinking' })).toBeNull()
+})

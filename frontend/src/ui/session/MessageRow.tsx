@@ -91,12 +91,14 @@ const THOUGHT = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 } 
 function Thinking({ text, show, open: opened }: { text: string; show: boolean; open: boolean }) {
   const [open, setOpen] = useState(opened)
   const [was, setWas] = useState(opened)
+  // Every hook runs before the early return: `show` changes when the view does,
+  // and a hook count that changed with it would break the render.
+  const id = useId()
   if (opened !== was) {
     setWas(opened)
     setOpen(opened)
   }
   if (!show) return null
-  const id = useId()
   return (
     <>
       <button type="button" className="step" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((o) => !o)}>
