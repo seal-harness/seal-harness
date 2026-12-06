@@ -338,7 +338,8 @@ contextSectionMalformed toml
     pieces key = map Toml.unPiece (NonEmpty.toList (Toml.unKey key))
     dotted   = [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
                     , pieces key == ["context", "warn_at_percent"] ]
-    inTable  = [ pv | (_, node) <- HashMap.toList (Toml.tomlTables toml)
+    inTable  = [ pv | (piece, node) <- HashMap.toList (Toml.tomlTables toml)
+                    , Toml.unPiece piece == "context"
                     , Toml.Leaf _ value <- [node]
                     , (key, pv) <- HashMap.toList (Toml.tomlPairs value)
                     , pieces key == ["warn_at_percent"] ]

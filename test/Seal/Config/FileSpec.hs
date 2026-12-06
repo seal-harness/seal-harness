@@ -2,7 +2,7 @@
 module Seal.Config.FileSpec (spec) where
 
 import Data.Map.Strict qualified as Map
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Toml qualified
@@ -557,6 +557,17 @@ spec = describe "Seal.Config.File" $ do
       contextSectionMalformed (parseOk "[context]\nfoo = 1\n") `shouldBe` False
     it "is False for a malformed other section" $
       contextSectionMalformed (parseOk "[attachments]\nmax_file_mb = 1.5\n") `shouldBe` False
+    -- The key the probe actually looks at, in a table it must NOT look at.
+    -- Without the table-name check in the inTable branch this would be True
+    -- and would refuse the whole config over an unrelated section.
+    it "is False for warn_at_percent in another table" $
+      contextSectionMalformed (parseOk "[attachments]\nwarn_at_percent = 60.5\n") `shouldBe` False
+    it "does not refuse a whole config over warn_at_percent in another table" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[attachments]\nwarn_at_percent = 60.5\n"
+        res <- loadRuntimeConfig path
+        res `shouldSatisfy` isRight
 
   describe "debug_session_transcript flag" $ do
     it "absent key decodes to Nothing" $
