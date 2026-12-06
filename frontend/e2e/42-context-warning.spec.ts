@@ -77,6 +77,16 @@ test('a threshold set here is refused when out of range, and saved when in range
 })
 
 test('a turn past the threshold says so once, and only once', async () => {
+  // The frames the gateway actually sent that carry the warning. The page shows
+  // one line either way — it de-duplicates notices by id (core/stream/reduce.ts),
+  // and the gateway reuses one id per session — so the rendered rows cannot tell
+  // "no second warning" from "second warning dropped". Count the wire.
+  const sent: string[] = []
+  page.on('websocket', (ws) => ws.on('framereceived', (f) => {
+    const text = String(f.payload)
+    if (text.includes("of the model's context window")) sent.push(text)
+  }))
+
   const id = (await (await page.request.post('/api/sessions/new', {
     data: { model: 'llama3-e2e' },
   })).json()).session_id as string
@@ -95,9 +105,15 @@ test('a turn past the threshold says so once, and only once', async () => {
   const warning = page.getByText(/of the model's context window/)
   await expect(warning).toHaveCount(1, { timeout: 30_000 })
   await expect(warning).toContainText('Start a new session when you can')
+  expect(sent).toHaveLength(1)
 
   // A second turn at the same size adds nothing: the warning is once per session.
   await box.fill('hello again')
   await page.getByRole('button', { name: 'Send' }).click()
-  await expect(page.getByText(/of the model's context window/)).toHaveCount(1, { timeout: 30_000 })
+  // Wait for that turn to END first: its end is when a warning would arrive, so
+  // asserting before then would pass before the thing under test could happen.
+  await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/state`)).json()).turn, { timeout: 60_000 }).toBeNull()
+  await expect(page.getByText(/of the model's context window/)).toHaveCount(1)
+  // And nothing warned twice over the wire, where a duplicate would still show.
+  expect(sent).toHaveLength(1)
 })
