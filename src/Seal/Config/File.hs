@@ -75,7 +75,7 @@ module Seal.Config.File
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.List.NonEmpty qualified as NonEmpty
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -319,27 +319,37 @@ resolveContextThreshold cfg =
 -- same way that module does. An absent table, or one without the key, is NOT
 -- malformed: both are legitimate ways to say \"use the default\".
 contextSectionMalformed :: Toml.TOML -> Bool
-contextSectionMalformed toml =
-  case warnValue of
-    Nothing        -> False
-    Just (Toml.AnyValue v) -> case v of
-      Toml.Integer _ -> False
-      _              -> True
+contextSectionMalformed toml
+  | not present = False   -- absent, or no warn_at_percent: use the default
+  | otherwise   = not (all isWhole values) || subTable
   where
-    -- Both spellings tomland accepts for this key: a table
-    -- (@[context] warn_at_percent = …@, which lands in 'tomlTables') and a
-    -- dotted key (@context.warn_at_percent = …@, which lands in 'tomlPairs'
-    -- under a two-piece key). 'Seal.Config.Security' has the same problem for
-    -- its own sections.
+    isWhole (Toml.AnyValue v) = case v of
+      Toml.Integer _ -> True
+      _              -> False
+    -- Every spelling tomland accepts for this key must be a whole number:
+    --
+    --   [context] warn_at_percent = 60   -> a pair inside the "context" table
+    --   context.warn_at_percent = 60     -> a two-piece key in 'tomlPairs'
+    --   [context.warn_at_percent] ...    -> the key became a sub-table
+    --
+    -- 'Seal.Config.Security' has the same multi-spelling problem for its own
+    -- sections, and asks it at the AST level for the same reason:
+    -- 'Toml.dioptional' would demote all of these to "absent".
     pieces key = map Toml.unPiece (NonEmpty.toList (Toml.unKey key))
-    warnValue =
-      listToMaybe
-        ( [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
-               , pieces key == ["context", "warn_at_percent"] ]
-       <> [ pv | (_, node) <- HashMap.toList (Toml.tomlTables toml)
-               , Toml.Leaf _ value <- [node]
-               , (key, pv) <- HashMap.toList (Toml.tomlPairs value)
-               , pieces key == ["warn_at_percent"] ] )
+    dotted   = [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
+                    , pieces key == ["context", "warn_at_percent"] ]
+    inTable  = [ pv | (_, node) <- HashMap.toList (Toml.tomlTables toml)
+                    , Toml.Leaf _ value <- [node]
+                    , (key, pv) <- HashMap.toList (Toml.tomlPairs value)
+                    , pieces key == ["warn_at_percent"] ]
+    -- @[context.warn_at_percent]@ makes the key a table where a number belongs.
+    -- In 'tomlTables' the map key is a 'Toml.Piece' and the node carries the
+    -- whole 'Toml.Key' as its prefix.
+    subTable = not (null [ () | (piece, Toml.Leaf prefix _) <- HashMap.toList (Toml.tomlTables toml)
+                              , Toml.unPiece piece == "context"
+                              , pieces prefix == ["context", "warn_at_percent"] ])
+    values  = dotted <> inTable
+    present = not (null values) || subTable
 
 -- | One @[providers.<label>]@ section: per-provider overrides.
 data ProviderConfig = ProviderConfig

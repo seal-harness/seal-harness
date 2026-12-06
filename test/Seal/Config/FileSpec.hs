@@ -549,6 +549,12 @@ spec = describe "Seal.Config.File" $ do
       contextSectionMalformed (parseOk "context.warn_at_percent = 60.5\n") `shouldBe` True
     it "is True for a string" $
       contextSectionMalformed (parseOk "[context]\nwarn_at_percent = \"60\"\n") `shouldBe` True
+    it "is False for a valid dotted key" $
+      contextSectionMalformed (parseOk "context.warn_at_percent = 60\n") `shouldBe` False
+    it "is True when the key became a sub-table" $
+      contextSectionMalformed (parseOk "[context.warn_at_percent]\nfoo = 1\n") `shouldBe` True
+    it "is False when [context] holds only other keys" $
+      contextSectionMalformed (parseOk "[context]\nfoo = 1\n") `shouldBe` False
     it "is False for a malformed other section" $
       contextSectionMalformed (parseOk "[attachments]\nmax_file_mb = 1.5\n") `shouldBe` False
 
