@@ -35,12 +35,25 @@ const toggled = (was: ReadonlySet<string>, key: string) => {
  * asked for, and go again when hidden. `target` names a step a link leads to:
  * the row opens with that step's input and result shown.
  */
-export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null }: { row: Row; tabIndex?: number; target?: string | null }) {
-  const [open, setOpen] = useState(target !== null)
+export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null, open: givenOpen, onToggleOpen, shown: givenShown, onToggleShown, inputs: givenInputs, onToggleInput }: {
+  row: Row
+  tabIndex?: number
+  target?: string | null
+  /** Resolved above the row, so the detail level reaches it. */
+  open?: boolean
+  onToggleOpen?: (next: boolean) => void
+  /** Per step: its result is shown. */
+  shown?: readonly boolean[]
+  onToggleShown?: (stepKey: string, next: boolean) => void
+  /** Per step: its input is shown. */
+  inputs?: readonly boolean[]
+  onToggleInput?: (stepKey: string, next: boolean) => void
+}) {
+  const [ownOpen, setOpen] = useState(target !== null)
   const none = () => new Set<string>()
   const only = () => (target === null ? none() : new Set([target]))
-  const [shown, setShown] = useState<ReadonlySet<string>>(only)
-  const [inputs, setInputs] = useState<ReadonlySet<string>>(only)
+  const [ownShown, setShown] = useState<ReadonlySet<string>>(only)
+  const [ownInputs, setInputs] = useState<ReadonlySet<string>>(only)
   const [was, setWas] = useState(target)
   if (target !== was) {
     setWas(target)
@@ -51,13 +64,18 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
     }
   }
   const listId = useId()
+  // Resolved above wins; otherwise the row's own state, as before (the fork page passes none).
+  const open = givenOpen ?? ownOpen
+  const toggleOpen = (next: boolean) => (onToggleOpen ? onToggleOpen(next) : setOpen(next))
+  const isShown = (i: number, key: string) => givenShown?.[i] ?? ownShown.has(key)
+  const isInput = (i: number, key: string) => givenInputs?.[i] ?? ownInputs.has(key)
   const count = stepsText(row.steps.length)
   // Steps with no result yet are neither done nor failed, so they are not counted either way.
   const ok = row.steps.filter((s) => s.done && !s.failed).length
   return (
     <article className={target !== null ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.failed > 0 ? `${count}, ${row.failed} failed` : count}>
       <div className="step" data-steps-box="" style={BOX}>
-        <button type="button" className="step-summary step" style={SUMMARY} aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(none()); setInputs(none()) }}>
+        <button type="button" className="step-summary step" style={SUMMARY} aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { toggleOpen(!open); if (onToggleOpen === undefined) { setShown(none()); setInputs(none()) } }}>
           {open ? <ChevronDown /> : <ChevronRight />}
           <span className="strong nowrap">{count}</span>
           {/* What ran grows into the spare width; the tallies and the duration end the
@@ -69,7 +87,7 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
         </button>
         {open ? (
           <ul id={listId} aria-label="Steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-            {row.steps.map((s) => (
+            {row.steps.map((s, si) => (
               <li key={s.key} className={s.key === target ? 'card-row is-target' : 'card-row'} style={ROW}>
                 <StepMark step={s} />
                 <span className="mono strong nowrap">{s.name}</span>
@@ -81,17 +99,17 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
                 </span>
                 <RowTools anchor={s.anchor} entry={s.entry} title={`Step ${s.name}`} what="step" forkAt={s.forkAt} />
                 {s.full ? (
-                  <button type="button" className="btn btn-xs" aria-expanded={inputs.has(s.key)} onClick={() => setInputs((was) => toggled(was, s.key))}>
-                    {inputs.has(s.key) ? 'Hide input' : 'Show input'}
+                  <button type="button" className="btn btn-xs" aria-expanded={isInput(si, s.key)} onClick={() => (onToggleInput ? onToggleInput(s.key, !isInput(si, s.key)) : setInputs((was) => toggled(was, s.key)))}>
+                    {isInput(si, s.key) ? 'Hide input' : 'Show input'}
                   </button>
                 ) : null}
                 {s.parts !== null ? (
-                  <button type="button" className="btn btn-xs" aria-expanded={shown.has(s.key)} onClick={() => setShown((was) => toggled(was, s.key))}>
-                    {shown.has(s.key) ? 'Hide result' : 'Show result'}
+                  <button type="button" className="btn btn-xs" aria-expanded={isShown(si, s.key)} onClick={() => (onToggleShown ? onToggleShown(s.key, !isShown(si, s.key)) : setShown((was) => toggled(was, s.key)))}>
+                    {isShown(si, s.key) ? 'Hide result' : 'Show result'}
                   </button>
                 ) : null}
-                {s.full && inputs.has(s.key) ? <pre className="mono" tabIndex={0} aria-label={`Input of ${s.name}`} style={INPUT}>{s.full}</pre> : null}
-                {s.parts !== null && shown.has(s.key) ? <StepResult sessionId={row.sessionId} name={s.name} parts={s.parts} /> : null}
+                {s.full && isInput(si, s.key) ? <pre className="mono" tabIndex={0} aria-label={`Input of ${s.name}`} style={INPUT}>{s.full}</pre> : null}
+                {s.parts !== null && isShown(si, s.key) ? <StepResult sessionId={row.sessionId} name={s.name} parts={s.parts} /> : null}
               </li>
             ))}
           </ul>
