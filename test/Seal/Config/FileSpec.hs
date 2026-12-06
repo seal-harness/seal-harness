@@ -2,8 +2,10 @@
 module Seal.Config.FileSpec (spec) where
 
 import Data.Map.Strict qualified as Map
+import Data.Either (isLeft)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Toml qualified
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -24,6 +26,8 @@ import Seal.Config.File
   , resolvedCredentialToolGuidance
   , maxTurnsConfig
   , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
+  , ContextFileConfig (..), defaultWarnAtPercent, resolveContextThreshold
+  , contextSectionMalformed
   , streamTimeoutConfig )
 import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
@@ -62,6 +66,7 @@ spec = describe "Seal.Config.File" $ do
         , rcEmbedding        = Nothing
         , rcChannels         = Map.empty
         , rcAttachments      = Nothing
+        , rcContext          = Nothing
         }
 
   describe "loadRuntimeConfig" $ do
@@ -161,6 +166,7 @@ spec = describe "Seal.Config.File" $ do
                       , ccAllowFrom = AllowAll
                       } ) ]
               , rcAttachments = Just (AttachmentsFileConfig (Just 300) Nothing (Just 5))
+              , rcContext     = Nothing
               }
         saveRuntimeConfig path cfg
         result <- loadRuntimeConfig path
@@ -463,6 +469,88 @@ spec = describe "Seal.Config.File" $ do
           (limits, warnings) = resolveAttachmentLimits cfg
       limits `shouldBe` defaultAttachmentLimits { _attachmentLimits_maxFilesPerMessage = 5 }
       length warnings `shouldBe` 2
+
+  describe "[context] warn_at_percent" $ do
+    it "reads the configured threshold" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[context]\nwarn_at_percent = 60\n"
+        Right cfg <- loadRuntimeConfig path
+        resolveContextThreshold cfg `shouldBe` (60, [])
+
+    it "uses the built-in threshold when the section is absent" $
+      resolveContextThreshold defaultRuntimeConfig `shouldBe` (defaultWarnAtPercent, [])
+
+    it "uses the built-in threshold for an empty section" $
+      resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig Nothing) })
+        `shouldBe` (defaultWarnAtPercent, [])
+
+    it "falls back to the default, warning for a value outside 1..100" $ do
+      let (zeroValue, zeroWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0)) })
+          (_, highWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 101)) })
+          msg = T.concat zeroWarn
+      zeroValue `shouldBe` defaultWarnAtPercent
+      length zeroWarn `shouldBe` 1
+      length highWarn `shouldBe` 1
+      msg `shouldSatisfy` T.isInfixOf "warn_at_percent"
+      msg `shouldSatisfy` T.isInfixOf "1..100"
+
+    it "round-trips through the codec, with and without the section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 60)) })
+        Right back <- loadRuntimeConfig path
+        rcContext back `shouldBe` Just (ContextFileConfig (Just 60))
+        saveRuntimeConfig path defaultRuntimeConfig
+        Right none <- loadRuntimeConfig path
+        rcContext none `shouldBe` Nothing
+
+    it "refuses a value that is not a whole number, rather than treating the section as absent" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[context]\nwarn_at_percent = 60.5\n"
+        res <- loadRuntimeConfig path
+        res `shouldSatisfy` isLeft
+        TIO.writeFile path "[context]\nwarn_at_percent = \"60\"\n"
+        res2 <- loadRuntimeConfig path
+        res2 `shouldSatisfy` isLeft
+
+    it "does not reject a good file or an absent section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[context]\nwarn_at_percent = 40\n"
+        Right cfg <- loadRuntimeConfig path
+        rcContext cfg `shouldBe` Just (ContextFileConfig (Just 40))
+        TIO.writeFile path "log-level = \"Info\"\n"
+        Right cfg2 <- loadRuntimeConfig path
+        rcContext cfg2 `shouldBe` Nothing
+
+    it "leaves a malformed other section alone" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[attachments]\nmax_file_mb = 1.5\n"
+        -- The pre-existing dioptional hole: still loads, still Right, and the
+        -- bad value is silently dropped (the section decodes as an empty one).
+        Right cfg <- loadRuntimeConfig path
+        rcAttachments cfg `shouldBe` Just emptyAttachmentsFileConfig
+
+  describe "contextSectionMalformed" $ do
+    let parseOk s = case Toml.parse (T.pack s) of
+          Right t -> t
+          Left e  -> error (T.unpack (Toml.unTomlParseError e))
+    it "is False for an absent section" $
+      contextSectionMalformed (parseOk "log-level = \"Info\"\n") `shouldBe` False
+    it "is False for a valid integer" $
+      contextSectionMalformed (parseOk "[context]\nwarn_at_percent = 60\n") `shouldBe` False
+    it "is False for an empty table (use the default)" $
+      contextSectionMalformed (parseOk "[context]\n") `shouldBe` False
+    it "is True for a float, in table and dotted spelling" $ do
+      contextSectionMalformed (parseOk "[context]\nwarn_at_percent = 60.5\n") `shouldBe` True
+      contextSectionMalformed (parseOk "context.warn_at_percent = 60.5\n") `shouldBe` True
+    it "is True for a string" $
+      contextSectionMalformed (parseOk "[context]\nwarn_at_percent = \"60\"\n") `shouldBe` True
+    it "is False for a malformed other section" $
+      contextSectionMalformed (parseOk "[attachments]\nmax_file_mb = 1.5\n") `shouldBe` False
 
   describe "debug_session_transcript flag" $ do
     it "absent key decodes to Nothing" $

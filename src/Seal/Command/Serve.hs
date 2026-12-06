@@ -80,7 +80,7 @@ import Seal.Gateway.Send
   , newSessionWakeMutex )
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
-import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
+import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig, resolveContextThreshold)
 import Seal.Config.Migrate (migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
@@ -225,6 +225,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       logIO logger WarningS ("could not load config: " <> ls err)
       pure defaultRuntimeConfig
     Right c  -> pure c
+  -- An out-of-range [context] threshold falls back to the default, and the
+  -- operator is told so once, here, before any turn runs. A range problem is
+  -- not a reason to refuse to start; a mistyped value is, and
+  -- 'loadRuntimeConfig' has already reported that above.
+  forM_ (snd (resolveContextThreshold cfg)) (logIO logger WarningS . ls)
   secCfg <- loadSecurityConfig (securityFilePath paths) >>= \case
     Left err -> do
       -- Fail closed. Degrading an unparseable security.toml to the defaults

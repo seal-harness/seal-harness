@@ -342,6 +342,7 @@ sampleRuntimeConfig = RuntimeConfig
                                (AllowOnly (Set.singleton "12345")))
   , rcChannels        = Map.empty
   , rcAttachments     = Just (AttachmentsFileConfig (Just 200) (Just 20) (Just 10))
+  , rcContext         = Nothing
   , rcDebugSessionTranscript = Just True
   , rcDebugModelResponses    = Just True
   , rcMaxModelRetries        = Just 3
