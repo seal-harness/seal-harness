@@ -2,6 +2,10 @@ import { memo, useId } from 'react'
 import type { TurnWorkRow as Row } from '../../core/transcript/messages'
 import { ChevronDown, ChevronRight } from '../kit/icons'
 
+// Read by assistive technology only, never drawn: inline, like the transcript's own UNSEEN
+// object. `hidden`/`display:none` would remove it from assistive technology as well as sight.
+const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
+
 /**
  * The one line standing in for a turn's work: how long, how many steps, and what
  * ran. It is the turn's own expand/collapse control, so a person can open this one
@@ -28,6 +32,7 @@ export const TurnWorkRow = memo(function TurnWorkRow({
   controls?: string
 }) {
   const fallback = useId()
+  const descriptionId = `${fallback}-desc`
   return (
     <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Work of the turn: ${row.text}`}>
       <button
@@ -36,15 +41,18 @@ export const TurnWorkRow = memo(function TurnWorkRow({
         aria-expanded={open}
         aria-controls={open ? (controls ?? fallback) : undefined}
         // A short accessible name (good for voice control, and it is announced on every
-        // press); what the press does lives in the description, which flips with state.
+        // press); what the press does lives in a described element, which flips with state.
+        // `aria-description` is not supported on a button's role, so this is a real element
+        // referenced by `aria-describedby` — the same pattern the DetailControl uses.
         aria-label="Turn work"
-        aria-description={open ? 'Show only the conversation of this turn' : "Show this turn's work"}
+        aria-describedby={descriptionId}
         title={open ? 'Show only the conversation of this turn' : "Show this turn's work"}
         onClick={onToggle}
       >
         {open ? <ChevronDown /> : <ChevronRight />}
         <span className="clip">{row.text}</span>
       </button>
+      <span id={descriptionId} style={UNSEEN}>{open ? 'Show only the conversation of this turn' : "Show this turn's work"}</span>
     </article>
   )
 })

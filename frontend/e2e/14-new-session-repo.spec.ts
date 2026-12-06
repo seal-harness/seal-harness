@@ -1,6 +1,6 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { chooseDetail, test, expect } from './fixtures'
+import { test, expect } from './fixtures'
 import { REPO_AGENT_TEXT, REPO_SKILL, serveGitRepo } from './gitRepo'
 
 /** The repository with its own agent and skill, for every test of this file. */

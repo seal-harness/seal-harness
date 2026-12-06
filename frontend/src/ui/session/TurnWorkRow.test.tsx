@@ -23,14 +23,15 @@ describe('the turn\'s work line', () => {
     const { rerender } = render(<TurnWorkRow row={row} open={false} onToggle={() => {}} />)
     const button = screen.getByRole('button', { name: 'Turn work' })
     expect(button.getAttribute('aria-expanded')).toBe('false')
-    expect(button.getAttribute('aria-description')).toBe("Show this turn's work")
+    const described = document.getElementById(button.getAttribute('aria-describedby')!)
+    expect(described?.textContent).toBe("Show this turn's work")
     expect(button.getAttribute('title')).toBe("Show this turn's work")
     // The whole summary is there for a reader, not only for assistive technology.
     expect(button.textContent).toContain('worked 44 s')
     rerender(<TurnWorkRow row={row} open onToggle={() => {}} />)
     const open = screen.getByRole('button', { name: 'Turn work' })
     expect(open.getAttribute('aria-expanded')).toBe('true')
-    expect(open.getAttribute('aria-description')).toBe('Show only the conversation of this turn')
+    expect(document.getElementById(open.getAttribute('aria-describedby')!)?.textContent).toBe('Show only the conversation of this turn')
   })
 
   it('toggles without changing anything else', () => {

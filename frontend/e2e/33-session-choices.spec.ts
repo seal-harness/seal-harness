@@ -96,9 +96,6 @@ test('an empty session that uses an agent file still shows the file after a relo
   expect((await page.request.put(`/api/sessions/${id}/prompt`, { data: { prompt: 'You answer in one line.', name: 'drop.md' } })).ok()).toBe(true)
   for (const visit of ['open', 'reload']) {
     if (visit === 'open') await page.goto(`/sessions/${id}?ui=new`)
-  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
-  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
-  await chooseDetail(page, 3)
     else await page.reload()
     const setup = page.getByRole('region', { name: 'Session setup' })
     const picker = setup.getByRole('combobox', { name: 'Agent' })

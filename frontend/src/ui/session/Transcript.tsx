@@ -45,6 +45,29 @@ const NO_STEP = ''
 // Read by assistive technology only.
 const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
 
+/** What a link names: from the rendered rows if the position shows it, else from the pre-fold turns. */
+function foldedTargetOf(
+  anchor: string | null,
+  rows: readonly Row[],
+  turns: ReturnType<typeof groupTurns>,
+): { key: string; step: string | null } | null {
+  if (anchor === null) return null
+  const shown = anchorTarget(rows, anchor)
+  if (shown) return shown
+  // At the first position the row is behind a fold, so `anchorTarget` finds nothing: resolve it
+  // against the turns as recorded, and reveal exactly the item the link names.
+  for (const turn of turns) {
+    for (const r of turn.rows) {
+      if (r.key === anchor) return { key: r.key, step: null }
+      if (r.kind === 'steps') {
+        const step = r.steps.find((x) => x.anchor === anchor)
+        if (step) return { key: r.key, step: step.key }
+      }
+    }
+  }
+  return null
+}
+
 const isTyping = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
 
@@ -430,16 +453,18 @@ export function Transcript({
   // A turn is being written exactly when the live row is present: it is the only row with
   // `streaming: true`, appended when a response starts and replaced when it finishes.
   const runningNow = recorded.some((r) => r.streaming)
-  const turns = useMemo(() => groupTurns(recorded), [recorded])
-  const shown = useMemo(
-    () => renderRows(turns, { ...bundle, replaced: replacedNow, running: runningNow }, transcriptId.current),
-    [turns, bundle, replacedNow, runningNow],
-  )
+  const turns = groupTurns(recorded)
+  const shown = renderRows(turns, { ...bundle, replaced: replacedNow, running: runningNow }, transcriptId.current)
   // What the page draws: the position's rows, not every recorded row.
   const rows = useMemo(() => shown.map((r) => r.row), [shown])
   const shapeOf = useMemo(() => new Map(shown.map((r) => [r.row.key, r])), [shown])
-  // Kept current for the ceremony, which may be called from outside React's render.
-  latest.current = { turns, bundle, replaced: replacedNow, running: runningNow, rows }
+  // Kept current for the ceremony, which may be called from outside React's render (a store
+  // subscription, a click). Updated in an effect rather than during render: writing a ref while
+  // rendering is impure, and the React Compiler is right to refuse to preserve memoization
+  // across it. Effects run before any of the callers above can fire.
+  useLayoutEffect(() => {
+    latest.current = { turns, bundle, replaced: replacedNow, running: runningNow, rows }
+  })
   shownRows.current = rows
   const older = view.phase === 'ready' ? view.older : 'start'
   const gap = view.phase === 'ready' ? view.gap : 'none'
@@ -448,27 +473,11 @@ export function Transcript({
   const keys = useMemo(() => rows.map((r) => r.key), [rows])
   const { start, end } = place(keys, range.current)
   range.current = fix(keys, range.current)
-  const foldedTarget = useMemo(() => {
-    if (anchor === null) return null
-    for (const turn of turns) {
-      for (const r of turn.rows) {
-        if (r.key === anchor) return { key: r.key, step: null as string | null }
-        if (r.kind === 'steps') {
-          const step = r.steps.find((x) => x.anchor === anchor)
-          if (step) return { key: r.key, step: step.key }
-        }
-      }
-    }
-    return null
-  }, [anchor, turns])
-
-  // What the address names, resolved against the RENDERED rows when the position shows it, and
+  // What the address names, resolved against the RENDERED rows when the position shows it and
   // against the pre-fold turns when it is inside folded content. `anchorTarget` searches the
-  // rendered list only, so at the first position it would find nothing.
-  const target = useMemo(
-    () => (anchor ? (anchorTarget(rows, anchor) ?? foldedTarget) : null),
-    [rows, anchor, foldedTarget],
-  )
+  // rendered list only, so at the first position it would find nothing. One plain derivation,
+  // not two memos: React Compiler could not prove the pair stayed memoized.
+  const target = foldedTargetOf(anchor, rows, turns)
   // A link that names a row or step inside folded content: `anchorTarget` searches the RENDERED
   // rows, so at the first position it finds nothing and `goToGoal` would silently do nothing.
   // Resolve it against the pre-fold turns instead, and reveal exactly that item.
@@ -480,18 +489,24 @@ export function Transcript({
   // loaded — an anchored step's entry arrives after the first paint, so this retries as `turns`
   // grows rather than giving up on the first attempt.
   useEffect(() => {
-    if (foldedTarget === null) return
-    const mark = `${anchor}|${foldedTarget.key}|${foldedTarget.step ?? ''}`
+    if (target === null) return
+    const mark = `${anchor}|${target.key}|${target.step ?? ''}`
     if (revealed.current === mark) return
     // Already shown: nothing to reveal, and nothing is forced open.
-    if (rows.some((r) => r.key === foldedTarget.key)) {
+    if (rows.some((r) => r.key === target.key)) {
       revealed.current = mark
       return
     }
     revealed.current = mark
-    beforeFold({ level: bundle.level, overrides: revealFor(bundle.level, foldedTarget), anchor: foldedTarget, running: runningNow })
+    // In a frame, not synchronously in the effect: the fold commits state, and doing that
+    // during an effect's body triggers cascading renders. This is the same shape the edge
+    // measurement above uses for its own state update.
+    const raf = requestAnimationFrame(() => {
+      beforeFold({ level: bundle.level, overrides: revealFor(bundle.level, target), anchor: target, running: runningNow })
+    })
+    return () => cancelAnimationFrame(raf)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [foldedTarget])
+  }, [target])
 
 
   // At most one look at the edges per drawn frame, after the frame's changes.
