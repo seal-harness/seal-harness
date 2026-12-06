@@ -42,6 +42,9 @@ module Seal.Gateway.Send
   , hostKeyConfirmWeb
   , webAskCaps
   , webTurnCaps
+  -- Exported for the session-mark negative test: a synthetic wake-up turn
+  -- must not reactivate a parked session (design §5.1, §9.2).
+  , wakeIdleSession
   , SessionWakeMutex
   , newSessionWakeMutex
   ) where
@@ -131,7 +134,7 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import qualified Seal.Security.Policy as Policy (AutonomyLevel (..))
 import Seal.Session.ExecCache (SessionExecCache)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
-import Seal.Session.Store (SessionRuntime (..))
+import Seal.Session.Store (SessionRuntime (..), reactivateForMessage)
 import Seal.Session.Lock
   ( ReplyRegistry, replyFanout, replyFanoutMessage
   , SessionLocks, sessionTurnInFlight )
@@ -804,6 +807,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
     Nothing -> pure (SendError 404 "session not found")
     Just meta | not (null attachmentIds) -> case route rawText of
       Right (Plain t) -> do
+        noteInboundMessage deps meta
         limits <- loadAttachmentLimits (configFilePath (sdPaths deps))
         taken <- takeAttachments (sdAttachments deps) (_attachmentLimits_maxFilesPerMessage limits) (smId meta) attachmentIds
         case taken of
@@ -813,6 +817,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
     Just meta -> case route rawText of
       Left (ParseError e) -> pure (SendSlash e Nothing)
       Right (Plain t) -> do
+        noteInboundMessage deps meta
         -- A blocking ASK_HUMAN keeps the running turn parked on the answer
         -- slot, and that turn holds the session write lock for as long as it
         -- waits ('withSessionLock'). A second turn started for this text can
@@ -946,6 +951,26 @@ triggerBroadcast deps =
   case sdBroker deps of
     Nothing     -> pure ()
     Just broker -> broadcastListsSnapshot broker (sdTabsHandle deps) (sdPaths deps)
+
+-- | A person's message always wins: bring a marked session back to @active@,
+-- grant it a tab and tell the other clients, before the turn runs.
+--
+-- This lives at message /ingress/, not at turn start. Two reasons, both
+-- requirements: answering a pending question delivers a message without
+-- starting a turn, and a synthetic turn ('wakeIdleSession', a sub-agent
+-- completion) starts a turn with no message — a completion must not resurrect
+-- a session the operator put away.
+--
+-- Callers invoke it only in a @Right (Plain t)@ arm, never before 'route': a
+-- slash command is not a message, and @/tab@ keeps owning its own tab
+-- lifecycle.
+noteInboundMessage :: SendDeps -> SessionMeta -> IO ()
+noteInboundMessage deps meta = do
+  changed <- reactivateForMessage (sdPaths deps) (smId meta)
+  when changed $ do
+    when (shouldAutoTab meta) $
+      ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
+    triggerBroadcast deps
 
 -- | Load a single session's 'SessionMeta' by id from disk. Returns Nothing
 -- when the session directory or session.json is missing or undecodable.
@@ -1372,8 +1397,12 @@ handleAnswerDelivery deps sid qidTxt scope =
     Right qid -> do
       let reply = AskReply scope (approvalScopeText scope)
       accepted <- deliverAnswer (sdAskReply deps) qid reply
-      when accepted $
+      when accepted $ do
         broadcastAskResolved (sdBroker deps) sid qid "answered"
+        -- An accepted answer IS the person's message (§5.1 path C), so it
+        -- returns a parked session exactly as a plain message does.
+        mMeta <- loadSessionMeta (sdPaths deps) sid
+        for_ mMeta (noteInboundMessage deps)
       pure (Right accepted)
 
 -- | Deliver a free-text answer (a chosen option's label or a typed "Other"
@@ -1390,8 +1419,12 @@ handleAnswerTextDelivery deps sid qidTxt answerText =
       mKind <- lookupAskKind (sdAskReply deps) qid
       let accept reply = do
             accepted <- deliverAnswer (sdAskReply deps) qid reply
-            when accepted $
+            when accepted $ do
               broadcastAskResolved (sdBroker deps) sid qid "answered"
+              -- Same as 'handleAnswerDelivery': an accepted answer is the
+              -- person's message, so it reactivates a parked session.
+              mMeta <- loadSessionMeta (sdPaths deps) sid
+              for_ mMeta (noteInboundMessage deps)
             pure (Right accepted)
       case mKind of
         Just AkGate ->
