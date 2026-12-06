@@ -1,5 +1,12 @@
 # Session Handoff — context-window warning (WU-5 remaining)
 
+> **Update (post-review)**: WU-4's adversarial review returned FAIL on coverage
+> only — every behaviour was correct, but four DoD items were unasserted. All
+> four are now closed in commit `93a37bf` (full response JSON, null at the
+> route, all five refusal kinds leave the file unchanged, and the frontend
+> `context-changed` decode test). `make check` green at 6046 tests. **WU-4 is
+> complete; only WU-5 remains.**
+
 **Date**: 2026-12-06
 **Branch**: `web/context-window-warning` (7 commits off `main` @ `53bbd9c`)
 **State**: `make check` green — 6046 tests, 0 failures, hlint clean.
@@ -24,6 +31,7 @@
 | WU-2 | `contextWarning` / `renderContextWarning` / `compactCount` in `Seal.Agent.ContextTruncation` | `88f14d4` |
 | WU-3 | Warn once at turn end: `markContextWarned` in `StreamBroker`, `contextWarningNotice` in `Broadcast`, `announceContextWarning` + the call in `TurnEngine`'s bracket | `b3fc4bb` (order test first), `4b7a786` |
 | WU-4 | `GET`/`PUT /api/settings/context`, `ChangedContext` frame, frontend decode | `f19a55f` |
+| WU-4 review fixes | The four coverage gaps the adversarial review found | `93a37bf` |
 
 ## What remains: WU-5 only
 
@@ -115,8 +123,9 @@ only by `make coverage`, which is NOT part of `make check`.
   (`max_file_mb = 1.5` is silently dropped). Worth its own issue.
 - **PRE-EXISTING, not fixed**: under `mode = "none"` a local same-UID process can
   PUT settings (no `Origin` from curl). Identical for attachments today.
-- **Adversarial review of WU-4 (`f19a55f`) was still running** when this handoff
-  was written. **Check its findings before building WU-5 on top.**
+- **WU-4's adversarial review is CLOSED.** It found no behavioural bug — every
+  DoD was implemented correctly — but four assertions were missing. All four
+  are fixed in `93a37bf`. Nothing is outstanding on WU-4.
 
 ## Before the PR
 
