@@ -200,6 +200,7 @@ import qualified Seal.VersionSpec
 import qualified Seal.Skills.BackendSpec
 import qualified Seal.Skills.BackendNoDirectFsFailSpec
 import qualified Seal.Skills.PromptSpec
+import qualified Seal.Skills.BuiltinsSpec
 import qualified Seal.Agent.Def.TypesSpec
 import qualified Seal.Agent.Def.BackendSpec
 import qualified Seal.Agent.Def.BackendNoDirectFsFailSpec
@@ -471,6 +472,7 @@ specs = do
   Seal.VersionSpec.spec
   Seal.Skills.BackendSpec.spec
   Seal.Skills.PromptSpec.spec
+  Seal.Skills.BuiltinsSpec.spec
   Seal.Agent.Def.TypesSpec.spec
   Seal.Agent.Def.BackendSpec.spec
   Seal.Agent.Def.BackendNoDirectFsFailSpec.spec

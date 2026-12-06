@@ -1,9 +1,17 @@
 cabal-version: 3.0
 extra-source-files:
-    -- Inputs for the `file-embed` splices in Seal.Config.Templates, and what
-    -- makes a source distribution buildable.
+    -- Inputs for the `file-embed` splices in Seal.Config.Templates and
+    -- Seal.Skills.Builtins, and what makes a source distribution buildable.
+    -- Listing them is what makes an edit reach the binary: the splices call
+    -- qAddDependentFile, but that only helps once GHC runs — and cabal skips
+    -- the whole component unless it knows the input is part of the source.
     config/templates/config.toml
     config/templates/security.toml
+    config/templates/machines.toml
+    config/skills/core/seal-usage.md
+    config/skills/core/codegraph.md
+    config/skills/core/self-reflect-skill.md
+    src/Seal/SourceControl/data/github-known-hosts
 
 name: seal-harness
 version: 0.1.0.0
