@@ -1,11 +1,38 @@
-# Transcript level of detail — Design (rev 3)
+# Transcript level of detail — Design (rev 4)
 
 **Requirements**: `docs/superpowers/requirements/2026-12-06-transcript-level-of-detail-requirements.md`
 (approved 2026-12-06, frozen — all five defaults taken).
 **Scope**: the web session transcript viewer, `frontend/src/{core,ui}/…`, served at
 `?ui=new`. No backend change, no wire change.
-**Status**: rev 3 — round 2 returned 4 × NEEDS_REVISION (17 new blockers) and
-1 × NEEDS_REVISION from Security (2 blockers, 4 mitigations). All addressed.
+**Status**: rev 4 — **round 3 returned 3 × APPROVED (PM, Security, Designer) and
+2 × NEEDS_REVISION (Architect, CTO) with 3 blockers and no scope changes.**
+All three are applied below; rev 4 is the gate-approved design.
+
+## 0a. What changed in rev 4
+
+Round 3 found the design sound in shape, mechanism and benefit: PM confirmed the
+`hasWork` fix in code (`messages.ts:301` excludes `ASK_HUMAN` from the steps
+group, but the answer arrives as a `DecisionRow` inside the same turn, so a
+question-only turn is correctly `hasWork: true`); Security re-verified the
+`HIDDEN` boundary, the tagged map and the memo; Designer confirmed position 1
+renders the frozen sample and no section still reads as chrome.
+
+| Round-3 blocker | Rev 4 |
+|---|---|
+| `FoldBundle.running` **has no producer** — `session.ts:75` sets `streaming: true` only on the live row, and `TranscriptView` (`session.ts:27-33`) exposes nothing else | §2.3 — `running := rows.some(r => r.streaming)`; §5.5 names the existing transcript subscription as the carrier. No new file; `session.ts` stays out of scope |
+| A thinking block has **no override id**, and `MessageRow.tsx:141` keys thoughts by array index — unstable across a streaming update | §2.3 — id is `${row.key}:think:${i}`, owned by `render.ts`; §8.4 test 14 clicks the Thinking button at position 1 and asserts the level did not move |
+| §9's "the fixture passes `level={MOST}` where needed" means editing **all 34** `mountTranscript` call sites | §8.6 — the default lives in the fixture **signature**: `mountTranscript(…, level = MOST)` |
+
+**Round-3 suggestions applied:** the work line needs **no CSS at all** (§3.4 —
+`className="turn-work qrow-text"` inherits the existing hover/press states from
+`seal.css:95-96`); the semaphore re-checks `state === 'loading'` so a queued
+request drops on close (§4.2); the `render.ts` memo Map is bounded (§8.1);
+`forcedOpen` is **deleted** from the resolver (§2.3) as a round-2 footgun;
+`callLabel` gains a `HIDDEN` guard in `tools.ts` (§3.4); the question-only work
+line **omits** the count clause (§3.4); an override made at 1 is not live after
+`1→3→1` (§2.6, test 9); `WU1` precedes `WU5` (§8.6); the e2e spec asserts a
+chosen level survives a `reload()` (§9); `dayChange`, `purpose` and `what` are
+owned by WU4 (§8.6).
 
 ## 0. The organising rule of rev 3
 
@@ -79,7 +106,12 @@ assertions; the control is usable in an archived session; "what ran" is
 humanised.
 
 **At rev 3 approval:** the work line's treatment is a rule in
-`src/styles/app.css` (not the bordered `.step` compromise).
+`src/styles/app.css` (not the bordered `.step` compromise). **Superseded in
+rev 4 by something strictly smaller:** Designer found that
+`className="turn-work qrow-text"` inherits the existing hover/press states from
+`seal.css:95-96` and needs **no CSS at all**. That is less change than was
+approved, so it needs no new sign-off — but it is recorded here because it
+removes the only reason to touch `app.css`.
 
 ## 1. Problem shape
 
@@ -149,8 +181,6 @@ export type ResolveInput = {
   overrides: Overrides        // already filtered through liveOverrides
   /** The turn is running, so its finished replies stay as shown. DERIVED, not stored. */
   running: boolean
-  /** This item contains the anchor a link led to. */
-  forcedOpen: boolean
   /** This row or item holds focus or a selection. */
   pinned: boolean
   id: string
@@ -160,9 +190,45 @@ export function turnOpen(level: number, overrides: Overrides, turnId: string): b
 export function turnFloor(level: number, overrides: Overrides, turnId: string, running: boolean): number
 ```
 
-`resolveOpen` = `overrides.get(id) ?? (forcedOpen || pinned || turnFloor(...) >= minLevel)`.
+`resolveOpen` = `overrides.get(id) ?? (pinned || turnFloor(...) >= minLevel)`.
+
+**`forcedOpen` is deliberately absent.** Rev 3 declared it although §6 says the
+anchor never enters the resolver — it was dead code *and* the exact round-2 weld
+that left a row open forever. Deleting the field is the guard; a reveal is an
+override in the level-tagged map (§6).
+
+### 2.3.1 Where the inputs come from
+
+| Input | Producer |
+|---|---|
+| `level` | `detailFor(sharedStore)` (§2.2) |
+| `overrides` | `liveOverrides(taggedMap, level)` (§2.6) |
+| **`running`** | **`rows.some(r => r.streaming)`** — the live row is the only row with `streaming: true` (`session.ts:75`); it is appended when a response starts and replaced when it finishes (`session.ts:139-146`), so the flag flips exactly with the turn |
+| `pinned` | `pinnedKeys(content)` sampled **pre-commit**, in `beforeFold` (§5.3) |
 
 `turnFloor` = `running ? Math.max(level, 2) : turnOpen(...) ? Math.max(level, 2) : 1`.
+
+Rev 3 declared `running` "derived from the live stream" and gave it **no
+producer**: `TranscriptView` (`session.ts:27-33`) carries only
+`{phase, rows, older, gap, replaced}`, and `Transcript` has no stream store. The
+row flag is the signal that is actually reachable, and it is exact.
+
+### 2.3.2 Item ids
+
+Stable ids, computed by `render.ts` (which emits the items), never by the view:
+
+| Item | id |
+|---|---|
+| the person's message / any row | `r:${row.key}` |
+| the turn's control (work line) | `turn:${turn.id}` |
+| a step's input / result | `i:${step.key}`, `p:${step.key}` |
+| **a thinking block** | **`${row.key}:think:${i}`** |
+
+The thinking id is `${row.key}:think:${i}` and not the array index alone
+(`MessageRow.tsx:141` keys thoughts by `i`): row keys are stable, and thinking
+blocks do not reorder within a row, so the id survives a streaming update. An
+index-only id would let an override open the wrong block or leak onto another
+row's thought.
 
 **The two inputs round 2 caught as leaks are now safe by construction:**
 
@@ -175,7 +241,8 @@ export function turnFloor(level: number, overrides: Overrides, turnId: string, r
   entries are **unreachable**, not merely cleared.
 
 **The monotonicity invariant, stated precisely** (Architect Q5), for a fixed
-`(overrides, pinned, forcedOpen, running)` set:
+`(overrides, pinned, running)` set — `forcedOpen` is not part of it (§2.3: the
+anchor is an override):
 
 1. **Emission is monotone in level.** `emitted(row, n) ⇒ emitted(row, n+1)`,
    because `turnOpen` is non-decreasing in `level` and a closed turn emits only
@@ -341,8 +408,11 @@ Content — the requirements' sample's phrasing (humanised, operator decision):
   has no NaN guard (`steps.ts:77-85`) while `stepsRow` filters
   `!Number.isNaN(t)`; a turn containing a Seal notice (`at: ''`) would otherwise
   print `NaN h NaN min`.
-- **count** — `stepsText`; omitted when the turn ran no tools, **said as
-  `no tools`** rather than leaving the line as bare duration.
+- **count** — `stepsText`; **omitted entirely when the turn ran no tools.** Rev
+  3 said `no tools`, but a question-only turn *did* do something (it asked), and
+  the adjacent `DecisionRow` already says what — so the clause is dropped rather
+  than printing an oddity next to a question. A thinking-only turn therefore
+  reads as `seal-coder worked 12 s` with no count, which is honest.
 - **what ran** — humanised from a small map (`read`, `ran`, `wrote`, …), falling
   back to the tool's own name.
 - **Every clause omitted rather than falsified** — never `0 steps`, never
@@ -361,19 +431,38 @@ Content — the requirements' sample's phrasing (humanised, operator decision):
 - Test: **a `SECRET_MANAGE` step contributes its name and nothing from its
   input** — pinning the gate at the new module rather than trusting it.
 
-**Treatment** — one rule in `src/styles/app.css` (operator decision; `seal.css`
-stays untouched). No existing class combination produces a subordinate faint
-one-line control: `.seal button` (`seal.css:32-33`) has no background or border
-reset, and `.step` (`:245`) is a bordered 32px surface card — the third card
-type this row must not be. The added rule gives a faint, indented,
-one-line control with a hover/press state, using the existing `.msg-meta`
-type scale. It is wrapped in `.clip`/`.nowrap` as `StepsRow`'s summary is.
+**Treatment — no CSS at all.** `className="turn-work qrow-text"` plus one base
+rule in `src/styles/app.css`:
+
+- **`qrow-text`** (`seal.css:274`) already gives a faint, borderless,
+  radius-4, transparent, left-aligned, ellipsised one-line control, and — the
+  part that cannot be had for free — it is already in the state list at
+  `seal.css:95-96`, so it inherits the app's `:hover`/`:active` treatment.
+  `app.css` loads after `seal.css` (`main.tsx:5-6`), so a later rule wins.
+- The `.turn-work` base rule carries the properties `qrow-text` does not set:
+  `display:flex; align-items:center; gap:6px; align-self:flex-start;
+  width:fit-content; max-width:100%; min-height:20px; margin-left:8px;
+  font-size:12px; line-height:16px; color:var(--faint); border-radius:4px`.
+  **`align-self:flex-start` and `width:fit-content` are not optional**: the row
+  is a stretched item in `Transcript.tsx:33`'s column flex, so without them the
+  hover fill becomes a full-width band.
+- **Focus is free** (`.seal button:focus-visible`, `seal.css:39`), so
+  constraint 6 holds without a rule.
+- The precedent for this shape is `seal.css`'s own `button.list-group`
+  (borderless, `font:inherit`, 12px, `var(--faint)`, left-aligned).
 
 It carries `aria-expanded`, `aria-controls` pointing at the turn's content, a
 **short** accessible name naming what it does (`"Turn work"`), and a
 description that **flips with state** (`"Show this turn's work"` /
 `"Show only the conversation of this turn"`). A long hint as the accessible
 *name* is poor for voice control and is announced on every press.
+
+**The chevron and the label are the only folded-vs-short cue**, and `▸` alone is
+subtle at 12px — stated because a no-work turn has no line at all, so "folded"
+is exactly "line present, chevron right".
+
+**`callLabel` gains a `HIDDEN` guard** (`tools.ts:64`): defence in depth, so a
+future tool added to `HIDDEN` cannot yield a label derived from its input.
 
 ### 3.5 Synthesized rows and "new since you last looked"
 
@@ -439,11 +528,26 @@ Auto-opening every result at position 3 means **mounting a row issues fetches**:
 - **A test-setup stub reports `isIntersecting: true` on observe**, so component
   tests exercise the mount→open path.
 - **Concurrency is capped by a module-level semaphore**, not per row: the burst
-  is per re-mount, so a per-row cap would not bound it (Architect Q).
+  is per re-mount, so a per-row cap would not bound it (Architect Q). The cap
+  value is **4**.
+- **A queued entry re-checks `state === 'loading'` before it issues**, so
+  `close()`/unmount **drops** queued work rather than merely discarding late
+  answers — otherwise a queue from a session the reader left survives
+  `SessionPage`'s remount and starves the current session's results
+  (Security round 3).
+- **The burst is already bounded in fact** by `place()`'s window (`INITIAL = 40`,
+  `BATCH = 10`) plus pinned rows, and a reveal is a bounded chain (a turn plus
+  one step). The semaphore is a second belt, not the only one — stated so its
+  value is understood as a tuning constant, not a correctness boundary.
 - A **browser test** proves the lazy path: a non-intersecting row does not fetch.
 - A deep link that targets a step inside a shortened result still opens and
   loads it on arrival, under the same rule and cap. A reload refetches (no
   cache); that is today's behaviour.
+
+**A shortened result over a size ceiling stays behind a click** even at position
+3 (Security round 3): "shows each step's full result" is met by the button being
+present and one click away, and an unbounded auto-fetch of a very large result is
+egress the reader did not ask for.
 
 ### 4.3 Settling
 
@@ -491,7 +595,13 @@ Then the render consumes the **committed** bundle — `renderRows` never samples
 `pinned` or reads overrides itself. The existing layout effect settles with a
 valid `prepared`, and one `redraw` re-measures so off-page stand-ins use the new
 level's heights. The memo keys on `version`, so the two calls are distinct
-entries, not a stale hit.
+entries. **(Architect round 3, wording):** the second call is in fact a memo
+*hit* under the same version, not a distinct entry — which is the correct
+outcome, since identical rows and identical keys make
+`fix(keys, range.current)` round-trip and §5.1 step 4's re-anchor stays valid.
+Because `version` is in the key, a fold forces every turn to recompute rather
+than serve pre-fold rows. Stated so an implementer does not insert a pointless
+version bump between the two calls.
 
 **Required order, never reordered:**
 `beforeFold` [`remember` → `prepare` → render → re-anchor → clear] →
@@ -638,6 +748,13 @@ a memo keyed on the `Turn` object misses for every turn. Memoise **per
 not reuse a row drawn under the old one. Never hash override ids: they embed
 model-authored `tool_use` ids.
 
+**The Map is bounded**: cleared when the session changes (`renderRows` is given
+the session id, and `render.ts` keeps one Map per session, dropping the previous
+one), so it cannot grow across every session viewed in a tab (Security round 3).
+`turn.id` is only a bucket, so a colliding bucket yields a reference mismatch
+and recomputes — it is never a correctness boundary. `turn.id` derives from the
+server-generated row key, never from a model-authored `tool_use` id.
+
 ### 8.2 Changed
 
 `messages.ts` (one union member; `purpose`/`what`; `dayChange`) ·
@@ -653,6 +770,10 @@ tagged overrides) · `PageHead.tsx` (threads the control) ·
 `src/test/browser/transcriptFixture.tsx` (level channel, `makeTurns`,
 stand-in reader, `finish()`) · `window.ts` (only if test 11 requires a guard;
 stated in WU4).
+
+**The fixture's default lives in its signature** —
+`mountTranscript(rows, height, older, place, seen, slim, level = MOST)` — so the
+34 existing mounts stay genuinely untouched (§9) rather than all being edited.
 
 **Not changed**: `src/styles/seal.css`, `?ui=old`, any Haskell, the wire.
 
@@ -673,16 +794,23 @@ stated in WU4).
    a step open at position 1.
 6. `turnWorkParts`: with steps; without steps; a failed turn; a question; **a
    turn with `at: ''` omits the duration, never `NaN`**; a single-row turn omits
-   it; a thinking-only turn reads `no tools`.
+   it; a thinking-only turn has no count clause; **a question-only turn's whole
+   string is pinned** (PM round 3 — so a later clause reorder is caught), and
+   that string carries no count clause (§3.4); the turn's sender is the turn's
+   **first** agent sender, fixed here so WU3 does not guess (PM round 3).
 7. **Never-folded**: decisions, failures, notes, stopped notes,
    `purpose:'repo'`, `what:'skill'` identical at 1, 2 and 3 — asserted on
    `renderRows` output; every never-folded row carries its marker; **a skill
    preamble is emitted but closed at 1–2 and open at 3**.
-8. `labels.ts`: a `SECRET_MANAGE` step contributes its name and nothing from its
-   input; a 10 KB tool name is bounded by `oneLine`.
+8. `labels.ts`: **assert on the composed work-line string** with a sentinel
+   secret in a `SECRET_MANAGE` step's input, so "nothing from its input" is a
+   positive check rather than an absence (Security round 3); a 10 KB tool name
+   is bounded by `oneLine`; `callLabel`'s new `HIDDEN` guard holds.
 9. `createDetail`: clamp; `kept:false`; cross-tab `onChange`; `choose` at the
    current level is a no-op; a fresh `createDetail` reads the level back;
-   **a stale-tagged map reveals nothing**.
+   **a stale-tagged map reveals nothing**; **an override made at position 1 is
+   not live after `1→3→1`** (Security round 3: retire-by-tag is one-way, so the
+   wholesale replacement must be asserted, not assumed).
 10. `newBelow`: synthesized rows skipped by `countNew`/`firstNew`/`markSeen`.
 11. `place`/`fix` with a vanished first/last key (the snap defect), and the
     re-anchor's both-endpoint rule.
@@ -695,7 +823,11 @@ stated in WU4).
     named; **short name + per-position description**; `title` present.
 14. `MessageRow` at 1/2/3: thinking closed/closed/open; model+token spans only
     at 3; **timestamp absent on a non-first row at 1–2, present at 3**;
-    `RowTools` present at every position.
+    `RowTools` present at every position; **clicking the Thinking button at
+    position 1 opens that block and leaves the level unchanged** (CTO round 3 —
+    Done-when 6 names a thinking block's own toggle, and rev 3 had no test that
+    could fail for it).
+
 15. `StepsRow` at 1/2/3 and with an individual override.
 16. A turn at 1: `you` → work line → `final`; opening the work line reveals the
     rows **without changing the level**; closing it at 3 returns the turn to its
@@ -752,6 +884,14 @@ Order: WU1, WU2, WU3, WU5, WU6 in parallel; WU4 after WU2/WU3 (it owns the
 union widening **and** the two branches that break with it, so it alone passes
 `make check`); WU7 after WU4/WU6; WU8 last.
 
+**Corrected in rev 4:** **WU1 before WU5** — `DetailControl` needs `Detail`,
+`MOST` and `HINTS`, so they are not independent (CTO round 3). WU2, WU3 and
+WU6 remain parallel.
+
+**Ownership settled:** `messages.ts`'s `purpose`/`what`/`dayChange` belong to
+**WU4** (they are that file's edits), so WU7 never touches the union file. The
+thinking override id belongs to `render.ts` (WU4), not `MessageRow`.
+
 ## 9. Existing suites
 
 `Transcript.browser.test.tsx`, `messages.test.ts`, `MessageRow.test.tsx`,
@@ -783,6 +923,10 @@ same kind of thing. Per operator decision:
 - the visual references change: `npm run test:visual` then
   `npm run visual:approve`, with the changed scenes listed in the PR — **and
   the narrow-width control scene is an explicit approval item** (test 25).
+- **the e2e spec asserts a chosen position survives `page.reload()`**
+  (`chooseDetail(3)` → reload → button 3 still `aria-pressed`): test 9 proves
+  the store round-trips, but nothing else proves the click reaches
+  `sharedStore` (CTO round 3).
 
 ## 10. Verification
 
