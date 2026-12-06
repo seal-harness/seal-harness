@@ -204,6 +204,7 @@ library
         Seal.Command.Agent
         Seal.Command.Background
         Seal.Command.Machine
+        Seal.Profile.Types
         Seal.Command.AccessControl
         Seal.Command.Call
         Seal.Command.New
@@ -661,6 +662,7 @@ test-suite tests
         Seal.Command.AgentSpec
         Seal.Command.BackgroundSpec
         Seal.Command.MachineSpec
+        Seal.Profile.AnalyseSpec
         Seal.Command.CallSpec
         Seal.Command.AccessControlSpec
         Seal.Command.ChannelSpec
