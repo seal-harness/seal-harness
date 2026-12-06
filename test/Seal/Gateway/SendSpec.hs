@@ -28,6 +28,7 @@ import Data.Default (def)
 import Data.Foldable (for_)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.List (findIndex)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text.Encoding qualified as TE
 import Data.Text (Text)
@@ -94,7 +95,8 @@ import Seal.Security.Vault (VaultHandle)
 import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
-import Seal.Session.Lock (newReplyRegistry, newSessionLocks, sessionTurnInFlight, withSessionLock)
+import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
+import Seal.Session.Lock (newReplyRegistry, newSessionLocks, replySubscribe, sessionTurnInFlight, withSessionLock)
 import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, isAborted, setSessionAbort)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
@@ -248,6 +250,29 @@ harnessStatus (BeActivity _ v) = do
   A.String status <- KeyMap.lookup (fromText "status") o
   pure status
 harnessStatus _ = Nothing
+
+-- | The kind of an activity event: @"harness-status"@, @"reply-delivered"@,
+-- @"tool-call"@, ...
+activityKind :: BrokerEvent -> Maybe T.Text
+activityKind (BeActivity _ v) = do
+  o <- asObject v
+  A.String k <- KeyMap.lookup (fromText "kind") o
+  pure k
+activityKind _ = Nothing
+
+-- | Whether this event is the bracket's reply-delivered signal.
+isDelivered :: BrokerEvent -> Bool
+isDelivered e = activityKind e == Just "reply-delivered"
+
+-- | The bracket's order, stated once: the idle signal comes before the
+-- reply-delivered signal.
+idleBeforeReply :: [T.Text] -> Bool
+idleBeforeReply xs =
+  case (position "status:idle", position "reply-delivered") of
+    (Just a, Just b) -> a < b
+    _                -> False
+  where
+    position want = findIndex (== want) xs
 
 -- | A @turn@ activity as (turn id, state, outcome).
 turnFrame :: BrokerEvent -> Maybe (T.Text, T.Text, Maybe T.Text)
@@ -890,6 +915,66 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       field "turnId" (sendOutcomeJsonForTurn "t_9" SendAssistant) `shouldBe` Just (A.String "t_9")
       field "turnId" (sendOutcomeJsonForTurn "t_9" (SendAnswer "yes")) `shouldBe` Nothing
 
+  -- Characterises the order inside the turn-end bracket, which existed before
+  -- the context warning was inserted. Its value is that it FAILS if that
+  -- insertion reorders the idle signal, the reply fan-out or the end-of-turn
+  -- hook. Written and green BEFORE the insertion.
+  describe "turn-end bracket ordering" $ do
+    it "signals idle, then reply-delivered, and fans the reply to a channel" $
+      withSystemTempDirectory "seal-bracket-order" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260701-140000-201"
+        recorded <- newIORef ([] :: [CompletionRequest])
+        firstRef <- newIORef True
+        let resolve _ =
+              pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (e :)) (pure ())
+        -- sdBroker is Nothing by default in this harness, so it MUST be set:
+        -- otherwise no activity is ever delivered and the assertions below
+        -- would pass vacuously.
+        sentRef <- newIORef ([] :: [T.Text])
+        let handle = ChannelHandle
+              { chLabel = "telegram"
+              , chSend = \t -> modifyIORef' sentRef (t :)
+              , chSendError = \_ -> pure ()
+              , chSendChunk = \_ -> pure ()
+              , chSendWithId = \_ -> pure Nothing
+              , chEditMessage = Nothing
+              , chDeleteMessage = Nothing
+              , chPrompt = \_ -> pure (Left Deferred)
+              , chPromptSecret = \_ -> pure (Left Deferred)
+              , chStreaming = False
+              , chReadSecret = pure Nothing
+              , chReceive = pure (Nothing, "")
+              , chLastChatId = pure Nothing
+              }
+        _ <- replySubscribe (sdReplies baseDeps) handle sid
+        let sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        -- reply-delivered is the bracket's last step, so its arrival means the
+        -- block ran to completion.
+        finished <- waitFor 5000000 (readIORef eventsRef) (any isDelivered)
+        finished `shouldBe` True
+        events <- reverse <$> readIORef eventsRef
+        -- The two bracketed signals, in emission order.
+        let labels = concatMap labelOf events
+            labelOf e = case harnessStatus e of
+              Just st -> ["status:" <> st]
+              Nothing -> maybe [] pure (activityKind e)
+        labels `shouldSatisfy` idleBeforeReply
+        -- And the reply reached the subscribed channel exactly once. Two
+        -- sends is correct: the reply, plus the cross-channel mirror of the
+        -- user's own message ("[web] hello"), which is existing behaviour.
+        sends <- readIORef sentRef
+        let replies = [ t | t <- sends, not ("[web]" `T.isPrefixOf` t) ]
+        length replies `shouldBe` 1
   describe "handleSend idle broadcast on turn death" $ do
     it "broadcasts idle (not just thinking) when the provider throws a synchronous exception" $
       withSystemTempDirectory "seal-send" $ \tmp -> do
