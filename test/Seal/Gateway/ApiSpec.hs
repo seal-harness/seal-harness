@@ -35,7 +35,7 @@ import Network.Wai
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, emptyPermissions, findExecutable
-  , listDirectory, setOwnerReadable, setOwnerWritable, setPermissions )
+  , getFileSize, listDirectory, setOwnerReadable, setOwnerWritable, setPermissions )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
@@ -55,7 +55,7 @@ import Seal.Command.Skill (skillCommandSpec)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerModels, saveRuntimeConfig)
 import Seal.Config.Paths
   ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
-  , sessionWorkdir, sshAgentsDir, vaultFilePath )
+  , sessionStatusPath, sessionWorkdir, sshAgentsDir, vaultFilePath )
 import Seal.Config.Machines (machineNameText, mkMachineName)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -100,6 +100,7 @@ import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Exec.WorkdirFs (StubEntry (..), mkInMemWorkdirFs)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Security.Vault.Age (VaultError (..))
+import Seal.TestHelpers.BlockingProvider (BlockingProvider (..))
 import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
@@ -108,6 +109,7 @@ import Seal.TestHelpers.ApiTestHarness
   ( ApiTestEnv (..), defaultApiTestOptions, noOllamaReadiness, runApiTestLocal )
 import Options.Applicative (info)
 import Seal.Session.Lock (newSessionLocks, newReplyRegistry, replySubscribe)
+import Seal.Transcript.InFlight (turnInFlightPath)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, newSessionAbortRegistry)
 import Seal.Tools.Exec.FileExplorer (mkFailClosedFileExplorer)
 import Seal.ISA.RepeatDetect (SessionRepeatRegistry, newSessionRepeatRegistry)
@@ -202,6 +204,29 @@ bodyField k body = case A.decode body of
 
 lookupK :: T.Text -> KeyMap.KeyMap A.Value -> Maybe A.Value
 lookupK key = KeyMap.lookup (Key.fromText key)
+
+-- | The status words of the @statusSections@ groups, in the order sent.
+groupsOf :: [A.Value] -> [T.Text]
+groupsOf = map (\v -> case v of
+  A.Object o -> case KeyMap.lookup (Key.fromText "status") o of
+    Just (A.String w) -> w
+    _ -> error ("statusSections group without a status: " ++ show v)
+  _ -> error ("statusSections group is not an object: " ++ show v))
+
+-- | Every @(session id, sessionStatus)@ pair carried by the @statusSections@
+-- groups, in the order sent.
+sessionWordsOf :: [A.Value] -> [(T.Text, T.Text)]
+sessionWordsOf = concatMap (\v -> case v of
+  A.Object o -> case KeyMap.lookup (Key.fromText "sessions") o of
+    Just (A.Array ss) -> map pair (V.toList ss)
+    _ -> error ("statusSections group without sessions: " ++ show v)
+  _ -> error ("statusSections group is not an object: " ++ show v))
+  where
+    pair (A.Object s) = case ( KeyMap.lookup (Key.fromText "id") s
+                             , KeyMap.lookup (Key.fromText "sessionStatus") s ) of
+      (Just (A.String i), Just (A.String w)) -> (i, w)
+      _ -> error ("session without id/sessionStatus: " ++ show (A.Object s))
+    pair v = error ("session is not an object: " ++ show v)
 
 -- | Predicate: the 'Value' is a JSON array.
 isJustArray :: Maybe A.Value -> Bool
@@ -636,6 +661,36 @@ mkCorruptRepoRegistryHandle = pure RepoRegistryHandle
   { rrhList   = pure (Left "corrupt repos.toml: parse error")
   , rrhMutate = \_ -> pure (Right ())
   }
+
+-- | A total, bounded snapshot of everything under a root: the sorted list of
+-- @(path-relative-to-root, size)@ for every regular file, plus a @-1@ sentinel
+-- entry for every directory (so creating or removing even an empty directory
+-- shows up in the comparison). A missing root snapshots as @[]@. Sizes are
+-- byte sizes only — no mtimes — so the comparison is stable across
+-- filesystems while still catching any created, removed or rewritten file.
+snapshotTree :: FilePath -> IO [(FilePath, Integer)]
+snapshotTree root = sort <$> go ""
+  where
+    go rel = do
+      let dir = if null rel then root else root </> rel
+      exists <- doesDirectoryExist dir
+      if not exists
+        then pure []
+        else do
+          entries <- listDirectory dir
+          concat <$> mapM (entryOf rel) entries
+
+    entryOf rel e = do
+      let relE = if null rel then e else rel </> e
+          full = root </> relE
+      isFile <- doesFileExist full
+      if isFile
+        then do
+          sz <- getFileSize full
+          pure [(relE, fromIntegral sz)]
+        else do
+          kids <- go relE
+          pure ((relE, -1) : kids)
 
 -- | Poll an IO action until the predicate holds, or timeout after the
 -- given microseconds (retrying every 10ms).
@@ -2929,6 +2984,106 @@ spec = describe "Seal.Gateway.API" $ do
           lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
         other -> error ("unexpected lists body: " ++ show other)
 
+  it "GET /api/lists carries statusSections (all four reachable) and a per-session sessionStatus" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+          fixtures =
+            [ ("20260703-090000-101", "active" :: T.Text)
+            , ("20260703-090000-102", "backlog")
+            , ("20260703-090000-103", "done")
+            , ("20260703-090000-104", "canceled") ]
+      forM_ fixtures $ \(sidTxt, word) -> do
+        let sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+            meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+                     Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                     Nothing
+                     (UTCTime (fromGregorian 2026 7 3) 0)
+                     (UTCTime (fromGregorian 2026 7 3) 0) False False
+        createDirectoryIfMissing True (sessionDir paths sid)
+        saveSessionMeta paths meta
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= word ]))
+        st <- runAppStatus app req
+        st `shouldBe` 200
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) ->
+          case lookupK "statusSections" o of
+            Just (A.Array groups) -> do
+              -- One group per status present, in settableStatuses order.
+              groupsOf (V.toList groups) `shouldBe` map snd fixtures
+              -- Every session sits in its own status group, carrying the
+              -- matching per-session word: the projection is total.
+              sessionWordsOf (V.toList groups) `shouldBe` fixtures
+            other -> error ("unexpected statusSections: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists: a legacy-marker session is in archivedSessions AND under done" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260703-090000-201"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+                   Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                   Nothing
+                   (UTCTime (fromGregorian 2026 7 3) 0)
+                   (UTCTime (fromGregorian 2026 7 3) 0) False False
+      saveSessionMeta paths meta
+      writeFile (sdir </> "archived") ""
+      deps <- mkDepsFor paths
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          -- The previous app's Archived list: marker-derived, unchanged.
+          case lookupK "archivedSessions" o of
+            Just (A.Array xs) -> length xs `shouldBe` 1
+            other -> error ("unexpected archivedSessions: " ++ show other)
+          -- The new rail's Done group, from the status read (which falls back
+          -- to the marker when no status file exists).
+          case lookupK "statusSections" o of
+            Just (A.Array groups) ->
+              (sidTxt, "done" :: T.Text) `elem` sessionWordsOf (V.toList groups) `shouldBe` True
+            other -> error ("unexpected statusSections: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
+  it "GET /api/lists: a session marked done in the new app does NOT appear in archivedSessions" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260703-090000-202"
+          sid = case mkSessionId sidTxt of Right x -> x; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web"
+                   Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                   Nothing
+                   (UTCTime (fromGregorian 2026 7 3) 0)
+                   (UTCTime (fromGregorian 2026 7 3) 0) False False
+      saveSessionMeta paths meta
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      req <- testPut ["api", "sessions", sidTxt, "status"]
+        (A.encode (A.object [ "status" .= ("done" :: T.Text) ]))
+      st <- runAppStatus app req
+      st `shouldBe` 200
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          -- No marker was written, so the previous app's Archived list is
+          -- untouched: the status is invisible to it, by design.
+          lookupK "archivedSessions" o `shouldBe` Just (A.Array mempty)
+          case lookupK "statusSections" o of
+            Just (A.Array groups) ->
+              (sidTxt, "done" :: T.Text) `elem` sessionWordsOf (V.toList groups) `shouldBe` True
+            other -> error ("unexpected statusSections: " ++ show other)
+        other -> error ("unexpected lists body: " ++ show other)
+
   it "PUT /api/sessions/<sid>/archived with archived:false unarchives (removes marker, returns to /sessions)" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -2968,6 +3123,270 @@ spec = describe "Seal.Gateway.API" $ do
       (A.encode (A.object [ "other" .= (1 :: Int) ]))
     status <- runAppStatus app req
     status `shouldBe` 400
+
+  -- ── PUT /api/sessions/<sid>/status (WU2) ───────────────────────────────
+  -- The sidebar's status writer. Contract: the id is validated BEFORE the
+  -- body is read, the rejected status word is never echoed, 404 means
+  -- "no session.json" and nothing else (a disk write failure is a 500), and
+  -- an invalid id writes nothing anywhere under the state tree.
+  describe "PUT /api/sessions/<sid>/status" $ do
+    -- A session on disk under a fresh state dir, plus an app wired to it.
+    let withSession body = withSystemTempDirectory "seal-status" $ \stateDir -> do
+          let paths = fakePaths { spState = stateDir }
+              sidTxt = "20260702-090000-101"
+              sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+              sdir = sessionDir paths sid
+              meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                       Nothing
+                       (UTCTime (fromGregorian 2026 7 2) 0)
+                       (UTCTime (fromGregorian 2026 7 2) 0) False False
+          createDirectoryIfMissing True sdir
+          saveSessionMeta paths meta
+          deps <- mkDepsFor paths
+          body paths sidTxt sid sdir (apiApp deps)
+
+    it "round-trips each of the four words and writes it to disk" $
+      withSession $ \paths sidTxt sid _ app ->
+        forM_ [ "active" :: T.Text, "backlog", "done", "canceled" ] $ \word -> do
+          req <- testPut ["api", "sessions", sidTxt, "status"]
+            (A.encode (A.object [ "status" .= word ]))
+          (status, respBody) <- runAppBody app req
+          status `shouldBe` 200
+          case A.decode respBody :: Maybe A.Value of
+            Just (A.Object o) -> do
+              lookupK "ok" o `shouldBe` Just (A.Bool True)
+              lookupK "sessionStatus" o `shouldBe` Just (A.String word)
+            other -> expectationFailure ("unexpected status body: " <> show other)
+          -- The write contract is the word plus a trailing newline.
+          BC.readFile (sessionStatusPath paths sid)
+            `shouldReturn` BC.pack (T.unpack word ++ "\n")
+
+    it "writes active over an existing backlog status file (active is a real write)" $
+      withSession $ \paths sidTxt sid _ app -> do
+        BC.writeFile (sessionStatusPath paths sid) "backlog\n"
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= ("active" :: T.Text) ]))
+        status <- runAppStatus app req
+        status `shouldBe` 200
+        BC.readFile (sessionStatusPath paths sid) `shouldReturn` "active\n"
+
+    it "returns 400 for an unknown word, a wrong case, a missing field and a non-string field" $
+      withSession $ \paths sidTxt sid _ app -> do
+        forM_ [ A.object [ "status" .= ("icebox" :: T.Text) ]
+              , A.object [ "status" .= ("Backlog" :: T.Text) ]
+              , A.object [ "other" .= (1 :: Int) ]
+              , A.object [ "status" .= (42 :: Int) ]
+              , A.object [ "status" .= A.Null ]
+              ] $ \payload -> do
+          req <- testPut ["api", "sessions", sidTxt, "status"] (A.encode payload)
+          status <- runAppStatus app req
+          status `shouldBe` 400
+        -- No rejected word ever reached the disk.
+        doesFileExist (sessionStatusPath paths sid) `shouldReturn` False
+
+    it "rejects unparseable JSON with 400" $
+      withSession $ \_ sidTxt _ _ app -> do
+        req <- testPut ["api", "sessions", sidTxt, "status"] "{not json"
+        runAppStatus app req `shouldReturn` 400
+
+    it "returns 404 when the session has no session.json" $ do
+      app <- mkApp
+      req <- testPut ["api", "sessions", "20260702-090000-999", "status"]
+        (A.encode (A.object [ "status" .= ("done" :: T.Text) ]))
+      runAppStatus app req `shouldReturn` 404
+
+    it "returns 500 (never 404) when the status write fails" $
+      withSession $ \paths sidTxt sid _ app -> do
+        -- A directory where the status file goes: 'renameFile' cannot
+        -- replace a directory with a regular file, so the write fails for
+        -- real. This must surface as 500, not as the 404 "session not
+        -- found" that would be a fabricated fact about the session.
+        createDirectoryIfMissing True (sessionStatusPath paths sid)
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= ("done" :: T.Text) ]))
+        (status, respBody) <- runAppBody app req
+        status `shouldBe` 500
+        bodyCode respBody `shouldBe` Just "internal"
+
+    it "returns 413 when the body exceeds the cap" $
+      withSession $ \_ sidTxt _ _ app -> do
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= T.replicate 400 "a" ]))
+        runAppStatus app req `shouldReturn` 413
+
+    it "validates the id before reading the body: a traversal id writes nothing" $
+      withSystemTempDirectory "seal-status-trav" $ \stateDir -> do
+        let paths = fakePaths { spState = stateDir }
+        deps <- mkDepsFor paths
+        let app = apiApp deps
+        createDirectoryIfMissing True (spState paths </> "sessions")
+        treeBefore <- snapshotTree stateDir
+        forM_ [ "..%2f..%2f..%2fetc" :: T.Text, "..", ".", "/etc/passwd", "a%00b" ] $ \bad -> do
+          req <- testPut ["api", "sessions", bad, "status"]
+            (A.encode (A.object [ "status" .= ("done" :: T.Text) ]))
+          st <- runAppStatus app req
+          st `shouldBe` 400
+        treeAfter <- snapshotTree stateDir
+        treeAfter `shouldBe` treeBefore
+
+    it "answers 400 (not 413) for an invalid id with an oversized body: the id is checked first" $
+      -- The observable consequence of validating the id before the body:
+      -- with an over-cap body, a bad id must still be a 400. If the body were
+      -- read (and capped) first, this would be a 413.
+      withSystemTempDirectory "seal-status-order" $ \stateDir -> do
+        deps <- mkDepsFor fakePaths { spState = stateDir }
+        let app = apiApp deps
+        req <- testPut ["api", "sessions", "..", "status"]
+          (A.encode (A.object [ "status" .= T.replicate 400 "a" ]))
+        runAppStatus app req `shouldReturn` 400
+
+    it "a literal-slash traversal id is a 404 at route match, not a 400" $ do
+      -- WAI splits pathInfo on a literal '/', so "../../etc" has more path
+      -- segments than the route matches and never reaches the handler.
+      -- Asserted so the two failure modes stay distinguishable.
+      app <- mkApp
+      req <- testPut ["api", "sessions", "..", "..", "etc", "status"]
+        (A.encode (A.object [ "status" .= ("done" :: T.Text) ]))
+      runAppStatus app req `shouldReturn` 404
+
+    it "never echoes a rejected 256-byte status word into the body" $
+      withSession $ \_ sidTxt _ _ app -> do
+        let canary = T.replicate 256 "x"
+        req <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= canary ]))
+        (status, respBody) <- runAppBody app req
+        status `shouldBe` 413
+        TE.decodeUtf8 (BL.toStrict respBody) `shouldNotSatisfy` T.isInfixOf canary
+
+    it "a short unknown status word is never echoed into the body or the log" $
+      withSession $ \_ sidTxt _ _ app -> do
+        let canary = "icebox-canary-8f3a"
+        (_, logLines) <- withCaptureGlobalLogger $ do
+          req <- testPut ["api", "sessions", sidTxt, "status"]
+            (A.encode (A.object [ "status" .= (canary :: T.Text) ]))
+          (status, respBody) <- runAppBody app req
+          status `shouldBe` 400
+          TE.decodeUtf8 (BL.toStrict respBody) `shouldNotSatisfy` T.isInfixOf canary
+        logLines `shouldSatisfy` not . any (T.isInfixOf canary)
+
+    it "mid-turn: setting a status lets the turn still complete" $
+      withSystemTempDirectory "seal-status-midturn" $ \tmp -> do
+        let stateRoot = tmp </> "state"
+            configRoot = tmp </> "config"
+            paths = SealPaths { spHome = tmp, spState = stateRoot, spConfig = configRoot
+                              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        createDirectoryIfMissing True stateRoot
+        createDirectoryIfMissing True configRoot
+        ensureConfigRepo configRoot
+        let repo = openConfigRepo configRoot
+        backends <- newBackends (SealPaths { spHome = configRoot, spState = stateRoot
+                                           , spConfig = configRoot
+                                           , spKeys = configRoot </> "keys"
+                                           , spCache = configRoot </> "cache" })
+                     repo nullEmbeddingBackend
+        wakeMutex <- newSessionWakeMutex
+        tabsH <- newTabsHandle
+        reg <- newHarnessRegistry
+        tmuxR <- mkRealTmuxRunner
+        askReply <- newAskReplyStore 0
+        approvals <- newApprovalCache
+        testReplies <- newReplyRegistry
+        testLocks <- newSessionLocks
+        testLog <- testSealLogger
+        execCache <- newSessionExecCache
+        attachmentStore <- newAttachmentStore
+        blockMVar <- newEmptyMVar
+        let sidTxt = "20260702-090000-202"
+            sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+            meta0 = fakeMeta { smId = sid }
+            resolveStub :: SessionMeta -> IO (Either T.Text (SomeProvider, ModelId))
+            resolveStub _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "llama3.2"))
+        saveSessionMeta paths meta0
+        activeRef <- newIORef meta0
+        uiState <- newUiStateHandle paths
+        vaultRef <- newIORef (Nothing :: Maybe VaultHandle)
+        mgr <- newManager defaultManagerSettings
+        cntRef <- newIORef 0
+        let rt = VaultRuntime { vrPaths = paths, vrConfigPath = configRoot </> "config.toml", vrHandleRef = vaultRef }
+            pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt
+                                 , prManager = mgr, prCallCounter = cntRef
+                                 , prOllamaReadiness = noOllamaReadiness }
+            sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
+            sendDeps = SendDeps
+              { sdPaths = paths
+              , sdVault = rt
+              , sdTurnComplete = \_ _ -> pure ()
+              , sdRepoReg = fakeRepoRegistryHandle
+              , sdAgentReg = fakeAgentRegH
+              , sdProvider = pr
+              , sdSession = sr
+              , sdBackends = backends
+              , sdConfigRepo = repo
+              , sdPreprocess = emptyChain
+              , sdRegistry = mkRegistry []
+              , sdResolve = resolveStub
+              , sdAutonomy = Policy.Full
+              , sdBroker = Nothing
+              , sdHarnessRegistry = reg
+              , sdTmuxRunner = tmuxR
+              , sdHttpManager = Nothing
+              , sdAskReply = askReply
+              , sdApprovals = approvals
+              , sdReplies = testReplies
+              , sdLocks = testLocks
+              , sdAbortReg = testAbortReg
+              , sdRepeatReg = testRepeatReg
+              , sdTabsHandle = tabsH
+              , sdLogger = testLog
+              , sdIsRemote = False
+              , sdExecCache = execCache
+              , sdRemoteRunner = Nothing
+              , sdHostKeyAdoption = Nothing
+              , sdAttachments = attachmentStore
+              , sdMkWorker = Nothing
+              , sdResolveProviderOverride = Nothing
+              , sdMkWorkerStubDepth = 2
+              , sdWakeMutex = wakeMutex
+              , sdEnableIdleWake = True
+              , sdOnTurnFailure = Nothing
+              , sdOnProviderAnswered = Nothing
+              }
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps
+              { adSessionRuntime = sr
+              , adTabsHandle = tabsH
+              , adHarnessRegistry = reg
+              , adAgentDefs = bAgentDefs backends
+              , adSkills = bSkills backends
+              , adOllamaReadiness = noOllamaReadiness
+              , adUiState = uiState
+              , adSend = Just sendDeps
+              , adAgentRegistry = fakeAgentRegH
+              , adConfigRepo = repo
+              , adVault = rt
+              , adPaths = paths
+              , adAbortReg = testAbortReg
+              }
+            app = apiApp deps
+            mark = turnInFlightPath (sessionDir paths sid)
+        sendReq <- testPost ["api", "sessions", sidTxt, "send"]
+          (A.encode (A.object [ "message" .= ("hello" :: T.Text) ]))
+        (sendStatus, _) <- runAppBody app sendReq
+        sendStatus `shouldBe` 200
+        -- The provider is blocked: the turn is in flight.
+        waitForPoll 2000000 (doesFileExist mark) id `shouldReturn` True
+        -- Change the status mid-turn. A status is a label, not a tab
+        -- operation and not a turn operation: the turn must survive.
+        statusReq <- testPut ["api", "sessions", sidTxt, "status"]
+          (A.encode (A.object [ "status" .= ("backlog" :: T.Text) ]))
+        (statusSt, _) <- runAppBody app statusReq
+        statusSt `shouldBe` 200
+        BC.readFile (sessionStatusPath paths sid) `shouldReturn` "backlog\n"
+        -- Release the provider; the turn completes and writes its reply.
+        putMVar blockMVar ()
+        waitForPoll 5000000 (doesFileExist mark) not `shouldReturn` True
+        entries <- BC.readFile (sessionDir paths sid </> "entries.jsonl")
+        TE.decodeUtf8Lenient entries `shouldSatisfy` T.isInfixOf "done"
 
   it "PUT /api/sessions/<sid>/prompt returns 200 when the session exists" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do

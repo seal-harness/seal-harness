@@ -22,13 +22,20 @@ import GHC.Generics (Generic)
 
 -- | The partitioned snapshot. Haskell record fields use the @lsw@ prefix;
 -- the 'ToJSON' instance drops it (wire keys: @tabs@, @recentSessions@,
--- @archivedSessions@, @tabSessions@, @thinkingSessionIds@,
--- @workingSessionIds@, @needsYouSessionIds@, @failedSessionIds@).
+-- @archivedSessions@, @tabSessions@, @statusSections@,
+-- @thinkingSessionIds@, @workingSessionIds@, @needsYouSessionIds@,
+-- @failedSessionIds@).
 data ListsSnapshotWire = ListsSnapshotWire
   { lswTabs             :: [A.Value]
   , lswRecentSessions   :: [A.Value]
   , lswArchivedSessions :: [A.Value]
   , lswTabSessions      :: [A.Value]
+  , lswStatusSections   :: [(Text, [A.Value])]
+    -- ^ The status projection: @(status wire word, sessions)@ pairs in
+    -- 'Seal.Session.Status.settableStatuses' order, empty groups omitted. A
+    -- __total__ projection by status (tab or no tab), so a rail grouping from
+    -- it alone cannot lose a session; it deliberately overlaps
+    -- 'lswTabSessions' and 'lswRecentSessions'.
   , lswThinkingSessionIds :: [Text]
   , lswWorkingSessionIds :: [Text]
     -- ^ Sessions with a turn under way, also while it waits for a person.
@@ -44,6 +51,8 @@ instance ToJSON ListsSnapshotWire where
     , "recentSessions"   .= lswRecentSessions s
     , "archivedSessions" .= lswArchivedSessions s
     , "tabSessions"      .= lswTabSessions s
+    , "statusSections"   .= [ object [ "status" .= w, "sessions" .= ss ]
+                            | (w, ss) <- lswStatusSections s ]
     , "thinkingSessionIds" .= lswThinkingSessionIds s
     , "workingSessionIds" .= lswWorkingSessionIds s
     , "needsYouSessionIds" .= lswNeedsYouSessionIds s

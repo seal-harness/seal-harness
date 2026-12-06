@@ -1,7 +1,7 @@
 import type { Ports } from '../ports'
 import { arr, DecodeError, nullable, num, obj, str } from '../decode'
 import type { SendReply } from '../sessions/commands'
-import { lists, type Lists } from '../wire/session'
+import { lists, type Lists, type ParkingStatus } from '../wire/session'
 import { request, type Result } from './client'
 
 export const getLists = (ports: Ports): Promise<Result<Lists>> =>
@@ -62,6 +62,14 @@ export const listProviderModels = (ports: Ports): Promise<Result<ProviderModels[
 /** Archive a session, or bring it back. */
 export const setArchived = (ports: Ports, sessionId: string, archived: boolean): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/archived`, body: { archived } }, (v) => v)
+
+/**
+ * Set the status a person chose for a session (active, backlog, done,
+ * canceled). A local metadata write against this gateway — no new destination,
+ * and nothing about the session's transcript or its tab.
+ */
+export const setSessionStatus = (ports: Ports, sessionId: string, status: ParkingStatus): Promise<Result<unknown>> =>
+  request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/status`, body: { status } }, (v) => v)
 
 /** Whether the session has a turn running, from its state route. */
 export const getTurnRunning = (ports: Ports, sessionId: string): Promise<Result<boolean>> =>

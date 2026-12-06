@@ -29,6 +29,7 @@ module Seal.Gateway.Send
   , setupRepoInput
   , validateSetupRepoArgs
   , ensureTabForSession
+  , handlePromotionResult
   , handleAnswerDelivery
   , handleAnswerTextDelivery
   , parseAnswerBody
@@ -131,7 +132,8 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import qualified Seal.Security.Policy as Policy (AutonomyLevel (..))
 import Seal.Session.ExecCache (SessionExecCache)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
-import Seal.Session.Store (SessionRuntime (..))
+import Seal.Session.Store (SessionRuntime (..), readSessionStatus, updateSessionStatus)
+import Seal.Session.Status (SessionStatus (StActive))
 import Seal.Session.Lock
   ( ReplyRegistry, replyFanout, replyFanoutMessage
   , SessionLocks, sessionTurnInFlight )
@@ -828,6 +830,9 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
           SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
         case mAnswered of
           Just (qid, answer, True) -> do
+            -- An answer is a message the person sent, and this branch starts
+            -- no turn, so it never reaches 'startPlainTurnWith': promote here.
+            promoteSessionToActive deps meta
             broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"
             pure (SendAnswer answer)
           -- No pending question (or it was resolved concurrently, in which
@@ -891,6 +896,10 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
   abortFlag <- lookupOrCreateAbortFlag (sdAbortReg deps) sid'
   stops <- stopCount abortFlag
   broadcastTurnStarting (sdBroker deps) sid' tid
+  -- Before the fork, not inside it: the promotion must be complete by the
+  -- time this handler returns, so a caller (and a test) observes it while the
+  -- turn is still queued or blocked.
+  promoteSessionToActive deps meta
   void (forkIOLogged (sdLogger deps) "plainTurn" (do
     er <- withExceptionLogging (sdLogger deps) (Just (sessionLogPath (sdPaths deps) sid')) "plainTurn"
             (plainTurnAccepted deps tid meta mSrc (Just stops) t attachments)
@@ -946,6 +955,58 @@ triggerBroadcast deps =
   case sdBroker deps of
     Nothing     -> pure ()
     Just broker -> broadcastListsSnapshot broker (sdTabsHandle deps) (sdPaths deps)
+
+-- | Promote a session to Active because a person sent it something.
+--
+-- A failed promotion must never lose the message: the turn is what the person
+-- asked for, and the status is a convenience. So a write error is logged at
+-- 'WarningS' and swallowed; the send goes ahead regardless.
+--
+-- The already-active short-circuit is load-bearing rather than an
+-- optimisation: this runs on EVERY plain send, so without it every message in
+-- every session would rewrite a file and fire a lists broadcast.
+--
+-- Called from all three entry points a person's message can take: the plain
+-- (and plain-with-attachments) turn in 'startPlainTurnWith', the
+-- chat-channel answer branch of 'handleSendTurnWithAttachments', and the web
+-- answer routes 'handleAnswerDelivery' / 'handleAnswerTextDelivery'.
+promoteSessionToActive :: SendDeps -> SessionMeta -> IO ()
+promoteSessionToActive deps meta = when (shouldAutoTab meta) $ do
+    -- 'shouldAutoTab' is the single definition of "/bg is headless": a @\bg@
+    -- session must never appear in the rail, so it is never promoted.
+    st <- readSessionStatus (sdPaths deps) sid
+    when (st /= StActive) $
+      updateSessionStatus (sdPaths deps) sid StActive
+        >>= handlePromotionResult deps
+  where
+    sid = smId meta
+
+-- | Act on the result of the promoting write.
+--
+-- Split out so the failure arm is reachable from a test: forcing a real
+-- 'Left' through the filesystem turned out to be impossible, because the
+-- situations that make the write fail (a directory at the status path, a
+-- mode-000 file) are exactly the ones 'readSessionStatus' already resolves to
+-- 'StActive' — so the short-circuit above skips the write and the failure
+-- branch never runs. Testing the branch directly against a 'Left' value is the
+-- honest way to pin "a failed promotion must never lose the message".
+--
+-- 'Right False' (no @session.json@ yet — an unsaved session) is not an error:
+-- there is nothing to re-partition, so it broadcasts the same unchanged
+-- snapshot rather than taking a special case.
+handlePromotionResult :: SendDeps -> Either Text Bool -> IO ()
+handlePromotionResult deps result = case result of
+  Right _  -> triggerBroadcast deps
+  Left err -> globalLogIO WarningS
+                (ls ("[send] could not promote session to active: " <> err))
+
+-- | 'promoteSessionToActive' for a route that only has a 'SessionId': load the
+-- session's meta, then promote. A session with no session.json (already gone)
+-- promotes nothing.
+promoteSessionOnAnswer :: SendDeps -> SessionId -> IO ()
+promoteSessionOnAnswer deps sid = do
+  mMeta <- loadSessionMeta (sdPaths deps) sid
+  mapM_ (promoteSessionToActive deps) mMeta
 
 -- | Load a single session's 'SessionMeta' by id from disk. Returns Nothing
 -- when the session directory or session.json is missing or undecodable.
@@ -1372,8 +1433,11 @@ handleAnswerDelivery deps sid qidTxt scope =
     Right qid -> do
       let reply = AskReply scope (approvalScopeText scope)
       accepted <- deliverAnswer (sdAskReply deps) qid reply
-      when accepted $
+      when accepted $ do
         broadcastAskResolved (sdBroker deps) sid qid "answered"
+        -- Only an ACCEPTED answer is a message that landed; a refused one is
+        -- not (the caller routes it elsewhere or drops it).
+        promoteSessionOnAnswer deps sid
       pure (Right accepted)
 
 -- | Deliver a free-text answer (a chosen option's label or a typed "Other"
@@ -1390,8 +1454,9 @@ handleAnswerTextDelivery deps sid qidTxt answerText =
       mKind <- lookupAskKind (sdAskReply deps) qid
       let accept reply = do
             accepted <- deliverAnswer (sdAskReply deps) qid reply
-            when accepted $
+            when accepted $ do
               broadcastAskResolved (sdBroker deps) sid qid "answered"
+              promoteSessionOnAnswer deps sid
             pure (Right accepted)
       case mKind of
         Just AkGate ->

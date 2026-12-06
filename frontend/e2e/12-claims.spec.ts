@@ -16,7 +16,6 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * | "Working" pill, "Working since" (session)       | the turn ends by itself                           | here                                     |
  * | "Waiting for you" pill, question card (session) | the question is answered in another tab           | here                                     |
  * | "Failed" pill (session)                         | the next turn succeeds                            | here                                     |
- * | "Archived" pill (session)                       | the session is restored from another tab          | here                                     |
  * | "Stopping" pill (session)                       | Seal has ended the turn                           | 10-same-facts: stopping                  |
  * | session list group and icon                     | each of the above                                 | here, through expectListFollowsHead      |
  * | "N tokens used" (status bar)                    | another turn uses more tokens                     | here                                     |
@@ -152,17 +151,21 @@ test.describe('session', () => {
     await expectListFollowsHead(page, id)
   })
 
-  test('"Archived" goes once the session is restored from another tab', async ({ page }) => {
-    const id = await openedSession(page, `Claim archived ${stamp()}`)
-    expect((await page.request.put(`/api/sessions/${id}/archived`, { data: { archived: true } })).ok()).toBe(true)
-    await expect(head(page).locator('.pill')).toHaveText('Archived')
-    await expect(page.getByRole('textbox', { name: /Message to/ })).toBeDisabled()
-    const loads = countLoads(page)
-    expect((await page.request.put(`/api/sessions/${id}/archived`, { data: { archived: false } })).ok()).toBe(true)
-    await expect(head(page).locator('.pill')).toHaveCount(0)
-    await expect(page.getByText('This session is archived.')).toHaveCount(0)
+  // The archived pill is gone, so the claim it used to make is replaced by the
+  // one the status adds: a change made from elsewhere reaches this page and the
+  // rail without a reload, and does NOT make the page read-only.
+  test('a status set from another client reaches the page and the rail without a reload', async ({ page }) => {
+    const id = await openedSession(page, `Claim status ${stamp()}`)
     await expect(page.getByRole('textbox', { name: /Message to/ })).toBeEnabled()
-    await expectListFollowsHead(page, id)
+    const loads = countLoads(page)
+    expect((await page.request.put(`/api/sessions/${id}/status`, { data: { status: 'done' } })).ok()).toBe(true)
+    await expect(page.getByRole('button', { name: /Change status for .*currently Done/ })).toBeVisible()
+    // Requirement 7 still holds: no read-only state came with it.
+    await expect(page.getByRole('textbox', { name: /Message to/ })).toBeEnabled()
+    await expect(page.getByText(/Restore/)).toHaveCount(0)
+    // NOT expectListFollowsHead: the session is now parked, so its row lives in
+    // the collapsed Done fold and belongs to no open group — "list shows null"
+    // is the correct agreement there, and that is a different helper's job.
     expect(loads()).toBe(0)
   })
 

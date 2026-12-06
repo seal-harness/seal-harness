@@ -22,6 +22,7 @@ module Seal.Config.Paths
   , sessionDir
   , sessionMetaPath
   , sessionArchivedMarkerPath
+  , sessionStatusPath
   , machinesFilePath
   , execKnownHostsPath
   , sessionTranscriptPath
@@ -270,6 +271,16 @@ sessionMetaPath paths sid = sessionDir paths sid </> "session.json"
 -- and session.json stay on disk). Absent = not archived.
 sessionArchivedMarkerPath :: SealPaths -> SessionId -> FilePath
 sessionArchivedMarkerPath paths sid = sessionDir paths sid </> "archived"
+
+-- | The session's status file: @\<sessionDir\>\/status@. One lowercase word,
+-- newline-terminated. A separate file rather than a field in @session.json@
+-- because the turn engine rewrites @session.json@ whole on every turn, so a
+-- status stored there would race it; this file has exactly one writer (the
+-- gateway's status handler). Read as 'StDone' from the legacy
+-- 'sessionArchivedMarkerPath' when no status file exists — see
+-- 'Seal.Session.Store.readSessionStatus'.
+sessionStatusPath :: SealPaths -> SessionId -> FilePath
+sessionStatusPath paths sid = sessionDir paths sid </> "status"
 
 -- | The session's transcript: @\<sessionDir\>\/transcript.jsonl@.
 sessionTranscriptPath :: SealPaths -> SessionId -> FilePath

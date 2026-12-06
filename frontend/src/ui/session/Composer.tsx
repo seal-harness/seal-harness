@@ -15,15 +15,13 @@ const BLOCKED: Record<SendBlock, string> = {
 }
 
 /** The message box. It owns only its draft, so typing redraws nothing else. */
-export function Composer({ sessionId, drafts, tray, box, label, provider = null, readOnly = false, blocked = null, turnRunning = false, onReply, extra }: {
+export function Composer({ sessionId, drafts, tray, box, label, provider = null, blocked = null, turnRunning = false, onReply, extra }: {
   sessionId: string; drafts: Drafts; label: string
   /** The files going with the message (see useTray). */
   tray: Tray
   box?: Ref<HTMLTextAreaElement>
   /** The provider that receives attached images. */
   provider?: string | null
-  /** An archived session takes no messages; its draft is kept. */
-  readOnly?: boolean
   /** Why nothing can be sent now; the text stays in the box. */
   blocked?: SendBlock | null
   /** A turn runs: a message sent now starts once it ends. */
@@ -51,11 +49,11 @@ export function Composer({ sessionId, drafts, tray, box, label, provider = null,
   }
   const state = useStore(send)
   const files = useStore(tray)
-  const drop = useDropAndPaste(tray, !readOnly)
+  const drop = useDropAndPaste(tray, true)
   const pending = state.phase === 'pending'
   const filesBlock = tray.block(draft.text, isCommand)
   const blank = draft.text.trim() === '' && files.chips.length === 0
-  const cannot = blank || pending || readOnly || blocked !== null || filesBlock !== null
+  const cannot = blank || pending || blocked !== null || filesBlock !== null
 
   const submit = async () => {
     if (cannot) return
@@ -78,8 +76,7 @@ export function Composer({ sessionId, drafts, tray, box, label, provider = null,
   )
 
   const note =
-    readOnly ? <span className="muted push nowrap">Archived sessions are read-only. Restore it to send.</span>
-    : state.phase === 'unknown' ? unsure("Couldn't confirm the message arrived.")
+    state.phase === 'unknown' ? unsure("Couldn't confirm the message arrived.")
     : draft.unsure && !pending ? unsure('The last Send may not have arrived.')
     : blocked ? <span className="t-meta warn push" role="status">{BLOCKED[blocked]}</span>
     : state.phase === 'refused' || state.phase === 'failed' ? <span className="t-meta bad push" role="status">{sendRefusalText(state.error, attachmentLimits(ports).limits() ?? undefined)} Your message is still here.</span>
@@ -90,25 +87,24 @@ export function Composer({ sessionId, drafts, tray, box, label, provider = null,
     : <span className="t-meta push">Ctrl Enter sends</span>
 
   return (
-    <div className={readOnly ? 'composer is-off' : 'composer'} {...drop.zone}>
+    <div className="composer" {...drop.zone}>
       <DropHint over={drop.over} />
       <textarea
         ref={box}
         rows={1}
         data-session-keys=""
         aria-label={`Message to ${label}`}
-        placeholder={readOnly ? 'Restore this session to write a message' : `Message ${label}…`}
-        disabled={readOnly}
+        placeholder={`Message ${label}…`}
         value={draft.text}
         onChange={(e) => { drafts.set(sessionId, e.target.value); if (state.phase === 'refused' || state.phase === 'failed') send.reset() }}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}
         onPaste={drop.onPaste}
       />
-      {!readOnly && <AttachedFiles tray={tray} provider={provider} />}
+      <AttachedFiles tray={tray} provider={provider} />
       <div className="composer-bar">
         {note}
         {extra}
-        {!readOnly && <AttachButton tray={tray} />}
+        <AttachButton tray={tray} />
         <button type="button" className="btn btn-sm btn-primary" disabled={cannot} onClick={() => void submit()}>
           {pending && <span className="spin" aria-hidden="true" />}
           {pending ? 'Sending' : 'Send'}

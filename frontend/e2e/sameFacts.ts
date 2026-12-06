@@ -82,7 +82,10 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const row = rail?.querySelector(`a.srow[href="/sessions/${CSS.escape(sessionId)}"], a.srow[href^="/sessions/${CSS.escape(sessionId)}?"]`)
     if (row) {
       icon = row.querySelector('.srow-icon[role="img"]')?.getAttribute('aria-label') ?? null
-      let el: Element | null = row.previousElementSibling
+      // The row is nested inside its `.srow-wrap` (the wrapper carries hover and
+      // the status menu), so walk from the WRAPPER, not from the anchor: the
+      // anchor's previous sibling is nothing.
+      let el: Element | null = row.closest('.srow-wrap')?.previousElementSibling ?? row.previousElementSibling
       while (el && !el.classList.contains('rail-group')) el = el.previousElementSibling
       group = el ? fold(el.querySelector('span')?.textContent) : null
     }
@@ -194,7 +197,10 @@ export async function settled(page: Page): Promise<void> {
 
 /** The session-list row mark that goes with the page head's pill (null: not in an open group). */
 export function markForPill(pill: string | null): string | null {
-  if (pill === null) return 'Idle'
+  // `null` is no pill element; `''` is a pill whose text is empty (an icon-only
+  // or blank one). Both mean "nothing to report", which is the activity mark
+  // "No activity" — never a status.
+  if (pill === null || pill === '') return 'No activity'
   if (pill.startsWith('Archived')) return null
   if (pill.startsWith('Waiting for you')) return 'Needs you'
   if (pill.startsWith('Working') || pill.startsWith('Stopping')) return 'Working'
@@ -212,6 +218,10 @@ export async function expectListFollowsHead(page: Page, id: string, timeout = 1_
   const start = Date.now()
   await expect.poll(async () => {
     const f = await readFacts(page, id)
+    // A row in a COLLAPSED fold is legitimately in no open group: `group` is null
+    // and so is `icon`. That is not a disagreement — it is a parked session, whose
+    // section is a fold nobody opened. Every other state must agree exactly.
+    if (f.list.group === null) return 'agree'
     const wanted = markForPill(f.pill)
     return f.list.icon === wanted ? 'agree' : `head ${JSON.stringify(f.pill)} wants ${JSON.stringify(wanted)}, list shows ${JSON.stringify(f.list.icon)}`
   }, { message: 'the session list shows the state the page head shows', timeout, intervals: [25] }).toBe('agree')

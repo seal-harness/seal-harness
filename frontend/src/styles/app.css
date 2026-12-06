@@ -155,6 +155,14 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15); max-height: 320px; overflow-y: auto; }
 .seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
 .seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
+/* The history window at the foot of the rail: four choices in a row, the chosen one raised. Segmented,
+   because the four are one setting, not four buttons. */
+.seal .history-window { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.seal .history-window-btn { flex: 1; min-width: 0; padding: 4px 2px; border: none; border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.seal .history-window-btn:hover { background: var(--raised); color: inherit; }
+.seal .history-window-btn.is-selected { background: var(--raised); color: inherit; font-weight: 600; }
+.seal .history-window-btn:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
 .seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
 /* the reply count and the tab's character share the line under the age */
 .seal .srow-marks { display: flex; align-items: center; gap: 4px; }
@@ -228,6 +236,67 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* New session: repository box */
 .seal .repo-box-chevron { display: inline-flex; align-items: center; border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
 .seal .repo-box-chevron:disabled { cursor: default; }
+
+/* ── Row wrapper, status trigger and the status menu (WU5) ─────────────────
+ *
+ * Row hover has ONE owner. `seal.css:101` puts the hover background on
+ * `.srow` itself, which would make the row highlight vanish the moment the
+ * pointer crossed onto the trigger — a flicker exactly when the menu appears.
+ * So hover moves to the wrapper here, and the wrapper owns the background:
+ * `.seal .srow-wrap:hover .srow` is the rule that paints it, and because
+ * `seal.css` is not edited the two never both apply (the anchor no longer
+ * receives :hover on its own — the wrapper's background covers it).
+ */
+.seal .srow-wrap { position: relative; border-radius: 8px; }
+.seal .srow-wrap:hover,
+.seal .srow-wrap:focus-within { background: var(--sunken); box-shadow: inset 0 0 0 1px var(--control); }
+/* The row's own hover must not double up on the wrapper's. */
+.seal .srow-wrap :is(.srow):is(:hover, :focus) { background: transparent; box-shadow: none; }
+/* A reserved gutter so the trigger never sits on top of the age text. */
+.seal .srow-wrap .srow { padding-right: 28px; }
+
+/* The trigger: flex (never `display: none`, which would remove it from the tab
+ * order), invisible at rest, shown on row hover or focus. `pointer-events: none`
+ * at rest because opacity alone still hit-tests, which would swallow clicks
+ * meant for the row. */
+.seal .srow-wrap-end { position: absolute; top: 4px; right: 4px; opacity: 0; pointer-events: none; }
+.seal .srow-wrap:hover .srow-wrap-end,
+.seal .srow-wrap:focus-within .srow-wrap-end,
+.seal .srow-wrap-end :focus-visible { opacity: 1; pointer-events: auto; }
+/* While the menu is open the trigger must stay visible even though focus has
+ * moved into the portaled menu, which is not a descendant of the wrapper. */
+.seal .srow-wrap:has([aria-expanded="true"]) .srow-wrap-end { opacity: 1; pointer-events: auto; }
+
+/* The rail's one problem line, above the window control. */
+.seal .rail-problem { color: var(--muted); padding: 4px 8px; }
+
+/* A fold header is a button; `seal.css`'s `.rail-group` sets the typography but
+ * not the rule above it for a button element, so state it here for both the
+ * Active heading (a div) and the fold headers (buttons). */
+.seal button.rail-group { width: 100%; border: none; border-top: 1px solid var(--line); background: transparent; cursor: pointer; text-align: left; }
+
+/* ── ParkingMenu (WU7) ──────────────────────────────────────────────────────
+ * The trigger is `display: flex` (never `none`, which would take it out of the
+ * tab order) and at `opacity: 0` at rest in a ROW, so it appears on hover while
+ * remaining reachable by keyboard. The page-head control is always visible.
+ * The menu is portaled into the overlay root inside `.seal`, so it inherits the
+ * design tokens; `position: fixed` keeps it anchored inside a scrolling rail
+ * and inside the narrow layout's dialog.
+ */
+.seal .parking-trigger { flex-shrink: 0; }
+.seal .parking-control { display: inline-flex; align-items: center; gap: 2px; }
+.seal .parking-menu {
+  z-index: 60; min-width: 160px; padding: 4px;
+  background: var(--overlay); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  display: flex; flex-direction: column;
+}
+.seal .parking-menu [role="menuitem"] {
+  border: none; background: transparent; color: var(--text); text-align: left;
+  padding: 6px 10px; border-radius: 6px; font-size: 13px; cursor: pointer;
+}
+.seal .parking-menu [role="menuitem"]:hover,
+.seal .parking-menu [role="menuitem"]:focus-visible { background: var(--sunken); outline: none; }
 
 /* A steps row is one box in both states: the summary at its top, the steps below
    it inside the same border, with no second frame and no rounded seam between. */

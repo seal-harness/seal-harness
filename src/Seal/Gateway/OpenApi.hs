@@ -99,6 +99,7 @@ openApiMeta = \case
   RouteSessionAgents -> api (match "sessions" ./ capture oaSessionId ./ match "agents" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionDescription -> api (match "sessions" ./ capture oaSessionId ./ match "description" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionArchived -> api (match "sessions" ./ capture oaSessionId ./ match "archived" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
+  RouteSessionStatus -> api (match "sessions" ./ capture oaSessionId ./ match "status" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionPrompt -> api (match "sessions" ./ capture oaSessionId ./ match "prompt" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionAgent -> api (match "sessions" ./ capture oaSessionId ./ match "agent" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionQuestions -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ end) qend bodyless (resp (one ffBody)) M.get

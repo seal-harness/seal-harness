@@ -1,141 +1,172 @@
 # Execution State
-<!-- updated: 2026-11-24 19:05 -->
+<!-- updated: 2026-12-05 -->
 
 ## Current Position
-- Active work unit: WU-6 (make check + final comprehensive review)
-- Current phase: VALIDATE (final gate running)
+- Active work unit: WU8 (Manual run, self-reflect, PR)
+- Current phase: IMPLEMENT
 - Retry count: 0
 
-## WU-4 implementation record (uncommitted)
-- Agent.hs handleHandoff: parentSid bound from aswParentSession;
-  spawnCb registers parentSid (was childSid self-parent, plan defect 1);
-  callback appends completionMessage to the caller's sidecar (defect 2)
-  and fires aswOnIdleCompletion (defect 3) — mirrors the background
-  delivery shape.
-- Deferred-delivery check (shouldDeferDelivery) from the background path
-  NOT mirrored: handoffs are top-level peers (no nested descendants);
-  noted for the reviewer.
-- RED: wu4-red5.log (36 ex, 3 failures — all three defects). GREEN:
-  wu4-green2.log (36/0). hlint No hints (wu4-hlint2.log). Full suite
-  running (wu4-full-test.log).
-- Test-side fix during GREEN: sidecar test needed the caller's session
-  dir (production invariant); persisted caller meta via callerMetaWithRepo.
+## Pre-flight
+- Branch `session/sidebar-statuses` at 6ecb932, cut from main. Confirmed.
+- Baseline green: `make check` passes on the branch tip. Two pre-existing
+  test-isolation flakes found and characterised (see Blocked/Notes), neither
+  caused by this branch:
+  - `Seal.Command.New` WU-10 cases: `NewSpec.tempSealPaths` builds its dir from
+    a per-process counter (`uniqueCounter`, starts at 0), so a
+    `$TMPDIR/seal-new-spec-0` left by an earlier run is reused with its old
+    sessions still on disk. Fails on a re-run in the same TMPDIR; passes with a
+    fresh TMPDIR. Use a fresh TMPDIR for every full run.
+  - `Seal.Gateway.Stream` "broadcastLists delivers to a connected client":
+    10 s WebSocket timeout hit under full-suite load. Passes in isolation.
+- `expectedRouteCount` is 93 (`test/Seal/Gateway/ApiRouteSpec.hs:17`). WU2 → 94.
 
-## WU-3 record (complete)
-- Commit b4d4040. Adversarial review PASS (wu-adversarial-reviewer-
-  33d553ec): all 6 DoD PASS. Disclosed (non-blocking, for PR body): the
-  CsTimeout registry test would also pass a CsTimeout→Crashed mapping;
-  the completed-child render test doesn't exclude a hypothetical
-  "(completed)" suffix (guard at Agent.hs:1287 does).
-- Full suite 4903/0/43. RED wu3-red5.log (3 behavioral failures).
-- Vacuous-test defect (id contained "timeout") caught pre-review, fixed.
-
-## WU-3 implementation record (uncommitted)
-- Registry.hs registerCompletedAgentResult: truthful mapping CsError →
-  Crashed, CsTimeout/CsInterrupted → Interrupted, CsCompleted/CsFailed →
-  Stopped (was: everything non-CsError → Stopped); log line prints the real
-  crStatus via new statusKindText + exit_reason (was hardcoded
-  "Crashed"/"Stopped").
-- Agent.hs handleInstances: appends " (reason)" for non-CerCompleted
-  children via nonCompletionReason + exitReasonText (new helpers beside
-  renderStatus) — line reads "sa-…: a1 — interrupted (timeout)".
-- RED: wu3-red5.log — 3 failures (CsTimeout→Stopped, CsInterrupted→Stopped,
-  instances line lacks reason). NOTE: the first RED run had a vacuous test
-  (subagent id contained "timeout", making the assertion always-true) —
-  caught and fixed pre-review (id → sa-a1-slow-0001).
-- GREEN: wu3-green2.log 7/0. hlint No hints (wu3-hlint2.log, after removing
-  a redundant bracket). Full suite: running (wu3-full-test.log).
-- Constructor reality: ChildStatus = CsCompleted/CsFailed/CsTimeout/
-  CsInterrupted/CsError (no CsMaxIter; CerMaxIterations → CsFailed per
-  childStatusFor Delegation.hs:905).
-
-## WU-5 record (complete — commit 02b6cc0)
-- Rev 1 review FAIL (e8422ad6): nested-child no-op + zero production-path
-  coverage. Rev 2 (scope-anchored to plan DoD 8 = HANDOFF sessions):
-  exported broadcastSessionEntries; real-broker tests (cursor > 0
-  handoff; cursor 0 nested, pinned limitation); fresh reviewer PASS
-  (7acc18cc). Doc-association nit fixed (Haddock reattached to
-  broadcastNewEntries; helper moved after it); re-verified 55/0 + hlint.
-- FOLLOW-UP WORK (recorded, outside WU-5 scope): directory-aware entry
-  reader in Gateway/Transcript.hs so NESTED delegated children can
-  live-broadcast; per-entry loadSessionMeta cost for no-op paths.
-- FIRST adversarial review (e8422ad6): FAIL with 2 blocking findings:
-  1. The where-bound broadcastChildEntries reads the child's meta via
-     loadSessionMeta (top-level sessions/<sid>/), but NESTED children
-     (non-handoff) write meta+transcript under the parent's agents/<sid>/
-     dir — so the helper was a guaranteed no-op for nested children.
-  2. Zero production-path test coverage: no test invoked the production
-     helper (broker always Nothing in tests).
-- RESOLUTION (scope-anchored in the plan): DoD 8 names HANDOFF sessions —
-  which ARE top-level peers (sessionDir, saveSessionMeta), so the helper
-  works for the DoD-8 case. The nested-child limitation is real, but
-  fixing it requires a directory-aware entry reader (Gateway/Transcript
-  readTranscriptEntriesTimed hardcodes sessionTranscriptPath) — outside
-  WU-5's declared file scope. Recorded as follow-up work, documented on
-  the export, pinned by a negative test.
-- Rev 2 changes: helper extracted to exported top-level
-  broadcastSessionEntries :: Maybe StreamBroker -> SealPaths -> SessionId
-  -> IO () (TurnEngine.hs, with the limitation documented on it); the
-  worker-deps wiring calls it directly; 2 new production-path tests with
-  a REAL broker (newStreamBroker + readEntryCursor): handoff child ->
-  cursor > 0; nested child -> cursor 0 (limitation pinned). Plus the
-  sid-threading test from rev 1.
-- Process notes: one python range-deletion error wiped ~380 lines of
-  TurnEngine.hs mid-edit; recovered via git checkout -- file and clean
-  re-apply of the (small) intended diff. Build/test/hlint all re-verified.
-- GREEN: WorkerSpec 55/0 (wu5-green4.log) incl. both broker tests by
-  name. hlint No hints (wu5-hlint3.log). Full suite: running
-  (wu5-full2-test.log).
-
-## WU-4 record (complete)
-- Commit a9e2f3b. Adversarial review PASS after ONE retry: first
-  reviewer (d3b90b52) died at the 600s deadline with no verdict
-  (reproduction #9 — brief too broad for the module size); fresh
-  reviewer (6ca7e0a2) with a tightened, anchor-first brief PASSed.
-- Reviewer-verified: RED failures genuinely discriminate
-  (fresh-session vs s1; NoSuchThing on the sidecar; 0 wake fires);
-  shouldDeferDelivery has one production call site (background only).
-- 2 cosmetic nits fixed pre-commit (stale completions.txt comment,
-  detached Haddock on samplePathsAt); re-verified 36/0 + hlint.
-- LESSON for WU-5: reviewer/coder briefs must include exact line
-  anchors + priority ordering; a 1453-line module cannot be audited
-  open-ended inside the 600s child deadline.
-
-## Completed work units
+## Work Unit Status
 | WU | Status | Phase | Retries |
 |----|--------|-------|---------|
-| WU-1 seam + catchChildSync + 3 catch sites | COMPLETE | COMMITTED d72af9e | 0 |
-| WU-1.5 heartbeat bracket (operator-approved) | COMPLETE | COMMITTED ab7eabd | 0 |
-| WU-2 structural exit reason | COMPLETE | COMMITTED 02d73d4 | 0 |
-| WU-3 registry truthfulness | IN-PROGRESS | VALIDATE | 0 |
-| WU-4 handoff callback | PENDING | — | 0 |
-| WU-5 live broadcast | PENDING | — | 0 |
-| WU-6 make check | PENDING | — | 0 |
-
-## WU-2 record (complete)
-- Orchestrator-implemented. Adversarial review PASS
-  (wu-adversarial-reviewer-577f48b3): all 6 DoD PASS; 2 cosmetic nits
-  fixed pre-commit; re-verified after fixes.
-- Commit 02d73d4 + docs 21bcb49. Full suite 4896/0/43.
-
-## WU-1 / WU-1.5 records
-- WU-1: commit d72af9e; adversarial PASS (e2d7ec59); 3 landmines disclosed
-  (#1 heartbeat orphan → fixed by WU-1.5; #2 batch putMVar, #3 debug-append
-  Timeout remain disclosed-only).
-- WU-1.5: commit ab7eabd; adversarial PASS (33acd1fd); withHeartbeat
-  bracket; coder died at deadline mid-unit (reproduction #8), orchestrator
-  completed per brief.
-
-## Baseline
-- Pre-WU-1 make check GREEN at 3f939c6 (4868/0/41); post-WU-2 suite
-  4896/0/43 (engram pendings environmental). Build warm. PR #349 draft.
-
-## Constraints (this session)
-- 600s hard child deadline; SIGPIPE pitfall; never --no-verify; never
-  force-push; no ~/.seal/ writes; background processes must use tmux
-- Multi-line commit messages: BIN_EXEC -F <file> (SHELL_EXEC mangles \n)
-- hspec --match takes plain substrings; multiple flags are ORed
-- Coverage gate enforcement command: make test
+| WU1 | COMPLETE | COMMITTED 79ccf88 | 1 |
+| WU2 | COMPLETE | COMMITTED a43d1dd | 1 |
+| WU3 | COMPLETE | COMMITTED 53a297f | 1 |
+| WU4 | COMPLETE | COMMITTED e32633a | 1 |
+| WU5 | COMPLETE | COMMITTED 9c88392 + 6868997 | 1 |
+| WU6 | COMPLETE | COMMITTED 237b49c | 0 |
+| WU7 | COMPLETE | COMMITTED 93e7ef6 | 1 |
+| WU8 | IN-PROGRESS | IMPLEMENT | 0 |
 
 ## Blocked / Escalated
-none
+None.
+
+## WU1 notes
+- Adversarial review found a real defect on pass 1: `readSessionStatus` gated on
+  `doesFileExist`, which is FALSE for a directory, so a directory at the status
+  path fell through to the legacy marker (StDone) instead of shadowing it
+  (StActive). Fixed with `doesPathExist`. The test that named that row was
+  vacuous (no marker planted); it now plants one and was observed failing
+  `expected StActive, but got StDone` against the old gate.
+- Also strengthened the 0644->0600 case to assert inode identity, because the
+  mode change alone would also pass an in-place write + chmod.
+- Follow-up, outside the DoD and not fixed: `doesPathExist` follows symlinks, so
+  a DANGLING symlink at the status path reports absent and would consult the
+  marker. Fails in the same fail-open direction; worth a regression test when
+  someone next touches this read.
+
+## WU2 notes
+- Adversarial review found two issues on pass 1, both real and both fixed:
+  (a) `ApiRouteSpec` asserted the route COUNT (94) but nothing pinned the
+  `routeMeta` arm's METHOD — a wrong verb there compiles and ships silently,
+  because the runtime dispatches on path segments and OpenApi pins only the
+  path. Added a case pinning `routeMeta RouteSessionStatus` to `M.put`, and
+  verified it fails `expected "PUT", but got "POST"` when the arm is changed.
+  (b) an orphaned haddock (a polling doc) sat directly above `snapshotTree`,
+  so the function it belonged to was documented by the wrong paragraph. Moved.
+- The coder subagent timed out at 1200 s without writing its report, but all
+  five wiring edits and the tests had already landed; I verified the tree
+  rather than re-running the unit.
+- Whole-suite flake seen once: `Seal.Gateway.Stream` "puts the session event
+  number..." failed with a 404 WebSocket HandshakeException. Root cause is
+  `Seal.TestHelpers.FreePort.withFreePort`, which picks a RANDOM port and hopes
+  it is free (no reservation), and `StreamSpec`'s helper catches only
+  IOException/ConnectionException, not HandshakeException. Pre-existing: neither
+  file is in this branch's diff. WU2's new tests bind no port. Recorded, not
+  fixed here.
+
+## WU3 notes
+- **The whole-suite gate caught a real regression that the targeted specs did
+  not**: feeding the partition `listSessions <> listArchivedSessions` (necessary
+  so a marker-archived session lands under Done) made marker-archived sessions
+  leak into `recentSessions`, because `listSessions` excludes them but the
+  concatenation does not. Two pre-existing `ApiSpec` cases failed. Fixed by
+  giving `partitionSessions` the archived id set and subtracting it from the
+  two LEGACY buckets. This is the argument for running the full gate rather
+  than trusting targeted specs.
+- Adversarial review found that the subtraction was then exercised by NO unit
+  test (all ten `partitionSessions` call sites passed `Set.empty`); only the
+  slower ApiSpec case guarded it. Added three cases, including a non-vacuity
+  companion that reproduces the exact bug by passing `Set.empty`, and verified
+  all three fail with `expected [s1] / but got [arch1, s1]` when the filter is
+  removed.
+- Frontend: `decodeLists` rebuilds the frame from an explicit key list, so
+  `statusSections` had to be added there or a WS frame would drop it silently.
+- Whole-suite flake seen once more (a different `Seal.Gateway.Stream` case, 10 s
+  WebSocket timeout). Same pre-existing `FreePort` random-port race; passes on
+  re-run.
+
+## WU4 notes
+- Adversarial review found the write-failure test was VACUOUS: it planted a
+  directory at the status path, but `readSessionStatus` resolves a directory to
+  `StActive` (WU1's deliberate rule), so the already-active short-circuit meant
+  `updateSessionStatus` was never called and the `Left` arm never ran. Fixed by
+  extracting `handlePromotionResult` and driving the arm directly against a
+  `Left`. The directory case is kept but re-labelled for what it really shows.
+- A second pass found the failure test only asserted non-throwing, so a silent
+  `Left _ -> pure ()` would have passed. It now installs a capture logger and
+  asserts the `WarningS` line is emitted; verified RED with
+  `predicate failed on: []` when the log call is removed.
+- Process lesson: `cabal build all` does NOT build the test suite. An import
+  error in `SendSpec` survived a green `build all` and only surfaced in the
+  full gate. Use `cabal build test:tests` for a test-side compile check.
+
+## WU5 notes
+- The highest-risk unit. Implemented by the orchestrator rather than a coder
+  subagent, because it is compile-coupled across seven files and both earlier
+  coders hit limits on exactly that shape.
+- Adversarial review found a real ARCHITECTURE bug: the rail's view model was
+  computed in `SessionRail` (which never subscribed to the optimistic parking
+  store) while `RailList` subscribed and read a stale prop. So the row did not
+  move at once — requirement 4's core promise — and the refusal line was
+  unreachable. No test could catch it, because none clicked a menu item.
+  Fixed by subscribing where the model is computed, plus a rendered test that
+  clicks a menu item against a request that never settles; verified RED by
+  removing the subscription.
+- Also fixed: `listed()` was dead code (the override never dropped), the foot
+  controls were gated on the empty state (a filter that emptied the rail could
+  never be widened), and `sessionKeyTarget` re-derived groups instead of taking
+  the rail's view model (keyboard could walk a different order than the screen).
+- Follow-up from re-review: the `listed()` handshake lived in `RailList`, which
+  unmounts when the narrow panel closes; lifted to `SessionRail` (6868997).
+- RED evidence for the three load-bearing claims, each verified by mutating the
+  code back: the tabbed-Done showstopper fails against "a tab forces Active";
+  `parkingChoices` fails against "a parked row never offers Active"; `noSessions`
+  fails against counting only the legacy buckets.
+- Pre-existing, NOT caused by this branch: `Transcript.browser.test.tsx >
+  remembers the reading place` fails in the browser project. Confirmed by
+  stashing all frontend changes and re-running.
+
+## WU6 notes
+- Clean pass: adversarial review found nothing on the first attempt. The coder
+  subagent completed within budget.
+- RED-verified by mutation: filtering backlog (fails "backlog never thins"),
+  dropping the tabbed half of `keep` (fails "a tabbed or waiting Done session
+  stays"), and the Sunday->Monday week start (verified the fixture dates
+  independently: 2026-11-29 really is a Sunday).
+
+## WU7 notes
+- Large unit, done in one commit with the 7a/7b split as an ordering rather than
+  a two-commit split (add the control, then delete — briefly two controls, never
+  zero; the plan says this is a size choice, not a correctness one).
+- Adversarial review raised four findings. Three were real and fixed:
+  (1) the PageHead "accepts a change" test only asserted the menu OPENED, so a
+  menu that wrote nothing passed; it now records the write and fails
+  `expected [] to deeply equal [{id:'s1', to:'active'}]`;
+  (2) the portal menu documented a scroll hazard but only listened for `resize`;
+  it now closes on `scroll` in the CAPTURE phase, because the rail scrolls an
+  inner element and `scroll` does not bubble;
+  (3) a dead duplicate `.parking-menu` CSS block from WU5 (its class no longer
+  existed) competed with WU7's with a different min-width; removed.
+- The fourth finding was ADJUDICATED AS A CONSTRAINT CORRECTION: the reviewer's
+  "no Archive UI anywhere" grep hit `components/Sidebar.tsx`, which is the
+  PREVIOUS app (?ui=old). The frozen requirements say it is not touched at all
+  by this work. The DoD line was over-broad; the requirement wins. Recorded here
+  so the decision is on the record rather than inferred from silence.
+- e2e: reconciled 8 specs' worth of removed behaviour (Active tabs -> Active,
+  Idle -> activity labels, archived/read-only/Restore journeys -> status
+  journeys), added 41-rail-statuses.spec.ts, and added the Today-window step the
+  new spec had first skipped. 299 pass; all 9 failures reproduce on the parent
+  commit with this branch's frontend stashed (Files view + timing flakes).
+- The visual screenshot check CANNOT run on this macOS host: only
+  `e2e/visual/reference/linux` is committed. It is a Linux CI gate.
+
+## Gate History
+- Design Review Gate: closed 2026-12-04. PM + Security APPROVED; Architect 4,
+  Designer 3, CTO 1 blockers — all fixed.
+- Plan Review Gate: closed 2026-12-04. Feasibility FAIL (6), Completeness FAIL
+  (5), Scope FAIL (3) — all 14 findings fixed.

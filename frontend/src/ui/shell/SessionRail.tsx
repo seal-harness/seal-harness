@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
 import { AppLink } from '../kit/AppLink'
-import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
+import { groupSessions, sessionKind, visible, type SessionGroups, type SessionKind } from '../../core/sessions/list'
+import { createHistoryWindow, HISTORY_WINDOW_LABELS, HISTORY_WINDOWS, type HistoryWindow } from '../../core/sessions/history'
+import { createParking } from '../../core/sessions/parking'
+import { ParkingMenu } from '../kit/ParkingMenu'
+import { setSessionStatus } from '../../core/api/sessions'
+import type { ParkingStatus } from '../../core/wire/session'
+import type { ApiError } from '../../core/api/client'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
@@ -39,37 +45,42 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
   )
 }
 
-function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
+function SessionRow({ s, kind, active, unread, count, fields, now, tab, status, parking }: {
   s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number; tab: OpenTab | undefined
+  status: ParkingStatus; parking: ReturnType<typeof createParking>
 }) {
   const title = sessionTitle(s)
+  const statusDisplay = status
   return (
-    <AppLink
-      to={{ page: 'session', id: s.id }}
-      className={active ? 'srow is-active' : 'srow'}
-      aria-current={active ? 'page' : undefined}
-    >
-      {kind === 'needs-you'
-        ? <span className="srow-icon acc" role="img" aria-label="Needs you"><Question /></span>
-        : kind === 'working'
-        ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
-        : kind === 'failed'
-        ? <span className="srow-icon bad" role="img" aria-label="Failed"><FailedCross /></span>
-        : unread
-        ? <span className="srow-icon acc" role="img" aria-label="Idle, unread"><UnreadDot /></span>
-        : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
-      <span className="grow">
-        <span className="srow-title" style={{ display: 'block' }} title={title}>{title}</span>
-        <RowLine s={s} fields={fields} />
-      </span>
-      <span className="srow-end">
-        <span className="srow-age">{formatAge(now, s.lastActive)}</span>
-        <span className="srow-marks">
-          {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
-          <TabBadge tab={tab} />
+    <div className="srow-wrap">
+      <AppLink
+        to={{ page: 'session', id: s.id }}
+        className={active ? 'srow is-active' : 'srow'}
+        aria-current={active ? 'page' : undefined}
+      >
+        {kind === 'needs-you'
+          ? <span className="srow-icon acc" role="img" aria-label="Needs you"><Question /></span>
+          : kind === 'working'
+          ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
+          : kind === 'failed'
+          ? <span className="srow-icon bad" role="img" aria-label="Failed"><FailedCross /></span>
+          : unread
+          ? <span className="srow-icon acc" role="img" aria-label="Unread reply"><UnreadDot /></span>
+          : <span className="srow-icon faint" role="img" aria-label="No activity"><IdleDot /></span>}
+        <span className="grow">
+          <span className="srow-title" style={{ display: 'block' }} title={title}>{title}</span>
+          <RowLine s={s} fields={fields} />
         </span>
-      </span>
-    </AppLink>
+        <span className="srow-end">
+          <span className="srow-age">{formatAge(now, s.lastActive)}</span>
+          <span className="srow-marks">
+            {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
+            <TabBadge tab={tab} />
+          </span>
+        </span>
+      </AppLink>
+      <span className="srow-wrap-end"><ParkingMenu session={s} status={statusDisplay} parking={parking} /></span>
+    </div>
   )
 }
 
@@ -77,6 +88,9 @@ type RowLook = {
   activeId?: string; unread: (s: SessionInfo) => boolean; counts: Readonly<Record<string, number>>; fields: readonly RowField[]; now: number
   /** The tab a session is in, for its character. */
   tabOf: (s: SessionInfo) => OpenTab | undefined
+  /** The status to show for a row: the optimistic one while a change is in flight. */
+  statusOf: (s: SessionInfo) => ParkingStatus
+  parking: ReturnType<typeof createParking>
 }
 
 function Group({ label, rows, kind, look, headRef }: { label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook; headRef?: Ref<HTMLDivElement> }) {
@@ -86,7 +100,8 @@ function Group({ label, rows, kind, look, headRef }: { label: string; rows: Sess
       <div className="rail-group" ref={headRef}><span>{label}</span><span>{rows.length}</span></div>
       {rows.map((s) => (
         <SessionRow key={s.id} s={s} kind={kind(s)} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
-          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)} />
+          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)}
+          status={look.statusOf(s)} parking={look.parking} />
       ))}
     </>
   )
@@ -165,41 +180,233 @@ type RailProps = {
   shownAsOf?: string | null
 }
 
+/**
+ * A parked section: a fold header showing the name and count, collapsed unless
+ * it is the open one.
+ *
+ * Reuses the `harness-group` button idiom the Harnesses group already uses: that
+ * rule carries width/border/text-align, which a plain `button.rail-group` does
+ * not and which a fold header needs to be a full-width click target.
+ *
+ * Status and turns are orthogonal, so a Done session can be mid-turn and asking
+ * a question. A collapsed fold would hide that, defeating "it never hides a
+ * session that is waiting for you" — so the header carries the marker and a
+ * count, which is the design's stated alternative to opening the fold
+ * automatically (an accordion that opened itself would fight the person's
+ * choice of which one section is open).
+ */
+function Fold({ label, rows, open, needsYou, onToggle, kind, look, headRef }: {
+  label: string; rows: SessionInfo[]; open: boolean; needsYou: number; onToggle: () => void; kind: (s: SessionInfo) => Kind; look: RowLook
+  headRef?: Ref<HTMLButtonElement>
+}) {
+  if (rows.length === 0) return null
+  return (
+    <>
+      <button type="button" ref={open ? headRef : undefined} className="rail-group harness-group" aria-expanded={open} onClick={onToggle}>
+        <span className="grow">{open ? <ChevronDown /> : <ChevronRight />}{label} ({rows.length})</span>
+        <span>{needsYou > 0 ? <span className="srow-icon acc" role="img" aria-label={`${needsYou} waiting for you`}><Question /></span> : null}</span>
+      </button>
+      {open && rows.map((s) => (
+        <SessionRow key={s.id} s={s} kind={kind(s)} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
+          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)}
+          status={look.statusOf(s)} parking={look.parking} />
+      ))}
+    </>
+  )
+}
+
+/**
+ * The history window: one of four, at the foot of the rail.
+ *
+ * A radiogroup of buttons rather than a native select, because this is a
+ * single-of-four choice (the same idiom AppearancePage uses for the theme), and
+ * because the chosen one has to read as chosen to a screen reader — `aria-checked`
+ * on a `role="radio"` says that, a styled button does not.
+ *
+ * Never gated on the rail being empty: a window that emptied the rail must not
+ * also remove the control that could widen it again.
+ */
+function HistoryChooser({ choice, onChange }: { choice: HistoryWindow; onChange: (w: HistoryWindow) => void }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([])
+  // Right/Left move through the four, as a radio group does; Home/End go to the ends.
+  const keys = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const at = HISTORY_WINDOWS.indexOf(choice)
+    const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? (at + 1) % HISTORY_WINDOWS.length
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? (at - 1 + HISTORY_WINDOWS.length) % HISTORY_WINDOWS.length
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? HISTORY_WINDOWS.length - 1
+      : null
+    if (to === null) return
+    e.preventDefault()
+    const next = HISTORY_WINDOWS[to]!
+    onChange(next)
+    refs.current[to]?.focus()
+  }
+  return (
+    <div className="history-window" role="radiogroup" aria-label="Show history">
+      {HISTORY_WINDOWS.map((w, i) => (
+        <button
+          key={w}
+          ref={(el) => { refs.current[i] = el }}
+          type="button"
+          role="radio"
+          aria-checked={w === choice}
+          tabIndex={w === choice ? 0 : -1}
+          className={w === choice ? 'history-window-btn is-selected' : 'history-window-btn'}
+          onKeyDown={keys}
+          onClick={() => onChange(w)}
+        >
+          {HISTORY_WINDOW_LABELS[w]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** The sessions with an open tab, which the window never hides: tab presence is on `Lists.tabs`, not on a session. */
+function tabbedSessionIds(l: Lists): ReadonlySet<string> {
+  return new Set((l.tabs ?? []).flatMap((t) => (t.sessionId === null ? [] : [t.sessionId])))
+}
+
+/** Which parked section is open, if any. Only one at a time keeps the rail bounded. */
+type OpenSection = 'backlog' | 'done' | 'canceled' | null
+
+/**
+ * The rail's two inputs that are not on `Lists`: which parked sections the
+ * person has expanded, and the optimistic status map. Both belong here rather
+ * than in the core, because they are view state.
+ */
+type RailModel = {
+  /** What the window leaves of the groups: this is what is rendered and what the keys walk. */
+  groups: SessionGroups
+  /**
+   * True when this ACCOUNT has no sessions at all — computed before the window
+   * filter, because "this account has none" and "this window has none" are two
+   * different states and only the first is allowed to say "No sessions yet".
+   */
+  none: boolean
+  /** True when the window hid everything there was: the rail must say so, not look empty. */
+  emptyWindow: boolean
+  open: OpenSection
+  /** True when a fold's rows are on screen, for the keyboard order. */
+  shown: { backlog: boolean; done: boolean; canceled: boolean }
+  /** A refusal or failure to report, in the rail's one status line. */
+  problem: string | null
+}
+
 /** The session list on every app screen; in a narrow window it opens over the page from the top bar. */
 export function SessionRail(props: RailProps) {
   const layout = useLayout()
   const ports = usePorts()
   // Here, so the narrow list opening and closing doesn't read the choice again.
   const [fields] = useState(() => createRowFields(ports.sharedStore))
+  // The optimistic status store outlives the narrow list opening and closing,
+  // so a change in flight is not lost when the panel is dismissed.
+  const [parking] = useState(() => createParking((id, to) => setSessionStatus(ports, id, to)))
+  // Here, not in RailList: a choice made in the narrow layout must survive the
+  // panel closing, exactly as the row-details choice does.
+  const [history] = useState(() => createHistoryWindow(ports.sharedStore))
+  const choice = useStore(history)
+  const [open, setOpen] = useState<OpenSection>(null)
+  // Subscribe HERE, not only inside RailList: the model (the groups the row is
+  // placed in, and the problem line) is computed from the optimistic store, so
+  // the component that computes it must be the one that re-renders. Subscribing
+  // lower down left the row in its old section until an unrelated render.
+  useStore(parking)
+  // The handshake that stops the optimistic value outliving the server's answer:
+  // once `sessionStatus` agrees with what we asked for, drop the override, so a
+  // later change from another client is not masked forever. Here rather than in
+  // RailList, because SessionRail outlives the narrow panel closing — otherwise
+  // a change made in the narrow layout would keep overriding the server until
+  // the panel was reopened.
+  useEffect(() => {
+    if (!props.lists) return
+    for (const s of props.lists.statusSections?.flatMap((g) => g.sessions) ?? []) {
+      if (s.sessionStatus) parking.listed(s.id, s.sessionStatus)
+    }
+  }, [props.lists, parking])
+  const model = props.lists ? railModel(props, parking, open, choice) : null
   // Here, not in the list: the keys work while the narrow list is closed too.
-  useSessionKeys(props.lists, props.activeId, props.unread)
-  if (!layout.narrow) return <RailList {...props} fields={fields} />
+  // The same view model the rail renders — ALREADY narrowed by the window — so
+  // Alt-↓ walks exactly what is on screen.
+  useSessionKeys(model?.groups ?? null, props.activeId, model?.shown)
+  if (!layout.narrow) return <RailList {...props} fields={fields} parking={parking} open={open} setOpen={setOpen} model={model} history={history} />
   if (!layout.railOpen) return null
-  return <RailPanel onClose={layout.hideRail}><RailList {...props} fields={fields} style={IN_PANEL} /></RailPanel>
+  return <RailPanel onClose={layout.hideRail}><RailList {...props} fields={fields} parking={parking} open={open} setOpen={setOpen} model={model} history={history} style={IN_PANEL} /></RailPanel>
+}
+
+/**
+ * The rail's view model, computed once and shared by the list and the keys.
+ *
+ * It is lifted out of `RailList` on purpose: `listOrder` must walk exactly what
+ * is on screen, and the order depends on the window, the tabbed set and the
+ * expanded folds — none of which `Lists` alone knows.
+ */
+function railModel(props: RailProps, parking: ReturnType<typeof createParking>, open: OpenSection, choice: HistoryWindow): RailModel {
+  const l = props.lists
+  if (!l) throw new Error('railModel without lists')
+  const effective = (s: SessionInfo) => parking.effective(s.id, s.sessionStatus ?? 'active')
+  // `groupSessions` takes the effective-status map as a per-session function.
+  const all = groupSessions(l, (s) => props.unread.isUnread(s), effective)
+  // `none` counts the UNFILTERED groups: it means "this account has no
+  // sessions", not "this window is empty". Conflated, a 400-session account
+  // would be told "No sessions yet" the moment someone chose Today.
+  const harness = harnessTabs(l).length
+  const none = all.active.length + all.backlog.length + all.done.length + all.canceled.length + harness === 0
+  // The window narrows Active-without-a-tab, Done and Canceled; never Backlog,
+  // never a session with an open tab, never one waiting for a person.
+  const groups = visible(all, choice, props.now, tabbedSessionIds(l))
+  const rows = groups.active.length + groups.backlog.length + groups.done.length + groups.canceled.length
+  const emptyWindow = choice !== 'all' && !none && rows === 0 && harness === 0
+  const shown = { backlog: open === 'backlog', done: open === 'done', canceled: open === 'canceled' }
+  const p = parking.problem()
+  return { groups, none, emptyWindow, open, shown, problem: p ? problemText(p.error) : null }
+}
+
+/** What to say when a row's change did not take. */
+function problemText(error: ApiError): string {
+  return error.kind === 'refused' ? 'That change was refused.'
+    : error.kind === 'unknown' ? 'No answer from Seal; showing what the list says.'
+    : 'Seal did not save that change.'
 }
 
 const EMPTY_STORE = { get: () => NO_COUNTS, subscribe: () => () => {} }
 
-function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex, shownAsOf }: RailProps & {
+function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex, shownAsOf, parking, open, setOpen, model, history }: RailProps & {
   fields: ReturnType<typeof createRowFields>; style?: CSSProperties
+  parking: ReturnType<typeof createParking>; open: OpenSection; setOpen: (o: OpenSection) => void; model: RailModel | null
+  history: ReturnType<typeof createHistoryWindow>
 }) {
-  const [archivedOpen, setArchivedOpen] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
-  const archivedHead = useRef<HTMLDivElement>(null)
-  // Archived opens at the end of the list, out of sight in a long one: bring its heading to the top.
+  // Expanding a fold at the foot of a long list would otherwise expand its rows
+  // entirely out of sight and look like nothing happened. The effect moves the
+  // open section's heading to the top; it replaces the one the old Archived
+  // button carried.
+  const openHead = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (archivedOpen && scroller.current && archivedHead.current) scroller.current.scrollTop = archivedHead.current.offsetTop
-  }, [archivedOpen])
+    if (open && scroller.current && openHead.current) scroller.current.scrollTop = openHead.current.offsetTop - scroller.current.offsetTop
+  }, [open])
   useStore(record)
+  useStore(parking)
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
-  const look: RowLook = { activeId, unread: (s) => record.isUnread(s), counts, fields, now, tabOf: (s) => (lists ? sessionTab(lists, s.id) : undefined) }
-  if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
-  const g = groupSessions(lists, (s) => record.isUnread(s))
-  const none = g.active.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
+  const choice = useStore(history)
+  const effective = (s: SessionInfo) => parking.effective(s.id, s.sessionStatus ?? 'active')
+  const look: RowLook = {
+    activeId, unread: (s) => record.isUnread(s), counts, fields, now,
+    tabOf: (s) => (lists ? sessionTab(lists, s.id) : undefined),
+    statusOf: effective, parking,
+  }
+  if (!lists || !model) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
+  const g = model.groups
+  // `none` comes from the model, computed BEFORE the window filter: a rail
+  // emptied by the window is not told "No sessions yet" and does not lose the
+  // controls that could undo it.
+  const none = model.none
   const kindOf = (s: SessionInfo) => sessionKind(lists, s.id)
-  const idle = () => 'idle' as const
-  // Only the sessions scroll; the wheel over New session or the Archived button below them scrolls them too.
+  const waitingIn = (rows: SessionInfo[]) => rows.filter((s) => sessionKind(lists, s.id) === 'needs-you').length
+  const toggle = (which: Exclude<OpenSection, null>) => setOpen(open === which ? null : which)
+  // Only the sessions scroll; the wheel over New session or a fold header below them scrolls them too.
   const wheel = (e: WheelEvent) => {
     const list = scroller.current
     if (!list || !(e.target instanceof Node) || list.contains(e.target) || (e.target instanceof Element && e.target.closest('.row-fields-panel'))) return
@@ -210,29 +417,24 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
       <NewSessionButton current={starting} />
       {shownAsOf ? <p className="t-meta rail-asof">Shown as of {clockTime(shownAsOf)}. Updates again once live updates are back.</p> : null}
       {none ? (
-        <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
+        <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by status.</p>
       ) : (
         <div className="rail-scroll" ref={scroller}>
-          <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} />
+          <Group label="Active" rows={g.active} kind={kindOf} look={look} />
           <HarnessGroup lists={lists} activeIndex={harnessIndex} look={look} />
-          <Group label="Idle" rows={g.idle} kind={idle} look={look} />
-          {archivedOpen && <Group label="Archived" rows={g.archived} kind={idle} look={look} headRef={archivedHead} />}
+          <Fold label="Backlog" rows={g.backlog} open={open === 'backlog'} needsYou={waitingIn(g.backlog)} onToggle={() => toggle('backlog')} kind={kindOf} look={look} headRef={openHead} />
+          <Fold label="Done" rows={g.done} open={open === 'done'} needsYou={waitingIn(g.done)} onToggle={() => toggle('done')} kind={kindOf} look={look} headRef={openHead} />
+          <Fold label="Canceled" rows={g.canceled} open={open === 'canceled'} needsYou={waitingIn(g.canceled)} onToggle={() => toggle('canceled')} kind={kindOf} look={look} headRef={openHead} />
         </div>
       )}
       <div className="rail-foot">
-        {g.archived.length > 0 && (
-          <button
-            type="button"
-            className="srow"
-            style={{ color: 'var(--muted)' }}
-            aria-expanded={archivedOpen}
-            onClick={() => setArchivedOpen((o) => !o)}
-          >
-            <span className="srow-icon">{archivedOpen ? <ChevronDown /> : <ChevronRight />}</span>
-            <span className="grow">Archived ({g.archived.length})</span>
-          </button>
-        )}
-        {none ? null : <RowFieldsChooser fields={fields} onChange={(f) => fieldStore.set(f)} />}
+        {model.problem ? <p className="t-meta rail-problem" role="status">{model.problem}</p> : null}
+        {/* Neither control is gated on `none` or on `emptyWindow`: a filter that
+            emptied the rail must not also remove the control that could widen
+            it again. */}
+        {model.emptyWindow ? <p className="t-meta rail-problem" role="status">Nothing in this window. Show all history.</p> : null}
+        <HistoryChooser choice={choice} onChange={(w) => history.set(w)} />
+        <RowFieldsChooser fields={fields} onChange={(f) => fieldStore.set(f)} />
       </div>
     </nav>
   )

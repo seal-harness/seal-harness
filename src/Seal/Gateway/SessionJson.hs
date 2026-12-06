@@ -32,6 +32,7 @@ import Seal.Gateway.Transcript
   (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
 import Seal.Handles.Tab (TabKind (..), tabIndexToInt)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Status (SessionStatus, sessionStatusWire)
 import Seal.Tabs.Types (Tab (..), TabRef (..), TabStatus (..))
 
 import Control.Applicative ((<|>))
@@ -86,8 +87,15 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionMeta -> Value
-sessionInfoJson mFallback mSnippet facts m = object
+--
+-- @sessionStatus@ is the person-set status (active\/backlog\/done\/canceled).
+-- The key is NOT @status@: the same @lists@ document already carries
+-- @tabs[].status@ meaning harness liveness (@running|idle|exited|orphaned@),
+-- and two vocabularies under one key is a trap. The status is passed in
+-- already read, so this stays pure; 'Seal.Gateway.ListsSnapshot' reads it once
+-- per session and reuses it.
+sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionStatus -> SessionMeta -> Value
+sessionInfoJson mFallback mSnippet facts st m = object
   -- The machine is NEVER null (design §5.6): a legacy session that recorded
   -- none reports the machine it RESOLVES to. 'smMachine' is the raw record;
   -- when it is absent the caller-supplied fallback (the registry's default,
@@ -129,6 +137,7 @@ sessionInfoJson mFallback mSnippet facts m = object
   , "agentFile" .= (agentFileName <$ smSystemOverride m)
   -- The session this one was forked from; null when it wasn't forked.
   , "branchedFrom" .= (sessionIdText <$> smBranchedFrom m)
+  , "sessionStatus" .= sessionStatusWire st
   ]
   where
     agentFileName = fromMaybe "agent file" (smAgentName m)
@@ -142,11 +151,11 @@ sessionInfoJson mFallback mSnippet facts m = object
 -- The timestamp and token usage come from a SINGLE parse of @entries.jsonl@
 -- ('sessionEntryFactsFast'), so adding the token count does not add a read of
 -- that file to this per-session hot path.
-sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionMeta -> IO Value
-sessionInfoJsonWithSnippet mFallback paths m = do
+sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionStatus -> SessionMeta -> IO Value
+sessionInfoJsonWithSnippet mFallback paths st m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
-  pure (sessionInfoJson mFallback mSnippet facts m)
+  pure (sessionInfoJson mFallback mSnippet facts st m)
 
 -- | The machine a session that recorded none resolves to: the registry's
 -- default, else the implicit @local@ when permitted. 'Nothing' when the

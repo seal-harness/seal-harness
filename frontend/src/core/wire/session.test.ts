@@ -1,4 +1,4 @@
-import { lists, sessionInfo } from './session'
+import { findSession, lists, sessionInfo } from './session'
 
 const wire = {
   id: 's1', agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
@@ -53,4 +53,40 @@ it("reads whether Seal adds its guidance; only an explicit false turns it off", 
   expect(sessionInfo({ ...base, sealFrontMatter: false }, 'session').sealFrontMatter).toBe(false)
   expect(sessionInfo({ ...base, sealFrontMatter: true }, 'session').sealFrontMatter).toBe(true)
   expect(sessionInfo(base, 'session').sealFrontMatter).toBe(true)
+})
+
+it('a session from a server that predates statuses decodes as active', () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  expect(sessionInfo({ ...base, sessionStatus: 'backlog' }, 'session').sessionStatus).toBe('backlog')
+  expect(sessionInfo({ ...base, sessionStatus: 'done' }, 'session').sessionStatus).toBe('done')
+  expect(sessionInfo({ ...base, sessionStatus: 'canceled' }, 'session').sessionStatus).toBe('canceled')
+  expect(sessionInfo(base, 'session').sessionStatus).toBe('active')
+})
+
+it('a server that predates status sections still lists every session exactly as today', () => {
+  // The previous app reads these three arrays and nothing else, so this is the
+  // guard that its Recent and Archived lists are untouched by the feature.
+  const a = { ...wire, id: 'a' }
+  const b = { ...wire, id: 'b' }
+  const z = { ...wire, id: 'z' }
+  const l = lists({ tabSessions: [a], recentSessions: [b], archivedSessions: [z], workingSessionIds: [] })
+  expect(l.tabSessions.map((s) => s.id)).toEqual(['a'])
+  expect(l.recentSessions.map((s) => s.id)).toEqual(['b'])
+  expect(l.archivedSessions.map((s) => s.id)).toEqual(['z'])
+  expect(l.statusSections).toEqual([])
+})
+
+it('reads the status sections when the gateway sends them', () => {
+  const a = { ...wire, id: 'a', sessionStatus: 'backlog' }
+  const l = lists({ ...listsWire, statusSections: [{ status: 'backlog', sessions: [a] }, { status: 'done', sessions: [] }] })
+  const sections = l.statusSections ?? []
+  expect(sections.map((g) => g.status)).toEqual(['backlog', 'done'])
+  expect(sections[0]?.sessions[0]?.id).toBe('a')
+  expect(sections[0]?.sessions[0]?.sessionStatus).toBe('backlog')
+})
+
+it('finds a session held only in a status section, so its row keeps its title', () => {
+  const parked = { ...wire, id: 'parked', sessionStatus: 'backlog', description: 'Later' }
+  const l = lists({ ...listsWire, statusSections: [{ status: 'backlog', sessions: [parked] }] })
+  expect(findSession(l, 'parked')?.description).toBe('Later')
 })

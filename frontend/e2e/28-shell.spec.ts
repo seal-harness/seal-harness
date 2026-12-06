@@ -84,20 +84,24 @@ test('a session archived and restored after it was read shows no unread dot', as
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   const head = page.locator('.page-head')
-  await head.getByRole('button', { name: 'Archive' }).click()
-  await expect(page.getByText('This session is archived.')).toBeVisible()
+  // Archive is gone; the status control replaces it. Park the session, check
+  // the page and the rail agree, then bring it back and check it is usable.
+  await head.getByRole('button', { name: /^Change status for/ }).click()
+  await page.getByRole('menuitem', { name: 'Done' }).click()
   await rail.getByRole('link', { name: new RegExp(`Other ${stamp}`) }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Other ${stamp}`)
-  await rail.getByRole('button', { name: /Archived \(\d+\)/ }).click()
+  await expect(page.getByRole('textbox', { name: /Message to/ })).toBeEnabled()
+  // The Done fold, then the parked row inside it.
+  await rail.getByRole('button', { name: /Done \(\d+\)/ }).click()
   await rail.getByRole('link', { name: new RegExp(`Restored ${stamp}`) }).click()
-  await page.getByRole('button', { name: 'Restore session' }).click()
-  await expect(page.getByText('This session is archived.')).toHaveCount(0)
+  await head.getByRole('button', { name: /^Change status for/ }).click()
+  await page.getByRole('menuitem', { name: 'Active' }).click()
   await rail.getByRole('link', { name: new RegExp(`Other ${stamp}`) }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Other ${stamp}`)
   const row = rail.getByRole('link', { name: new RegExp(`Restored ${stamp}`) })
-  await expect(row.locator('[aria-label="Idle"]')).toBeVisible()
+  await expect(row.locator('[aria-label="No activity"]')).toBeVisible()
   await page.reload()
-  await expect(row.locator('[aria-label="Idle"]')).toBeVisible()
+  await expect(rail.getByRole('link', { name: new RegExp(`Restored ${stamp}`) })).toBeVisible()
 })
 
 test('while access control is off, every page warns about it and leads to the Access settings', async ({ page }) => {

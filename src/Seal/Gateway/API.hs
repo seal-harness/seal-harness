@@ -115,6 +115,7 @@ import Seal.Tools.Exec.Types (SshConfig (..), getSshHost, getSshUser, getRemoteP
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
+import Seal.Session.Status (SessionStatus, parseSessionStatus, sessionStatusWire)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Cron.Store (CronStore, csList, csRead)
 import qualified Seal.Cron.Operations as CronOps
@@ -192,8 +193,10 @@ import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
+  , readSessionStatus
   , saveSessionMeta, updateSessionAgent
   , updateSessionArchived, updateSessionSystemOverride
+  , updateSessionStatus
   , updateSessionDescription
   , updateSessionSealFrontMatter )
 import Seal.Command.Tab (TabCloseNotifier)
@@ -442,7 +445,8 @@ dispatchApi deps req respond =
       let paths = srPaths (adSessionRuntime deps)
       metas <- listSessions paths
       machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
+      statused <- mapM (\m -> (,) <$> readSessionStatus paths (smId m) <*> pure m) metas
+      infos <- mapM (uncurry (sessionInfoJsonWithSnippet machineFallback paths)) statused
       respond (jsonLBS status200 (A.encode infos))
     -- GET /api/sessions/archived -> the archived sessions (those carrying an
     -- @archived@ marker file). Same shape as /api/sessions.
@@ -450,7 +454,8 @@ dispatchApi deps req respond =
       let paths = srPaths (adSessionRuntime deps)
       metas <- listArchivedSessions paths
       machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
+      statused <- mapM (\m -> (,) <$> readSessionStatus paths (smId m) <*> pure m) metas
+      infos <- mapM (uncurry (sessionInfoJsonWithSnippet machineFallback paths)) statused
       respond (jsonLBS status200 (A.encode infos))
     -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
     -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are
@@ -602,6 +607,28 @@ dispatchApi deps req respond =
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionDescription deps sId body
+    -- PUT /api/sessions/:id/status — set a session's sidebar status. Body:
+    -- {"status": "active"|"backlog"|"done"|"canceled"}. Persists the word to
+    -- the session's status file via 'updateSessionStatus' and triggers a
+    -- lists broadcast so the rail re-partitions without a refresh. Returns
+    -- 200 {ok:true, sessionStatus:<word>} on success, 404 when the session
+    -- has no session.json on disk, 400 on an invalid id or a
+    -- missing/unknown/wrong-typed @status@ field, 413 on an oversized body.
+    --
+    -- The id is validated __before__ the body is read, so a traversal-shaped
+    -- id answers 400 having read no body at all. The rejected status word is
+    -- never echoed into the body or the log: a status is a person's label,
+    -- not something to reflect back.
+    (m', ["api", "sessions", sid, "status"]) | m' == methodPut -> do
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> do
+          eBody <- collectBodyLimited sessionStatusBodyLimit req
+          case eBody of
+            Left () -> respond (errJson status413 "request body too large")
+            Right body -> case parseStatusBody (BL.fromStrict body) of
+              Nothing    -> respond (errJson status400 "missing or invalid 'status' field")
+              Just stat  -> respond =<< handleSessionStatus deps sId stat
     -- PUT /api/sessions/:id/archived — set or clear the archive flag. Body:
     -- {"archived": true|false}. Persists via 'updateSessionArchived' (a marker
     -- file in the session directory). Returns 200 {ok:true} on success, 404
@@ -2643,6 +2670,41 @@ parseArchivedFlag body =
       Just (A.Bool b) -> Just b
       _               -> Nothing
     _ -> Nothing
+
+-- | The maximum accepted byte length of a PUT /api/sessions/:id/status body.
+-- The legitimate body is ~30 bytes (@{"status": "backlog"}@); the cap keeps a
+-- hostile client from making the handler buffer an arbitrary amount.
+sessionStatusBodyLimit :: Int
+sessionStatusBodyLimit = 256
+
+-- | Parse the @status@ word out of a PUT /api/sessions/:id/status body.
+-- 'Nothing' when the body is not a JSON object, the field is missing, it is
+-- not a string, or the string is not one of the four words
+-- 'parseSessionStatus' knows. The rejected word is discarded here and never
+-- rendered into a response or a log line.
+parseStatusBody :: BL.ByteString -> Maybe SessionStatus
+parseStatusBody body =
+  case A.decode body :: Maybe A.Value of
+    Just (A.Object o) -> case KeyMap.lookup (Key.fromText "status") o of
+      Just (A.String t) -> parseSessionStatus t
+      _                 -> Nothing
+    _ -> Nothing
+
+-- | Handle PUT /api/sessions/:id/status. Writes the status word via
+-- 'updateSessionStatus' and broadcasts a fresh lists snapshot so the sidebar
+-- re-partitions. Returns 200 @{ok:true, sessionStatus:<word>}@ on success,
+-- 404 when the session has no @session.json@ on disk, and 500 (a fixed
+-- message — the underlying IO error text is not surfaced at this boundary)
+-- when the write itself failed.
+handleSessionStatus :: ApiDeps -> SessionId -> SessionStatus -> IO Response
+handleSessionStatus deps sid status = do
+  result <- updateSessionStatus (srPaths (adSessionRuntime deps)) sid status
+  case result of
+    Right True -> do
+      triggerBroadcast deps
+      pure (jsonOk (object [ "ok" .= True, "sessionStatus" .= sessionStatusWire status ]))
+    Right False -> pure (errJson status404 "session not found")
+    Left _ -> pure (errJson status500 "failed to write session status")
 
 -- | Handle PUT /api/sessions/:id/prompt. Parses the @prompt@ field from
 -- the body (an empty/missing value clears the override), trims it, and

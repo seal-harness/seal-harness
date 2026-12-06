@@ -220,6 +220,7 @@ library
         Seal.Session.Branch
         Seal.Session.Machine
         Seal.Session.Meta
+        Seal.Session.Status
         Seal.Session.Store
         Seal.Session.Workdir
         Seal.Session.Search
@@ -694,6 +695,7 @@ test-suite tests
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
         Seal.Session.MetaSpec
+        Seal.Session.StatusSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec
         Seal.Session.SearchSpec
@@ -753,6 +755,7 @@ test-suite tests
         Seal.TestHelpers.FreePort
         Seal.TestHelpers.RawHttpServer
         Seal.TestHelpers.ScriptProvider
+        Seal.TestHelpers.BlockingProvider
         Seal.TestHelpers.ApiTestHarness
         Seal.Providers.AnthropicSpec
         Seal.Providers.Anthropic.OAuthSpec

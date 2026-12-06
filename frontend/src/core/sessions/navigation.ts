@@ -1,16 +1,41 @@
 /**
  * Moving between sessions from the keyboard, in the order the session list
- * shows them: Active tabs, then Idle (archived sessions are left out; they
- * are hidden in the list until asked for).
+ * shows them: Active, then the parked groups that are currently visible and
+ * expanded.
+ *
+ * `listOrder` takes the rail's already-computed view model rather than `Lists`,
+ * because the rendered order is not derivable from `Lists` alone: visibility
+ * needs the history window and the tabbed set, and the optimistic status map
+ * lives in the rail. Re-deriving it here would let Alt-↓ skip a row that is on
+ * screen and land on one that is filtered out.
  */
 
-import type { Lists, SessionInfo } from '../wire/session'
-import { groupSessions } from './list'
+import type { SessionGroups } from './list'
 
-/** The sessions in list order, archived ones left out. */
-export function listOrder(lists: Lists, isUnread?: (s: SessionInfo) => boolean): string[] {
-  const g = groupSessions(lists, isUnread)
-  return [...g.active, ...g.idle].map((s) => s.id)
+/** Which parked sections the rail is currently showing. Active is always shown. */
+export type ShownSections = {
+  /** The parked groups that are visible after the window filter AND expanded. */
+  backlog: boolean
+  done: boolean
+  canceled: boolean
+}
+
+/**
+ * The sessions in the order the rail shows them.
+ *
+ * Active is always traversable. A parked group is traversable only when it is
+ * both visible and expanded — collapsed rows are not on screen, and walking
+ * into them would take the keyboard somewhere the eye cannot follow. That is a
+ * deliberate change from today's behaviour, which walked into Archived whether
+ * it was open or not.
+ */
+export function listOrder(g: SessionGroups, shown: ShownSections = { backlog: false, done: false, canceled: false }): string[] {
+  const parked = [
+    ...(shown.backlog ? g.backlog : []),
+    ...(shown.done ? g.done : []),
+    ...(shown.canceled ? g.canceled : []),
+  ]
+  return [...g.active, ...parked].map((s) => s.id)
 }
 
 /**
@@ -18,8 +43,8 @@ export function listOrder(lists: Lists, isUnread?: (s: SessionInfo) => boolean):
  * round to the first; the first when the open one isn't waiting.
  * None when no other session needs you.
  */
-export function nextNeedingYou(lists: Lists, openId: string | undefined): string | undefined {
-  const ids = groupSessions(lists).needsYou.map((s) => s.id)
+export function nextNeedingYou(g: SessionGroups, openId: string | undefined): string | undefined {
+  const ids = g.needsYou.map((s) => s.id)
   const at = openId === undefined ? -1 : ids.indexOf(openId)
   const next = ids[(at + 1) % Math.max(1, ids.length)]
   return next === openId ? undefined : next
@@ -27,11 +52,11 @@ export function nextNeedingYou(lists: Lists, openId: string | undefined): string
 
 /**
  * The session one step down (1) or up (-1) the list from the open one;
- * none past either end. With no session open, or an archived one, down
- * gives the first and up the last.
+ * none past either end. With no session open, or one that is not in the
+ * current order, down gives the first and up the last.
  */
-export function stepSession(lists: Lists, openId: string | undefined, step: 1 | -1, isUnread?: (s: SessionInfo) => boolean): string | undefined {
-  const ids = listOrder(lists, isUnread)
+export function stepSession(g: SessionGroups, openId: string | undefined, step: 1 | -1, shown?: ShownSections): string | undefined {
+  const ids = listOrder(g, shown)
   const at = openId === undefined ? -1 : ids.indexOf(openId)
   if (at < 0) return step === 1 ? ids[0] : ids[ids.length - 1]
   return ids[at + step]
@@ -51,8 +76,20 @@ export function sessionKey(e: { key: string; altKey: boolean; shiftKey: boolean;
   return null
 }
 
-/** Where a session key leads from the open session; none when it leads nowhere. */
-export function sessionKeyTarget(lists: Lists, openId: string | undefined, key: SessionKey, isUnread?: (s: SessionInfo) => boolean): string | undefined {
-  if (key === 'next-needs-you') return nextNeedingYou(lists, openId)
-  return stepSession(lists, openId, key === 'next' ? 1 : -1, isUnread)
+/**
+ * Where a session key leads from the open session; none when it leads nowhere.
+ *
+ * Takes the rail's already-computed `SessionGroups`, for the same reason
+ * `listOrder` does: re-deriving them here from `Lists` would walk the fresh
+ * optimistic order while the screen still showed the previous one, so a key
+ * press could skip a row that is on screen or land on one that is not.
+ */
+export function sessionKeyTarget(
+  g: SessionGroups,
+  openId: string | undefined,
+  key: SessionKey,
+  shown?: ShownSections,
+): string | undefined {
+  if (key === 'next-needs-you') return nextNeedingYou(g, openId)
+  return stepSession(g, openId, key === 'next' ? 1 : -1, shown)
 }

@@ -1,13 +1,17 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Session.StoreSpec (spec) where
 
+import Data.ByteString qualified as BS
 import Data.Either (fromRight)
 import Data.List (isPrefixOf)
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory
+  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (fileMode, getFileStatus)
+import System.Posix.Files
+  ( createSymbolicLink, fileID, fileMode, getFileStatus, getSymbolicLinkStatus
+  , isSymbolicLink, setFileMode )
 import Test.Hspec
 
 import qualified Data.Text as T
@@ -17,16 +21,19 @@ import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Config.File
   (ProviderConfig (..), defaultRuntimeConfig, upsertProvider, RuntimeConfig (..))
-import Seal.Config.Paths (SealPaths (..), agentSessionDir, sessionDir, sessionMetaPath)
+import Seal.Config.Paths
+  ( SealPaths (..), agentSessionDir, sessionArchivedMarkerPath, sessionDir
+  , sessionMetaPath, sessionStatusPath )
 import Seal.Core.Types (isValidSessionId, sessionIdText)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Status (SessionStatus (..))
 import Seal.Session.Store
-  ( defaultSessionSelection, formatSessionId, initSession, listSessions
-  , newSession, saveSessionMeta, saveChildSessionMeta
-  , updateSessionAgent, updateSessionSealFrontMatter, updateSessionSystemOverride
-  , updateSessionRepo )
+  ( defaultSessionSelection, formatSessionId, initSession, listArchivedSessions
+  , listSessions, newSession, readSessionStatus, saveSessionMeta
+  , saveChildSessionMeta, updateSessionAgent, updateSessionSealFrontMatter
+  , updateSessionStatus, updateSessionSystemOverride, updateSessionRepo )
 import Seal.Util.StrictIO (decodeFileStrict)
 
 mkPaths :: FilePath -> SealPaths
@@ -276,3 +283,244 @@ spec = describe "Seal.Session.Store" $ do
         let paths = mkPaths root
             sid = fromRight (error "bad sid") (Seal.Core.Types.mkSessionId "20260701-120000-042")
         updateSessionSealFrontMatter paths sid False `shouldReturn` False
+
+  -- The status file is gateway session state on exactly the footing of
+  -- session.json: one writer, no opcode, never inside session.json. These tests
+  -- exercise it against a REAL temp filesystem, because the writer/reader
+  -- contract (one trailing newline written; stripEnd before parse) is exactly
+  -- the kind of thing an in-memory round-trip would pass while the feature was
+  -- a silent no-op on disk.
+  describe "the status file" $ do
+    describe "readSessionStatus is total (design 1.4)" $ do
+      it "reads every known word" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          BS.writeFile sp "active\n"
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+          BS.writeFile sp "backlog\n"
+          readSessionStatus paths (smId m) `shouldReturn` StBacklog
+          BS.writeFile sp "done\n"
+          readSessionStatus paths (smId m) `shouldReturn` StDone
+          BS.writeFile sp "canceled\n"
+          readSessionStatus paths (smId m) `shouldReturn` StCanceled
+
+      it "falls back to active for an unknown word" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          mapM_ (\w -> do
+                   BS.writeFile sp w
+                   readSessionStatus paths (smId m) `shouldReturn` StActive)
+                ["icebox\n", "ARCHIVED\n", "active-ish\n", "\n", ""]
+
+      -- The writer/reader contract: stripEnd runs first, so trailing whitespace
+      -- (including the writer's own newline) is tolerated. Without this the
+      -- feature is a total no-op that an in-memory test would still pass.
+      it "tolerates trailing whitespace, through a real file" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          BS.writeFile sp "backlog\n"
+          readSessionStatus paths (smId m) `shouldReturn` StBacklog
+          BS.writeFile sp "done\n\n"
+          readSessionStatus paths (smId m) `shouldReturn` StDone
+          BS.writeFile sp "backlog "
+          readSessionStatus paths (smId m) `shouldReturn` StBacklog
+
+      it "does not trim the front, so a leading space is not a known word" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          BS.writeFile (sessionStatusPath paths (smId m)) " backlog\n"
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+
+      -- A legacy marker is planted on purpose: without it this test passes via
+      -- the marker-absent fallback and says nothing about precedence. A
+      -- directory at the status path must SHADOW the marker, not fall through
+      -- to it. ('doesFileExist' is False for a directory, so a read gated on it
+      -- would wrongly consult the marker here — which is the bug this pins.)
+      it "shadows the marker when the status path is a directory (unreadable)" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          writeFile (sessionArchivedMarkerPath paths (smId m)) ""
+          createDirectoryIfMissing True (sessionStatusPath paths (smId m))
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+
+      it "falls back to active on invalid UTF-8 (no UnicodeException escapes)" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          BS.writeFile (sessionStatusPath paths (smId m)) (BS.pack [0xff, 0xfe, 0x20, 0x62])
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+
+      it "falls back to active on a mode-000 status file (unreadable)" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          BS.writeFile sp "backlog\n"
+          setFileMode sp 0o000
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+          setFileMode sp 0o600
+
+      it "reads a legacy archived marker as done when no status file exists" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          writeFile (sessionArchivedMarkerPath paths (smId m)) ""
+          readSessionStatus paths (smId m) `shouldReturn` StDone
+
+      it "reads active when neither file exists" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          readSessionStatus (mkPaths root) (smId m) `shouldReturn` StActive
+
+      -- Precedence, stated because it is easy to get wrong: a status file that
+      -- EXISTS but is unknown does not fall through to the marker.
+      it "shadows the marker with an unknown status file, yielding active" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          writeFile (sessionArchivedMarkerPath paths (smId m)) ""
+          BS.writeFile (sessionStatusPath paths (smId m)) "icebox\n"
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+
+      it "returns active for a session id with no directory at all" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          let paths = mkPaths root
+              sid = fromRight (error "bad sid") (Seal.Core.Types.mkSessionId "20260701-120000-777")
+          readSessionStatus paths sid `shouldReturn` StActive
+
+    describe "updateSessionStatus" $ do
+      it "writes exactly one trailing newline, and the reader reads it back" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          updateSessionStatus paths (smId m) StBacklog `shouldReturn` Right True
+          BS.readFile sp `shouldReturn` "backlog\n"
+          readSessionStatus paths (smId m) `shouldReturn` StBacklog
+
+      it "round-trips all four statuses through a real file" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          mapM_ (\s -> do
+                   updateSessionStatus paths (smId m) s `shouldReturn` Right True
+                   readSessionStatus paths (smId m) `shouldReturn` s)
+                [StActive, StBacklog, StDone, StCanceled]
+
+      -- Requirement 10's restart clause, at this layer: write it, throw away
+      -- every in-memory value, read it back from disk.
+      it "survives a restart (write, discard, read from disk)" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sid = smId m
+          updateSessionStatus paths sid StCanceled `shouldReturn` Right True
+          -- Same paths value, but no in-memory status was ever held: the read
+          -- below can only succeed by going to disk.
+          readSessionStatus paths sid `shouldReturn` StCanceled
+
+      it "writes the word active rather than deleting the file" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          updateSessionStatus paths (smId m) StBacklog `shouldReturn` Right True
+          updateSessionStatus paths (smId m) StActive  `shouldReturn` Right True
+          doesFileExist sp `shouldReturn` True
+          BS.readFile sp `shouldReturn` "active\n"
+
+      it "leaves a legacy archived marker untouched, and active shadows it" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              marker = sessionArchivedMarkerPath paths (smId m)
+          writeFile marker ""
+          updateSessionStatus paths (smId m) StBacklog `shouldReturn` Right True
+          doesFileExist marker `shouldReturn` True
+          updateSessionStatus paths (smId m) StActive `shouldReturn` Right True
+          doesFileExist marker `shouldReturn` True
+          readSessionStatus paths (smId m) `shouldReturn` StActive
+          -- And it is still readable through the marker by that marker's own
+          -- readers (the previous app's archived list, SESSION_MANAGE
+          -- archived=true) - which is why no branch deletes it.
+          (map smId <$> listArchivedSessions paths) `shouldReturn` [smId m]
+          updateSessionStatus paths (smId m) StDone `shouldReturn` Right True
+          doesFileExist marker `shouldReturn` True
+          (map smId <$> listArchivedSessions paths) `shouldReturn` [smId m]
+
+      -- The mode narrowing alone would ALSO pass an in-place write followed by
+      -- a chmod, so it does not prove the rename on its own. The inode number
+      -- does: a rename installs a DIFFERENT inode at the path, an in-place write
+      -- keeps the old one. Both are asserted, because the security property
+      -- (rename-no-follow) is worth pinning by the mechanism that establishes it
+      -- rather than by a side effect that has another cause.
+      it "replaces the inode and narrows a 0644 status file to 0600 (a rename, not an in-place write)" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+          writeFile sp "backlog\n"
+          setFileMode sp 0o644
+          st0 <- getFileStatus sp
+          ((`mod` 0o1000) . fileMode) st0 `shouldBe` 0o644
+          updateSessionStatus paths (smId m) StDone `shouldReturn` Right True
+          st1 <- getFileStatus sp
+          ((`mod` 0o1000) . fileMode) st1 `shouldBe` 0o600
+          fileID st1 `shouldSatisfy` (/= fileID st0)
+          BS.readFile sp `shouldReturn` "done\n"
+
+      it "replaces a pre-planted symlink without touching its target" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+              sp = sessionStatusPath paths (smId m)
+              target = sessionDir paths (smId m) </> "precious"
+          writeFile target "do not touch"
+          createSymbolicLink target sp
+          isSymbolicLink <$> getSymbolicLinkStatus sp `shouldReturn` True
+          updateSessionStatus paths (smId m) StBacklog `shouldReturn` Right True
+          isSymbolicLink <$> getSymbolicLinkStatus sp `shouldReturn` False
+          ((`mod` 0o1000) . fileMode <$> getFileStatus sp) `shouldReturn` 0o600
+          BS.readFile sp `shouldReturn` "backlog\n"
+          readFile target `shouldReturn` "do not touch"
+
+      -- No session.json -> Right False, and NOTHING is created. This test must
+      -- not call newSession: against an existing session dir it would assert
+      -- vacuously.
+      it "returns Right False and creates no directory and no file for an unknown session" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          let paths = mkPaths root
+              sid = fromRight (error "bad sid") (Seal.Core.Types.mkSessionId "20260701-120000-999")
+          updateSessionStatus paths sid StDone `shouldReturn` Right False
+          doesPathExist (sessionDir paths sid) `shouldReturn` False
+          doesPathExist (sessionStatusPath paths sid) `shouldReturn` False
+          doesDirectoryExist (spState paths </> "sessions") `shouldReturn` False
+
+      -- A write failure must be Left, never Right False (which the handler
+      -- renders as 404 "session not found" - a fabricated fact about the
+      -- session, in response to a disk error). The failure is induced by
+      -- putting a DIRECTORY where the status file goes: renameFile refuses to
+      -- replace a directory with a regular file. (A mode-based failure would be
+      -- undone by the writer's own setFileMode dir 0700.)
+      it "returns Left when the write fails" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          m <- newSession (mkPaths root) "anthropic" "m" "cli" Nothing Nothing
+          let paths = mkPaths root
+          createDirectoryIfMissing True (sessionStatusPath paths (smId m))
+          r <- updateSessionStatus paths (smId m) StDone
+          r `shouldSatisfy` either (const True) (const False)
+
+    describe "sessionStatusPath" $
+      it "is <sessionDir>/status" $
+        withSystemTempDirectory "seal-sess" $ \root -> do
+          let paths = mkPaths root
+              sid = fromRight (error "bad sid") (Seal.Core.Types.mkSessionId "20260701-120000-042")
+          sessionStatusPath paths sid `shouldBe` sessionDir paths sid </> "status"
