@@ -426,7 +426,8 @@ test('the session list follows the gateway: new sessions and questions appear wi
   await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()
   // What waits for you is on top of Active tabs, above the session open here.
   await expect(rail.locator('.rail-group').first()).toContainText('Active tabs')
-  await expect(rail.locator('a.srow').first()).toContainText(title)
+  // The row is a wrapper div; the title lives in its a.srow-main anchor.
+  await expect(rail.locator('a.srow-main').first()).toContainText(title)
   void other
 })
 
