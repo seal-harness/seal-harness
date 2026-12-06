@@ -1,3 +1,5 @@
+test-results/
+playwright-report/
 result
 result-static
 *.o
