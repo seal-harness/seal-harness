@@ -24,6 +24,7 @@ export const MENU: Entry[] = [
   settings('secrets', 'Secrets', 'Security'),
   settings('access', 'Access'),
   settings('attachments', 'Attachments', 'Sessions'),
+  settings('context', 'Context', 'Sessions'),
   settings('appearance', 'Appearance', 'This browser'),
 ]
 
