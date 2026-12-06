@@ -1,8 +1,7 @@
 name: Gate
 
 # The single definition of "the gate". Both ci.yml (on push to main and on
-# pull requests) and release.yml (on a release tag) call this workflow, so a
-# tag cannot publish through a weaker check than the one guarding main.
+# pull requests) and release.yml (on a release tag) call this workflow.
 #
 # `make check` is deliberately NOT used here: it runs `cabal build` against the
 # working tree, which has no `frontend/dist` after a clean checkout, so the
@@ -22,6 +21,17 @@ on:
         type: string
       push-cache:
         description: Push built store paths to the S3 Nix binary cache
+        required: false
+        type: boolean
+        default: false
+      release-checks:
+        description: >-
+          Run the expensive release-only checks: the portable-artifact build
+          (a second, musl cross-compiled copy of the tree on Linux) and the
+          hardened build + test suite (-f remote-only-untrusted). These guard
+          what a *release* ships rather than what a commit does, so they run on
+          release candidates only — release.yml sets this, nobody else does.
+          See docs/ci-test-time-audit-2026-12-06.md for the measured cost.
         required: false
         type: boolean
         default: false
@@ -114,7 +124,17 @@ jobs:
 
       # The portable release artifact: `seal` plus any shared libraries it
       # needs beside it. Fails if the binary would not run without Nix.
+      #
+      # Release candidates only. On x86_64-linux this is a second, *musl
+      # cross-compiled* copy of the same 247 modules (flake.nix sealDist ->
+      # staticExe), measured at 932 s median — the single most expensive step
+      # in the gate after the test suite. It answers "will the tarball we ship
+      # run on a machine without Nix", which is a release question, not a
+      # "is this commit good" question. ci.yml's `package` job builds the same
+      # artifact on every PR anyway, so the coverage is not lost by skipping
+      # it here.
       - name: Build portable artifact
+        if: inputs.release-checks
         run: |
           nix build --print-build-logs .#dist
           ./scripts/check-portability.sh result
@@ -123,12 +143,22 @@ jobs:
       # breaks every new user. Parse it, then run a real install from the
       # artifact just built into a throwaway HOME, so the tree layout and the
       # symlink are exercised rather than assumed.
+      #
+      # Split in two: parsing and `--help` are milliseconds and catch the
+      # common break, so they always run. Installing *from a tarball* only
+      # means something when the portable tree was built above (it asserts the
+      # shipped layout and bundled libraries), so that half is gated with it.
+      # Running it against the plain glibc result would assert the wrong tree.
       - name: Check install script
         run: |
           set -eu
           bash -n scripts/install.sh
           bash scripts/install.sh --help > /dev/null
 
+      - name: Check install script — install from the portable tarball
+        if: inputs.release-checks
+        run: |
+          set -eu
           # Package the freshly built dist the same way a release does, then
           # install from that tarball. This covers packaging + install together.
           ./scripts/package-release.sh "${{ inputs.system }}" "" "seal-${{ inputs.system }}"
@@ -158,11 +188,23 @@ jobs:
       # for a process helper, not for local execution — made the whole
       # library fail to link. Nothing caught it, because the default build is
       # the only configuration CI built. This step is the catch.
+      #
+      # Release candidates only. This answers "does the hardened *artifact*
+      # link", which only changes when someone adds an import or touches the
+      # flag — not on an ordinary commit. The property it guards is already
+      # asserted in-process, cheaply, by
+      # test/Seal/Tools/Exec/HardenedBuildSpec (the boot gate, and that nothing
+      # outside the local arm imports the removed module); what genuinely needs
+      # a compiler is the *link*, and release.yml exercises that for every tag.
+      # Measured at 189 s + 600 s median here — the second-largest pair of
+      # steps in the gate.
       # ───────────────────────────────────────────────────────────────────
       - name: Hardened build — build and test with -f remote-only-untrusted
+        if: inputs.release-checks
         run: nix develop --command cabal build all -f remote-only-untrusted --builddir=dist-hardened
 
       - name: Hardened build — test suite
+        if: inputs.release-checks
         run: nix develop --command cabal test -f remote-only-untrusted --builddir=dist-hardened
 
       # ───────────────────────────────────────────────────────────────────
@@ -173,8 +215,11 @@ jobs:
       - name: Smoke test the built binary
         run: |
           set -eu
-          # `nix build .#dist` above replaced ./result with the portable tree;
-          # its layout is bin/seal (plus bin/dylibs on macOS).
+          # `nix build` above left ./result holding the plain artifact; its
+          # layout is bin/seal (plus bin/dylibs on macOS). On a release
+          # candidate `nix build .#dist` runs first and leaves the portable
+          # tree there instead — same bin/seal entry point, and this smoke test
+          # then additionally proves *that* artifact serves the UI.
           BIN=./result/bin/seal
           # The binary must be self-contained: no dist, no static dir.
           rm -rf frontend/dist
@@ -224,9 +269,11 @@ jobs:
         if: runner.os == 'Linux'
         run: nix develop --command bash -c 'cd frontend && npm run check:browsers && npm run test:browser'
 
-      # The app journeys against the gateway binary built above (SEAL_BIN),
-      # so nothing is compiled a second time. The smoke test deleted
-      # frontend/dist; `test:e2e` builds it again for the gateway to serve.
+      # The app journeys against the gateway binary built above (SEAL_BIN), so
+      # nothing is compiled a second time. ./result holds the plain build, or
+      # the portable one on a release candidate — either serves the embedded UI
+      # and both expose bin/seal, which is all this needs. The smoke test
+      # deleted frontend/dist; `test:e2e` builds it again for the gateway.
       - name: App tests (Playwright, real gateway)
         if: runner.os == 'Linux'
         run: |

@@ -756,6 +756,7 @@ test-suite tests
         Seal.TestHelpers.FakeVault
         Seal.TestHelpers.SshAgentGuard
         Seal.TestHelpers.SshAgentGuardSpec
+        Seal.Scripts.InstallScriptSpec
         Seal.TestHelpers.TimingFormatter
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort
