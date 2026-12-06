@@ -143,7 +143,7 @@ requirements** that Rev 4/5 had introduced, and the rest were mechanical.
 | 73 | **The `.srow` restyle silently degrades two other consumers**: `RowFieldsChooser.tsx:61` and the `Archived (n)` button (`SessionRail.tsx:226`) are `<button class="srow">` relying on the very padding/gap being moved | Feas | §6.1 — the rule change targets `div.srow[data-session-id]` and `a.srow-main`, leaving `button.srow` alone; §9.5 measures both buttons |
 | 74 | **U6's DoD was unreachable**: `mark` is required, so `list.test.ts` and `navigation.test.ts` (owned by U7) break `tsc` at U6's commit | Feas, Compl | §9.0/§9.4 — an **all nine** fixtures belong to U6. Six was the wrong count |
 | 75 | **Constraint 3 (nothing destructive) had no test** | Compl | §9.2 — mark a session, assert `session.json` byte-identical and the transcript unchanged |
-| 76 | **The chevron was silently replaced by a flag**, a user-visible change to a frozen requirement, with no sign-off and no test | Scope | §6.2 — **the chevron is back**, as the requirements say. The `ChevronDown`-vs-group-heading confusion is handled by treatment (a bordered pill vs bare heading text), not by substituting the glyph |
+| 76 | **The chevron was silently replaced by a flag**, a user-visible change to a frozen requirement, with no sign-off and no test | Scope | §6.2 — **the chevron is back**, as the requirements say. The `ChevronDown`-vs-group-heading confusion is handled by treatment, not by substituting the glyph. *(The pill added here was later dropped at the operator's request; the two are now told apart by position — see §6.2.)* |
 | 77 | **Harness placement was invented against the frozen table**: Done/Abandoned "Where its row lives: Recent" has no harness carve-out, yet §4.2 let the harness win | Scope | §4.2 — **the mark now outranks the harness**; `harnessSessionIds` is filtered by the mark. The consequence ("Working / Done" on the harness row) is stated plainly. This also corrects the §6.4 pill's *reason*, which had claimed a marked session was only reachable under its harness |
 | 78 | **Done-when 1's "the menu closes" had no test** — every close path tested used leave/Escape/outside, never choose | Scope | §6.2, §9.4 — choosing closes, asserted |
 | 79 | The success notice ("Moved to Recent") is unrequested rail UI | Scope | §6.5 — removed; messaging is failure-only, as the baseline says. Focus following the row is how success is conveyed |
@@ -697,15 +697,19 @@ to the same place, the same URL, and one navigation behaviour**:
 
 - A `<button type="button" class="srow-mark-btn" aria-haspopup="true"
   aria-expanded={open} aria-label={"Session status: " + title}>` with a **small
-  chevron** (`ChevronDown`), exactly as the frozen requirements say, inside a
-  bordered 24 px pill. The name carries the title so a rail of buttons is
-  unambiguous for tests and for someone moving by button.
-- **Why a pill and not a bare glyph.** `ChevronDown` also marks the rail's
-  collapsible group headings two rows away. Rev 4 avoided that by substituting a
-  flag glyph; the Plan Review Gate was right that replacing a glyph the frozen
-  requirements name is a scope change, not a design fix. The confusion is handled
-  by **treatment** instead: the control is a bordered pill, a group heading is
-  bare text, so they read as different kinds of thing while both use a chevron.
+  chevron** (`ChevronDown`), exactly as the frozen requirements say. The name
+  carries the title so a rail of buttons is unambiguous for tests and for someone
+  moving by button.
+- **No pill around the glyph.** *(Amended after implementation: the operator asked
+  for the pill to go, because it sat directly above the tab badge and read as a
+  second badge.)* Rev 4 had avoided the `ChevronDown`-vs-group-heading confusion by
+  substituting a flag glyph, and the Plan Review Gate was right that replacing a
+  glyph the frozen requirements name is a scope change — so Rev 6 put a border
+  round the chevron instead. With the pill gone, the two are told apart by
+  **position**: the control sits inside a row's end column, beside the age; a group
+  heading spans the whole rail above its rows. A test pins the control's bare
+  treatment (no border, transparent) and its >=24 px tap target, which the pill's
+  removal must not take with it.
 - The button has a **>=24 px tap target**: `min-width: 24px` plus
   `align-self: stretch` (full row height, glyph centred), **not** a taller box and
   **not** padding that would push the row past its `min-height: 46px`. Stretching
