@@ -55,10 +55,12 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
       <button type="button" className="step" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(none()); setInputs(none()) }}>
         {open ? <ChevronDown /> : <ChevronRight />}
         <span className="strong nowrap">{count}</span>
-        {ok > 0 ? <span className="ok row" role="img" aria-label={`${ok} done`} style={TALLY}><Check />{ok}</span> : null}
-        {row.failed > 0 ? <span className="bad row" role="img" aria-label={`${row.failed} failed`} style={TALLY}><Cross />{row.failed}</span> : null}
-        {row.ms !== null ? <span className="muted nowrap">{durationText(row.ms)}</span> : null}
-        {row.ran ? <span className="muted clip">{row.ran}</span> : null}
+        {/* What ran grows into the spare width; the tallies and the duration end the
+            row, pushed to the far right so the right edge reads the same on every row. */}
+        <span className="muted clip grow">{row.ran}</span>
+        {ok > 0 ? <span className="ok row push" role="img" aria-label={`${ok} done`} style={TALLY}><Check />{ok}</span> : null}
+        {row.failed > 0 ? <span className="bad row push" role="img" aria-label={`${row.failed} failed`} style={TALLY}><Cross />{row.failed}</span> : null}
+        {row.ms !== null ? <span className="muted nowrap push">{durationText(row.ms)}</span> : null}
       </button>
       {open ? (
         <ul id={listId} className="card" aria-label="Steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>

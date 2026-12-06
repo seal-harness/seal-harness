@@ -85,3 +85,22 @@ it('closed, a row with a failure counts it, keeps the duration, and names what r
   expect(screen.getByRole('img', { name: '1 done' })).toBeInTheDocument()
   expect(screen.getByRole('img', { name: '1 failed' })).toBeInTheDocument()
 })
+
+it('closed, what ran takes the spare width and the tallies sit at the far right', () => {
+  const mixed: Steps = {
+    ...steps, failed: 1, ms: 4200, ran: 'git \u00d73 \u00b7 rg \u00b7 FILE_READ \u00d72',
+    steps: [{ ...steps.steps[0]!, failed: false }, { ...steps.steps[0]!, key: '1-t2', label: 'git', failed: true }],
+  }
+  render(<StepsRow row={mixed} />)
+  const toggle = screen.getByRole('button', { name: /^2 steps/ })
+  // The preview grows into the space; the tallies and duration are pushed to the
+  // end, in that order, so the right edge reads the same on every row.
+  const preview = toggle.querySelector('.clip')
+  expect(preview).toHaveTextContent('git \u00d73 \u00b7 rg \u00b7 FILE_READ \u00d72')
+  expect(preview).toHaveClass('grow')
+  const end = toggle.querySelectorAll('.push')
+  expect([...end].map((e) => e.getAttribute('aria-label') ?? e.textContent)).toEqual(['1 done', '1 failed', '4.2 s'])
+  // The count of steps stays next to the preview, at the left.
+  expect(toggle.firstElementChild?.tagName).toBe('svg')
+  expect((toggle.children[1] as HTMLElement).textContent).toBe('2 steps')
+})
