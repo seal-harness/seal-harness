@@ -31,6 +31,7 @@ module Seal.Gateway.StreamBroker
   , workingSessions
   , setThinking
   , touchThinking
+  , markContextWarned
   , reconcileStaleThinking
   , LiveTurn (..)
   , TurnPhase (..)
@@ -129,14 +130,40 @@ data StreamBroker = StreamBroker
     -- for it. The 'MVar' is also the session's send lock, held while an
     -- event is numbered and sent, so a connection gets a session's events
     -- in number order.
+  , sbContextWarned :: TVar (Set SessionId)
+    -- ^ The sessions already told that their context is nearly full. The
+    -- warning is once per session by requirement; a later turn never
+    -- repeats it.
   }
 
 -- | Build a new broker with the given subscriber cap.
 newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
-  StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
-    <*> newTVarIO Map.empty <*> (("b_" <>) . harnessIdToText <$> newHarnessId) <*> newTVarIO Map.empty
-    <*> newTVarIO Map.empty <*> newTVarIO Set.empty <*> newTVarIO Set.empty <*> newTVarIO Map.empty
+  StreamBroker
+    <$> newTVarIO []
+    <*> pure cap
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+    <*> (("b_" <>) . harnessIdToText <$> newHarnessId)
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Set.empty
+    <*> newTVarIO Set.empty
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Set.empty
+
+-- | Claim the once-per-session context warning. 'True' only for the caller
+-- that claimed it: the check and the insert are ONE STM transaction, which is
+-- what makes two cleanups for one session harmless. (The bracket's release
+-- action is not under 'withSessionLock' — only its body is — so overlapping
+-- cleanups genuinely happen.)
+markContextWarned :: StreamBroker -> SessionId -> IO Bool
+markContextWarned broker sid = atomically $ do
+  seen <- readTVar (sbContextWarned broker)
+  if Set.member sid seen
+    then pure False
+    else writeTVar (sbContextWarned broker) (Set.insert sid seen) >> pure True
 
 -- | Record how many questions and approvals a session is waiting on.
 setNeedsYou :: StreamBroker -> SessionId -> Int -> Int -> IO ()

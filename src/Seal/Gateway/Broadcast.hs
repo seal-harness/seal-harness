@@ -18,6 +18,7 @@ module Seal.Gateway.Broadcast
   ( broadcastListsSnapshot
   , broadcastHarnessStatus
   , broadcastReplyDelivered
+  , contextWarningNotice
   , broadcastTurnFailure
   , broadcastAgentDefsChanged
   , broadcastSkillsChanged
@@ -133,6 +134,24 @@ broadcastReplyDelivered mBroker sid =
         [ "kind" .= ("reply-delivered" :: Text)
         , "timestamp" .= T.pack (showIso now)
         ]))
+-- | Tell every page following the session that its context is nearly full.
+--
+-- The entry carries only @id@, @role@ and @content@ — and deliberately NO
+-- @direction@ key. That is what the frontend decodes as a @notice@ (a line
+-- Seal said) rather than a transcript entry, and it is also why nothing is
+-- written to @entries.jsonl@: the warning must stay unobservable to the
+-- agent, or it becomes a signal the model can read back every turn.
+--
+-- 'Nothing' broker (tests) is a no-op.
+contextWarningNotice :: Maybe StreamBroker -> SessionId -> Text -> IO ()
+contextWarningNotice mBroker sid sentence =
+  for_ mBroker $ \broker ->
+    broadcast broker (BeEntryRecorded sid (object
+      [ "id" .= ("context-warning-" <> sessionIdText sid)
+      , "role" .= ("assistant" :: Text)
+      , "content" .= sentence
+      ]))
+
 
 -- | Push a per-session @turn-error@ activity signal to every WS subscriber
 -- focused on the session, so a client learns the turn failed /without/ a
