@@ -5,6 +5,12 @@ import { RowTools } from './RowTools'
 import { StepResult } from './StepResult'
 
 const MARK = { display: 'flex' }
+// The row is one box in both states: the summary sits at its top, the steps below it
+// in the same border. A button centres its text by default, so the summary says left.
+const BOX = { display: 'flex', flexDirection: 'column' } as const
+const SUMMARY = { textAlign: 'left' } as const
+// An outcome and its count read as one token, tighter than the row's own gap.
+const TALLY = { gap: 4 } as const
 const TEXT = { minWidth: 0 }
 const ROW = { flexWrap: 'wrap' } as const
 const INPUT = { margin: 0, padding: '8px 12px', lineHeight: '20px', background: 'var(--sunken)', overflow: 'auto', maxHeight: 360, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', flexBasis: '100%', minWidth: 0 } as const
@@ -22,12 +28,12 @@ const toggled = (was: ReadonlySet<string>, key: string) => {
 }
 
 /**
- * The tools used between two messages, closed: how many, how many failed,
- * how long. Opened, one line per step: its name, a short line of its input
- * and the first line of its result, as text. A step's whole input and whole
- * result show when asked for, and go again when hidden. `target` names a
- * step a link leads to: the row opens with that step's input and result
- * shown.
+ * The tools used between two messages, closed: how many, how many worked and
+ * how many failed (as icons), how long, and what ran ("git ×3 · rg"). Opened,
+ * one line per step: its name, a short line of its input and the first line
+ * of its result, as text. A step's whole input and whole result show when
+ * asked for, and go again when hidden. `target` names a step a link leads to:
+ * the row opens with that step's input and result shown.
  */
 export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = null }: { row: Row; tabIndex?: number; target?: string | null }) {
   const [open, setOpen] = useState(target !== null)
@@ -46,43 +52,51 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
   }
   const listId = useId()
   const count = stepsText(row.steps.length)
+  // Steps with no result yet are neither done nor failed, so they are not counted either way.
+  const ok = row.steps.filter((s) => s.done && !s.failed).length
   return (
     <article className={target !== null ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.failed > 0 ? `${count}, ${row.failed} failed` : count}>
-      <button type="button" className="step" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(none()); setInputs(none()) }}>
-        {open ? <ChevronDown /> : <ChevronRight />}
-        <span className="strong">{count}</span>
-        {row.failed > 0 ? <span className="bad strong">{row.failed} failed</span> : null}
-        {row.ms !== null ? <span className="muted">{durationText(row.ms)}</span> : null}
-      </button>
-      {open ? (
-        <ul id={listId} className="card" aria-label="Steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-          {row.steps.map((s) => (
-            <li key={s.key} className={s.key === target ? 'card-row is-target' : 'card-row'} style={ROW}>
-              <StepMark step={s} />
-              <span className="mono strong nowrap">{s.name}</span>
-              <span className="col-4 grow" style={TEXT}>
-                {s.input ? <span className="mono clip" title={s.input}>{s.input}</span> : null}
-                {s.result !== null ? (
-                  <span className={`clip ${s.failed ? 'bad' : 'muted'}`} title={s.result}>{s.result || 'No output'}</span>
-                ) : !s.done ? <span className="muted">No result yet</span> : null}
-              </span>
-              <RowTools anchor={s.anchor} entry={s.entry} title={`Step ${s.name}`} what="step" forkAt={s.forkAt} />
-              {s.full ? (
-                <button type="button" className="btn btn-xs" aria-expanded={inputs.has(s.key)} onClick={() => setInputs((was) => toggled(was, s.key))}>
-                  {inputs.has(s.key) ? 'Hide input' : 'Show input'}
-                </button>
-              ) : null}
-              {s.parts !== null ? (
-                <button type="button" className="btn btn-xs" aria-expanded={shown.has(s.key)} onClick={() => setShown((was) => toggled(was, s.key))}>
-                  {shown.has(s.key) ? 'Hide result' : 'Show result'}
-                </button>
-              ) : null}
-              {s.full && inputs.has(s.key) ? <pre className="mono" tabIndex={0} aria-label={`Input of ${s.name}`} style={INPUT}>{s.full}</pre> : null}
-              {s.parts !== null && shown.has(s.key) ? <StepResult sessionId={row.sessionId} name={s.name} parts={s.parts} /> : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <div className="step" data-steps-box="" style={BOX}>
+        <button type="button" className="step-summary step" style={SUMMARY} aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { setOpen((o) => !o); setShown(none()); setInputs(none()) }}>
+          {open ? <ChevronDown /> : <ChevronRight />}
+          <span className="strong nowrap">{count}</span>
+          {/* What ran grows into the spare width; the tallies and the duration end the
+              row, pushed to the far right so the right edge reads the same on every row. */}
+          <span className="muted clip grow">{row.ran}</span>
+          {ok > 0 ? <span className="ok row push" role="img" aria-label={`${ok} done`} style={TALLY}><Check />{ok}</span> : null}
+          {row.failed > 0 ? <span className="bad row push" role="img" aria-label={`${row.failed} failed`} style={TALLY}><Cross />{row.failed}</span> : null}
+          {row.ms !== null ? <span className="muted nowrap push">{durationText(row.ms)}</span> : null}
+        </button>
+        {open ? (
+          <ul id={listId} aria-label="Steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {row.steps.map((s) => (
+              <li key={s.key} className={s.key === target ? 'card-row is-target' : 'card-row'} style={ROW}>
+                <StepMark step={s} />
+                <span className="mono strong nowrap">{s.name}</span>
+                <span className="col-4 grow" style={TEXT}>
+                  {s.input ? <span className="mono clip" title={s.input}>{s.input}</span> : null}
+                  {s.result !== null ? (
+                    <span className={`clip ${s.failed ? 'bad' : 'muted'}`} title={s.result}>{s.result || 'No output'}</span>
+                  ) : !s.done ? <span className="muted">No result yet</span> : null}
+                </span>
+                <RowTools anchor={s.anchor} entry={s.entry} title={`Step ${s.name}`} what="step" forkAt={s.forkAt} />
+                {s.full ? (
+                  <button type="button" className="btn btn-xs" aria-expanded={inputs.has(s.key)} onClick={() => setInputs((was) => toggled(was, s.key))}>
+                    {inputs.has(s.key) ? 'Hide input' : 'Show input'}
+                  </button>
+                ) : null}
+                {s.parts !== null ? (
+                  <button type="button" className="btn btn-xs" aria-expanded={shown.has(s.key)} onClick={() => setShown((was) => toggled(was, s.key))}>
+                    {shown.has(s.key) ? 'Hide result' : 'Show result'}
+                  </button>
+                ) : null}
+                {s.full && inputs.has(s.key) ? <pre className="mono" tabIndex={0} aria-label={`Input of ${s.name}`} style={INPUT}>{s.full}</pre> : null}
+                {s.parts !== null && shown.has(s.key) ? <StepResult sessionId={row.sessionId} name={s.name} parts={s.parts} /> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
     </article>
   )
 })

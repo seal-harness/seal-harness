@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { formatSize } from '../../core/files/format'
 import { clockTime, messageTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
+import { firstLine } from '../../core/transcript/tools'
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
@@ -81,10 +82,13 @@ function Stopped({ at }: { at: string }) {
 
 const THOUGHT = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 } as const
 
-/** What the model thought before it replied, closed until asked for. */
+/**
+ * What the model thought before it replied, closed until asked for; closed,
+ * the first line of it says whether the rest is worth opening.
+ */
 function Thinking({ text }: { text: string }) {
   return (
-    <Disclosure label="Thinking">
+    <Disclosure label="Thinking" summary={firstLine(text)}>
       <p className="muted" style={THOUGHT}>{text}</p>
     </Disclosure>
   )
@@ -92,6 +96,12 @@ function Thinking({ text }: { text: string }) {
 
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
+
+/** The row's classes: a note from Seal is its own small line, and your own message sits on the right. */
+function rowClass(row: Row, targeted: boolean): string {
+  const kind = row.note ? ' msg-note' : row.from === 'you' ? ' is-you' : ''
+  return `msg${kind}${targeted ? ' is-target' : ''}`
+}
 
 /**
  * One message: who wrote it, when, and its formatted text. `tabIndex` 0 makes
@@ -105,7 +115,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
   const sender = row.sender ?? agent
   if (row.note) {
     return (
-      <article className={targeted ? 'msg msg-note is-target' : 'msg msg-note'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.text}>
+      <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={row.text}>
         <div className="msg-meta">
           <span className="strong">{sender}</span>
           {time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
@@ -117,7 +127,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
     )
   }
   return (
-    <article className={targeted ? 'msg is-target' : 'msg'} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
+    <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
       <div className="msg-meta">
         <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
           {row.sender ?? agent}

@@ -48,10 +48,19 @@ it('offers no branch where a fork cannot start, or when Seal cannot fork', () =>
 })
 
 it('thinking is closed under a Thinking button and opens to its text', () => {
-  render(<MessageRow row={{ ...reply, thinking: ['First I check the tests.'] }} agent="seal-coder" />)
-  expect(screen.queryByText('First I check the tests.')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Thinking' }))
-  expect(screen.getByText('First I check the tests.')).toBeInTheDocument()
+  const thought = 'First I check the tests.\nThen the parser.'
+  render(<MessageRow row={{ ...reply, thinking: [thought] }} agent="seal-coder" />)
+  expect(screen.queryByText(/Then the parser/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /^Thinking\s*First I check the tests\./ }))
+  expect(screen.getByText(/Then the parser/)).toBeInTheDocument()
+})
+
+it('closed, a thinking box previews the first line of what was thought', () => {
+  const thought = 'Let me read the composer before changing it.\n\nIt handles Enter in a keydown handler.'
+  render(<MessageRow row={{ ...reply, thinking: [thought] }} agent="seal-coder" />)
+  const toggle = screen.getByRole('button', { name: /^Thinking/ })
+  expect(toggle).toHaveTextContent('Let me read the composer before changing it. \u2026')
+  expect(toggle).not.toHaveTextContent('It handles Enter')
 })
 
 it('a message from an earlier day shows its date, not only the time', () => {
@@ -65,4 +74,17 @@ it('a note from Seal is one small line, with no fork', () => {
   const row = screen.getByRole('article', { name: 'Model changed to fake:latest (ollama)' })
   expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
   expect(screen.queryByRole('link', { name: /Branch/ })).toBeNull()
+})
+
+it('your message is marked as yours, so the transcript can put it on the right', () => {
+  render(<MessageRow row={{ ...reply, from: 'you', sender: 'You' }} agent="seal-coder" />)
+  expect(screen.getByRole('article')).toHaveClass('msg', 'is-you')
+})
+
+it.each([
+  ['a reply', reply],
+  ['a note from Seal', { kind: 'message' as const, key: 'm-model', entry: 'm', from: 'seal' as const, sender: 'Seal', at, model: null, tokens: null, text: 'Model changed', note: true as const, streaming: false }],
+])('%s is not marked as yours: it stays on the left', (_, row) => {
+  render(<MessageRow row={row} agent="seal-coder" />)
+  expect(screen.getByRole('article')).not.toHaveClass('is-you')
 })
