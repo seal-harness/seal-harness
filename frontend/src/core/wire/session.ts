@@ -1,5 +1,20 @@
 import { arr, nullable, num, obj, str, type Decoder } from '../decode'
 
+/**
+ * What a person has decided about a session's fate: `on_hold` (parked
+ * deliberately), `done` or `abandoned` (finished), or `active` for one still in
+ * play. Stored by Seal, not the browser.
+ *
+ * Not named `status`: the codebase already uses that for a turn's live state
+ * and a tab's liveness, so two `status` keys on one session would be
+ * ambiguous.
+ */
+export type SessionMark = 'active' | 'on_hold' | 'done' | 'abandoned'
+
+/** Absent or unrecognised reads as `active`, so either side can roll first. */
+const mark: Decoder<SessionMark> = (v) =>
+  v === 'on_hold' || v === 'done' || v === 'abandoned' ? v : 'active'
+
 /** One session as the gateway lists it. */
 export type SessionInfo = {
   id: string
@@ -30,6 +45,8 @@ export type SessionInfo = {
   sealFrontMatter?: boolean
   /** The name of the one-off agent file the session uses instead of an agent; null when none. */
   agentFile?: string | null
+  /** Where the session is filed in the rail; absent from a server that doesn't say. */
+  mark: SessionMark
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -53,6 +70,7 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   machine: nullable(str),
   sealFrontMatter: (v) => v !== false,
   agentFile: nullable(str),
+  mark,
 })
 
 /**

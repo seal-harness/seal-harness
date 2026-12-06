@@ -4,7 +4,7 @@ import { groupSessions, markListed, originParts, sessionKind, sessionOrigin, sta
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
-  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, ...more,
+  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, mark: 'active', ...more,
 })
 
 it('open tabs and busy sessions are Active tabs; the rest is Idle, newest first; each once', () => {

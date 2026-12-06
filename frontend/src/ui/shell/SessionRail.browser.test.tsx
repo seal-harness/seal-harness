@@ -16,7 +16,7 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
   id, agent: 'reviewer', model: 'llama3', runtime: 'session:ollama', channel: null, channelUserId: null, repoUrl: 'https://github.com/acme/widgets.git',
   description: `Session ${id}`, autoSummary: null, firstMessageSnippet: null,
   createdAt: '2026-11-30T10:00:00Z', lastActive: '2026-11-30T10:00:00Z', tokensUsed: null, tokensTotal: null,
-  lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', ...p,
+  lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', mark: 'active', ...p,
 })
 
 const many = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => s(`${prefix}${i}`))

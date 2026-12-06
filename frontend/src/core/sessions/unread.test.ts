@@ -18,7 +18,7 @@ const at = (minutes: number) => new Date(START + minutes * 60_000).toISOString()
 const session = (id: string, lastEntryId: string | null, lastEntryAt: string | null = at(5)): SessionInfo => ({
   id, agent: null, model: 'm', runtime: 'r', channel: null, channelUserId: null, repoUrl: null,
   description: id, autoSummary: null, firstMessageSnippet: null, createdAt: at(-60), lastActive: lastEntryAt ?? at(-60),
-  tokensUsed: null, tokensTotal: null, lastEntryId, lastEntryAt,
+  tokensUsed: null, tokensTotal: null, lastEntryId, lastEntryAt, mark: 'active',
 })
 
 it('a session is unread while its newest entry is newer than the one last seen here', () => {
