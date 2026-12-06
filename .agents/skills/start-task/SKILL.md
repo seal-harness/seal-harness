@@ -199,3 +199,29 @@ If a "simple task" becomes complex during implementation:
 - Switch to full checklist workflow
 - Inform user of complexity change
 - Consider breaking into multiple PRs
+
+---
+
+## Corrections for this repository
+
+The checklist above was written for a different layout. In seal-harness:
+
+- **There is no `docs/knowledge/` directory.** Prime from what exists:
+  `docs/superpowers/specs/` (approved designs), `docs/superpowers/plans/`,
+  `docs/learnings/`, and the skills under `.agents/skills/`. The reviewer
+  checklist is `.agents/skills/haskell-reviewer/SKILL.md`; the coding
+  conventions are `.agents/skills/haskell-coder/SKILL.md`.
+- **`gh pr list --author @me` is not valid.** The flag is `--author`, and `@me`
+  only works for `gh api` shorthand; use `gh run`/`gh pr` through `BIN_EXEC` so
+  the credential is injected (a `SHELL_EXEC` `gh` call gets no token). The form
+  that works: `gh pr list --state open`.
+- **`/self-reflect` is not a registered skill** in this harness even though
+  `.agents/skills/self-reflect/SKILL.md` exists. Load `seal-session-review`
+  instead (it is registered), or read the file directly. Before a PR, the
+  workflow requires a reflection pass; use whichever of the two you can actually
+  load, and say which.
+- **`.coverage-thresholds.json`'s Haskell entry is reported, not gated**
+  (`"gated": false`); the two frontend entries are gated. `make check` runs
+  build + test + lint + frontend-test only — `make e2e` and
+  `npm run test:visual` are separate gates that CI runs and `make check` does
+  not.
