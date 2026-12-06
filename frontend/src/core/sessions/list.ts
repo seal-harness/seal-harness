@@ -7,6 +7,8 @@ export type SessionGroups = {
   active: SessionInfo[]
   /** The sessions waiting for a person, newest first. */
   needsYou: SessionInfo[]
+  /** Parked deliberately ("not now, but it is still mine"), newest first. */
+  onHold: SessionInfo[]
   idle: SessionInfo[]
   archived: SessionInfo[]
 }
@@ -33,24 +35,44 @@ const RANK: Record<SessionKind | 'unread', number> = { 'needs-you': 0, failed: 1
 /**
  * Sessions grouped for the list. Active tabs: the open tabs, and any session
  * that waits for a person, works or failed, ranked as above and newest first
- * within each rank. Idle: the rest, newest first. A session is listed once;
- * one a harness works in is listed under its harness in the Harnesses group.
+ * within each rank. On hold: the sessions marked `on_hold`. Recent (the `idle`
+ * field): the rest, newest first, including the Done and Abandoned ones, which
+ * carry their own label. A session is listed once; one a harness works in is
+ * listed under its harness — unless it is marked, because the mark outranks
+ * the harness.
  */
 export function groupSessions(l: Lists, isUnread: (s: SessionInfo) => boolean = () => false): SessionGroups {
   const seen = new Set<string>()
   const open = [...l.tabSessions, ...l.recentSessions].filter((s) => !seen.has(s.id) && seen.add(s.id))
-  const underHarness = harnessSessionIds(l)
+  // The mark outranks the harness: the placement table puts Done/Abandoned in
+  // Recent and On hold in On hold with no carve-out for a session a harness
+  // works in, and constraint 1 says a session appears in exactly one section.
+  // So the harness's set is filtered by the mark before it suppresses a row.
+  // (A harness-run session has no Active-tabs row, so the only ways into this
+  // state are a raw PUT …/mark or a harness adopting a marked session: the
+  // rule is defensive correctness, not a flow a person drives from the rail.)
+  const markOf = new Map(open.map((s) => [s.id, s.mark]))
+  const underHarness = new Set([...harnessSessionIds(l)].filter((id) => markOf.get(id) === undefined || markOf.get(id) === 'active'))
   const listed = open.filter((s) => !underHarness.has(s.id))
   const inTab = new Set(l.tabSessions.map((s) => s.id))
   const rank = (s: SessionInfo) => {
     const kind = sessionKind(l, s.id)
     return RANK[kind === 'idle' && isUnread(s) ? 'unread' : kind]
   }
-  const isActive = (s: SessionInfo) => inTab.has(s.id) || sessionKind(l, s.id) !== 'idle'
+  // The routing rule comes before every existing rule, including "it has a
+  // tab": a marked session is never in Active tabs merely because something
+  // still points a tab at it.
+  const isActive = (s: SessionInfo) => s.mark === 'active' && (inTab.has(s.id) || sessionKind(l, s.id) !== 'idle')
+  // `needsYou` excludes marked sessions: leaving one there would make
+  // Alt+Shift+↓ jump to a session with no visible row.
+  const needing = listed.filter((s) => s.mark === 'active' && sessionKind(l, s.id) === 'needs-you')
   return {
     active: listed.filter(isActive).sort((a, b) => rank(a) - rank(b) || newestFirst(a, b)),
-    needsYou: listed.filter((s) => sessionKind(l, s.id) === 'needs-you').sort(newestFirst),
-    idle: listed.filter((s) => !isActive(s)).sort(newestFirst),
+    needsYou: needing.sort(newestFirst),
+    onHold: listed.filter((s) => s.mark === 'on_hold').sort(newestFirst),
+    idle: listed
+      .filter((s) => s.mark === 'done' || s.mark === 'abandoned' || (s.mark === 'active' && !isActive(s)))
+      .sort(newestFirst),
     archived: l.archivedSessions.filter((s) => !seen.has(s.id)).sort(newestFirst),
   }
 }
