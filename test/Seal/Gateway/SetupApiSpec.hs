@@ -74,6 +74,7 @@ import Seal.Session.Store (SessionRuntime (..))
 import Seal.Skills.Backend qualified as Skill (noneBackend)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..))
+import Seal.SourceControl.Repo (RepoCredential (..), RepoId (..), SourceRepo (..), VcsKind (..))
 import Seal.Tabs (newTabsHandle)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.TestHelpers.ScriptProvider (ScriptProvider (..))
@@ -138,6 +139,35 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains "\"provider\""
         -- Path-free: the temp home never appears in a web-readable body.
         body `shouldSatisfy` (not . contains (T.pack (spHome (hPaths h))))
+
+    it "A1: reports the optional repository step, marked not required" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"id\":\"repository\""
+        body `shouldSatisfy` contains "\"code\":\"no_repository\""
+        -- Not required: `required_complete` stays driven by the two real steps.
+        body `shouldSatisfy` contains "\"required_complete\":false"
+
+    it "A2: one registered repository makes the step ready" $
+      withHarness defaultHarness { hcRepos = Right [oneRepo] } $ \h -> do
+        (_, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
+        body `shouldSatisfy` contains "\"code\":\"repository_set_up\""
+        body `shouldSatisfy` contains "\"detail\":\"Set up.\""
+        -- Still not required, so still not gating: vault and provider decide.
+        body `shouldSatisfy` contains "\"required_complete\":false"
+
+    it "A3: an unreadable registry blocks the row without gating setup" $
+      withHarness defaultHarness { hcRepos = Left "repos.toml: line 2" } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
+        -- handleSetupState documents itself as "Never fails", and this endpoint
+        -- is the gate's own probe.
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"code\":\"repositories_unreadable\""
+        body `shouldSatisfy` contains "\"status\":\"blocked\""
+        -- The invariant: required_complete == (vault ready && provider ready),
+        -- in R0 exactly as in R2.
+        body `shouldSatisfy` contains "\"required_complete\":false"
 
     -- Item 24: asserted PER CARD BY id, not by whole-body substring. The old
     -- hasBoolField check was a `contains` over the entire body, so
@@ -515,6 +545,20 @@ spec = describe "Seal.Gateway.Setup API" $ do
 -- Harness
 -- ---------------------------------------------------------------------------
 
+-- | One registered repository, for the cases that need the optional step to
+-- report "set up". The smallest valid 'SourceRepo': the count is all the step
+-- reads, so the other fields only have to decode. 'RepoId''s constructor is
+-- exported, so a fixture needs no 'mkRepoId' unwrap and no partial function.
+oneRepo :: SourceRepo
+oneRepo = SourceRepo
+  { srId = RepoId "e2e-readable"
+  , srUrl = "https://github.com/acme/e2e-readable.git"
+  , srVcsKind = VcsGitHub
+  , srCredential = CredPat "github-pat"
+  , srDeployKeyPublic = Nothing
+  , srKeyfilePath = Nothing
+  }
+
 data HarnessConfig = HarnessConfig
   { hcCanonical        :: Maybe Text
   , hcRoundTripFails   :: Bool
@@ -527,6 +571,8 @@ data HarnessConfig = HarnessConfig
   , hcAsksProvider     :: Bool
   , hcListed           :: Maybe [Text]
   , hcKeyCheck         :: KeyCheck
+  , hcRepos            :: Either Text [SourceRepo]
+    -- ^ What the repo registry handle answers. 'Left' is an unreadable file.
   }
 
 defaultHarness :: HarnessConfig
@@ -542,6 +588,7 @@ defaultHarness = HarnessConfig
   , hcAsksProvider = False
   , hcListed = Nothing
   , hcKeyCheck = KeyProvenByList
+  , hcRepos = Right []
   }
 
 data Harness = Harness
@@ -592,7 +639,7 @@ harnessAppWith config paths ref calls tested = do
         , srActive = activeRef
         }
       repoRegH = RepoRegistryHandle
-        { rrhList = pure (Right [])
+        { rrhList = pure (hcRepos config)
         , rrhMutate = \_ -> pure (Right ())
         }
       rt = VaultRuntime

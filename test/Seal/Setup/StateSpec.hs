@@ -39,7 +39,10 @@ spec = describe "Seal.Setup.State" $ do
     it "an empty install reports both steps pending" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
       ssRequiredComplete state `shouldBe` False
-      stepStatuses state `shouldBe` [StepPending, StepPending]
+      -- Vault, provider, and the optional repository step (design R2). The
+      -- name of this case stays: only the two REQUIRED steps can be pending
+      -- in a way that matters, and the third is deliberate.
+      stepStatuses state `shouldBe` [StepPending, StepPending, StepPending]
       actionsOf "vault" state `shouldBe` ["create"]
 
     it "a working vault is ready" $ do
@@ -314,10 +317,63 @@ spec = describe "Seal.Setup.State" $ do
       -- The card list is derived from config.toml alone.
       [ pcId c | c <- ssProviders state, pcConfigured c ] `shouldBe` ["anthropic"]
 
-    it "the emitted state has exactly two required steps" $ do
+    it "the emitted state has three steps, two of them required" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
-      map stRequired (ssSteps state) `shouldBe` [True, True]
-      map stId (ssSteps state) `shouldBe` ["vault", "provider"]
+      map stRequired (ssSteps state) `shouldBe` [True, True, False]
+      map stId (ssSteps state) `shouldBe` ["vault", "provider", "repository"]
+      -- Only the required two can hold the wizard; the third reports itself.
+      stStatus (stepById "repository" state) `shouldBe` StepPending
+      stCode (stepById "repository" state) `shouldBe` "no_repository"
+
+  describe "repository step (optional)" $ do
+
+    it "S1: an empty install reports it pending and not required" $ do
+      state <- deriveSetupState (emptySetupInputs fakePaths)
+      let step = stepById "repository" state
+      stRequired step `shouldBe` False
+      stStatus step `shouldBe` StepPending
+      stCode step `shouldBe` "no_repository"
+      stActions step `shouldBe` ["configure"]
+      -- R2's detail says it is optional, so the page reads correctly even for
+      -- someone who does not know the wizard's order.
+      fromMaybe "" (stDetail step) `shouldSatisfy` T.isInfixOf "Optional"
+
+    it "S2: one registered repository is ready" $ do
+      state <- deriveSetupState
+        (emptySetupInputs fakePaths) { siRepoCount = 1 }
+      let step = stepById "repository" state
+      stStatus step `shouldBe` StepReady
+      stCode step `shouldBe` "repository_set_up"
+      -- The requirements' own word (design §2.6).
+      stDetail step `shouldBe` Just "Set up."
+      stActions step `shouldBe` []
+
+    it "S3: an unreadable registry is blocked, and the detail carries no absolute path" $ do
+      state <- deriveSetupState
+        (emptySetupInputs fakePaths) { siRepoProblem = True }
+      let step = stepById "repository" state
+      stStatus step `shouldBe` StepBlocked
+      stCode step `shouldBe` "repositories_unreadable"
+      stActions step `shouldBe` ["recheck"]
+      -- Tilde form at most: the module's rule (State.hs:18-21), not "path-free".
+      fromMaybe "" (stDetail step) `shouldSatisfy` (not . T.isInfixOf "/home/alice")
+
+    it "S4: the optional step never affects required_complete, in any of its states" $ do
+      let base = configuredOnDisk
+            { siHandle = Nothing
+            , siVaultFileExists = False
+            , siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" }
+            , siConfiguredProviders = pure []
+            }
+          repoStates = [("none" :: Text, 0 :: Int, False), ("one", 1, False), ("unreadable", 0, True)]
+      forM_ repoStates $ \(_label, count, problem) -> do
+        state <- deriveSetupState base { siRepoCount = count, siRepoProblem = problem }
+        -- The vault is pending (no file) and the provider is pending (no
+        -- credential), so setup is incomplete whatever the repository says.
+        ssRequiredComplete state `shouldBe` False
+        -- ...and the repository row is the only thing that changed.
+        stStatus (stepById "repository" state)
+          `shouldBe` (if problem then StepBlocked else if count > 0 then StepReady else StepPending)
 
     prop "required_complete == all-required-ready" $
       forAll genScenario $ \scenario -> ioProperty $ do
@@ -439,5 +495,9 @@ inputsFor scenario = do
     , siIdentityReadable = scIdentity scenario
     , siConfiguredProviders = configured
     , siOllamaReadiness = scReadiness scenario
+    -- The optional repository step: 0 with no repositories, and a reachable
+    -- state per the property's own scope (it only asserts required rows).
+    , siRepoCount = 0
+    , siRepoProblem = False
     , siHome = "/home/alice"
     }

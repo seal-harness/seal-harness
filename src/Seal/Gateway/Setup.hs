@@ -44,6 +44,7 @@ module Seal.Gateway.Setup
   ) where
 
 import Control.Monad (void, when)
+import Control.Exception (SomeException, try)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -85,6 +86,7 @@ import Seal.Security.Vault
 import Seal.Security.Vault.Age
   ( AgeIdentity (..), AgeRecipient (..), VaultError (..) )
 import Seal.SourceControl.AccessCheck (AccessResult, BranchesResult)
+import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
   ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
@@ -138,6 +140,9 @@ data SetupEnv = SetupEnv
     -- card and the provider step's detail agree, and so the handler never
     -- probes inline (design D2.4). @pure RdPending@ in tests.
   , seDeps         :: SetupDeps
+  , seRepoRegistry :: RepoRegistryHandle
+    -- ^ The same handle @/api/repos@ uses, so there is one reader of
+    -- @repos.toml@. Read only for the optional repository step's count.
   }
 
 -- | Inert dependencies for the 'ApiDeps' literals in tests that do not
@@ -186,6 +191,15 @@ handleSetupState env = do
   identityReadable <- case scVaultIdentity sec of
     Nothing -> pure Nothing
     Just raw -> Just <$> doesFileExist (T.unpack raw)
+  -- rrhList can THROW, not only answer Left: loadRepoRegistry's readFile raises
+  -- on a permission error or a directory, while only parse/decode failures
+  -- become Left (Registry.hs:44-54). This handler documents itself as
+  -- "Never fails" and it is the gate's own state probe, so the read is wrapped
+  -- rather than trusted. Both outcomes mean the same thing to the wizard.
+  repos <- try @SomeException (rrhList (seRepoRegistry env))
+  let (repoCount, repoProblem) = case repos of
+        Right (Right rs) -> (length rs, False)
+        _                -> (0, True)
   state <- deriveSetupState SetupInputs
     { siPaths = sePaths env
     , siRuntime = rt
@@ -196,6 +210,8 @@ handleSetupState env = do
     , siIdentityReadable = identityReadable
     , siConfiguredProviders = seProviders env
     , siOllamaReadiness = readiness
+    , siRepoCount = repoCount
+    , siRepoProblem = repoProblem
     -- The seal home's parent is the user's home for the default ~/.seal
     -- layout, which is what the tilde form in a detail is measured from.
     , siHome = takeDirectory (spHome (sePaths env))

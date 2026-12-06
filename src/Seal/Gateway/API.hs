@@ -328,6 +328,7 @@ setupEnv deps = SetupEnv
   , seProviders    = adProviders deps
   , seOllamaReadiness = adOllamaReadiness deps
   , seDeps         = adSetup deps
+  , seRepoRegistry = adRepoRegistry deps
   }
 
 -- | The route table.
