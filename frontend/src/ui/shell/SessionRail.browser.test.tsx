@@ -131,7 +131,10 @@ describe('the split row', () => {
   const both: Lists = { ...lists, tabs: [tab(1, 'tab0')] }
   const unreadTab0: Unread = { get: () => 1, subscribe: () => () => {}, isUnread: (x) => x.id === 'tab0' }
 
-  it('the control is immediately left of the age, on a row with a reply count AND a tab badge', async () => {
+  // The operator moved the control from the LEFT of the age to the RIGHT of it.
+  // The bound is still "one column gap", so a control that drifted a badge
+  // width away (or to the other side) fails it.
+  it('the control is immediately right of the age, on a row with a reply count AND a tab badge', async () => {
     await page.viewport(1280, 720)
     mount({}, both, unreadTab0, { tab0: 3 })
     await frame()
@@ -140,11 +143,8 @@ describe('the split row', () => {
     const age = row.querySelector<HTMLElement>('.srow-age')!
     const c = control.getBoundingClientRect()
     const a = age.getBoundingClientRect()
-    // The real adjacency bound: one column gap, not "somewhere to the left".
-    // A control placed before the whole right-aligned column is one badge
-    // width further away and fails this.
-    expect(a.left - c.right).toBeLessThanOrEqual(8)
-    expect(a.left - c.right).toBeGreaterThanOrEqual(0)
+    expect(c.left - a.right).toBeLessThanOrEqual(8)
+    expect(c.left - a.right).toBeGreaterThanOrEqual(0)
     // And vertically inside the age's line box, so they share a baseline.
     const mid = c.top + c.height / 2
     expect(mid).toBeGreaterThanOrEqual(a.top)
@@ -160,11 +160,16 @@ describe('the split row', () => {
     const age = row.querySelector<HTMLElement>('.srow-age')!
     const count = row.querySelector<HTMLElement>('.srow-count')!
     const badge = row.querySelector<HTMLElement>('.srow-tab')!
+    const control = row.querySelector<HTMLElement>('.srow-mark-btn')!
     // Age on its own line above the marks, and the marks flush to the row's
     // right edge with the count to the left of the badge (its documented place).
     expect(age.getBoundingClientRect().bottom).toBeLessThanOrEqual(count.getBoundingClientRect().top + 2)
     expect(right - badge.getBoundingClientRect().right).toBeLessThanOrEqual(12)
     expect(count.getBoundingClientRect().right).toBeLessThanOrEqual(badge.getBoundingClientRect().left)
+    // The CONTROL is now the rightmost thing in the age's line, so the age sits
+    // one control width further left than it used to. That is the consequence
+    // of the move, asserted rather than left to be discovered.
+    expect(control.getBoundingClientRect().right).toBeGreaterThan(age.getBoundingClientRect().right)
   })
 
   it('no point inside the row is a dead zone: its edges hit an anchor', async () => {

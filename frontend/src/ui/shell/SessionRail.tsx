@@ -48,11 +48,10 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
  * URL and one navigation behaviour, so the mark control can live inside it: a
  * `<button>` inside an `<a>` is invalid and a click on it would navigate.
  *
- * The control sits immediately left of the age — in the age's own line. Putting
- * it as a sibling before `srow-end` is not enough: that column is right-aligned
- * and as wide as its widest mark, so a preceding sibling sits one badge-width
- * from the age on any row carrying a reply count or a tab badge. Hence the
- * nested `srow-end-top` row.
+ * The control sits immediately to the RIGHT of the age — in the age's own line.
+ * Both live in the nested `srow-end-top` row, so they share a baseline and are
+ * one column gap apart on every row, whatever width the marks column below
+ * takes. (The operator moved it here from the left of the age.)
  *
  * `srow-end` is `tabIndex={-1}` but NOT `aria-hidden`: hiding it would delete
  * the reply count (`aria-label="3 new replies"`) and the tab badge
@@ -89,8 +88,8 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab, canMark,
       </AppLink>
       <AppLink to={{ page: 'session', id: s.id }} className="srow-end" tabIndex={-1}>
         <span className="srow-end-top">
-          {canMark ? <SessionMarkMenu title={title} pending={pending} onChoose={onChoose} /> : null}
           <span className="srow-age">{formatAge(now, s.lastActive)}</span>
+          {canMark ? <SessionMarkMenu title={title} pending={pending} onChoose={onChoose} /> : null}
         </span>
         <span className="srow-marks">
           {s.mark !== 'active' && s.mark !== 'on_hold'

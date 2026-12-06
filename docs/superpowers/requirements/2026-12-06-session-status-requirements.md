@@ -8,6 +8,9 @@
 **Frozen**: 2026-12-06. Changes from here are scope-change requests requiring
 human sign-off, not review fixes.
 
+**Amended 2026-12-06 by the operator**: the control moved from the LEFT of the
+age to the RIGHT of it (decision 8). Everything else in this document stands.
+
 ### Decisions taken at approval (all defaults, accepted by the operator)
 
 1. The **Idle** heading is renamed **Recent**; each row's own idle state mark is
@@ -20,6 +23,9 @@ human sign-off, not review fixes.
 5. The control is on **Active tabs rows only**.
 6. Done and Abandoned differ only in their label.
 7. Stored words: `active`, `on_hold`, `done`, `abandoned`.
+8. *(Amended after implementation)* The control sits to the **right** of the age,
+   not the left. Originally requested on the left; the operator changed it once
+   they had seen it.
 
 > **What this document is.** The operator's review surface: the complete
 > user-facing behaviour, and nothing else. It is the baseline every later design
@@ -61,11 +67,13 @@ are finished, both leave the working list.
 
 ### The control
 
-In the **Active tabs** section, immediately to the **left of the age** on each
+In the **Active tabs** section, immediately to the **right of the age** on each
 row, there is a small chevron control.
 
-- It sits left of the age; the age, the unread count and the tab character keep
-  their places.
+- It sits right of the age, on the age's own line; the unread count and the tab
+  character keep their places below. Because the control is the rightmost thing
+  on that line, the age now sits one control width further from the row's right
+  edge than it did — an accepted consequence of the control's side.
 - Hovering it opens a small drop-down menu listing **On hold**, **Done** and
   **Abandoned**.
 - **Choosing one sets that session's status.** The menu closes.

@@ -628,20 +628,31 @@ to the same place, the same URL, and one navigation behaviour**:
 </div>
 ```
 
-- **The control is immediately left of the age — in the age's own line.** This is
+> **SUPERSEDED AFTER IMPLEMENTATION (2026-12-06).** The requirement was amended by
+> the operator: the control now sits to the **right** of the age, not the left.
+> The structural argument below is kept because it is still why the control lives
+> in `srow-end`'s **top row** rather than as a sibling of the column — but read
+> every "left" as "right", and note the consequence: the control is now the
+> rightmost thing on that line, so the age sits one control width further from the
+> row's right edge than it used to. The assertion is now `control.left - age.right
+> <= 8px`, and a second assertion pins that the control really is rightmost.
+
+- **The control is adjacent to the age — in the age's own line.** This is
   the point Plan Gate round 2 and 3 both caught. Putting the control as a sibling
-  *before* `srow-end` is not enough: `srow-end` is a right-aligned flex **column**
-  whose width is `max(age, marks)`, so a preceding sibling sits left of the whole
-  column — and, when a row carries a count and a tab badge, one badge-width away
-  from the age, varying per row. The fix is structural: the column's **first row**
-  becomes a nested flex row holding the control and then the age, so the control is
-  adjacent to the age on the same baseline, whatever width the marks column takes.
-- **The assertion has to be able to fail.** A check like "control's right edge is
-  left of the age's left edge" passes for *both* layouts, so it gates nothing.
-  §9.5 asserts the real adjacency: `age.left - control.right <= 8px` (the column
-  gap) **and** the control's vertical centre is within the age's line box. The
-  rejected layout fails the first by one badge width as soon as a row has a reply
-  count or a tab badge — and the test uses a row that has both.
+  *outside* `srow-end` is not enough: `srow-end` is a right-aligned flex **column**
+  whose width is `max(age, marks)`, so an outside sibling sits a whole badge-width
+  from the age whenever a row carries a count and a tab badge, varying per row. The
+  fix is structural: the column's **first row** becomes a nested flex row holding
+  both, so the control is adjacent to the age on the same baseline, whatever width
+  the marks column takes.
+- **The assertion has to be able to fail.** A check like "the control is on the
+  same row as the age" passes for *both* layouts, so it gates nothing. §9.5 asserts
+  the real adjacency — `control.left - age.right <= 8px` (the column gap) **and**
+  the control's vertical centre is within the age's line box — plus that the
+  control is rightmost on the line. The rejected layout fails the first by one
+  badge width as soon as a row has a reply count or a tab badge, and the test uses
+  a row that has both. Verified by ablation: reversing the two fails exactly those
+  assertions in both browsers.
 - **`srow-end`'s column rule stays a column.** Only the *top row* is new; the
   `display:flex; flex-direction:column; align-items:flex-end` rule
   (`app.css:158`) keeps applying to `srow-end` itself, so `HarnessRow`'s
@@ -1118,12 +1129,14 @@ no other close path covers it).
   — the wrapper is a `div` with no `href` and does not navigate. **That test is
   the only coverage of constraint 6**, so it is re-pointed, never dropped, and the
   Ctrl/Cmd-click cases stay with it.
-- **The control is immediately left of the age** (the requirement's own words),
-  asserted so the *rejected* layout fails: on a row carrying **both** a reply count
-  and a tab badge, `age.left - control.right <= 8px` (the column gap), and the
-  control's vertical centre lies within the age's line box. A control placed before
-  the whole `srow-end` column is one badge width further away and fails. The age,
-  count and badge also keep their positions relative to the row's right edge.
+- **The control is immediately to the RIGHT of the age** (amended by the operator
+  after implementation; originally "left"), asserted so the *rejected* layout
+  fails: on a row carrying **both** a reply count and a tab badge,
+  `control.left - age.right <= 8px` (the column gap), the control's vertical centre
+  lies within the age's line box, and the control is rightmost on that line. A
+  control placed outside the whole `srow-end` column is one badge width further
+  away and fails. Proved by ablation: reversing the two fails exactly these
+  assertions in both browsers.
 - **The title keeps today's colour and decoration**: `a.srow-main`'s computed
   `color` is the row's `--text` and `text-decoration-line` is `none`, not the
   `.seal a` accent/underline (`seal.css:37`). Without this the row split silently
