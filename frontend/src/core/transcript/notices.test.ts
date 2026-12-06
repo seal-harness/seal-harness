@@ -26,7 +26,7 @@ it('a notice whose entry is not held goes last; without notices the rows stay as
 it('a notice that came while the turn a message started was running goes after that message', () => {
   const you = (entry: string, text: string): MessageRow => ({ ...row(entry, text), from: 'you' })
   const entries = [entry('1'), entry('2')]
-  const sys = { kind: 'preamble', key: '1-sys', entry: '1', at: '', streaming: false, title: 'System prompt', summary: '', body: '', mono: false } as const
+  const sys = { kind: 'preamble', key: '1-sys', entry: '1', at: '', streaming: false, title: 'System prompt', summary: '', body: '', mono: false, what: 'system' } as const
   const rows = [sys, you('1', 'use the machine'), row('2', 'done')]
   expect(text(withNotices(rows, entries, [{ id: 'n', text: 'pinned host key', after: null }]))).toEqual(['preamble', 'use the machine', 'pinned host key', 'done'])
 })

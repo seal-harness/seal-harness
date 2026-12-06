@@ -34,8 +34,8 @@ it('lists who wrote each message, when, and its text, after the system prompt an
     replied('2', [{ type: 'text', text: '**Received:** hello' }], { input_tokens: 18000, output_tokens: 400 }),
   ])
   expect(rows).toEqual([
-    { kind: 'preamble', key: '0-sys', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'System prompt', summary: 'be brief', body: 'be brief', mono: false },
-    { kind: 'preamble', key: '0-tools', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'Tools', summary: '1 tool: SHOW_HUMAN', body: '[\n  {\n    "name": "SHOW_HUMAN"\n  }\n]', mono: true },
+    { kind: 'preamble', key: '0-sys', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'System prompt', summary: 'be brief', body: 'be brief', mono: false, what: 'system' },
+    { kind: 'preamble', key: '0-tools', entry: '0', at: '2026-11-30T14:02:00Z', streaming: false, title: 'Tools', summary: '1 tool: SHOW_HUMAN', body: '[\n  {\n    "name": "SHOW_HUMAN"\n  }\n]', mono: true, what: 'tools' },
     { kind: 'message', key: '0-user', entry: '0', from: 'you', sender: 'You', at: '2026-11-30T14:02:00Z', model: null, tokens: null, text: 'hello there', streaming: false },
     { kind: 'message', key: '2', entry: '2', from: 'agent', sender: null, at: '2026-11-30T14:09:00Z', model: 'llama3.2', tokens: 18400, split: { in: 18000, out: 400 }, text: '**Received:** hello', streaming: false },
   ])
@@ -209,7 +209,7 @@ it('a loaded skill is its own row, named, with the skill in a part that opens', 
   const rows = messageRows('s1', [load, asked('2', 'Skill loaded.')])
   expect(rows[0]).toEqual({
     kind: 'preamble', key: 'k1-skillload', entry: 'k1', at: '2026-11-30T14:04:00Z', streaming: false,
-    title: 'Skill demo-skill', summary: 'A demo', body: '# Demo\nDo the thing.', mono: false,
+    title: 'Skill demo-skill', summary: 'A demo', body: '# Demo\nDo the thing.', mono: false, what: 'skill',
   })
 })
 

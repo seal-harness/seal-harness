@@ -23,6 +23,7 @@ import { PreambleRow } from './PreambleRow'
 import { RawJsonDialog } from './RawJsonDialog'
 import { AuditContext, ForkContext, type Audit } from './RowTools'
 import { StepsRow } from './StepsRow'
+import { TurnWorkRow } from './TurnWorkRow'
 import { copyText } from '../platform/clipboard'
 import { useRenderTiming } from '../perf/useRenderTiming'
 
@@ -539,9 +540,11 @@ export function Transcript({
                       <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'preamble' ? (
                       <PreambleRow row={row} tabIndex={tab} targeted={targeted} />
-                    ) : (
+                    ) : row.kind === 'steps' ? (
                       <StepsRow row={row} tabIndex={tab} target={targeted ? target.step ?? NO_STEP : null} />
-                    )}
+                    ) : row.kind === 'turnwork' ? (
+                      <TurnWorkRow row={row} tabIndex={tab} open={false} onToggle={() => {}} />
+                    ) : null}
                   </Fragment>
                 )
               })}
