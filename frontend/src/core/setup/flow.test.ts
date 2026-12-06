@@ -318,6 +318,26 @@ it('F4: Finish setup lands on the repository step; Not now reaches the completio
   expect(t.flow.get().page).toBe('done')
 })
 
+it('F4b: Continue from the repository step reaches the completion page, not the step again', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }
+    if (req.path === '/api/repos/e2e-readable/check') return { status: 200, body: { ok: true, how: 'https', latencyMs: 6 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('e2e-readable')] }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toConnect()
+  await t.flow.connect({})
+  await t.flow.finish()
+  expect(t.flow.get().page).toBe('repository')
+  await t.flow.addRepo(wizardForm)
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+  // The page's Continue. `finish()` would send it back to this same page: that
+  // was the bug the browser test caught and the unit tests did not.
+  t.flow.toDone()
+  expect(t.flow.get().page).toBe('done')
+})
+
 it('F5: Check again does not start a second check while one is running', async () => {
   let checks = 0
   const t = atRepository((req) => {

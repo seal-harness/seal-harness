@@ -176,6 +176,9 @@ export type SetupFlow = Store<SetupFlowState> & {
   replaceToken(token: string): Promise<void>
   /** Leave the optional step without a repository: to the completion page. */
   skipRepo(): void
+  /** Leave the optional step with a repository registered: to the completion
+   *  page. Not `finish()`, which is Connect's route *to* this step. */
+  toDone(): void
   /** Back from the completion page to fix the repository row. */
   toRepository(): void
   /** The last page's Check again: read setup and test the provider again. */
@@ -377,6 +380,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       await runCheck(r.value)
     },
     skipRepo: () => patch({ page: 'done' }),
+    toDone: () => patch({ page: 'done' }),
     toRepository: () => patch({ page: 'repository' }),
     async recheck() {
       if (store.get().connect.phase === 'testing') return
