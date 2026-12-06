@@ -204,6 +204,7 @@ library
         Seal.Command.Agent
         Seal.Command.Background
         Seal.Command.Machine
+        Seal.Profile.Analyse
         Seal.Profile.Types
         Seal.Command.AccessControl
         Seal.Command.Call
