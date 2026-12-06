@@ -100,6 +100,18 @@ it('the registry creates a store on first set and prunes it once settled', async
   expect(registry.size()).toBe(0)
 })
 
+// A refused mark must not leak a store. `listed` only clears `done`, so an
+// implementation that waited for `idle` would keep one store per session that
+// ever had a refused change — the exact unbounded map the design warns about.
+it('a refused mark does not leave a store behind', async () => {
+  const registry = createMarkRegistry(() => async () => ({ ok: false, error: { kind: 'refused', status: 404, message: 'nope' } }))
+  const state = await registry.set('a', 'done')
+  expect(state.phase).toBe('refused')
+  expect(registry.size()).toBe(0)
+  // And the row draws the listed mark, not the refused one.
+  expect(shownMark(s('a', 'active'), registry)).toBe('active')
+})
+
 it('shownMark reads the store, falling back to what the list says', () => {
   const registry = createMarkRegistry(() => async () => ({ ok: true, value: {} }))
   expect(shownMark(s('a', 'on_hold'), registry)).toBe('on_hold')

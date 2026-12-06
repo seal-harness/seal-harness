@@ -65,7 +65,7 @@ import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send
-  ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
+  ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps, handleAnswerDelivery
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
   , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
@@ -1534,7 +1534,12 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
 
 
   describe "a message always wins (reactivation at ingress)" $ do
-    let forkPendingHuman :: AskReplyStore -> SessionId -> Text -> IO ()
+    let forkPendingGateHere :: AskReplyStore -> SessionId -> Text -> IO ()
+        forkPendingGateHere store sid q = do
+          registered <- newEmptyMVar
+          _ <- forkIO $ void (askGate store sid q Nothing (\_ -> putMVar registered ()))
+          takeMVar registered
+        forkPendingHuman :: AskReplyStore -> SessionId -> Text -> IO ()
         forkPendingHuman store sid q = do
           registered <- newEmptyMVar
           _ <- forkIO $ void (askHumanWithOptions store sid q [] (\_ -> putMVar registered ()))
@@ -1643,6 +1648,24 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         _ <- forkPendingHuman store sid "Ship it?"
         (info : _) <- pendingForSession store sid
         r <- handleAnswerTextDelivery sendDeps sid (askIdText (pqiId info)) "yes"
+        r `shouldBe` Right True
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    -- The confirmation-gate route, the sibling of C. It has its own handler,
+    -- so it needs its own leg: the two are not the same code path.
+    it "C-gate: the web gate-scope route reactivates a Done session" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-209"
+        seedSession paths sid
+        updateSessionMark paths sid MarkOnHold `shouldReturn` True
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply sendDeps
+        _ <- forkPendingGateHere store sid "Allow SHELL_EXEC {\"command\":\"echo hi\"}? [y/N] "
+        (info : _) <- pendingForSession store sid
+        r <- handleAnswerDelivery sendDeps sid (askIdText (pqiId info)) ScopeOnce
         r `shouldBe` Right True
         doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
 

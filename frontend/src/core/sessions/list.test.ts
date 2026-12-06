@@ -178,6 +178,17 @@ describe('a marked session is filed where the mark says', () => {
   // harness-run session has no Active-tabs row, so the only ways into this
   // state are a raw PUT …/mark or a harness adopting a marked session. This is
   // defensive correctness (constraint 1), not a flow a person drives.
+  it('a harness-run marked session leaves the harness for On hold, and an active one stays', () => {
+    const tab = (index: number, sessionId: string) =>
+      ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+    const parked = marked('p', 'on_hold')
+    const l: Lists = { ...listsFor([parked]), tabs: [tab(2, 'p')] }
+    const g = groupSessions(l)
+    // The mark outranks the harness, so the session is listed as a session.
+    expect(g.onHold.map((n) => n.id)).toEqual(['p'])
+    expect(g.active.map((n) => n.id)).toEqual([])
+  })
+
   it('a harness-run MARKED session leaves the harness for On hold / Recent; an active one stays', () => {
     const tab = (index: number, sessionId: string) =>
       ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })

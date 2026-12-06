@@ -62,13 +62,13 @@ export const MARK_LABELS: Record<SessionMark, string> = {
 }
 
 /**
- * The rail's marks in flight: one store per session, created on first `set`
- * and pruned once it is back to `idle`. Pruning is specified rather than left
- * to whoever writes it — the obvious accidental implementation is an
- * unbounded map keyed by every session ever marked.
+ * The rail's marks in flight: one store per session, created on first `set` and
+ * dropped the moment it settles, so the map cannot grow one entry per session
+ * ever marked. The drop is in `set` (not left to a caller) precisely because an
+ * unenforced "remember to prune" contract is how the unbounded map gets written.
  *
- * This lives in `core` (not in `RailList`) so the prune branch sits inside the
- * gated frontend-core coverage: it is logic, not rendering.
+ * This lives in `core` (not in `RailList`) so the pruning sits inside the gated
+ * frontend-core coverage: it is logic, not rendering.
  */
 export type MarkRegistry = {
   /** The store for a session; an always-idle one when nothing is in flight. */
@@ -76,8 +76,6 @@ export type MarkRegistry = {
   /** The mark to draw for a session the list says has `listed`. */
   shown(id: string, listed: SessionMark): SessionMark
   set(id: string, to: SessionMark): Promise<MarkState>
-  /** Drop a store that has settled and been reconciled with the list. */
-  prune(id: string): void
   /** How many stores are remembered; 0 once everything settles. */
   size(): number
 }
@@ -98,17 +96,14 @@ export function createMarkRegistry(
         stores.set(id, s)
       }
       const state = await s.set(to)
-      // Only `pending` leaves the store live; anything else has settled and is
-      // reconciled now, so a session cannot accumulate state.
-      if (state.phase !== 'pending') {
-        s.listed(to)
-        if (s.get().phase === 'idle') stores.delete(id)
-      }
+      // Only `pending` leaves the store live. Anything else has settled, and the
+      // mark to draw from then on is the LISTED one (`shown` returns `listed`
+      // unless pending/done), so the store is dropped here rather than left for
+      // a later `prune`. Dropping it on the failed/refused arms matters too:
+      // `listed` only clears `done`, so waiting for `idle` would leak a store
+      // for every session that ever had a refused mark.
+      if (state.phase !== 'pending') stores.delete(id)
       return state
-    },
-    prune(id) {
-      const s = stores.get(id)
-      if (s && s.get().phase === 'idle') stores.delete(id)
     },
     size: () => stores.size,
   }
