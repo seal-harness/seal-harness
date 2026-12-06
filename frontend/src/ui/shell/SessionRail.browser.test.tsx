@@ -251,3 +251,62 @@ describe('the split row', () => {
     }
   })
 })
+
+// --- the operator's two polish notes ----------------------------------------
+
+describe('the rail reads as one list', () => {
+  it('the mark control is a bare glyph: no border, no pill', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const btn = document.querySelector<HTMLElement>('.srow-mark-btn')!
+    const s = getComputedStyle(btn)
+    // The pill was dropped: it sat directly above the tab badge and read as a
+    // second badge. border-style is `none` (not just a zero width) so no rule
+    // can reintroduce a hairline by widening it.
+    expect(s.borderTopStyle).toBe('none')
+    expect(s.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    // The 24 px tap target survives: it is the reachable area on touch, and it
+    // keeps the row's edges inside an anchor.
+    expect(btn.getBoundingClientRect().width).toBeGreaterThanOrEqual(24)
+  })
+
+  it('a collapsible heading matches the headings that are not buttons', async () => {
+    await page.viewport(1280, 720)
+    const tab = (index: number, sessionId: string) =>
+      ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+    const l: Lists = {
+      // A row in EACH group under test: Group renders nothing when empty, and
+      // On hold must not be the first child of the scroller — the first heading
+      // legitimately has no rule above it, which would make the comparison
+      // apples-to-oranges.
+      tabSessions: [s('a')], recentSessions: [s('h', { mark: 'on_hold' } as Partial<SessionInfo>), s('r', { mark: 'done' } as Partial<SessionInfo>)], archivedSessions: [],
+      workingSessionIds: [], needsYouSessionIds: [], tabs: [tab(2, 'hx')],
+    }
+    mount({}, l)
+    await frame()
+    const heads = [...document.querySelectorAll<HTMLElement>('.rail-group')]
+    const onHold = heads.find((h) => h.textContent?.includes('On hold'))!
+    const recent = heads.find((h) => h.textContent?.includes('Recent'))!
+    // On hold is a <button>, Recent a <div>; the UA button chrome must be gone
+    // or the two headings look like different kinds of thing.
+    expect(onHold.tagName).toBe('BUTTON')
+    expect(recent.tagName).toBe('DIV')
+    const a = getComputedStyle(onHold)
+    const b = getComputedStyle(recent)
+    // No UA box: the only border is the rule above the heading, matching the
+    // div headings. Bottom/left/right must be bare.
+    expect(a.borderBottomStyle).toBe('none')
+    expect(a.borderLeftStyle).toBe('none')
+    expect(a.borderRightStyle).toBe('none')
+    expect(a.borderTopStyle).toBe(b.borderTopStyle)
+    expect(a.backgroundColor).toBe(b.backgroundColor === 'rgba(0, 0, 0, 0)' ? b.backgroundColor : 'rgba(0, 0, 0, 0)')
+    // Same type treatment as a plain heading.
+    expect(a.fontSize).toBe(b.fontSize)
+    expect(a.fontWeight).toBe(b.fontWeight)
+    expect(a.textTransform).toBe(b.textTransform)
+    expect(a.letterSpacing).toBe(b.letterSpacing)
+    // And the rule above it, which a div heading has.
+    expect(parseFloat(a.borderTopWidth)).toBe(parseFloat(b.borderTopWidth))
+  })
+})

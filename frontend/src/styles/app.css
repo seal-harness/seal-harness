@@ -123,6 +123,19 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* harness: the Harnesses group header is a button; a dead or stale harness row is dimmed. */
 .seal .harness-group { width: 100%; border: none; background: transparent; cursor: pointer; text-align: left; }
 .seal .harness-group > span:first-of-type { flex: 1; }
+/* A collapsible group heading (On hold) is a button, and .rail-group styles a
+   div: the UA button chrome (its own border, background and padding) has to be
+   cleared or the heading renders as a box apart from every other heading. Same
+   reset as .harness-group, which is the heading that already looked right. No
+   `font` shorthand here on purpose: it would reset the 12px uppercase size that
+   .rail-group sets, and UA button fonts are already beaten by that rule. */
+/* Longhands, not `border: none` + `border-top`: the shorthand sets
+   border-top-style to `none`, and a later `border-top` in the same block loses
+   to it (source order inside a declaration block does not re-enable the style).
+   That is why the heading kept rendering without its rule. */
+.seal button.rail-group { width: 100%; background: transparent; cursor: pointer; text-align: left;
+  border-style: none; border-width: 0; border-top-style: solid; border-top-width: 1px; border-color: var(--line); }
+.seal button.rail-group > span:first-of-type { flex: 1; }
 .seal .srow.harness-dim { opacity: 0.6; }
 
 /* The top bar's health is a link to the health page, styled like the button it was. */
@@ -165,10 +178,13 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal a.srow-end { align-items: flex-end; }
 .seal .srow-end-top { display: flex; align-items: baseline; gap: 8px; }
 .seal .srow-mark { position: relative; display: flex; align-self: stretch; }
-/* A bordered pill, not a bare glyph: ChevronDown also marks the collapsible
-   group headings two rows away, and treatment is what tells them apart. */
+/* A bare glyph: the operator dropped the pill once they saw it sitting directly
+   above the tab badge. The 24 px width and the stretched hit area stay — they are
+   the tap target, and they keep the row's edges inside an anchor (no dead zone).
+   The chevron no longer has treatment to separate it from a group heading's, so
+   the two are told apart by position (inside a row's end column, not a heading). */
 .seal .srow-mark-btn { min-width: 24px; align-self: stretch; display: flex; align-items: center; justify-content: center;
-  padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--faint); }
+  padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--faint); }
 .seal .srow:hover .srow-mark-btn, .seal .srow.is-active .srow-mark-btn, .seal .srow-mark-btn[aria-expanded="true"] { color: var(--muted); }
 .seal .srow-mark-btn[aria-disabled="true"] { opacity: 0.6; }
 .seal .srow-mark-panel { position: absolute; right: 0; top: 100%; z-index: 6; display: flex; flex-direction: column;
