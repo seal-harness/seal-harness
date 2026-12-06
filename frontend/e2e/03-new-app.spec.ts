@@ -265,6 +265,13 @@ test('a question cancelled without an answer shows as not answered, live and aft
   await expect(card).toContainText('Merge now?')
   // Closed elsewhere (another client, or a timeout): the turn goes on without an answer.
   //
+  // The cancellation is announced by ONE `ask_resolved` frame, sent to whatever
+  // sockets are delivering at that instant. Cancelling before this page's stream is
+  // live loses it for good, and the card then stays up — a race in the test, not in
+  // the behaviour it checks. The connection indicator alone is not proof (it can
+  // read Connected while the first frames are still arriving), so wait for a REAL
+  // frame after navigation: once one has arrived, a frame sent now will land too.
+  await expect(page.locator('.topbar .health')).not.toHaveText(/^(Connecting|Reconnecting)/)
   const [q] = await (await page.request.get(`/api/sessions/${id}/questions`)).json()
   expect(await (await page.request.post(`/api/sessions/${id}/questions/${q.id}/cancel`)).json()).toMatchObject({ cancelled: true })
   await expect(card).toHaveCount(0)
