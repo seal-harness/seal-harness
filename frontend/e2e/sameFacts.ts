@@ -116,7 +116,11 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
       headNotes,
       list: { group, icon },
       transcript: { state, rows: state === 'rows' ? rows : [] },
-      topLine: main?.querySelector('.topline') ? fold(main.querySelector('.topline')?.textContent) : null,
+      // The line above the transcript, whether it is the transient status or the top of the session.
+      topLine: (() => {
+        const line = main?.querySelector('.topline, .sessionstart')
+        return line ? fold(line.textContent) : null
+      })(),
       workingLine: working ? fold(working.textContent) : null,
       notices: Array.from(main?.querySelectorAll('.notice') ?? []).map((n) => fold(n.querySelector('.t-label')?.textContent ?? n.textContent)),
       cards: Array.from(main?.querySelectorAll('.dock .ask') ?? []).map((c) => ({

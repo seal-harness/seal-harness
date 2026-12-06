@@ -151,7 +151,8 @@ describe('earlier messages', () => {
     expect(m.olderAsked()).toBe(asked + 1)
     m.prepend(makeRows(5, 3, 'old'))
     await toTop(m)
-    expect(topline()).toBe('Start of session')
+    expect(topline()).toBeNull()
+    expect(document.querySelector('.sessionstart')).toHaveTextContent('Start of session')
   })
 
   it('says while missed updates load, and when they failed, with Try again, without moving the reader', async () => {
@@ -188,6 +189,57 @@ describe('earlier messages', () => {
     await frames(3)
     expect(m.scroller.scrollTop).toBe(0)
     expect(keyAt(m, 0)).toBe(m.rows()[0]!.key)
+  })
+
+  it('the line saying "Start of session" never covers the first message', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'start')
+    await toTop(m)
+    const first = document.querySelector<HTMLElement>(`[data-scroll-key="${m.rows()[0]!.key}"]`)!
+    const line = document.querySelector<HTMLElement>('.sessionstart')!
+    expect(line).toHaveTextContent('Start of session')
+    // The first message starts at or below the top of the view, and the line above it ends at or above that.
+    const view = m.scroller.getBoundingClientRect()
+    const row = first.getBoundingClientRect()
+    expect(row.top).toBeGreaterThanOrEqual(view.top - 1)
+    expect(line.getBoundingClientRect().bottom).toBeLessThanOrEqual(row.top + 1)
+  })
+
+  it('the line saying "Start of session" scrolls away with the messages, taking no space of its own', async () => {
+    const m = await mountTranscript(makeRows(40), 600, 'start')
+    await toTop(m)
+    // It is in the scrolled content, above the first row, not pinned over the view.
+    const line = document.querySelector<HTMLElement>('.sessionstart')!
+    expect(m.scroller.contains(line)).toBe(true)
+    const rowBefore = topOf(m, m.rows()[0]!.key)
+    const lineBefore = line.getBoundingClientRect().top
+    m.scroller.scrollTop += 120
+    await frames(2)
+    // The message moved up by what was scrolled, and the line moved up with it, out of sight.
+    expect(rowBefore - topOf(m, m.rows()[0]!.key)).toBeGreaterThan(100)
+    const now = document.querySelector<HTMLElement>('.sessionstart')!.getBoundingClientRect()
+    expect(now.top).toBeLessThan(lineBefore)
+    expect(now.bottom).toBeLessThanOrEqual(0)
+  })
+
+  it('the line coming and going as the first rows are drawn never moves the reader', async () => {
+    // 60 rows, so the top of the session is not drawn at first and the line is not there.
+    const m = await mountTranscript(makeRows(60), 600, 'start')
+    expect(document.querySelector('.sessionstart')).toBeNull()
+    // Scrolling up, the reader's way, brings the first rows and the line onto the page.
+    for (let i = 0; i < 30 && !document.querySelector('.sessionstart'); i++) {
+      m.scroller.scrollTop = Math.max(0, m.scroller.scrollTop - 300)
+      await frames(2)
+    }
+    expect(document.querySelector('.sessionstart')).not.toBeNull()
+    await toTop(m)
+    // At the top the line is above the first message, and scrolling moves it by exactly what was scrolled.
+    const first = document.querySelector<HTMLElement>(`[data-scroll-key="${m.rows()[0]!.key}"]`)!
+    const lineBox = document.querySelector<HTMLElement>('.sessionstart')!.getBoundingClientRect()
+    expect(lineBox.bottom).toBeLessThanOrEqual(first.getBoundingClientRect().top + 1)
+    const before = first.getBoundingClientRect().top
+    m.scroller.scrollTop += 100
+    await frames(2)
+    expect(before - first.getBoundingClientRect().top).toBeCloseTo(100, 0)
   })
 })
 

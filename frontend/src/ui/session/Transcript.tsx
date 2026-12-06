@@ -13,7 +13,7 @@ import { around, endRange, fix, indexAt, nextRange, place, spanOf, WHOLE, type R
 import { useStore } from '../bind/core'
 import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowHeights, rowTop, scrollerOf, scrollEvents, viewInContent, type ScrollKeeper } from '../platform/scrollDom'
 import { useSlim } from '../shell/useNarrow'
-import { EdgeLine } from './EdgeLine'
+import { EdgeLine, StartOfSession } from './EdgeLine'
 import { JumpToLatest } from './JumpToLatest'
 import { DecisionRow } from './DecisionRow'
 import { failedMessage } from '../../core/drafts/sendAgain'
@@ -495,7 +495,7 @@ export function Transcript({
   return (
     <>
       {gap === 'none' ? (
-        <EdgeLine older={older} atStart={nearTop && mode === 'reading'} onRetry={transcript.loadOlder} />
+        <EdgeLine older={older} onRetry={transcript.loadOlder} />
       ) : (
         <GapLine gap={gap} onRetry={transcript.retryGap} />
       )}
@@ -523,6 +523,7 @@ export function Transcript({
               <div className="empty" style={EMPTY}>{empty ?? <span className="muted">No messages yet.</span>}</div>
             ) : (
               <>
+              {older === 'start' && start === 0 ? <StartOfSession /> : null}
               {start > 0 ? <div aria-hidden="true" style={{ flexShrink: 0, height: spanOf(keys.slice(0, start).map(heightOf), GAP) }} /> : null}
               {rows.slice(start, end).map((row) => {
                 const tab = row.key === tabStop ? 0 : -1

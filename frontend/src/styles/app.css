@@ -163,6 +163,14 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 
 /* Transcript: the row a link leads to, a row's own tools, and an entry as recorded. */
 .seal .msg.is-target { outline: 2px solid var(--acc); outline-offset: 6px; border-radius: 4px; }
+/* The top of the session is the first thing in the scrolled content, so it sits above the first
+   message instead of lying over it, and scrolls up out of sight with everything else. It has no
+   background and no fixed height: it is a line of text in the column, not a band across it. */
+.seal .sessionstart { flex-shrink: 0; color: var(--faint); }
+/* A message from the person stands at the right edge of the reading column, as in a conversation
+   window; the agent's stay at the left. Only the block moves: its text still reads left to right,
+   and a note from Seal is not a message either side wrote, so it stays at the left. */
+.seal .msg.is-you { align-self: flex-end; }
 .seal .card-row.is-target { background: var(--acc-soft); }
 .seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
 .seal .row-tools .btn { color: var(--faint); }

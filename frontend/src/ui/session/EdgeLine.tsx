@@ -10,9 +10,12 @@ const Cross = () => (
 
 /**
  * The one line above the transcript, in space that is always kept free:
- * earlier messages loading, failing to load, or the start of the session.
+ * earlier messages loading, or failing to load. It lies over the top edge
+ * on purpose, so a status that comes and goes never moves a message; the
+ * start of the session is not one of these, because it stays, and is a
+ * row of the transcript instead (see `StartOfSession`).
  */
-export function EdgeLine({ older, atStart, onRetry }: { older: OlderState; atStart: boolean; onRetry: () => void }) {
+export function EdgeLine({ older, onRetry }: { older: OlderState; onRetry: () => void }) {
   if (older === 'loading') {
     return (
       <div className="topline" role="status">
@@ -31,8 +34,15 @@ export function EdgeLine({ older, atStart, onRetry }: { older: OlderState; atSta
       </div>
     )
   }
-  if (older === 'start' && atStart) {
-    return <div className="topline" role="status"><span>Start of session</span></div>
-  }
   return null
+}
+
+/**
+ * The top of the session, as the first thing in the transcript's own
+ * scrolling content. Being content, it takes its place above the first
+ * message rather than lying on top of it, and scrolling up carries it
+ * away under the heading like any other line.
+ */
+export function StartOfSession() {
+  return <div className="sessionstart t-meta" role="note">Start of session</div>
 }
