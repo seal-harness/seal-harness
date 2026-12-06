@@ -2,7 +2,7 @@
 module Seal.Config.FileSpec (spec) where
 
 import Data.Map.Strict qualified as Map
-import Data.Either (isLeft, isRight)
+import Data.Either (isRight)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Toml qualified
@@ -482,12 +482,12 @@ spec = describe "Seal.Config.File" $ do
       resolveContextThreshold defaultRuntimeConfig `shouldBe` (defaultWarnAtPercent, [])
 
     it "uses the built-in threshold for an empty section" $
-      resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig Nothing) })
+      resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig Nothing False) })
         `shouldBe` (defaultWarnAtPercent, [])
 
     it "falls back to the default, warning for a value outside 1..100" $ do
-      let (zeroValue, zeroWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0)) })
-          (_, highWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 101)) })
+      let (zeroValue, zeroWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0) False) })
+          (_, highWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 101) False) })
           msg = T.concat zeroWarn
       zeroValue `shouldBe` defaultWarnAtPercent
       length zeroWarn `shouldBe` 1
@@ -498,29 +498,36 @@ spec = describe "Seal.Config.File" $ do
     it "round-trips through the codec, with and without the section" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
-        saveRuntimeConfig path (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 60)) })
+        saveRuntimeConfig path (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 60) False) })
         Right back <- loadRuntimeConfig path
-        rcContext back `shouldBe` Just (ContextFileConfig (Just 60))
+        rcContext back `shouldBe` Just (ContextFileConfig (Just 60) False)
         saveRuntimeConfig path defaultRuntimeConfig
         Right none <- loadRuntimeConfig path
         rcContext none `shouldBe` Nothing
 
-    it "refuses a value that is not a whole number, rather than treating the section as absent" $
+    it "does not discard the whole file for a value that is not a whole number" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
-        TIO.writeFile path "[context]\nwarn_at_percent = 60.5\n"
-        res <- loadRuntimeConfig path
-        res `shouldSatisfy` isLeft
+        -- The rest of the file must survive: refusing the file would take the
+        -- operator's providers and channels with it.
+        TIO.writeFile path "[context]\nwarn_at_percent = 60.5\nmax_turns = 7\n"
+        Right cfg <- loadRuntimeConfig path
+        -- The mistyped value does NOT silently look like "no threshold set".
+        rcContext cfg `shouldSatisfy` maybe False cfcMalformed
+        -- And it is reported, naming the key.
+        let (threshold, warns) = resolveContextThreshold cfg
+        threshold `shouldBe` defaultWarnAtPercent
+        T.concat warns `shouldSatisfy` T.isInfixOf "not a whole number"
         TIO.writeFile path "[context]\nwarn_at_percent = \"60\"\n"
-        res2 <- loadRuntimeConfig path
-        res2 `shouldSatisfy` isLeft
+        Right cfg2 <- loadRuntimeConfig path
+        rcContext cfg2 `shouldSatisfy` maybe False cfcMalformed
 
     it "does not reject a good file or an absent section" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
         TIO.writeFile path "[context]\nwarn_at_percent = 40\n"
         Right cfg <- loadRuntimeConfig path
-        rcContext cfg `shouldBe` Just (ContextFileConfig (Just 40))
+        rcContext cfg `shouldBe` Just (ContextFileConfig (Just 40) False)
         TIO.writeFile path "log-level = \"Info\"\n"
         Right cfg2 <- loadRuntimeConfig path
         rcContext cfg2 `shouldBe` Nothing

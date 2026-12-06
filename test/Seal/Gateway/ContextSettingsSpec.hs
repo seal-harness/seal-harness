@@ -69,14 +69,14 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
       field "bounds" v `shouldSatisfy` (/= Nothing)
 
     it "shows the configured threshold" $ do
-      let cfg = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 60)) }
+      let cfg = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 60) False) }
       field "warnAtPercent" (Just (contextSettingsJson cfg)) `shouldBe` Just (A.Number 60)
 
     it "shows the value IN EFFECT, not the file's raw value" $ do
       -- 0 is out of range, so the threshold in effect is the default 80. A
       -- page showing 0 while warnings fire at 80 would be the same class of
       -- contradiction the rounding parity exists to prevent.
-      let cfg = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0)) }
+      let cfg = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0) False) }
       field "warnAtPercent" (Just (contextSettingsJson cfg)) `shouldBe` Just (A.Number 80)
 
     it "reports the bounds as 1 to 100" $ do
@@ -86,10 +86,10 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
                    [ "min" A..= (1 :: Int), "max" A..= (100 :: Int) ] ])
 
   describe "applyContextSettings" $ do
-    let cfgWith n = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just n)) }
+    let cfgWith n = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just n) False) }
     it "sets a whole number in range" $
       rcContext <$> applyContextSettings (A.object ["warnAtPercent" A..= (60 :: Int)]) defaultRuntimeConfig
-        `shouldBe` Right (Just (ContextFileConfig (Just 60)))
+        `shouldBe` Right (Just (ContextFileConfig (Just 60) False))
     it "null clears the key back to the default" $
       rcContext <$> applyContextSettings (A.object ["warnAtPercent" A..= A.Null]) (cfgWith 60)
         `shouldBe` Right Nothing
@@ -167,8 +167,17 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
     refusedCode `shouldBe` 400
     readIORef seen `shouldReturn` [ChangedContext]
 
-    -- An unparseable file is refused rather than shown as defaults.
+    -- A mistyped threshold must NOT take the rest of the file with it: the
+    -- route still answers, showing the default in effect. (Refusing the file
+    -- would discard the operator's providers and channels over one typo.)
     TIO.writeFile (configFilePath (atePaths env)) "[context]\nwarn_at_percent = 60.5\n"
+    (mistypedCode, mistypedBody) <- getSettings env
+    mistypedCode `shouldBe` 200
+    field "warnAtPercent" mistypedBody `shouldBe` Just (A.Number 80)
+
+    -- A file that is UNPARSEABLE at the TOML level still answers 503: acting
+    -- on the built-in defaults would show settings that are not the real ones.
+    TIO.writeFile (configFilePath (atePaths env)) "this is not toml [[[\n"
     (unreadableCode, unreadableBody) <- getSettings env
     unreadableCode `shouldBe` 503
     -- The CODE, not just the status: the page switches on it to show its

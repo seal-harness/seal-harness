@@ -722,13 +722,12 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
           -- Never precedes the idle broadcast above: a session-scoped
           -- broadcast refreshes the thinking stamp, which is only safe once
           -- idle has cleared the session from the thinking set.
-          -- The release action has no 'meta' in scope: it is the turn's
-          -- input, captured before the bracket. A session with no
-          -- session.json has no model to measure against, so it is skipped.
-          mMeta <- readSessionMeta (tdPaths td) sid
-          for_ mMeta $ \m ->
-            announceContextWarning td m
-              `catch` \(_ :: SomeException) -> pure ()
+          -- 'meta' is the turn's own input, already in scope: no re-read is
+          -- needed (and a re-read here would sit OUTSIDE any catch, in a
+          -- bracket release action, where a throw would mask the turn's own
+          -- exception and skip the wake-up hook below).
+          announceContextWarning td meta
+            `catch` \(_ :: SomeException) -> pure ()
           -- [engine] End-of-turn hook (the completion-delivery stranding
           -- fix, plan §3 D2): a completion that arrived while this turn
           -- was in flight has no other delivery scheduled — the idle

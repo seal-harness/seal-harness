@@ -1057,6 +1057,57 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         sends <- readIORef sentRef
         let replies = [ t | t <- sends, not ("[web]" `T.isPrefixOf` t) ]
         length replies `shouldBe` 1
+  describe "the warning is once per session" $ do
+    it "says nothing on a second turn at the same size" $
+      withSystemTempDirectory "seal-ctx-once" $ \tmp -> do
+        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        first <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
+        first `shouldBe` True
+        -- The second turn must not warn again, however large the context is.
+        eventsBefore <- readIORef eventsRef
+        handleSend sendDeps sid Nothing "again" `shouldReturn` SendAssistant
+        -- Wait for the second turn to finish: its reply is a second send.
+        done <- waitFor 5000000 (readIORef sentRef)
+                  (\ts -> any ("% of the model's context window" `T.isInfixOf`) ts
+                           && length [t | t <- ts, not ("[web]" `T.isPrefixOf` t)] >= 2)
+        done `shouldBe` True
+        eventsAfter <- readIORef eventsRef
+        length (mapMaybe contextNoticeOf eventsAfter)
+          `shouldBe` length (mapMaybe contextNoticeOf eventsBefore)
+        -- And exactly one warning reached the channel, across both turns.
+        sends <- readIORef sentRef
+        length [ t | t <- sends, "% of the model's context window" `T.isInfixOf` t ] `shouldBe` 1
+
+  describe "a warning alongside an open question" $ do
+    -- Requirement 9: a warning must not disturb an open question. The ask and
+    -- the warning are separate sends down separate paths, and neither reads
+    -- the other's state — this pins that they coexist.
+    --
+    -- (A warning and an ASK_HUMAN cannot share ONE turn here: an open
+    -- question makes the next plain message an ANSWER, not a turn. The
+    -- requirement is that a warning never displaces a question, which is what
+    -- this asserts.)
+    it "leaves an open question answerable after a warning fires" $
+      withSystemTempDirectory "seal-ctx-ask" $ \tmp -> do
+        (eventsRef, _sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
+        warned `shouldBe` True
+        -- Now a question opens on the session, as ASK_HUMAN leaves it.
+        registered <- newEmptyMVar
+        _ <- forkIO $ void (askHumanWithOptions (sdAskReply sendDeps) sid "which branch?"
+               [QuestionOption "main" "the default branch"] (\_ -> putMVar registered ()))
+        takeMVar registered
+        still <- pendingForSession (sdAskReply sendDeps) sid
+        length still `shouldBe` 1
+        -- And the warning's notice is still exactly one: opening the question
+        -- did not re-warn.
+        events <- readIORef eventsRef
+        length (mapMaybe contextNoticeOf events) `shouldBe` 1
+
   describe "the context warning at turn end" $ do
     it "warns on the web notice and to a subscribed channel, once" $
       withSystemTempDirectory "seal-ctx-warn" $ \tmp -> do

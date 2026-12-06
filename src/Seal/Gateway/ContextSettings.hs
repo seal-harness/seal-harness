@@ -56,18 +56,18 @@ applyContextSettings body cfg = case body of
       [] -> pure ()
     section <- case KeyMap.lookup (Key.fromText warnKey) o of
       Nothing -> Right (sectionOf cfg)
-      Just Null -> Right (ContextFileConfig Nothing)
+      Just Null -> Right (ContextFileConfig Nothing False)
       Just v@(Number _)
         | Just i <- parseMaybe parseJSON v
         , i >= _limitBounds_min warnAtPercentBounds
         , i <= _limitBounds_max warnAtPercentBounds ->
-            Right (ContextFileConfig (Just i))
+            Right (ContextFileConfig (Just i) False)
       Just _ -> Left (warnKey <> " must be a whole number from "
         <> tshow (_limitBounds_min warnAtPercentBounds) <> " to "
         <> tshow (_limitBounds_max warnAtPercentBounds))
-    pure cfg { rcContext = if section == ContextFileConfig Nothing then Nothing else Just section }
+    pure cfg { rcContext = if section == ContextFileConfig Nothing False then Nothing else Just section }
   _ -> Left "the body must be a JSON object"
   where
-    sectionOf = fromMaybe (ContextFileConfig Nothing) . rcContext
+    sectionOf = fromMaybe (ContextFileConfig Nothing False) . rcContext
     tshow :: Int -> Text
     tshow = T.pack . show

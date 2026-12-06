@@ -18,6 +18,7 @@ import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2)
 import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
 import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Control.Monad (void)
+import Control.Concurrent.Async (concurrently)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck (elements, forAll, ioProperty, listOf, property)
@@ -380,6 +381,36 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       joined `shouldSatisfy` T.isInfixOf "pruning"
       -- Ids and counts only — the event payload must never reach the log.
       joined `shouldNotSatisfy` T.isInfixOf secret
+
+  describe "Seal.Gateway.StreamBroker.markContextWarned" $ do
+    -- The once-per-session guarantee rests entirely on this primitive: the
+    -- release action is NOT under the session lock, so two cleanups for one
+    -- session genuinely can overlap. Two SEQUENTIAL calls would also pass a
+    -- non-atomic check-then-act, so the concurrency case is the real test.
+    it "claims a session once and refuses every later claim" $ do
+      b <- newStreamBroker 10
+      let sid = mkSid "ctx-once"
+      first <- markContextWarned b sid
+      second <- markContextWarned b sid
+      first `shouldBe` True
+      second `shouldBe` False
+
+    it "gives the claim to exactly one of two concurrent callers" $ do
+      b <- newStreamBroker 10
+      let sid = mkSid "ctx-race"
+      (a, c) <- concurrently (markContextWarned b sid) (markContextWarned b sid)
+      [a, c] `shouldMatchList` [True, False]
+
+    it "tracks sessions independently" $ do
+      b <- newStreamBroker 10
+      let a = mkSid "ctx-a"
+          b2 = mkSid "ctx-b"
+      one <- markContextWarned b a
+      two <- markContextWarned b b2
+      again <- markContextWarned b a
+      one `shouldBe` True
+      two `shouldBe` True
+      again `shouldBe` False
 
   describe "Seal.Gateway.StreamBroker.workingSessions" $ do
     it "counts a session whose turn waits for a person as working" $ do

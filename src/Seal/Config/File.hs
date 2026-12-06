@@ -234,10 +234,15 @@ emptyAttachmentsFileConfig = AttachmentsFileConfig
 -- full. Every key is optional; an absent or out-of-range value means the
 -- built-in default ('resolveContextThreshold'). Changed only by a person (the
 -- settings route or the file), never by an opcode.
-newtype ContextFileConfig = ContextFileConfig
+data ContextFileConfig = ContextFileConfig
   { cfcWarnAtPercent :: Maybe Int
     -- ^ The percentage of the model's context window at or above which the
     -- person is warned, once per session.
+  , cfcMalformed :: Bool
+    -- ^ The file held a @warn_at_percent@ that is not a whole number.
+    -- 'Toml.dioptional' demotes such a value to \"absent\", so
+    -- 'contextSectionMalformed' detects it and this records it, letting the
+    -- resolver warn without refusing the whole file.
   } deriving stock (Eq, Show)
 
 -- | The built-in threshold: 80 percent of the context window.
@@ -298,6 +303,10 @@ resolveAttachmentLimits cfg =
 resolveContextThreshold :: RuntimeConfig -> (Int, [Text])
 resolveContextThreshold cfg =
   case cfcWarnAtPercent sec of
+    _ | cfcMalformed sec ->
+          ( defaultWarnAtPercent
+          , [ "[context] warn_at_percent is not a whole number; using the default "
+              <> T.pack (show defaultWarnAtPercent) ] )
     Nothing -> (defaultWarnAtPercent, [])
     Just n
       | n >= _limitBounds_min warnAtPercentBounds
@@ -309,7 +318,7 @@ resolveContextThreshold cfg =
               <> T.pack (show (_limitBounds_max warnAtPercentBounds))
               <> "; using the default " <> T.pack (show defaultWarnAtPercent) ] )
   where
-    sec = fromMaybe (ContextFileConfig Nothing) (rcContext cfg)
+    sec = fromMaybe (ContextFileConfig Nothing False) (rcContext cfg)
 
 -- | 'True' when @[context]@ is present in the document but does not decode —
 -- a @warn_at_percent@ that is not a whole number.
@@ -709,6 +718,9 @@ runtimeConfigCodec = RuntimeConfig
 contextConfigCodec :: Toml.TomlCodec ContextFileConfig
 contextConfigCodec = ContextFileConfig
   <$> Toml.dioptional (Toml.int "warn_at_percent") .= cfcWarnAtPercent
+  -- Not a key in the file: it records a value the codec could not read, and
+  -- 'noteMalformedContext' sets it. Always False from the file itself.
+  <*> pure False
 
 -- | Bidirectional tomland codec for the @[attachments]@ section.
 attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
@@ -917,16 +929,22 @@ loadRuntimeConfig path = do
       pure $ case Toml.parse contents of
         Left err   -> Left (Toml.unTomlParseError err)
         Right toml
-          -- A @[context]@ table whose value does not decode is refused rather
-          -- than silently treated as absent: 'Toml.dioptional' demotes a type
-          -- mismatch to \"absent\", which would make a mistyped threshold look
-          -- like no threshold at all (see 'contextSectionMalformed').
-          | contextSectionMalformed toml ->
-              Left "[context] warn_at_percent must be a whole number"
           | otherwise ->
               case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of
-                Success cfg  -> Right (migrateLegacyChannels cfg)
+                Success cfg  -> Right (migrateLegacyChannels (noteMalformedContext toml cfg))
                 Failure errs -> Left (Toml.prettyTomlDecodeErrors errs)
+
+-- | Record in the resolved config that @[context]@ held a value that is not a
+-- whole number, so the resolver can warn about it.
+--
+-- Deliberately NOT a refusal: 'Toml.dioptional' demotes a mistyped value to
+-- \"absent\", which would make it look like no threshold was set at all — but
+-- rejecting the file would discard every other setting too. The
+-- @[attachments]@ precedent is to keep loading and warn, and this matches it.
+noteMalformedContext :: Toml.TOML -> RuntimeConfig -> RuntimeConfig
+noteMalformedContext toml cfg
+  | contextSectionMalformed toml = cfg { rcContext = Just (ContextFileConfig Nothing True) }
+  | otherwise = cfg
 
 -- | Save @cfg@ to @path@ atomically: write @path.tmp@, rename over @path@.
 -- The file is not chmod-restricted (config.toml is not secret material;
