@@ -5,12 +5,14 @@
  */
 
 import type { ResultPart } from './fullResult'
-import { HIDDEN, inputLine, inputText, resultLine, type Call, type Result } from './tools'
+import { callLabel, HIDDEN, inputLine, inputText, resultLine, type Call, type Result } from './tools'
 
 /** One tool use and, once it is back, its result. */
 export type Step = {
   key: string
   name: string
+  /** What the step ran, for the closed row's summary: the binary for BIN_EXEC, else the name. */
+  label: string
   /** One short line of the input; empty when there is nothing safe to say. */
   input: string
   /** The whole input as JSON; empty when there is nothing safe to show. */
@@ -47,12 +49,30 @@ export type StepsRow = {
   streaming: false
   steps: readonly Step[]
   failed: number
+  /** What ran, as a short line: "git ×2 · rg · FILE_READ". */
+  ran: string
   /** From the first step to the last result; null while no result is back. */
   ms: number | null
 }
 
 /** "1 step", "23 steps". */
 export const stepsText = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`
+
+/** How many different labels a summary line names before it counts the rest. */
+const RAN_SHOWN = 4
+
+/**
+ * What ran, in one short line: each label once, a repeated one counted, the
+ * first few named and the rest counted. Empty when there is nothing to say.
+ */
+export function ranText(labels: readonly string[]): string {
+  const counts = new Map<string, number>()
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1)
+  const all = [...counts].map(([label, n]) => (n === 1 ? label : `${label} ×${n}`))
+  if (all.length <= RAN_SHOWN) return all.join(' · ')
+  const rest = labels.length - [...counts.values()].slice(0, RAN_SHOWN).reduce((a, b) => a + b, 0)
+  return [...all.slice(0, RAN_SHOWN), `and ${rest} more`].join(' · ')
+}
 
 /** "under 1 s", "1.2 s", "42 s", "6 min 12 s", "1 h 5 min". */
 export function durationText(ms: number): string {
@@ -75,6 +95,7 @@ export function stepOf(call: Call, result: Result | undefined): Step {
   return {
     key: `${call.entry}-${call.id}`,
     name: call.name,
+    label: callLabel(call.name, call.input),
     input: inputLine(call.name, call.input),
     full: inputText(call.name, call.input),
     anchor: `tc-${call.id}`,
@@ -95,6 +116,6 @@ export function stepsRow(sessionId: string, calls: readonly Call[], steps: reado
   const ms = ends.length > 0 && !Number.isNaN(start) ? Math.max(...ends) - start : null
   return {
     kind: 'steps', key: `steps-${first.entry}-${first.id}`, sessionId, entry: newestEntry, at: first.at, streaming: false,
-    steps, failed: steps.filter((s) => s.failed).length, ms,
+    steps, failed: steps.filter((s) => s.failed).length, ran: ranText(steps.map((s) => s.label)), ms,
   }
 }
