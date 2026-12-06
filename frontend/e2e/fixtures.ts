@@ -93,3 +93,28 @@ async function setUp(browser: Browser, gateway: Gateway): Promise<string> {
     await context.close()
   }
 }
+
+/**
+ * How much of the transcript to show: the numbered positions in the session's head.
+ *
+ * The app opens at position 1, where a turn reads as your message, one line for the
+ * work it took, and the turn's reply — so a spec that asserts fully-expanded shapes
+ * sets the last position first. Every spec that folds differently per position calls
+ * this rather than reaching into storage, so a change to how the setting is kept does
+ * not touch the specs.
+ */
+export async function chooseDetail(page: Page, position: number): Promise<void> {
+  const control = page.getByRole('group', { name: 'Detail, less to more' })
+  await expect(control).toBeVisible({ timeout: 15_000 })
+  await control.getByRole('button', { name: `${position} of 3` }).click()
+  await expect(control.getByRole('button', { name: `${position} of 3` })).toHaveAttribute('aria-pressed', 'true')
+}
+
+/** Which position is in force, as the control reports it. */
+export async function detailPosition(page: Page): Promise<number> {
+  const group = page.getByRole('group', { name: 'Detail, less to more' })
+  for (const n of [1, 2, 3]) {
+    if ((await group.getByRole('button', { name: `${n} of 3` }).getAttribute('aria-pressed')) === 'true') return n
+  }
+  throw new Error('no position is pressed')
+}

@@ -13,7 +13,7 @@ import { MOST, type Detail } from '../../core/transcript/detail'
 import { liveOverrides, type FoldBundle } from '../../core/transcript/overrides'
 import { renderRows, thinkingId, inputId, resultId, turnItemId } from '../../core/transcript/render'
 import { groupTurns } from '../../core/transcript/turns'
-import { around, endRange, fix, indexAt, nextRange, place, spanOf, INITIAL, WHOLE, type RowRange } from '../../core/transcript/window'
+import { around, endRange, fix, indexAt, nextRange, place, spanOf, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
 import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowHeights, rowTop, scrollerOf, scrollEvents, viewInContent, type ScrollKeeper } from '../platform/scrollDom'
 import { useSlim } from '../shell/useNarrow'
@@ -275,27 +275,37 @@ export function Transcript({
       version: now.bundle.version + 1,
     }
     const nextRows = renderRows(now.turns, next, transcriptId.current)
+    // 4. Re-anchor against the NEW key set, in terms of KEYS and never of old indices: a fold
+    // both adds and removes rows, so an index into the old list names a different row in the
+    // new one. Both endpoints are checked, because `place()` maps a dead `first` to
+    // `total - INITIAL` and a dead `last` to `total`, which would silently widen the range to
+    // the session's tail.
     const nextKeys = nextRows.map((r) => r.row.key)
-    // 4. Re-anchor against the NEW key set. Both endpoints must be live, or `place()` maps a
-    // dead `first` to `total - INITIAL` and a dead `last` to `total`, silently widening the
-    // range to the session's tail.
-    if (nextKeys.length > 0) {
-      let { start, end } = place(now.rows.map((r) => r.key), range.current)
-      const live = (k: string | null) => k === null || nextKeys.includes(k)
-      if (!live(range.current.first) && range.current.first !== null) {
-        // The nearest surviving key on that side: walk forward from where it was.
-        const at = now.rows.findIndex((r) => r.key === range.current.first)
-        const found = nextKeys.findIndex((k) => now.rows.findIndex((r) => r.key === k) >= at)
-        if (found < 0) start = Math.max(0, nextKeys.length - INITIAL)
-        else start = found
+    if (nextKeys.length === 0) {
+      range.current = WHOLE
+    } else {
+      const oldKeys = now.rows.map((r) => r.key)
+      /** Where a key sits in the new list, or the nearest surviving key on that side. */
+      const nearest = (key: string | null, side: 'first' | 'last'): string | null => {
+        if (key === null) return null
+        if (nextKeys.includes(key)) return key
+        const at = oldKeys.indexOf(key)
+        if (at < 0) return null
+        if (side === 'first') {
+          // Walk forward through the old list for the first key that survived.
+          for (let i = at; i < oldKeys.length; i++) if (nextKeys.includes(oldKeys[i]!)) return oldKeys[i]!
+          return nextKeys[0] ?? null
+        }
+        // Walk back through the old list for the last key that survived.
+        for (let i = at; i >= 0; i--) if (nextKeys.includes(oldKeys[i]!)) return oldKeys[i]!
+        return nextKeys[nextKeys.length - 1] ?? null
       }
-      if (range.current.last !== null && !live(range.current.last)) {
-        const at = now.rows.findIndex((r) => r.key === range.current.last)
-        const found = [...nextKeys].reverse().findIndex((k) => now.rows.findIndex((r) => r.key === k) <= at)
-        end = found < 0 ? nextKeys.length : nextKeys.length - found
-      }
-      range.current = { first: nextKeys[start] ?? null, last: end >= nextKeys.length ? null : (nextKeys[end - 1] ?? null) }
-    } else range.current = WHOLE
+      const first = range.current.first === null ? null : (nearest(range.current.first, 'first') ?? nextKeys[0] ?? null)
+      const last = range.current.last === null ? null : (nearest(range.current.last, 'last') ?? null)
+      const fixed = { first, last }
+      // `fix` keeps both endpoints live in the new list, and never widens to the tail.
+      range.current = fix(nextKeys, fixed)
+    }
     // 5. Heights AND the average are stale at the new level; both are cleared, or off-page
     // rows get stand-ins 3-6x too tall and the scrollbar lies.
     heights.current.clear()
@@ -311,6 +321,7 @@ export function Transcript({
   }
   useImperativeHandle(handle, () => ({ beforeFold }), [])
 
+
   // The level, wherever it came from: the control, this page's subscription, another tab, or a
   // test driving the store. Keyed on the VALUE, so the ceremony cannot be skipped because the
   // change did not come from the control.
@@ -321,9 +332,28 @@ export function Transcript({
       const now = detail.get().level
       if (now === was) return
       was = now
-      beforeFold({ level: now, overrides: null, anchor: bundle.anchor, running: runningNow })
+      beforeFold({ level: now, overrides: revealFor(now, target), anchor: target, running: runningNow })
     })
   })
+
+  /**
+   * The minimal chain that shows what a link names, as a person's choices at `level`.
+   *
+   * It goes in as overrides, never as a forced-open input: rev 2 passed the anchor to the
+   * resolver directly and nothing released it, so the row stayed welded open after a later
+   * move to the first position. As overrides they retire with the map.
+   */
+  const revealFor = (level: number, target: { key: string; step: string | null } | null): FoldBundle['overrides'] => {
+    if (target === null) return bundle.overrides
+    const map = new Map(liveOverrides(bundle.overrides, level))
+    const turn = turns.find((t) => t.rows.some((r) => r.key === target.key))
+    if (turn) map.set(turnItemId(turn.id), true)
+    if (target.step !== null) {
+      map.set(inputId(target.step), true)
+      map.set(resultId(target.step), true)
+    }
+    return { level, map, version: bundle.version + 1 }
+  }
 
   /**
    * A person's own choice about one item — a turn's control, a thinking block, a step's input
@@ -418,7 +448,51 @@ export function Transcript({
   const keys = useMemo(() => rows.map((r) => r.key), [rows])
   const { start, end } = place(keys, range.current)
   range.current = fix(keys, range.current)
-  const target = useMemo(() => (anchor ? anchorTarget(rows, anchor) : null), [rows, anchor])
+  const foldedTarget = useMemo(() => {
+    if (anchor === null) return null
+    for (const turn of turns) {
+      for (const r of turn.rows) {
+        if (r.key === anchor) return { key: r.key, step: null as string | null }
+        if (r.kind === 'steps') {
+          const step = r.steps.find((x) => x.anchor === anchor)
+          if (step) return { key: r.key, step: step.key }
+        }
+      }
+    }
+    return null
+  }, [anchor, turns])
+
+  // What the address names, resolved against the RENDERED rows when the position shows it, and
+  // against the pre-fold turns when it is inside folded content. `anchorTarget` searches the
+  // rendered list only, so at the first position it would find nothing.
+  const target = useMemo(
+    () => (anchor ? (anchorTarget(rows, anchor) ?? foldedTarget) : null),
+    [rows, anchor, foldedTarget],
+  )
+  // A link that names a row or step inside folded content: `anchorTarget` searches the RENDERED
+  // rows, so at the first position it finds nothing and `goToGoal` would silently do nothing.
+  // Resolve it against the pre-fold turns instead, and reveal exactly that item.
+
+  // Remembered so the reveal is not re-applied on every render, which would re-tag the map and
+  // lose a choice the reader made after following the link.
+  const revealed = useRef<string | null>(null)
+  // The reveal: only when the address names something, and only once the rows that hold it are
+  // loaded — an anchored step's entry arrives after the first paint, so this retries as `turns`
+  // grows rather than giving up on the first attempt.
+  useEffect(() => {
+    if (foldedTarget === null) return
+    const mark = `${anchor}|${foldedTarget.key}|${foldedTarget.step ?? ''}`
+    if (revealed.current === mark) return
+    // Already shown: nothing to reveal, and nothing is forced open.
+    if (rows.some((r) => r.key === foldedTarget.key)) {
+      revealed.current = mark
+      return
+    }
+    revealed.current = mark
+    beforeFold({ level: bundle.level, overrides: revealFor(bundle.level, foldedTarget), anchor: foldedTarget, running: runningNow })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foldedTarget])
+
 
   // At most one look at the edges per drawn frame, after the frame's changes.
   useEffect(() => {
