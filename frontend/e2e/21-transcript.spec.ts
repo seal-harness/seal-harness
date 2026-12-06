@@ -38,7 +38,9 @@ test('what the agent shows the person is a message; thinking, the system prompt 
   await expect(shown).toHaveCount(1)
   await expect(shown.locator('strong')).toHaveText('Look')
 
-  await t.getByRole('button', { name: 'Thinking' }).click()
+  // Closed, the box previews the first line of the thought; opened, it shows all of it.
+  const thought = t.getByRole('button', { name: /^Thinking\s+Thinking about the plan/ })
+  await thought.click()
   await expect(t).toContainText('Thinking about the plan')
 
   const system = t.getByRole('group', { name: 'System prompt' })

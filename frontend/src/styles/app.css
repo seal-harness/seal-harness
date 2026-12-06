@@ -297,3 +297,11 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 }
 .seal .parking-menu [role="menuitem"]:hover,
 .seal .parking-menu [role="menuitem"]:focus-visible { background: var(--sunken); outline: none; }
+
+/* A steps row is one box in both states: the summary at its top, the steps below
+   it inside the same border, with no second frame and no rounded seam between. */
+.seal .step[data-steps-box] { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0; min-height: 0; overflow: hidden; }
+.seal .step-summary { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.seal .step-summary:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+/* The list is part of the box, not a card of its own: no frame, no rounding. */
+.seal .step[data-steps-box] ul[aria-label="Steps"] { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; overflow: visible; }
