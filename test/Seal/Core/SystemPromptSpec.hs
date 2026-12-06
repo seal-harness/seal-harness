@@ -92,7 +92,6 @@ resolveOn meta = do
     True                  -- inject the available-skills catalog
     True                  -- inject the available-agents catalog
     [agentDef]
-    True True True True   -- all four static guidance blocks
     (Just "CODEGRAPH_MARKER")
     meta
 
@@ -109,7 +108,6 @@ frontMatterOnSpec = describe "front matter ON (default)" $ do
     case out of
       Just s -> do
         T.isInfixOf "AGENT_SYSTEM_MARKER" s `shouldBe` True
-        T.isInfixOf "Parallel tool calls" s `shouldBe` True
         T.isInfixOf "SKILL_BODY_MARKER" s `shouldBe` True
         T.isInfixOf "CODEGRAPH_MARKER" s `shouldBe` True
         T.isInfixOf "<available_skills>" s `shouldBe` True
@@ -123,16 +121,6 @@ frontMatterOffSpec = describe "front matter OFF (toggle off)" $ do
   it "returns ONLY the agent's prompt — nothing else is added" $ do
     out <- resolveOff (metaWith False)
     out `shouldBe` Just "AGENT_SYSTEM_MARKER"
-
-  it "omits the static guidance blocks" $ do
-    out <- resolveOff (metaWith False)
-    case out of
-      Just s -> do
-        T.isInfixOf "Parallel tool calls" s `shouldBe` False
-        T.isInfixOf "Tool use" s `shouldBe` False
-        T.isInfixOf "Task completion" s `shouldBe` False
-        T.isInfixOf "Credential-bearing tools" s `shouldBe` False
-      Nothing -> expectationFailure "expected a system prompt"
 
   it "omits the auto-loaded skill body" $ do
     out <- resolveOff (metaWith False)

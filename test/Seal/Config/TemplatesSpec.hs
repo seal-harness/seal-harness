@@ -46,9 +46,8 @@ import Seal.Config.File
   , defaultRuntimeConfig
   , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas
   , resolvedAutoloadSkill, resolvedAvailableAgents
-  , resolvedAvailableSkills, resolvedCredentialToolGuidance
-  , resolvedParallelToolGuidance, resolvedTaskCompletionGuidance
-  , resolvedToolUseEnforcement, retrievalMaxScanBytes, runtimeConfigCodec
+  , resolvedAvailableSkills
+  , retrievalMaxScanBytes, runtimeConfigCodec
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
@@ -179,10 +178,6 @@ spec = describe "Seal.Config.Templates" $ do
       onDemandSchemas tpl `shouldBe` onDemandSchemas absent
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
       resolvedAvailableSkills tpl `shouldBe` resolvedAvailableSkills absent
-      resolvedParallelToolGuidance tpl `shouldBe` resolvedParallelToolGuidance absent
-      resolvedToolUseEnforcement tpl `shouldBe` resolvedToolUseEnforcement absent
-      resolvedTaskCompletionGuidance tpl `shouldBe` resolvedTaskCompletionGuidance absent
-      resolvedCredentialToolGuidance tpl `shouldBe` resolvedCredentialToolGuidance absent
       resolvedAvailableAgents tpl `shouldBe` resolvedAvailableAgents absent
 
     it "agrees on the delegation tuple" $ withDecodedTemplate $ \tpl ->
@@ -357,8 +352,7 @@ sampleRuntimeConfig = RuntimeConfig
                                (Just "http://localhost:8888") (Just "sample-key"))
   , rcWorkdir         = Just (WorkdirConfig (Just True))
   , rcSkills          = Just (SkillsConfig (Just "seal-usage") (Just True))
-  , rcAgent           = Just (AgentConfig (Just True) (Just True) (Just True)
-                               (Just True) (Just True))
+  , rcAgent           = Just (AgentConfig (Just True))
   , rcMaxTurns        = Just 90
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)

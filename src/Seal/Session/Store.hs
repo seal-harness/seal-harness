@@ -14,6 +14,8 @@ module Seal.Session.Store
   , listArchivedSessions
   , listChildSessions
   , updateSessionArchived
+  , updateSessionMark
+  , reactivateForMessage
   , defaultSessionSelection
   , resolveDefaultAgent
   , initSession
@@ -55,6 +57,7 @@ import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
   ( SealPaths, agentSessionDir, sessionArchivedMarkerPath
   , sessionMetaPath, sessionsRoot )
+import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
 import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
 import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Config.Machines (MachineName)
@@ -249,6 +252,41 @@ updateSessionArchived paths sid archived = do
       if archived
         then unless markerExists (writeFile marker "")
         else when markerExists (removeFile marker)
+      pure True
+
+-- | Set or clear a session's mark by writing/removing the @mark@ marker file
+-- (see 'Seal.Session.Mark'). Returns 'False' when the session's
+-- @session.json@ is not on disk (the caller surfaces a 404); 'True' on
+-- success.
+--
+-- /The meta is never decoded/, so a corrupt @session.json@ cannot block a
+-- mark change — the same property 'updateSessionArchived' has. The transcript
+-- and @session.json@ are never touched: the mark is a filing hint.
+--
+-- No lock, and none is needed: this is the only writer of the marker file, so
+-- there is no snapshot that could carry a stale value.
+updateSessionMark :: SealPaths -> SessionId -> SessionMark -> IO Bool
+updateSessionMark paths sid mark = do
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure False
+    else do
+      writeSessionMark paths sid mark
+      pure True
+
+-- | Bring a session back to @active@ because a person sent it a message.
+-- Returns whether anything changed ('True' only when a non-active mark was
+-- cleared), so the caller knows whether to open a tab and broadcast.
+--
+-- The gateway owns the tab and the broadcast: this stays a leaf in the store,
+-- with no dependency on 'Seal.Tabs' or the stream broker.
+reactivateForMessage :: SealPaths -> SessionId -> IO Bool
+reactivateForMessage paths sid = do
+  mark <- readSessionMark paths sid
+  case mark of
+    MarkActive -> pure False
+    _ -> do
+      writeSessionMark paths sid MarkActive
       pure True
 
 -- | The provider label + model a new session should start with: the configured

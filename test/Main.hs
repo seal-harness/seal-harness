@@ -50,6 +50,7 @@ import qualified Seal.Session.MachineRoutingSpec
 import qualified Seal.Session.MetaSpec
 import qualified Seal.Session.AgentMetaCacheSpec
 import qualified Seal.Session.ExecCacheSpec
+import qualified Seal.Session.MarkSpec
 import qualified Seal.Session.StoreSpec
 import qualified Seal.Session.SearchSpec
 import qualified Seal.Session.LogSpec
@@ -200,6 +201,7 @@ import qualified Seal.VersionSpec
 import qualified Seal.Skills.BackendSpec
 import qualified Seal.Skills.BackendNoDirectFsFailSpec
 import qualified Seal.Skills.PromptSpec
+import qualified Seal.Skills.BuiltinsSpec
 import qualified Seal.Agent.Def.TypesSpec
 import qualified Seal.Agent.Def.BackendSpec
 import qualified Seal.Agent.Def.BackendNoDirectFsFailSpec
@@ -220,6 +222,7 @@ import qualified Seal.SourceControl.RepoSpec
 import qualified Seal.SourceControl.RegistrySpec
 import qualified Seal.SourceControl.AgentRegistrySpec
 import qualified Seal.TestHelpers.SshAgentGuardSpec
+import qualified Seal.Scripts.InstallScriptSpec
 import qualified Seal.SourceControl.CloneSpec
 import qualified Seal.SourceControl.AccessCheckSpec
 import qualified Seal.SourceControl.RefAdvertSpec
@@ -322,6 +325,7 @@ specs = do
   Seal.Session.MetaSpec.spec
   Seal.Session.AgentMetaCacheSpec.spec
   Seal.Session.ExecCacheSpec.spec
+  Seal.Session.MarkSpec.spec
   Seal.Session.StoreSpec.spec
   Seal.Session.SearchSpec.spec
   Seal.Session.LogSpec.spec
@@ -471,6 +475,7 @@ specs = do
   Seal.VersionSpec.spec
   Seal.Skills.BackendSpec.spec
   Seal.Skills.PromptSpec.spec
+  Seal.Skills.BuiltinsSpec.spec
   Seal.Agent.Def.TypesSpec.spec
   Seal.Agent.Def.BackendSpec.spec
   Seal.Agent.Def.BackendNoDirectFsFailSpec.spec
@@ -492,6 +497,7 @@ specs = do
   Seal.SourceControl.RegistrySpec.spec
   Seal.SourceControl.AgentRegistrySpec.spec
   Seal.TestHelpers.SshAgentGuardSpec.spec
+  Seal.Scripts.InstallScriptSpec.spec
   Seal.SourceControl.CloneSpec.spec
   Seal.SourceControl.AccessCheckSpec.spec
   Seal.SourceControl.RefAdvertSpec.spec

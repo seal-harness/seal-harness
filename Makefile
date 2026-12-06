@@ -41,9 +41,11 @@ frontend-test: frontend-install ## Run the frontend unit tests (vitest)
 
 # The hardened build: no local untrusted executor in the artifact, and
 # allow_localhost = true is refused at boot. Done-when 15 says `make check`
-# passes INCLUDING this configuration, so it is a gate step rather than a
-# follow-on project. The order matters — a build that links is the
-# precondition for a test that runs.
+# passes INCLUDING this configuration. CI runs it on release candidates only
+# (gate.yml's `release-checks` input): it answers "does the hardened artifact
+# link", which changes only when an import or the flag does — the *property* is
+# asserted in-process by Seal.Tools.Exec.HardenedBuildSpec. The order matters —
+# a build that links is the precondition for a test that runs.
 #
 # Uses its own builddir: GHC's recompilation checker would otherwise
 # invalidate every module each time the flag alternates.

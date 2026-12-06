@@ -7,7 +7,7 @@ const tab = (index: number, more: Partial<OpenTab> = {}): OpenTab => ({
 
 const session = (id: string, description: string): SessionInfo => ({
   id, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null, description, autoSummary: null,
-  firstMessageSnippet: null, createdAt: '', lastActive: '', tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null,
+  firstMessageSnippet: null, createdAt: '', lastActive: '', tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, mark: 'active',
 })
 
 const lists = (tabs: OpenTab[], sessions: SessionInfo[] = []): Lists =>

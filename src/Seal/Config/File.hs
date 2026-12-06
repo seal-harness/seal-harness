@@ -49,10 +49,6 @@ module Seal.Config.File
   , defaultAutoloadSkill
   , resolvedAutoloadSkill
   , resolvedAvailableSkills
-  , resolvedParallelToolGuidance
-  , resolvedToolUseEnforcement
-  , resolvedTaskCompletionGuidance
-  , resolvedCredentialToolGuidance
   , resolvedAvailableAgents
   , saveRuntimeConfig
   , updateRuntimeConfig
@@ -464,28 +460,14 @@ data SkillsConfig = SkillsConfig
     -- Set @available_skills = false@ to disable.
   } deriving stock (Eq, Show)
 
--- | The @[agent]@ section: static behavioral guidance blocks injected
--- into the system prompt. Every field is optional; a missing key decodes
--- as 'Nothing' and the resolved default (the block is injected) applies.
--- Each block is a few sentences of operational guidance; setting a flag
--- to @false@ disables that block.
-data AgentConfig = AgentConfig
-  { acParallelToolGuidance :: Maybe Bool
-    -- ^ Whether to inject the parallel tool-call guidance ("batch
-    -- independent tool calls into one turn"). Absent (the default) →
-    -- @true@ (injected).
-  , acToolUseEnforcement :: Maybe Bool
-    -- ^ Whether to inject the tool-use enforcement guidance ("call the
-    -- tool; don't describe calling it"). Absent → @true@.
-  , acTaskCompletionGuidance :: Maybe Bool
-    -- ^ Whether to inject the task-completion / anti-fabrication guidance
-    -- ("don't stop after a stub; don't fabricate output when blocked").
-    -- Absent → @true@.
-  , acCredentialToolGuidance :: Maybe Bool
-    -- ^ Whether to inject the credential-bearing-tool guidance ("use
-    -- BIN_EXEC for git/gh — credentials are injected only via BIN_EXEC").
-    -- Absent → @true@.
-  , acAvailableAgents :: Maybe Bool
+-- | The @[agent]@ section. The general working guidance that used to be
+-- toggled here now lives in the auto-loaded @seal-usage@ skill (one copy,
+-- editable as text), so the section is down to the agent catalog switch.
+-- Keys that are no longer read (@parallel_tool_guidance@ and friends)
+-- decode harmlessly: the codec ignores them, so an existing @config.toml@
+-- still boots.
+newtype AgentConfig = AgentConfig
+  { acAvailableAgents :: Maybe Bool
     -- ^ Whether to inject the @\<available_agents\>@ catalog (a grouped
     -- listing of all agent-def ids + roles + descriptions) into the
     -- system prompt so the model discovers and delegates to agents.
@@ -714,11 +696,7 @@ skillsConfigCodec = SkillsConfig
 -- | Bidirectional tomland codec for the @[agent]@ section.
 agentConfigCodec :: Toml.TomlCodec AgentConfig
 agentConfigCodec = AgentConfig
-  <$> Toml.dioptional (Toml.bool "parallel_tool_guidance") .= acParallelToolGuidance
-  <*> Toml.dioptional (Toml.bool "tool_use_enforcement") .= acToolUseEnforcement
-  <*> Toml.dioptional (Toml.bool "task_completion_guidance") .= acTaskCompletionGuidance
-  <*> Toml.dioptional (Toml.bool "credential_tool_guidance") .= acCredentialToolGuidance
-  <*> Toml.dioptional (Toml.bool "available_agents") .= acAvailableAgents
+  <$> Toml.dioptional (Toml.bool "available_agents") .= acAvailableAgents
 
 -- ---------------------------------------------------------------------------
 -- @providers@ table normalization
@@ -930,34 +908,6 @@ resolvedAutoloadSkill cfg =
 resolvedAvailableSkills :: RuntimeConfig -> Bool
 resolvedAvailableSkills cfg =
   fromMaybe True (rcSkills cfg >>= scAvailableSkills)
-
--- | Resolve whether the parallel tool-call guidance block is injected.
--- Absent @[agent]@ section or @parallel_tool_guidance@ key → @True@
--- (injected); an explicit @false@ disables.
-resolvedParallelToolGuidance :: RuntimeConfig -> Bool
-resolvedParallelToolGuidance cfg =
-  fromMaybe True (rcAgent cfg >>= acParallelToolGuidance)
-
--- | Resolve whether the tool-use enforcement guidance block is injected.
--- Absent @[agent]@ section or @tool_use_enforcement@ key → @True@
--- (injected); an explicit @false@ disables.
-resolvedToolUseEnforcement :: RuntimeConfig -> Bool
-resolvedToolUseEnforcement cfg =
-  fromMaybe True (rcAgent cfg >>= acToolUseEnforcement)
-
--- | Resolve whether the task-completion / anti-fabrication guidance block
--- is injected. Absent @[agent]@ section or @task_completion_guidance@ key
--- → @True@ (injected); an explicit @false@ disables.
-resolvedTaskCompletionGuidance :: RuntimeConfig -> Bool
-resolvedTaskCompletionGuidance cfg =
-  fromMaybe True (rcAgent cfg >>= acTaskCompletionGuidance)
-
--- | Resolve whether the credential-bearing-tool guidance block is
--- injected. Absent @[agent]@ section or @credential_tool_guidance@ key
--- → @True@ (injected); an explicit @false@ disables.
-resolvedCredentialToolGuidance :: RuntimeConfig -> Bool
-resolvedCredentialToolGuidance cfg =
-  fromMaybe True (rcAgent cfg >>= acCredentialToolGuidance)
 
 -- | Resolve whether the @\<available_agents\>@ catalog is injected (issue
 -- #154 §3.4). Absent @[agent]@ section or @available_agents@ key →

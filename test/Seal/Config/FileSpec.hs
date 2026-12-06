@@ -20,8 +20,6 @@ import Seal.Config.File
   , providerDefaultModel, retrievalMaxScanBytes, saveRuntimeConfig
   , updateRuntimeConfig, upsertProvider, migrateLegacyChannels, upsertChannel, deleteChannel
   , defaultAutoloadSkill, resolvedAutoloadSkill, resolvedAvailableSkills
-  , resolvedParallelToolGuidance, resolvedToolUseEnforcement, resolvedTaskCompletionGuidance
-  , resolvedCredentialToolGuidance
   , maxTurnsConfig
   , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
   , streamTimeoutConfig )
@@ -257,36 +255,22 @@ spec = describe "Seal.Config.File" $ do
         resolvedAvailableSkills (defaultRuntimeConfig { rcSkills = Just SkillsConfig { scAutoload = Nothing, scAvailableSkills = Just True } })
           `shouldBe` True
 
-    describe "resolvedParallelToolGuidance / resolvedToolUseEnforcement / resolvedTaskCompletionGuidance" $ do
-      let allNothing = AgentConfig { acParallelToolGuidance = Nothing
-                                    , acToolUseEnforcement = Nothing
-                                    , acTaskCompletionGuidance = Nothing
-                                    , acCredentialToolGuidance = Nothing
-                                    , acAvailableAgents = Nothing
-                                    }
-
-      it "default to True when [agent] is absent" $ do
-        resolvedParallelToolGuidance defaultRuntimeConfig `shouldBe` True
-        resolvedToolUseEnforcement defaultRuntimeConfig `shouldBe` True
-        resolvedTaskCompletionGuidance defaultRuntimeConfig `shouldBe` True
-        resolvedCredentialToolGuidance defaultRuntimeConfig `shouldBe` True
-
-      it "default to True when the keys are absent" $ do
-        let cfg = defaultRuntimeConfig { rcAgent = Just allNothing }
-        resolvedParallelToolGuidance cfg `shouldBe` True
-        resolvedToolUseEnforcement cfg `shouldBe` True
-        resolvedTaskCompletionGuidance cfg `shouldBe` True
-        resolvedCredentialToolGuidance cfg `shouldBe` True
-
-      it "return False when a flag is explicitly False" $ do
-        let cfg = defaultRuntimeConfig { rcAgent = Just allNothing { acParallelToolGuidance = Just False } }
-        resolvedParallelToolGuidance cfg `shouldBe` False
-        let cfg2 = defaultRuntimeConfig { rcAgent = Just allNothing { acToolUseEnforcement = Just False } }
-        resolvedToolUseEnforcement cfg2 `shouldBe` False
-        let cfg3 = defaultRuntimeConfig { rcAgent = Just allNothing { acTaskCompletionGuidance = Just False } }
-        resolvedTaskCompletionGuidance cfg3 `shouldBe` False
-        let cfg4 = defaultRuntimeConfig { rcAgent = Just allNothing { acCredentialToolGuidance = Just False } }
-        resolvedCredentialToolGuidance cfg4 `shouldBe` False
+    describe "[agent] keys that are no longer read" $ do
+      -- The guidance blocks moved into the seal-usage skill, so these keys
+      -- are inert. A config still carrying them must keep booting.
+      it "tolerates parallel_tool_guidance and friends in a saved config" $
+        withSystemTempDirectory "seal-config-test" $ \dir -> do
+          let path = dir </> "config.toml"
+          TIO.writeFile path $ T.unlines
+            [ "[agent]"
+            , "parallel_tool_guidance = false"
+            , "tool_use_enforcement = false"
+            , "task_completion_guidance = false"
+            , "credential_tool_guidance = false"
+            , "available_agents = true"
+            ]
+          result <- loadRuntimeConfig path
+          (rcAgent <$> result) `shouldBe` Right (Just AgentConfig { acAvailableAgents = Just True })
 
     it "round-trips defaultRuntimeConfig (all Nothing)" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do

@@ -197,11 +197,20 @@
 .seal .rail-group>span:last-child{font-weight:500;letter-spacing:0;color:var(--faint)}
 .seal .rail-scroll>.rail-group:first-child{margin-top:0;border-top:none;padding-top:4px}
 .seal .srow{display:flex;gap:8px;padding:5px 8px;border-radius:8px;border:none;background:transparent;color:var(--text);text-align:left;width:100%;text-decoration:none}
+/* A session row is a wrapper with two anchors, so the mark control can live
+   inside it without the row ceasing to be one link. The padding and gap
+   move onto the anchors, so no point inside the row is a dead zone; the
+   rules are scoped to keep button.srow (RowFieldsChooser, the Archived
+   button) on the base rule above untouched. */
+.seal div.srow[data-session-id]{position:relative;gap:0;padding:0}
+.seal a.srow-main{display:flex;gap:8px;padding:5px 8px;flex:1;min-width:0;color:inherit;text-decoration:none}
+.seal a.srow-end{display:flex;flex-direction:column;align-items:flex-end;flex-shrink:0;padding:5px 8px 5px 0;color:inherit;text-decoration:none}
 .seal .srow.is-active,.seal .lrow.is-active{background:var(--acc-soft);box-shadow:inset 0 0 0 1px var(--acc)}
 .seal .srow-icon{width:16px;height:20px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .seal .srow-title{font-size:14px;line-height:20px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* a row with details is always two lines high, so a status change or a new reply count never changes its height */
 .seal .srow:has(.srow-sub){min-height:46px}
+.seal div.srow[data-session-id]:has(.srow-sub){min-height:46px}
 .seal .srow-sub{font-size:12px;line-height:16px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seal .srow-age{font-size:12px;line-height:20px;color:var(--faint);flex-shrink:0}
 .seal .main{flex:1;min-width:0;display:flex;flex-direction:column}

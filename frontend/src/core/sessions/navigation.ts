@@ -1,7 +1,7 @@
 /**
  * Moving between sessions from the keyboard, in the order the session list
- * shows them: Active tabs, then Idle (archived sessions are left out; they
- * are hidden in the list until asked for).
+ * shows them: Active tabs, then On hold, then Recent (archived sessions are
+ * left out; they are hidden in the list until asked for).
  */
 
 import type { Lists, SessionInfo } from '../wire/session'
@@ -10,7 +10,7 @@ import { groupSessions } from './list'
 /** The sessions in list order, archived ones left out. */
 export function listOrder(lists: Lists, isUnread?: (s: SessionInfo) => boolean): string[] {
   const g = groupSessions(lists, isUnread)
-  return [...g.active, ...g.idle].map((s) => s.id)
+  return [...g.active, ...g.onHold, ...g.idle].map((s) => s.id)
 }
 
 /**
