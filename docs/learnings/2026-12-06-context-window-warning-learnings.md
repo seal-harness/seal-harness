@@ -14,11 +14,11 @@ adversarial reviews. Only **two** were genuine defects in the code:
 2. A mistyped `[context]` value refused the whole file, discarding every
    other setting.
 
-Everything else was **tests that could not fail**. Seven of them. That ratio
+Everything else was **tests that could not fail**. Eight of them. That ratio
 is the finding: on a change this size, the review's value is almost entirely in
 refusing to accept a green suite as evidence.
 
-### The seven vacuous tests, and what made each one hollow
+### The eight vacuous tests, and what made each one hollow
 
 | Trapped as | Why it proved nothing |
 |---|---|
@@ -29,11 +29,25 @@ refusing to accept a green suite as evidence.
 | "file unchanged on refusal" | Only 1 of 5 refusal inputs exercised; the other 4 could have written. |
 | "PUT returns full settings" | Asserted one field of four. Deleting `defaults`/`bounds` stayed green. |
 | a malformed-section test | Used `max_file_mb`, a key the probe never reads. |
+| "none on the next turn" (e2e) | `toHaveCount(1)` already held, so it never waited for that turn to end; and the client de-duplicates notices by id, so a second warning showed as the same row. |
 
-**The rule that catches all seven:** delete the implementation and confirm the
+**The rule that catches the first seven:** delete the implementation and confirm the
 test fails. If it still passes, it is not a test. Every fix in this feature was
 verified that way — including inverting the bracket's expected order, removing
 the probe's table-name check, and raising the e2e threshold to 100.
+
+The eighth needed a different fix, because deleting the implementation would not
+fail it: the duplicate was invisible *in the UI by construction*. The once-only
+mark could be removed entirely and the rendered row count stayed at 1, since
+`core/stream/reduce.ts:154` drops a notice whose id it already holds and the
+gateway reuses `context-warning-<sid>` for every warning of a session. Counting
+the frames on the wire is what made it falsifiable — with `when claimed`
+relaxed to `when (claimed || True)`, two frames arrive and one row shows.
+
+**The general rule:** when the assertion is about something *not* happening
+again, assert on the layer where the repetition would still be visible. A UI
+that de-duplicates, coalesces, or keys by a stable id will hide exactly the
+repetition you are trying to rule out.
 
 ## The `dioptional` trap, and why probing the library beat reading it
 
