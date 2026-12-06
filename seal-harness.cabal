@@ -776,6 +776,7 @@ test-suite tests
         Seal.Agent.LoopSpec
         Seal.Agent.StreamTimeoutSpec
         Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec
         Seal.ISA.IntegrationSpec

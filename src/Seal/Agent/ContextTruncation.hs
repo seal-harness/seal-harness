@@ -17,6 +17,11 @@ module Seal.Agent.ContextTruncation
   , defaultTruncationConfig
   , aggressiveKeepCount
   , truncationNotice
+  , ContextOccupancy (..)
+  , ContextWarning (..)
+  , contextWarning
+  , renderContextWarning
+  , compactCount
   ) where
 
 import Data.Aeson qualified as A
@@ -116,6 +121,87 @@ truncationNotice :: Text
 truncationNotice =
   "[System: Older conversation context was truncated to fit the model's \
   \context window. Some earlier messages are no longer available.]"
+
+tshow :: Show a => a -> Text
+tshow = T.pack . show
+
+-- | What one turn's context use came to. The two figures travel together so a
+-- caller cannot transpose them: both are 'Int's, and @-Wall@ cannot see a swap
+-- between two same-typed positional arguments.
+data ContextOccupancy = ContextOccupancy
+  { _contextOccupancy_used   :: !Int
+  , _contextOccupancy_window :: !Int
+  } deriving stock (Eq, Show)
+
+-- | A context-use figure worth telling the person about.
+data ContextWarning = ContextWarning
+  { _contextWarning_percent :: !Int
+    -- ^ 0 to 100: rounded half up, and clamped (a response can take the
+    -- measurement above the window).
+  , _contextWarning_used    :: !Int
+  , _contextWarning_window  :: !Int
+  } deriving stock (Eq, Show)
+
+-- | The warning for a turn that just ended, or 'Nothing' when none is due.
+-- 'Nothing' for a threshold outside 1..100, an unknown window (0 or less —
+-- there is no percentage to warn about), or a turn whose usage was never
+-- measured.
+--
+-- The percentage is rounded the way the web status bar rounds it
+-- (@Math.round@ in @frontend/src/core/sessions/model.ts@): half up, not
+-- truncated. Flooring would show 80% here and 81% in the status bar at
+-- @161000/200000@, and at a threshold of 81 the bar would say 81% while no
+-- warning arrived.
+contextWarning :: Int -> Maybe ContextOccupancy -> Maybe ContextWarning
+contextWarning threshold mOcc
+  | threshold < 1 || threshold > 100 = Nothing
+  | otherwise = case mOcc of
+      Nothing -> Nothing
+      Just (ContextOccupancy used window)
+        | window <= 0 -> Nothing
+        | used < 0    -> Nothing
+        | percent >= threshold -> Just (ContextWarning percent used window)
+        | otherwise -> Nothing
+        where
+          -- Exact half-up for any window, odd or even: the doubled form
+          -- avoids the off-by-one an odd @window `div` 2@ would introduce on
+          -- an exact tie. Clamped, because @used@ can exceed @window@ (a long
+          -- output after a nearly-full input).
+          percent = min 100 ((2 * used * 100 + window) `div` (2 * window))
+
+-- | The sentence every surface shows: identical on the web transcript, Signal
+-- and Telegram. One line, no markdown — the chat platforms show it raw.
+--
+-- The figure is produced here, on the server, from three 'Int's, so a model
+-- key, a file path or a prompt fragment cannot reach the text: the type has
+-- nowhere to put one.
+renderContextWarning :: ContextWarning -> Text
+renderContextWarning (ContextWarning percent used window) =
+  "This session is at " <> tshow percent <> "% of the model's context window ("
+    <> compactCount used <> " of " <> compactCount window
+    <> "). Older messages may start being dropped. Start a new session when you \
+       \can."
+
+-- | A token count in the form the status bar shows it: no unit below 1000, then
+-- one decimal below 1000 of a unit, then no decimal, promoting @k@ → @M@ → @B@.
+-- Mirrors @compactCount@ in @frontend/src/core/sessions/model.ts@.
+compactCount :: Int -> Text
+compactCount n
+  | n < 1000 = tshow n
+  | otherwise = go (fromIntegral n / 1000 :: Double) ("k" :: Text) ["M", "B"]
+  where
+    go :: Double -> Text -> [Text] -> Text
+    go shown unit units = case units of
+      (next : rest) | tenths shown >= 10000 -> go (fromIntegral (tenths shown) / 10000) next rest
+      _                                     -> trim shown <> unit
+    -- The status bar's @Math.round(n / 100) / 10@: one decimal place, kept in
+    -- tenths so the comparisons stay integral.
+    tenths :: Double -> Integer
+    tenths x = round (x * 10)
+    trim :: Double -> Text
+    trim x
+      | tenths x `mod` 10 == 0 = tshow (tenths x `div` 10)
+      | otherwise = T.pack (show (fromIntegral (tenths x) / 10 :: Double))
 
 -- | Estimate the token count for a completion request's components: system
 -- prompt + tool definitions + messages. Uses the chars/4 approximation
