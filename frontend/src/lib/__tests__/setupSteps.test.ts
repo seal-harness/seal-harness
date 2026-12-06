@@ -152,6 +152,31 @@ describe('firstIncompleteStepIndex', () => {
     expect(firstIncompleteStepIndex(partial)).toBe(1)
     expect(firstIncompleteStepIndex(state())).toBe(0)
   })
+
+  // The optional repository step (`required: false`) is a step this build has
+  // no page for. Resting the pointer on it shows a "finish it in the terminal"
+  // card that cannot finish, so a non-required step that is not done is
+  // skipped — the operator never sees a step this app cannot render.
+  it('skips an optional step that is not done', () => {
+    const optional: SetupStep = { ...wireSteps[1], id: 'repository', required: false, status: 'pending' }
+    const done = state({
+      required_complete: true,
+      steps: [
+        { ...wireSteps[0], status: 'ready' },
+        { ...wireSteps[1], status: 'ready' },
+        optional,
+      ],
+    })
+    expect(firstIncompleteStepIndex(done)).toBeNull()
+  })
+
+  it('still returns a required step that comes after an optional one', () => {
+    const optional: SetupStep = { ...wireSteps[1], id: 'repository', required: false, status: 'pending' }
+    const mixed = state({
+      steps: [optional, { ...wireSteps[0], status: 'ready' }, wireSteps[1]],
+    })
+    expect(firstIncompleteStepIndex(mixed)).toBe(2)
+  })
 })
 
 describe('resolveRail', () => {

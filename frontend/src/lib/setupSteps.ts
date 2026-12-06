@@ -139,9 +139,14 @@ function genericTitle(id: string): string {
 }
 
 /** The first step that still needs the operator, in rail order. `null` means
- *  the wizard is done. Blocked steps count: they need an action too. */
+ *  the wizard is done. Blocked steps count: they need an action too.
+ *
+ *  A step that is not required and is not done is skipped: this app has no page
+ *  for the optional repository step, so resting the pointer on it would show a
+ *  "finish it in the terminal" card that cannot finish. Only a required step
+ *  can hold the wizard. */
 export function firstIncompleteStepIndex(state: SetupState): number | null {
-  const index = state.steps.findIndex((step) => step.status !== 'ready')
+  const index = state.steps.findIndex((step) => step.required && step.status !== 'ready')
   return index === -1 ? null : index
 }
 
