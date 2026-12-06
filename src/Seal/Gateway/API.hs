@@ -142,6 +142,7 @@ import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOrigin
 import Seal.Attachment
   ( AttachmentKind (..), AttachmentRef (..), attachmentBytesCeiling, maxImageBytes, uploadNameText )
 import Seal.Gateway.AttachmentSettings (applyAttachmentSettings, attachmentSettingsJson)
+import Seal.Gateway.ContextSettings (applyContextSettings, contextSettingsJson)
 import Seal.Gateway.Attachments
   ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
   , loadAttachmentLimits
@@ -972,6 +973,13 @@ dispatchApi deps req respond =
     (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedAttachments =<< handleAttachmentSettingsPut deps body
+    -- GET /api/settings/context -> the context-warning threshold, its
+    -- default and bounds. PUT changes it (checked; written atomically).
+    (m', ["api", "settings", "context"]) | m' == methodGet ->
+      respond =<< handleContextSettingsGet deps
+    (m', ["api", "settings", "context"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< announceSaved deps ChangedContext =<< handleContextSettingsPut deps body
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))
@@ -4866,6 +4874,34 @@ handleAttachmentSettingsPut deps body = case A.decode body of
       case eRes of
         Left e -> pure (errJson status500 e)
         Right () -> withReadableConfig cfgPath (pure . jsonOk . attachmentSettingsJson)
+  where
+    cfgPath = srConfigPath (adSessionRuntime deps)
+
+-- | Handle GET /api/settings/context: the threshold in effect, its default
+-- and its bounds ('contextSettingsJson').
+handleContextSettingsGet :: ApiDeps -> IO Response
+handleContextSettingsGet deps =
+  withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
+    pure (jsonOk (contextSettingsJson cfg))
+
+-- | Handle PUT /api/settings/context: set the threshold, or @null@ to go
+-- back to the default. 400 when the value is out of range or not a whole
+-- number, or the key is unknown; nothing is written then.
+--
+-- The response is the full settings JSON, because the page's @save@ shows
+-- what the gateway answered rather than what it sent.
+handleContextSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
+handleContextSettingsPut deps body = case A.decode body of
+  Nothing -> pure (errJson status400 "invalid JSON body")
+  Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyContextSettings v cfg0 of
+    Left e -> pure (errJson status400 e)
+    Right _ -> do
+      -- Re-apply inside the write, so a concurrent change to another section
+      -- (providers, channels, attachments) is kept.
+      eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyContextSettings v c))
+      case eRes of
+        Left e -> pure (errJson status500 e)
+        Right () -> withReadableConfig cfgPath (pure . jsonOk . contextSettingsJson)
   where
     cfgPath = srConfigPath (adSessionRuntime deps)
 

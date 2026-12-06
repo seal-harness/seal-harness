@@ -290,6 +290,7 @@ library
          Seal.Gateway.MediaType
          Seal.Gateway.Attachments
          Seal.Gateway.AttachmentSettings
+         Seal.Gateway.ContextSettings
          Seal.Attachment
          Seal.Gateway.Broadcast
          Seal.Gateway.Server
@@ -540,6 +541,7 @@ test-suite tests
         Seal.Gateway.MediaTypeSpec
         Seal.Gateway.AttachmentsSpec
         Seal.Gateway.AttachmentSettingsSpec
+        Seal.Gateway.ContextSettingsSpec
         Seal.AttachmentSpec
         Seal.Gateway.ApiIntegrationSpec
         Seal.Gateway.AgentIntegrationSpec
