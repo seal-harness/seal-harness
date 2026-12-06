@@ -159,27 +159,6 @@ export function openAsks(ports: Ports, sessionId: string, live: LiveConnection):
 
   const start = () => {
     offFrames = live.onFrame((f) => {
-      // `ask_resolved` is broadcast exactly once, to whatever sockets are delivering
-      // at that instant. A page whose stream was still starting never hears it and
-      // would offer a question that no longer exists for ever. The `lists` snapshot
-      // is re-sent on every change and is authoritative about what is waiting, so a
-      // snapshot that no longer lists this session as needing you is a second,
-      // always-present signal — but it may only drop cards the person did not act on
-      // here: a card answered or cancelled from THIS page goes to `closed` and stays
-      // on screen saying it is no longer open, which is the behaviour that path
-      // promises. `lists` is global (no `sessionId`), so it is handled first.
-      if (f.type === 'lists') {
-        if (f.needsYouSessionIds.includes(sessionId)) return
-        const all = store.get()
-        const kept = all.filter((a) => a.state.phase === 'closed' || a.state.phase === 'sending')
-        if (kept.length !== all.length) {
-          // Remember only the cards being dropped, so a re-listed question can come
-          // back and the ones we keep are not marked gone.
-          all.filter((a) => !kept.includes(a)).forEach((a) => gone.add(a.id))
-          store.set(kept)
-        }
-        return
-      }
       if (!('sessionId' in f) || f.sessionId !== sessionId) return
       if (f.type === 'ask') {
         arrived?.add(f.ask.id)
