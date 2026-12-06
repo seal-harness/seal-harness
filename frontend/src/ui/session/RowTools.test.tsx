@@ -104,3 +104,40 @@ it('closed, what ran takes the spare width and the tallies sit at the far right'
   expect(toggle.firstElementChild?.tagName).toBe('svg')
   expect((toggle.children[1] as HTMLElement).textContent).toBe('2 steps')
 })
+
+it('opened, the row is one box: the summary stays, and the steps follow inside it', () => {
+  render(<StepsRow row={steps} />)
+  const toggle = screen.getByRole('button', { name: /^1 step/ })
+  const box = toggle.parentElement!
+  // Closed, the box holds only the summary.
+  expect(box.querySelector('[aria-label="Steps"]')).toBeNull()
+  fireEvent.click(toggle)
+  // Opened, the steps are in the same box as the summary, below it: one border,
+  // not a second frame around the list.
+  const list = screen.getByRole('list', { name: 'Steps' })
+  expect(box.contains(toggle)).toBe(true)
+  expect(list.parentElement).toBe(box)
+  expect(toggle.nextElementSibling).toBe(list)
+  expect(box.dataset.stepsBox).toBe('')
+  // The list is part of the box's frame: no border of its own on the sides.
+  expect(getComputedStyle(list).borderLeftWidth).toBe('0px')
+  expect(getComputedStyle(list).borderRightWidth).toBe('0px')
+})
+
+it('the summary reads from the left: nothing in it is centred', () => {
+  render(<StepsRow row={{ ...steps, ran: 'git \u00d73 \u00b7 rg' }} />)
+  const toggle = screen.getByRole('button', { name: /^1 step/ })
+  // The button is a flex row; a UA button would otherwise centre its text.
+  expect(toggle).toHaveStyle({ textAlign: 'left' })
+  for (const child of toggle.children) expect(child).not.toHaveStyle({ textAlign: 'center' })
+})
+
+it('a link to a step still marks that step, now inside the single box', () => {
+  render(<StepsRow row={steps} target="1-t1" />)
+  const box = screen.getByRole('button', { name: /^1 step/ }).parentElement!
+  const item = screen.getByRole('list', { name: 'Steps' }).querySelector('li')!
+  expect(box.contains(item)).toBe(true)
+  expect(item).toHaveClass('is-target')
+  // The row itself is marked, as before, so a link still lands on it.
+  expect(screen.getByRole('article')).toHaveClass('is-target')
+})
