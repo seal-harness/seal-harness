@@ -88,7 +88,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
     case 'repository':
       return <RepositoryStep rail={setupRail('repository', done, repoFailed(s.repo))} step={stepOf(s.data, 'repository')}
         state={s.repo} onAdd={(f) => void flow.addRepo(f)} onCheck={() => void flow.checkRepo()}
-        onReplace={(t) => void flow.replaceToken(t)} onNext={flow.toDone} onSkip={flow.skipRepo}
+        onReplace={(t) => void flow.replaceToken(t)} onNext={flow.toDone} onSkip={flow.skipRepo} onAddAnother={flow.addAnother}
         onReopen={() => void flow.reopenForKey()} />
     case 'done':
       return <DoneStep rail={back(setupRail('done', done))} data={s.data} isProtected={isProtected} card={card} connect={s.connect}

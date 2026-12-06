@@ -32,6 +32,7 @@ function show(state: RepoStepState, more: { step?: SetupStep; onAdd?: () => void
       onReplace={more.onReplace ?? noop}
       onNext={noop}
       onSkip={more.onSkip ?? noop}
+      onAddAnother={noop}
     />,
     { wrapper: withPorts },
   )
@@ -139,7 +140,7 @@ it('every state can be left: Not now is always offered', () => {
   for (const st of states) {
     const skip: string[] = []
     const { unmount } = render(
-      <RepositoryStep rail={[]} step={optional} state={st} onAdd={noop} onCheck={noop} onReplace={noop} onNext={noop} onSkip={() => skip.push('skip')} />,
+      <RepositoryStep rail={[]} step={optional} state={st} onAdd={noop} onCheck={noop} onReplace={noop} onNext={noop} onSkip={() => skip.push('skip')} onAddAnother={noop} />,
       { wrapper: withPorts },
     )
     // The step is optional: no state may be a dead end. (While a request is in

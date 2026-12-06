@@ -318,6 +318,62 @@ it('F4: Finish setup lands on the repository step; Not now reaches the completio
   expect(t.flow.get().page).toBe('done')
 })
 
+it('F7: a flow may end with none, one or several repositories', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') {
+      const name = (req.body as { id?: string }).id ?? 'one'
+      return { status: 201, body: repoWire(name) }
+    }
+    if (req.path.endsWith('/check')) return { status: 200, body: { ok: true, how: 'https', latencyMs: 1 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('one')] }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+
+  // None: leaving the step without adding one is a finished setup.
+  t.flow.skipRepo()
+  expect(t.flow.get().page).toBe('done')
+
+  // Several: after one is added, the form is reachable again for another.
+  t.flow.toRepository()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'one' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+  t.flow.addAnother()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'two' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+})
+
+it('F7: a flow may end with none, one or several repositories', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') {
+      const name = (req.body as { id?: string }).id ?? 'one'
+      return { status: 201, body: repoWire(name) }
+    }
+    if (req.path.endsWith('/check')) return { status: 200, body: { ok: true, how: 'https', latencyMs: 1 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('one')] }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+
+  // None: leaving the step without adding one is a finished setup.
+  t.flow.skipRepo()
+  expect(t.flow.get().page).toBe('done')
+
+  // Several: after one is added, the form is reachable again for another.
+  t.flow.toRepository()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'one' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+  t.flow.addAnother()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'two' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+})
+
 it('F4b: Continue from the repository step reaches the completion page, not the step again', async () => {
   const t = atRepository((req) => {
     if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }

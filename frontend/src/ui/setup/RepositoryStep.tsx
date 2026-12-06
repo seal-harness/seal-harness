@@ -44,7 +44,7 @@ function VaultClosed({ closed, onReopen }: { closed: 'locked' | 'missing'; onReo
   )
 }
 
-export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, onNext, onSkip, onReopen }: {
+export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, onNext, onSkip, onAddAnother, onReopen }: {
   rail: RailStep[]
   /** The server's row: an unreadable registry is a card, not a form that would
    *  fail on submit. */
@@ -55,6 +55,9 @@ export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, o
   onReplace: (token: string) => void
   onNext: () => void
   onSkip: () => void
+  /** Another repository after this one: back to an empty form. The wizard may
+   *  end with none, one, or several. */
+  onAddAnother: () => void
   /** Reopen the vault, when a token could not be stored because it is locked. */
   onReopen?: () => void
 }) {
@@ -166,6 +169,11 @@ export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, o
           {!canContinue && !unreadable ? (
             <button type="button" className="btn btn-primary" disabled={problem !== null || working} aria-describedby={problem !== null && problem === nameProblem ? 'repo-secret-error' : 'repo-why'} onClick={add}>
               <BusyLabel busy={working} idle="Add repository" working="Adding…" />
+            </button>
+          ) : null}
+          {canContinue && !failedCheck ? (
+            <button type="button" className="btn" onClick={() => { setForm(emptyWizardRepo()); onAddAnother() }}>
+              Add another repository
             </button>
           ) : null}
           {failedCheck ? (

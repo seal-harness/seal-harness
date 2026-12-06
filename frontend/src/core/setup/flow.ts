@@ -179,8 +179,10 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Leave the optional step with a repository registered: to the completion
    *  page. Not `finish()`, which is Connect's route *to* this step. */
   toDone(): void
-  /** Back from the completion page to fix the repository row. */
+  /** From the completion page: open the step ready to register another. */
   toRepository(): void
+  /** After a successful add: back to an empty form for another repository. */
+  addAnother(): void
   /** The last page's Check again: read setup and test the provider again. */
   recheck(): Promise<void>
   enter(): void
@@ -381,7 +383,12 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     },
     skipRepo: () => patch({ page: 'done' }),
     toDone: () => patch({ page: 'done' }),
-    toRepository: () => patch({ page: 'repository' }),
+    addAnother: () => patch({ repo: { phase: 'idle' } }),
+    // From the completion page: open the step ready to register another. Reset
+    // to `idle` so the form is reachable — the wizard may end with none, one or
+    // several repositories, and a page stuck on its `added` card could not add
+    // a second.
+    toRepository: () => patch({ page: 'repository', repo: { phase: 'idle' } }),
     async recheck() {
       if (store.get().connect.phase === 'testing') return
       await reload()
