@@ -467,3 +467,52 @@ The plan review gate succeeds when:
 Reviewers follow: `./rubrics/plan-review-rubric-adversarial.md`
 
 This adversarial rubric is distinct from `./rubrics/plan-review-rubric.md` (used by the CTO Agent for collaborative plan review). See the rubric file for detailed scoring criteria and evidence requirements.
+
+---
+
+## Running this gate in Seal Harness (NOT Claude Code)
+
+Like the design gate, this was written for `Task({subagent_type})`. Seal Harness
+has no `Task()`. Use `AGENT_MANAGE` with real agent-def ids.
+
+### Resolve the ids first — a bad one costs the whole round
+
+```
+AGENT_MANAGE { "action": "list" }
+```
+
+**A non-existent id does not fail the call.** `AGENT_MANAGE start` returns
+subagent ids for every task in the batch, and only then does each child die with
+`error: agent def not found`. In one real run all three reviewers were spawned
+with ids of the form `gate--plan-feasibility-reviewer` (which do not exist here)
+and the entire round was lost before a single review happened.
+
+### The three roles map onto real defs
+
+There is no dedicated feasibility/completeness/scope def. Use one capable def
+per role and put the role in the `goal` and `context` — for example
+`seal-harness--architect-agent` for feasibility (it verifies claims against the
+tree), `seal-harness--cto-agent` for completeness (test and breakage inventory),
+and `seal-harness--designer-agent` for scope (does this work trace to a
+requirement). Say in each `context` which role it is playing and what the other
+two are covering, so they do not all review the same thing.
+
+### Expect partial, and say so
+
+Reviewers time out (1200 s, no output) more often than they return. If fewer
+than three come back:
+
+- report **"N of 3 returned"** and do not present the plan as gate-passed;
+- treat every finding — and every silence — as your own responsibility to
+  verify against the tree;
+- if the plan is detailed enough to execute and the reviewers are unavailable,
+  the honest move is to tell the operator the gate did not deliver and let them
+  decide, not to quietly proceed.
+
+### What each reviewer needs
+
+The plan path, the design path, the frozen requirements path, the absolute repo
+path, the fixed premises (so settled decisions are not reopened), an explicit
+"verify claims against the tree and cite file:line or say you could not", and
+the exact verdict shape (`VERDICT: PASS|FAIL`, then `BLOCKERS`, then
+`SUGGESTIONS`).

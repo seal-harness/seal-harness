@@ -137,6 +137,15 @@ data SetupInputs = SetupInputs
     -- an action: 'deriveSetupState' is already in 'IO', and threading a value
     -- keeps 'providerCards' pure. The stub default is 'RdPending', so no
     -- existing test touches the network.
+  , siRepoCount :: Int
+    -- ^ How many repositories @repos.toml@ holds. Read by the handler from the
+    -- existing 'RepoRegistryHandle'; 0 in 'emptySetupInputs'. A count, not the
+    -- list: this module stays pure and cannot leak a repository's URL.
+  , siRepoProblem :: Bool
+    -- ^ True when the registry could not be read at all — unparseable, or an
+    -- IO failure — so the step says "cannot be read" rather than falsely
+    -- saying "none yet". A flag, not a summary: a toml parse error can embed a
+    -- source line, and the advice is the same either way.
   }
 
 -- | An "empty install": no config files on disk, no handle, no vault, no
@@ -150,6 +159,8 @@ emptySetupInputs paths = SetupInputs
   , siHandle = Nothing
   , siVaultFileExists = False
   , siIdentityReadable = Nothing
+  , siRepoCount = 0
+  , siRepoProblem = False
   , siConfiguredProviders = pure []
   , siOllamaReadiness = RdPending
   , siHome = takeDirectory (spHome paths)
@@ -162,7 +173,8 @@ deriveSetupState inputs = do
   configured <- configuredProviderIds inputs
   let readiness = siOllamaReadiness inputs
       provider = classifyProvider inputs configured readiness
-      steps = [vault, provider]
+      repository = classifyRepository inputs
+      steps = [vault, provider, repository]
   pure SetupState
     { ssRequiredComplete = all isSatisfied steps
     , ssSteps = steps
@@ -370,12 +382,44 @@ isYubiKeyVault :: SetupInputs -> Bool
 isYubiKeyVault inputs = scVaultKeyType (siSecurity inputs) == Just "yubikey"
 
 -- ---------------------------------------------------------------------------
+-- Repository step (optional — design §1.1)
+-- ---------------------------------------------------------------------------
+
+-- | The optional repository step. It is never 'stRequired', so
+-- 'ssRequiredComplete' short-circuits on @not . stRequired@ and a 'StepBlocked'
+-- row here can never trap a first-run operator in the wizard: a corrupt
+-- @repos.toml@ is a Settings problem, and the page offers the fix without
+-- demanding it.
+--
+-- Order matters: an unreadable registry is reported before the count, because
+-- a count taken from a file that did not parse is not a fact.
+classifyRepository :: SetupInputs -> SetupStep
+classifyRepository inputs
+  | siRepoProblem inputs =
+      repoStep StepBlocked "repositories_unreadable"
+        "Seal could not read its list of repositories. This is fixed in a \
+        \terminal: run `seal repo list` to see the problem. Optional: press \
+        \Not now to finish setup."
+        ["recheck"]
+  | siRepoCount inputs > 0 =
+      repoStep StepReady "repository_set_up" "Set up." []
+  | otherwise =
+      repoStep StepPending "no_repository"
+        "Optional: add a GitHub repository so sessions can clone it. You can \
+        \do this later in Settings."
+        ["configure"]
+  where
+    repoStep status code detail =
+      SetupStep repositoryStepId False status code (Just detail)
+
+-- ---------------------------------------------------------------------------
 -- Constructors
 -- ---------------------------------------------------------------------------
 
-vaultStepId, providerStepId :: Text
+vaultStepId, providerStepId, repositoryStepId :: Text
 vaultStepId = "vault"
 providerStepId = "provider"
+repositoryStepId = "repository"
 
 readyVault :: Text -> Text -> SetupStep
 readyVault code detail = SetupStep vaultStepId True StepReady code (Just detail) []

@@ -41,10 +41,18 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Finish setup' }).click()
 
+  // ── Repository: optional, so Not now is a first-class way on ─────────
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Not now' }).click()
+
   // ── Done: the check list, then into the app without sending ──────────
   await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })
   const check = page.getByRole('list', { name: 'Setup check' })
   await expect(check).toContainText('Passkey registered')
+  // Nothing was registered in the optional step, and that is not a failure.
+  const repo = check.getByRole('listitem').filter({ has: page.getByText('Repository', { exact: true }) })
+  await expect.soft(repo).toContainText('None yet')
+  await expect.soft(repo).not.toContainText('Needs attention')
   // The stand-in lists only its own model, and none was chosen: no other model is named as ready.
   const model = check.getByRole('listitem').filter({ has: page.getByText('Model', { exact: true }) })
   await expect.soft(model).toContainText('None chosen')

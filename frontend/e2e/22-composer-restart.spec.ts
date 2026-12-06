@@ -32,6 +32,7 @@ test.beforeAll(async ({ browser }) => {
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Finish setup' }).click()
+  await page.getByRole('button', { name: 'Not now' }).click()
   await page.getByRole('button', { name: 'Open Seal without sending' }).click()
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
 })

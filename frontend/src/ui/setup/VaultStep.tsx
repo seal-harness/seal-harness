@@ -117,7 +117,7 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   const fieldError = choice === 'user' && !busy ? vaultFieldError(failure) : null
   return (
     <Frame subtitle="First-run setup" steps={rail} foot={<span className="hint push">Nothing leaves this machine in this step.</span>}>
-      <Heading eyebrow="Step 2 of 4" progress={progress(2, failure !== null)} title="Create your vault">
+      <Heading eyebrow="Step 2 of 5" progress={progress(2, failure !== null)} title="Create your vault">
         {failure?.kind === 'needs-tool' ? 'The vault is an encrypted file on this machine that holds your API keys. It has not been created yet.'
           : failure?.kind === 'cannot-open' ? 'The vault is an encrypted file on this machine that holds your API keys. One already exists here from an earlier setup.'
           : `The vault is an encrypted file on this machine that holds your API keys, so they are never written to config in cleartext.${actions.includes('create') ? ' Choose what unlocks it.' : ''}`}

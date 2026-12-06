@@ -733,3 +733,68 @@ After 3 iterations, use `--force-override` to proceed anyway (documents technica
 
 - `brainstorming-extension` - Auto-triggers this gate after brainstorming
 - `superpowers:brainstorming` - The design creation skill
+
+---
+
+## Running this gate in Seal Harness (NOT Claude Code)
+
+This skill was written for a `Task({subagent_type})` API. **Seal Harness has no
+`Task()`, and `subagent_type: "general-purpose"` does not resolve.** Use
+`AGENT_MANAGE` with real agent-def ids, and read this section before spawning.
+
+### The ids that exist
+
+Resolve them yourself rather than trusting this list, which will drift:
+
+```
+AGENT_MANAGE { "action": "list" }
+```
+
+At the time of writing the usable defs are `seal-harness--product-manager-agent`,
+`seal-harness--architect-agent`, `seal-harness--designer-agent`,
+`seal-harness--security-design-agent` and `seal-harness--cto-agent`, plus the
+bare `metaswarm` copies of the same five. **An id that does not exist fails
+*after* the call returns** — `AGENT_MANAGE start` accepts the batch and each
+child then dies with `agent def not found`, so a typo costs a whole round. Look
+the ids up first.
+
+### Spawn batch, foreground-independent
+
+```
+AGENT_MANAGE {
+  "action": "start",
+  "tasks": [
+    { "id": "seal-harness--product-manager-agent", "goal": "...", "context": "...", "role": "leaf" },
+    { "id": "seal-harness--architect-agent", "goal": "...", "context": "...", "role": "leaf" }
+  ]
+}
+```
+
+Completion arrives as a message; do **not** poll `status`.
+
+### Reviewers time out, and that is normal
+
+A 1200 s timeout with no output is common — three of five reviewers hit it in
+both rounds of one real design review, and the plan gate once returned **0 of 3**
+(the CTO errored, the other two timed out). So:
+
+- **Budget one round, expect partial.** Two rounds costs ~40 minutes and may
+  return the same coverage as one.
+- **Never claim a pass you did not get.** If only some reviewers return, say
+  "2 of 5 returned NEEDS_REVISION, 3 timed out" and treat it as partial. A
+  silent upgrade to "approved" is the failure this note exists to prevent.
+- **Verify every finding yourself.** A reviewer's claim is a hypothesis until
+  you check it against the tree. In that same review, every one of the 24
+  accepted findings was real and each was confirmed at a `file:line` before
+  being fixed; the ones that were *not* checked would have been the dangerous
+  ones.
+- **Narrow the prompt, do not re-run it identically.** A reviewer that returns
+  nothing on a broad prompt often answers a single specific question.
+
+### What a reviewer needs in its context
+
+It has no memory of your session. Every task's `context` must carry: the
+absolute repo path, the design doc path, the frozen requirements path, an
+instruction to verify claims rather than trust them, the fixed premises (so it
+does not reopen settled decisions), and the exact output shape you want. A
+reviewer given only "review this" returns prose you cannot triage.

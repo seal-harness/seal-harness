@@ -65,7 +65,7 @@ export function ProviderStep({ rail, providers, selected, loading, skipFailure, 
         </>
       }
     >
-      <Heading eyebrow="Step 3 of 4" progress={progress(3)} title="Choose a provider">
+      <Heading eyebrow="Step 3 of 5" progress={progress(3)} title="Choose a provider">
         Which service should run the model? Pick one to start. You can add more later.
       </Heading>
       <div className="onb-content">

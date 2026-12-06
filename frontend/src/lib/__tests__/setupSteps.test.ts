@@ -43,6 +43,13 @@ const wireProviders: ProviderCard[] = [
 
 const wire = { required_complete: false, steps: wireSteps, providers: wireProviders }
 
+/** The two required fixture steps, for a test that builds its own step list. */
+function requiredSteps(): [SetupStep, SetupStep] {
+  const [vault, provider] = wireSteps
+  if (vault === undefined || provider === undefined) throw new Error('fixtures must define both required steps')
+  return [vault, provider]
+}
+
 function state(overrides: Partial<SetupState> = {}): SetupState {
   return {
     required_complete: false,
@@ -151,6 +158,33 @@ describe('firstIncompleteStepIndex', () => {
     })
     expect(firstIncompleteStepIndex(partial)).toBe(1)
     expect(firstIncompleteStepIndex(state())).toBe(0)
+  })
+
+  // The optional repository step (`required: false`) is a step this build has
+  // no page for. Resting the pointer on it shows a "finish it in the terminal"
+  // card that cannot finish, so a non-required step that is not done is
+  // skipped — the operator never sees a step this app cannot render.
+  it('skips an optional step that is not done', () => {
+    const [vault, provider] = requiredSteps()
+    const optional: SetupStep = { ...provider, id: 'repository', required: false, status: 'pending' }
+    const done = state({
+      required_complete: true,
+      steps: [
+        { ...vault, status: 'ready' },
+        { ...provider, status: 'ready' },
+        optional,
+      ],
+    })
+    expect(firstIncompleteStepIndex(done)).toBeNull()
+  })
+
+  it('still returns a required step that comes after an optional one', () => {
+    const [vault, provider] = requiredSteps()
+    const optional: SetupStep = { ...provider, id: 'repository', required: false, status: 'pending' }
+    const mixed = state({
+      steps: [optional, { ...vault, status: 'ready' }, provider],
+    })
+    expect(firstIncompleteStepIndex(mixed)).toBe(2)
   })
 })
 

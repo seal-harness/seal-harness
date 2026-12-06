@@ -79,7 +79,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
         </>
       }
     >
-      <Heading eyebrow="Step 4 of 4" progress={progress(4, failed)} title={`Connect ${label}`}>
+      <Heading eyebrow="Step 4 of 5" progress={progress(4, failed)} title={`Connect ${label}`}>
         {keyed
           ? `Paste your ${label} API key. Seal saves it to the vault, then asks for your model list to check the key works.`
           : `Seal makes ${label} the provider for new sessions, then asks it for its model list to check it works.`}
