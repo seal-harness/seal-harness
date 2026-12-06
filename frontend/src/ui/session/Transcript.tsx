@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import type { Route } from '../../core/routes'
 import { createScrollController, type ScrollMode } from '../../core/scroll/controller'
@@ -9,7 +9,11 @@ import { READING_KEYS_HELP, readingKey, stepRow } from '../../core/transcript/ke
 import { countNew, firstNew, markSeen, type SeenMark } from '../../core/transcript/newBelow'
 import type { GapState } from '../../core/stream/reduce'
 import { drawKey, type TranscriptStore } from '../../core/transcript/session'
-import { around, endRange, fix, indexAt, nextRange, place, spanOf, WHOLE, type RowRange } from '../../core/transcript/window'
+import { MOST, type Detail } from '../../core/transcript/detail'
+import { liveOverrides, type FoldBundle } from '../../core/transcript/overrides'
+import { renderRows, thinkingId, inputId, resultId, turnItemId } from '../../core/transcript/render'
+import { groupTurns } from '../../core/transcript/turns'
+import { around, endRange, fix, indexAt, nextRange, place, spanOf, INITIAL, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
 import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowHeights, rowTop, scrollerOf, scrollEvents, viewInContent, type ScrollKeeper } from '../platform/scrollDom'
 import { useSlim } from '../shell/useNarrow'
@@ -119,6 +123,37 @@ function NewSince() {
   )
 }
 
+/**
+ * The transcript's fold ceremony, so a change that adds or removes rows can settle the
+ * page BEFORE it is committed. Every such change goes through `beforeFold` — the level
+ * value (whoever changed it, including another tab), a turn's own control, a link's
+ * reveal, and a turn starting or finishing — never only the control that caused it.
+ *
+ * The order is fixed and must not be reordered:
+ *
+ *   beforeFold [ remember() → prepare() → renderRows → re-anchor range → clear heights+guess ]
+ *     → commit the bundle
+ *     → layout effect [ remember(), goToGoal(), goToPlace(), apply() ]
+ *     → redraw
+ *
+ * Never `flushSync` before `prepare()`.
+ */
+export type TranscriptHandle = {
+  /** Settles the page for `next`, then commits it. Called synchronously, outside React's render. */
+  beforeFold(next: FoldInput): void
+}
+
+/** Everything a fold is asked for; `Transcript` completes it into a `FoldBundle`. */
+export type FoldInput = {
+  level: number
+  /** A person's choices, already tagged with the level they were made at. */
+  overrides: FoldBundle['overrides']
+  /** The row and step a link leads to, if any. */
+  anchor: FoldBundle['anchor']
+  /** A turn is being written. */
+  running: boolean
+}
+
 export type SeenRecord = {
   /** The newest entry shown at the end when the session was last open here. */
   before: string | null
@@ -135,6 +170,8 @@ export function Transcript({
   cont = null,
   onFork,
   empty,
+  detail,
+  handle,
 }: {
   transcript: TranscriptStore
   agent: string
@@ -148,6 +185,10 @@ export function Transcript({
   onFork?: (at: number) => Route
   /** Shown instead of "No messages yet." while there are none, e.g. the session's setup. */
   empty?: ReactNode
+  /** How much detail to show. Defaults to the last position, which is what the tests mount. */
+  detail?: Detail
+  /** Set so a fold can run its ceremony on the page as it is, before the change is committed. */
+  handle?: Ref<TranscriptHandle>
 }) {
   const sectionRef = useRef<HTMLElement>(null)
   // What scrolls the transcript: the transcript itself, or the page in a slim window.
@@ -161,6 +202,12 @@ export function Transcript({
   const seen = useRef<SeenMark | null>(null)
   const shownRows = useRef<readonly Row[]>(NO_ROWS)
   const range = useRef<RowRange>(WHOLE)
+  // What is open, committed. The render consumes THIS and nothing else, so the range
+  // re-anchored before a change and the rows drawn after it cannot disagree.
+  const transcriptId = useRef<string>('session')
+  const [bundle, setBundle] = useState<FoldBundle>(() => ({
+    level: detail?.get().level ?? MOST, overrides: null, pinned: [], anchor: null, running: false, replaced: NO_REPLACED, version: 0,
+  }))
   // The place to go back to once its row is loaded; null when there is none or it was reached.
   const [initialPlace] = useState(() => placeKeeper?.load() ?? null)
   const pending = useRef<ReadingPlace | null>(initialPlace?.at === 'row' ? initialPlace : null)
@@ -192,6 +239,104 @@ export function Transcript({
     keeper.current?.prepare()
     range.current = next
     flushSync(() => redraw((n) => n + 1))
+  }
+
+  // The ceremony's inputs are read from the page as it is NOW, so they must be current even
+  // when a fold is called from outside React's render (a store subscription, a click).
+  const latest = useRef({ turns: [] as ReturnType<typeof groupTurns>, bundle, replaced: NO_REPLACED, running: false, rows: NO_ROWS })
+
+  /**
+   * The one pre-commit ceremony. Every change that adds or removes rows calls this BEFORE
+   * the change is committed, and it runs in this order, which must not be reordered:
+   *
+   *   1. remember()      measure the heights about to change
+   *   2. prepare()       record the pre-change scrollTop and anchor
+   *   3. renderRows()    compute the new rows ONCE, from the same inputs the render will use
+   *   4. re-anchor       against the NEW key set, both endpoints
+   *   5. clear          heights AND guess, so off-page stand-ins use the new level's heights
+   *   6. commit         the bundle, with a bumped version
+   *
+   * Never `flushSync` before `prepare()`.
+   */
+  const beforeFold = (input: FoldInput) => {
+    const now = latest.current
+    // 1-2. Settle the page as it is, before anything about to change is measured.
+    remember()
+    keeper.current?.prepare()
+    // 3. The new rows, computed once from the same inputs the render will consume.
+    const next: FoldBundle = {
+      level: input.level,
+      overrides: input.overrides,
+      // The pinned set is sampled from the DOM the reader is using, before the change.
+      pinned: [...pinnedKeys(contentRef.current ?? sectionRef.current ?? document.body)],
+      anchor: input.anchor,
+      running: input.running,
+      replaced: now.replaced,
+      version: now.bundle.version + 1,
+    }
+    const nextRows = renderRows(now.turns, next, transcriptId.current)
+    const nextKeys = nextRows.map((r) => r.row.key)
+    // 4. Re-anchor against the NEW key set. Both endpoints must be live, or `place()` maps a
+    // dead `first` to `total - INITIAL` and a dead `last` to `total`, silently widening the
+    // range to the session's tail.
+    if (nextKeys.length > 0) {
+      let { start, end } = place(now.rows.map((r) => r.key), range.current)
+      const live = (k: string | null) => k === null || nextKeys.includes(k)
+      if (!live(range.current.first) && range.current.first !== null) {
+        // The nearest surviving key on that side: walk forward from where it was.
+        const at = now.rows.findIndex((r) => r.key === range.current.first)
+        const found = nextKeys.findIndex((k) => now.rows.findIndex((r) => r.key === k) >= at)
+        if (found < 0) start = Math.max(0, nextKeys.length - INITIAL)
+        else start = found
+      }
+      if (range.current.last !== null && !live(range.current.last)) {
+        const at = now.rows.findIndex((r) => r.key === range.current.last)
+        const found = [...nextKeys].reverse().findIndex((k) => now.rows.findIndex((r) => r.key === k) <= at)
+        end = found < 0 ? nextKeys.length : nextKeys.length - found
+      }
+      range.current = { first: nextKeys[start] ?? null, last: end >= nextKeys.length ? null : (nextKeys[end - 1] ?? null) }
+    } else range.current = WHOLE
+    // 5. Heights AND the average are stale at the new level; both are cleared, or off-page
+    // rows get stand-ins 3-6x too tall and the scrollbar lies.
+    heights.current.clear()
+    guess.current = null
+    // 6. Commit. `flushSync` HERE, after prepare() — never before it — so the layout effect
+    // settles and re-measures before the browser draws. Committing without it leaves the
+    // correction a frame late, which the reader sees as the row they were on jumping.
+    flushSync(() => setBundle(next))
+    // The stand-ins were drawn at the guess; one redraw re-measures them at the new level's
+    // heights, so the scrollbar keeps standing for the whole session.
+    remember()
+    redraw((n) => n + 1)
+  }
+  useImperativeHandle(handle, () => ({ beforeFold }), [])
+
+  // The level, wherever it came from: the control, this page's subscription, another tab, or a
+  // test driving the store. Keyed on the VALUE, so the ceremony cannot be skipped because the
+  // change did not come from the control.
+  useEffect(() => {
+    if (!detail) return
+    let was = detail.get().level
+    return detail.subscribe(() => {
+      const now = detail.get().level
+      if (now === was) return
+      was = now
+      beforeFold({ level: now, overrides: null, anchor: bundle.anchor, running: runningNow })
+    })
+  })
+
+  /**
+   * A person's own choice about one item — a turn's control, a thinking block, a step's input
+   * or result. It overrides the level for that item alone, and never moves the level.
+   *
+   * The map is tagged with the level it is made at, so a map left over from another position
+   * reveals nothing. Opening an item adds rows, so this goes through the ceremony.
+   */
+  const choose = (id: string, open: boolean) => {
+    const at = bundle.level
+    const map = new Map(liveOverrides(bundle.overrides, at))
+    map.set(id, open)
+    beforeFold({ level: at, overrides: { level: at, map, version: bundle.version + 1 }, anchor: bundle.anchor, running: runningNow })
   }
 
   useLayoutEffect(() => {
@@ -249,11 +394,26 @@ export function Transcript({
   }), [transcript, setAnchor, setRaw])
 
   const view = useStore(transcript)
-  const rows = view.phase === 'ready' ? view.rows : NO_ROWS
+  // The page's rows as recorded; the position's shape is derived from them below.
+  const recorded = view.phase === 'ready' ? view.rows : NO_ROWS
+  const replacedNow = view.phase === 'ready' ? view.replaced : NO_REPLACED
+  // A turn is being written exactly when the live row is present: it is the only row with
+  // `streaming: true`, appended when a response starts and replaced when it finishes.
+  const runningNow = recorded.some((r) => r.streaming)
+  const turns = useMemo(() => groupTurns(recorded), [recorded])
+  const shown = useMemo(
+    () => renderRows(turns, { ...bundle, replaced: replacedNow, running: runningNow }, transcriptId.current),
+    [turns, bundle, replacedNow, runningNow],
+  )
+  // What the page draws: the position's rows, not every recorded row.
+  const rows = useMemo(() => shown.map((r) => r.row), [shown])
+  const shapeOf = useMemo(() => new Map(shown.map((r) => [r.row.key, r])), [shown])
+  // Kept current for the ceremony, which may be called from outside React's render.
+  latest.current = { turns, bundle, replaced: replacedNow, running: runningNow, rows }
   shownRows.current = rows
   const older = view.phase === 'ready' ? view.older : 'start'
   const gap = view.phase === 'ready' ? view.gap : 'none'
-  const replaced = view.phase === 'ready' ? view.replaced : NO_REPLACED
+  const replaced = replacedNow
   const [nearTop, setNearTop] = useState(false)
   const keys = useMemo(() => rows.map((r) => r.key), [rows])
   const { start, end } = place(keys, range.current)
@@ -535,15 +695,49 @@ export function Transcript({
                     {row.kind === 'message' && row.failed ? (
                       <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} cont={cont} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'message' ? (
-                      <MessageRow row={row} agent={agent} tabIndex={tab} targeted={targeted} />
+                      <MessageRow
+                        row={row}
+                        agent={agent}
+                        tabIndex={tab}
+                        targeted={targeted}
+                        detail={bundle.level}
+                        header={bundle.level < 3 && shapeOf.get(row.key)?.dayChange !== undefined}
+                        thought={shapeOf.get(row.key)?.blocks?.thinking}
+                        onToggleThought={(i) => {
+                          const open = shapeOf.get(row.key)?.blocks?.thinking?.[i] ?? false
+                          choose(thinkingId(row.key, i), !open)
+                        }}
+                      />
                     ) : row.kind === 'decision' ? (
                       <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'preamble' ? (
-                      <PreambleRow row={row} tabIndex={tab} targeted={targeted} />
+                      <PreambleRow
+                        row={row}
+                        tabIndex={tab}
+                        targeted={targeted}
+                        detail={bundle.level}
+                        open={shapeOf.get(row.key)?.open}
+                        onToggle={(next) => choose(`r:${row.key}`, next)}
+                      />
                     ) : row.kind === 'steps' ? (
-                      <StepsRow row={row} tabIndex={tab} target={targeted ? target.step ?? NO_STEP : null} />
+                      <StepsRow
+                        row={row}
+                        tabIndex={tab}
+                        target={targeted ? target.step ?? NO_STEP : null}
+                        open={shapeOf.get(row.key)?.open}
+                        onToggleOpen={(next) => choose(`r:${row.key}`, next)}
+                        inputs={shapeOf.get(row.key)?.steps?.map((s) => s.input)}
+                        shown={shapeOf.get(row.key)?.steps?.map((s) => s.result)}
+                        onToggleInput={(key, next) => choose(inputId(key), next)}
+                        onToggleShown={(key, next) => choose(resultId(key), next)}
+                      />
                     ) : row.kind === 'turnwork' ? (
-                      <TurnWorkRow row={row} tabIndex={tab} open={false} onToggle={() => {}} />
+                      <TurnWorkRow
+                        row={row}
+                        tabIndex={tab}
+                        open={shapeOf.get(row.key)?.open ?? false}
+                        onToggle={() => choose(turnItemId(row.turnId), !(shapeOf.get(row.key)?.open ?? false))}
+                      />
                     ) : null}
                   </Fragment>
                 )
