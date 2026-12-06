@@ -79,7 +79,11 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const rail = document.querySelector('nav[aria-label="Sessions"]')
     let group: string | null = null
     let icon: string | null = null
-    const row = rail?.querySelector(`a.srow[href="/sessions/${CSS.escape(sessionId)}"], a.srow[href^="/sessions/${CSS.escape(sessionId)}?"]`)
+    // The row is a WRAPPER div with two anchors to the same place, so query the
+    // wrapper and read the href from its a.srow-main. The group walk must then
+    // start from the wrapper: the anchor is the wrapper's FIRST child, so
+    // previousElementSibling on it is null and the group would be lost.
+    const row = rail?.querySelector(`div.srow[data-session-id="${CSS.escape(sessionId)}"]`)
     if (row) {
       icon = row.querySelector('.srow-icon[role="img"]')?.getAttribute('aria-label') ?? null
       let el: Element | null = row.previousElementSibling

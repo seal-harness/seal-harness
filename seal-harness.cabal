@@ -227,6 +227,7 @@ library
         Seal.Session.ExecCache
         Seal.Session.Branch
         Seal.Session.Machine
+        Seal.Session.Mark
         Seal.Session.Meta
         Seal.Session.Store
         Seal.Session.Workdir
@@ -701,6 +702,7 @@ test-suite tests
         Seal.Session.ExecCacheSpec
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
+        Seal.Session.MarkSpec
         Seal.Session.MetaSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec

@@ -1,10 +1,13 @@
 import { formatAge } from '../time'
 import type { SessionInfo } from '../wire/session'
 import { groupSessions, markListed, originParts, sessionKind, sessionOrigin, startedText } from './list'
+import { listOrder, nextNeedingYou } from './navigation'
+import { applyMarks, createMarkRegistry } from './mark'
+import type { Lists } from '../wire/session'
 
 const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   id, lastActive, agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
-  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, ...more,
+  description: null, autoSummary: null, firstMessageSnippet: null, createdAt: lastActive, tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, mark: 'active', ...more,
 })
 
 it('open tabs and busy sessions are Active tabs; the rest is Idle, newest first; each once', () => {
@@ -101,4 +104,130 @@ it('says who started a session: the browser, an agent or a chat channel', () => 
   expect(startedText(s('a', '', { machine: 'local' }))).toBe('Started in the web app · on local')
   expect(startedText(s('a', '', { channel: 'agent', agent: 'Coder' }))).toBe('Started by an agent · Coder')
   expect(startedText(s('a', '', { channel: 'telegram', repoUrl: 'git@github.com:x/seal.git' }))).toBe('Started from Telegram · seal')
+})
+
+// --- U7: mark placement -----------------------------------------------------
+
+const marked = (id: string, mark: SessionInfo['mark'], more: Partial<SessionInfo> = {}) =>
+  s(id, '2026-01-01T10:00:00Z', { mark, ...more })
+
+describe('a marked session is filed where the mark says', () => {
+  const listsFor = (rows: SessionInfo[], extra: Partial<Lists> = {}): Lists =>
+    ({ tabSessions: [], recentSessions: rows, archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], ...extra })
+
+  // The requirement is "immediately, including a working, needs-you or failed
+  // session": the mark outranks every one of those signals.
+  it('On hold leaves Active tabs for the onHold group, even with a tab, working, needing you or failed', () => {
+    for (const extra of [
+      {},
+      { tabSessions: null },
+      { workingSessionIds: ['x'] },
+      { needsYouSessionIds: ['x'] },
+      { failedSessionIds: ['x'] },
+    ] as Partial<Lists>[]) {
+      const row = marked('x', 'on_hold')
+      const l: Lists = {
+        ...listsFor([row]),
+        ...(extra.tabSessions === null ? { tabSessions: [row] } : extra),
+      } as Lists
+      const g = groupSessions(l)
+      expect(g.active.map((n) => n.id)).toEqual([])
+      expect(g.onHold.map((n) => n.id)).toEqual(['x'])
+      expect(g.idle.map((n) => n.id)).toEqual([])
+    }
+  })
+
+  it('Done and Abandoned leave Active tabs for Recent, even with a tab, working, needing you or failed', () => {
+    for (const mark of ['done', 'abandoned'] as const) {
+      for (const extra of [
+        {},
+        { tabSessions: null },
+        { workingSessionIds: ['x'] },
+        { needsYouSessionIds: ['x'] },
+        { failedSessionIds: ['x'] },
+      ] as Partial<Lists>[]) {
+        const row = marked('x', mark)
+        const l: Lists = {
+          ...listsFor([row]),
+          ...(extra.tabSessions === null ? { tabSessions: [row] } : extra),
+        } as Lists
+        const g = groupSessions(l)
+        expect(g.active.map((n) => n.id)).toEqual([])
+        expect(g.idle.map((n) => n.id)).toEqual(['x'])
+        expect(g.onHold.map((n) => n.id)).toEqual([])
+      }
+    }
+  })
+
+  it('needsYou excludes a marked session, so Alt+Shift+↓ cannot jump to an invisible row', () => {
+    const l = listsFor([marked('n', 'done')], { needsYouSessionIds: ['n'] })
+    expect(groupSessions(l).needsYou.map((x) => x.id)).toEqual([])
+    expect(nextNeedingYou(l, undefined)).toBeUndefined()
+  })
+
+  it('Archived still wins over a mark', () => {
+    const row = marked('x', 'done')
+    const l: Lists = { ...listsFor([]), archivedSessions: [row] }
+    const g = groupSessions(l)
+    expect(g.archived.map((n) => n.id)).toEqual(['x'])
+    expect(g.idle.map((n) => n.id)).toEqual([])
+  })
+
+  // Round 2: the requirements' placement table has no harness carve-out, so
+  // the mark outranks the harness. Reachability is stated in the test: a
+  // harness-run session has no Active-tabs row, so the only ways into this
+  // state are a raw PUT …/mark or a harness adopting a marked session. This is
+  // defensive correctness (constraint 1), not a flow a person drives.
+  it('a harness-run marked session leaves the harness for On hold, and an active one stays', () => {
+    const tab = (index: number, sessionId: string) =>
+      ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+    const parked = marked('p', 'on_hold')
+    const l: Lists = { ...listsFor([parked]), tabs: [tab(2, 'p')] }
+    const g = groupSessions(l)
+    // The mark outranks the harness, so the session is listed as a session.
+    expect(g.onHold.map((n) => n.id)).toEqual(['p'])
+    expect(g.active.map((n) => n.id)).toEqual([])
+  })
+
+  it('a harness-run MARKED session leaves the harness for On hold / Recent; an active one stays', () => {
+    const tab = (index: number, sessionId: string) =>
+      ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+    const run = marked('h', 'done')
+    const active = marked('a', 'active')
+    const l: Lists = {
+      ...listsFor([run, active]),
+      tabs: [tab(2, 'h'), tab(3, 'a')],
+    }
+    const g = groupSessions(l)
+    // The marked one is filed by its mark ...
+    expect(g.idle.map((n) => n.id)).toEqual(['h'])
+    // ... and the active one is still suppressed in favour of its harness row.
+    expect(g.active.map((n) => n.id)).toEqual([])
+  })
+
+  it('listOrder is Active tabs, then On hold, then Recent', () => {
+    // 'a' has a tab, so it is in Active tabs; 'h' is parked; 'r' is finished.
+    const a = marked('a', 'active')
+    const l: Lists = { ...listsFor([marked('r', 'done'), marked('h', 'on_hold'), a]), tabSessions: [a] }
+    expect(groupSessions(l).active.map((n) => n.id)).toEqual(['a'])
+    expect(listOrder(l)).toEqual(['a', 'h', 'r'])
+  })
+
+  // Constraint 1 mid-flight: the keyboard order uses the SAME lists the rail
+  // draws, so a mark in flight cannot make them disagree.
+  it('the keyboard order follows the marked lists, so a pending mark cannot make rail and Alt+↓ disagree', () => {
+    const registry = createMarkRegistry(() => async () => ({ ok: true, value: {} }))
+    const a = marked('a', 'active')
+    const b = marked('b', 'active')
+    const base: Lists = { ...listsFor([a, b]), tabSessions: [a, b] }
+    void registry.set('a', 'done')
+    const shownLists = applyMarks(base, registry)
+    // The rail draws 'a' in Recent; the keyboard order agrees rather than
+    // stepping to a row the person cannot see.
+    expect(groupSessions(shownLists).idle.map((n) => n.id)).toEqual(['a'])
+    expect(listOrder(shownLists)).toEqual(['b', 'a'])
+    // Unmarked, the same lists step a -> b, so the assertion above is about
+    // the pending mark and not about the fixture.
+    expect(listOrder(base)).toEqual(['a', 'b'])
+  })
 })

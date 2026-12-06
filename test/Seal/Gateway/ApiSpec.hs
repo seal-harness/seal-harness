@@ -7,7 +7,7 @@ module Seal.Gateway.ApiSpec (spec) where
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, replicateM_, void, when)
-import Data.Foldable (for_)
+import Data.Foldable (for_, toList)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
@@ -54,8 +54,8 @@ import Seal.Telegram.Config (TelegramConfig (..), defaultTelegramConfig)
 import Seal.Command.Skill (skillCommandSpec)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerModels, saveRuntimeConfig)
 import Seal.Config.Paths
-  ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
-  , sessionWorkdir, sshAgentsDir, vaultFilePath )
+  ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMarkPath
+  , sessionMetaPath, sessionWorkdir, sshAgentsDir, vaultFilePath )
 import Seal.Config.Machines (machineNameText, mkMachineName)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -103,7 +103,7 @@ import Seal.Security.Vault.Age (VaultError (..))
 import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
-  ( SessionRuntime (..), listSessions, newSession, saveSessionMeta )
+  ( SessionRuntime (..), listSessions, newSession, saveSessionMeta, updateSessionArchived )
 import Seal.TestHelpers.ApiTestHarness
   ( ApiTestEnv (..), defaultApiTestOptions, noOllamaReadiness, runApiTestLocal )
 import Options.Applicative (info)
@@ -121,7 +121,7 @@ import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Harness.Id (newHarnessId)
 import Seal.Command.Tab (noTabCloseNotifier)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
-import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession, BoundHarness))
+import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession, BoundHarness), tabCount)
 import Seal.Util.StrictIO (decodeFileStrict)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
@@ -913,8 +913,176 @@ toolsSpec = describe "the tools list" $ do
     A.decode b `shouldBe` Just (map (\n -> A.object [ "name" .= n ]) offered)
     offered `shouldContain` ["SHELL_EXEC"]
 
+-- | The deps with a fresh broker, and a reader of how many @lists@ frames it
+-- broadcast. Distinct from 'withChangeCapture', which records 'ChangedArea'
+-- and not lists frames.
+withListsCapture :: ApiDeps -> IO (ApiDeps, IO Int)
+withListsCapture deps = do
+  broker <- newStreamBroker 10
+  ref <- newIORef (0 :: Int)
+  let sid = case mkSessionId "lists-capture" of Right s -> s; Left _ -> error "sid"
+  _ <- subscribe broker sid (\case BeListsSnapshot _ -> modifyIORef' ref (+ 1); _ -> pure ()) (pure ())
+  pure (deps { adBroker = Just broker }, readIORef ref)
+
+-- | A 'SessionMeta' for a mark test, on the @web@ channel.
+markMeta :: SessionId -> SessionMeta
+markMeta s = SessionMeta s "anthropic" "claude-sonnet-4" "web"
+  Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing
+  (UTCTime (fromGregorian 2026 7 1) 0) (UTCTime (fromGregorian 2026 7 1) 0) False False
+
+-- | The @mark@ field of a @GET /api/sessions@ body, for the given id.
+markOf :: [T.Text] -> BL.ByteString -> Maybe T.Text
+markOf path body = do
+  want <- listToMaybe path
+  A.Array xs <- A.decode body :: Maybe A.Value
+  obj <- listToMaybe [o | o@(A.Object _) <- toList xs, field "id" o == Just want]
+  field "mark" obj
+  where
+    field k (A.Object o) = case KeyMap.lookup (Key.fromText k) o of
+      Just (A.String t) -> Just t
+      _                 -> Nothing
+    field _ _ = Nothing
+
+markSpec :: Spec
+markSpec = describe "PUT /api/sessions/:id/mark" $ do
+  let sidTxt = "20260701-120000-061"
+      sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+
+  it "returns 200 {ok:true} and the session list then reports the mark" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      saveSessionMeta paths (markMeta sid)
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      st <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
+        (A.encode (A.object [ "mark" .= ("on_hold" :: T.Text) ]))
+      st `shouldBe` 200
+      (listStatus, listBody) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      listStatus `shouldBe` 200
+      markOf [sidTxt] listBody `shouldBe` Just "on_hold"
+
+  it "each non-active mark closes that session's own tab" $
+    forM_ ["on_hold" :: T.Text, "done", "abandoned"] $ \word ->
+      withSystemTempDirectory "seal-api" $ \stateDir -> do
+        let paths = fakePaths { spState = stateDir }
+            otherTxt = "20260701-120000-062"
+            other = case mkSessionId otherTxt of Right s -> s; Left _ -> error "sid"
+        saveSessionMeta paths (markMeta other)
+        saveSessionMeta paths (markMeta sid)
+        deps <- mkDepsFor paths
+        _ <- insertTabH (adTabsHandle deps) (BoundSession other) KindAi Nothing
+        _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
+        st <- runAppStatus (apiApp deps) =<< testPut ["api", "sessions", sidTxt, "mark"]
+          (A.encode (A.object [ "mark" .= word ]))
+        st `shouldBe` 200
+        tl <- snapshotTabs (adTabsHandle deps)
+        -- Only this session's tab went; the other one is untouched.
+        map tRef (tlTabs tl) `shouldBe` [BoundSession other]
+
+  -- Deliberate API totality with no requirement and no caller: it is named so
+  -- it is not mistaken for symmetry with /archived (design §5.3).
+  it "accepts mark:active, removes the file, and creates no tab" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      saveSessionMeta paths (markMeta sid)
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      _ <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
+        (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
+      doesFileExist (sessionMarkPath paths sid) `shouldReturn` True
+      st <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
+        (A.encode (A.object [ "mark" .= ("active" :: T.Text) ]))
+      st `shouldBe` 200
+      doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+      tl <- snapshotTabs (adTabsHandle deps)
+      tabCount tl `shouldBe` 0
+
+  it "returns 404 for an unknown session" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      deps <- mkDepsFor paths
+      st <- runAppStatus (apiApp deps) =<< testPut
+        ["api", "sessions", "20260701-120000-063", "mark"]
+        (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
+      st `shouldBe` 404
+
+  describe "400s, whose body never echoes the caller-supplied id" $ do
+    let badBodies =
+          [ ("a missing field", A.encode (A.object []))
+          , ("a non-string", A.encode (A.object [ "mark" .= (3 :: Int) ]))
+          , ("a word outside the closed set", A.encode (A.object [ "mark" .= ("resume" :: T.Text) ]))
+          , ("a case variant", A.encode (A.object [ "mark" .= ("Done" :: T.Text) ]))
+          , ("invalid JSON", "{ not json")
+          ]
+    it "is 400 for each bad body, and never echoes the id" $
+      withSystemTempDirectory "seal-api" $ \stateDir -> do
+        let paths = fakePaths { spState = stateDir }
+        saveSessionMeta paths (markMeta sid)
+        deps <- mkDepsFor paths
+        let app = apiApp deps
+        let noId b t = not (BS.isInfixOf (TE.encodeUtf8 t) b)
+        forM_ badBodies $ \(why, body) -> do
+          (st, resp) <- runAppBody app =<< testPut ["api", "sessions", sidTxt, "mark"] body
+          st `shouldBe` 400
+          -- The fixed 400 text never echoes the caller-supplied id.
+          (why, noId (BL.toStrict resp) sidTxt) `shouldBe` (why :: T.Text, True)
+        -- The mark was never written by any of the refused requests.
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    it "is 400 for a malformed session id, and the body does not echo it" $
+      withSystemTempDirectory "seal-api" $ \stateDir -> do
+        let paths = fakePaths { spState = stateDir }
+        deps <- mkDepsFor paths
+        (st, resp) <- runAppBody (apiApp deps) =<< testPut
+          ["api", "sessions", "not an id", "mark"]
+          (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
+        st `shouldBe` 400
+        BL.toStrict resp `shouldSatisfy` not . BS.isInfixOf (TE.encodeUtf8 "not an id")
+
+  -- The mark does not read or write session.json, so a corrupt one cannot
+  -- block a mark change (contrast PUT …/description).
+  it "succeeds for a corrupt session.json, and the list still skips that session" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      createDirectoryIfMissing True (sessionDir paths sid)
+      writeFile (sessionMetaPath paths sid) "{ not json"
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      st <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
+        (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
+      st `shouldBe` 200
+      (listStatus, listBody) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      listStatus `shouldBe` 200
+      BL.toStrict listBody `shouldSatisfy` not . BS.isInfixOf (TE.encodeUtf8 sidTxt)
+
+  it "succeeds for an already-archived session and leaves it in /api/sessions/archived" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      saveSessionMeta paths (markMeta sid)
+      _ <- updateSessionArchived paths sid True
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      st <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
+        (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
+      st `shouldBe` 200
+      (archStatus, archBody) <- runAppBody app (testRequest methodGet ["api", "sessions", "archived"])
+      archStatus `shouldBe` 200
+      BL.toStrict archBody `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 sidTxt)
+
+  it "broadcasts a lists frame" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+      saveSessionMeta paths (markMeta sid)
+      (deps, frames) <- withListsCapture =<< mkDepsFor paths
+      frames `shouldReturn` 0
+      st <- runAppStatus (apiApp deps) =<< testPut ["api", "sessions", sidTxt, "mark"]
+        (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
+      st `shouldBe` 200
+      frames `shouldReturn` 1
+
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
+  markSpec
   changedSpec
   staleSaveSpec
   toolsSpec

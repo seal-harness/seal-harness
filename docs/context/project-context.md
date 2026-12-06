@@ -1,71 +1,38 @@
-# Project Context (Maintained by Orchestrator)
+# Project Context — session-mark (#408)
+
+Maintained by the orchestrator. Passed to every coder/reviewer sub-agent.
 
 ## Tooling
-- Build: `make build` (nix dev shell; SIGPIPE pitfall — redirect to a log
-  file, never pipe cabal/hlint through head/tail)
-- Test: `make test`; focused: `cabal test --test-options='--match "<needle>"'`
-- Lint: `make lint` (hlint src/ test/ — must report: No hints)
-- Full gate: `make check` (build + test + lint + frontend tests)
-- Frontend: `cd frontend && npm run build` — `frontend/dist` must exist for
-  file-embed when the library builds
+- Everything runs in the Nix dev shell. Use `make` targets (they wrap `nix develop --command`).
+- Build: `make build` (cabal build all, -Werror). Test: `make test`. Lint: `make lint` (hlint, must say "No hints").
+- Full local gate: `make check` (build + test + lint + frontend vitest).
+- Coverage gate: `make coverage` (.coverage-thresholds.json: frontend-core 90/76/86/86, frontend-ui lines 17; Haskell reported only).
+- E2E: `make e2e`. Visual: `npm run test:visual`.
+- **SIGPIPE**: never pipe cabal/hlint through head/tail. Redirect to a log file in `.orch/`, then grep/read the file.
 
-## Session-proven operational facts
-- Background processes: use `tmux new-session -d` — `nohup ... &` from a
-  SHELL_EXEC dies with the opcode's process-group teardown (proven twice).
-- A full-suite `nix develop --command cabal test` from a warm build runs in
-  ~120s (4873 examples).
-- Sub-agent budget: 600s hard wall (delegation.child_timeout_seconds). A coder
-  that must rebuild an import closure + run tests fits IF it stays targeted;
-  the WU-1 coder finished its work but lost its report to the deadline
-  (reproduction #7). Keep briefs tight; pre-read target regions.
+## Completed work units
+| WU | Title | Key files | Notes |
+|----|-------|-----------|-------|
+| U1 | Seal.Session.Mark + sessionMarkPath | src/Seal/Session/Mark.hs (new), src/Seal/Config/Paths.hs, test/Seal/Session/MarkSpec.hs (new), cabal, test/Main.hs | sessionMarkPath = <sessionDir>/mark. Write = temp+rename, 0600/0700. Absent = MarkActive. |
 
-## Completed Work Units
-| WU | Title | Commit | Key changes |
-|----|-------|--------|-------------|
-| WU-1 | catchChildSync + runChildWithTimeout seam + 3 catch sites | d72af9e | Delegation.hs:129-136 catchChildSync (rethrow SomeAsyncException); :141-142 runChildWithTimeout = timeout; runOne :623-624 + runWorker :804-806 converted; Worker.hs:376-378 converted (summaryRef write kept for sync, moves in WU-2); ConcurrentSpec #12-14 (ThreadKilled propagates; sync/async pair; budget seam Nothing/Just) |
+## Established patterns in this feature
+- **Marker file, never a `session.json` field.** `<sessionDir>/mark`. `MarkActive` = no file.
+  Adding a field to `SessionMeta` or a lock means the design decision was reverted (design §9.2 has a test that fails).
+- **Tolerant reader / strict parser.** `readSessionMark` maps absent, unreadable and unknown words to `MarkActive`.
+  `parseMark` (the route) rejects anything outside the closed set — a typo in a request must be a 400.
+- **Store stays a leaf.** `reactivateForMessage` returns `Bool`; the gateway owns the tab and the broadcast (no Store→Broadcast cycle).
+- Repo idiom for mode assertions: `fileMode .&. 0o777` (Data.Bits), not `mod 0o1000`.
+- Repo idiom for specs: a module-level `describe "<Module.Name>"`, so `--match` works.
 
-## Established Patterns (verified by the 2026-11-24 plan-review gate + WU-1)
-- ChildExitReason ADT: Delegation.hs CerCompleted/CerError/CerMaxIterations/CerTimeout;
-  childStatusFor maps reason → CsCompleted/CsError/CsMaxIter/CsTimeout
-- Worker.hs:376-381 (post-WU-1): catchChildSync now rethrows async; handler
-  still writes "child runTurn raised: ..." into summaryRef for SYNC errors —
-  and :380-382 still maps any `Just` summary to CerCompleted. WU-2 must
-  (a) move the catch write out of summaryRef into terminalReasonRef,
-  (b) gate CerCompleted on aeStopFanoutDone, (c) classify the five
-  non-completion returns via Loop's childStopKind.
-- aeStopFanoutDone :: IORef Bool (Env.hs:164) — set True ONLY in deliverFinal
-  (Loop.hs:224, sole src/ write); per-child ref allocated Worker.hs:~303,
-  wired ~:366
-- Five notifyStop outcome sites: Loop.hs:256 (max turns) / :366 (provider
-  error) / :414 (retry exhausted) / :498 (truncation) / :548 (abort)
-- Handoff callback defects: Agent.hs:952-957 (register+log only) with
-  self-parent registration :959; correct background form :884 passes
-  parentSid; sidecar append :869, parent wake :881; hasRunningChildren
-  filters aiParentSession (Registry.hs:101-105)
-- dwdOnEntry :: IO (): Worker.hs:235 (field), :363 (use), TurnEngine.hs:1311
-  (`= pure ()`), WorkerSpec.hs:471 (test); broadcastNewEntries takes
-  sid/model/createdAt (existing pattern TurnEngine.hs:1185)
-- Registry: registerCompletedAgentResult Registry.hs:204-222 (log line
-  hardcodes "Crashed"/"Stopped" :220-221; stores aiResult :216);
-  handleStatus already renders exit_reason (Agent.hs:1050-1057);
-  handleInstances renders only aiStatus (Agent.hs:775-783)
-
-## Disclosed landmines from WU-1 review (not owned by any current WU)
-1. Heartbeat orphan: FIXED by WU-1.5 (ab7eabd).
-   (Was: a propagated ThreadKilled (AGENT_STOP) skipped)
-   `void (tryPutMVar hbStop ()); killThread hbThreadId` cleanup at
-   Delegation.hs:624-629/:806-810 — heartbeatLoop never exits, keeps
-   touching the parent-activity cell every 30s, defeating the parent's
-   inactivity timeout. One leak per stopped child.)
-
-## Tooling notes (session-proven)
-- Multi-line commit messages: use BIN_EXEC (SHELL_EXEC mangles \n to
-  literal text; fix required an amend).
-2. Batch pool: forkIO'd runOne with a semaphore has no async-safe putMVar;
-   an async kill escaping runOne in a DiBatch hangs the parent's readMVar
-   (unreachable in production today — only registered tids are killed).
-3. Loop.hs:779/797/811 debug-append catches swallow a mid-append Timeout
-   when aeDebugRequestsPath is set (narrow, debug-only).
-
-## Active Services
-See SERVICE-INVENTORY.md (not yet created)
+## Facts that shape later units
+- `ensureTabUnlessArchived` is at src/Seal/Tabs.hs:174; call sites: TurnEngine.hs:766, Send.hs:853, :862, :916 (4 total).
+- `shouldAutoTab` guard precedes each Send.hs call site.
+- The three message ingress points: Send.hs `Just meta | not (null attachmentIds)` arm (~:804), plain `Just meta` arm (~:813), and
+  `handleAnswerDelivery` / `handleAnswerTextDelivery` (~:1367/:1384). Hook goes INSIDE the `Right (Plain t)` arm, never before `route`.
+- `wakeIdleSession` calls runSessionTurn directly — must NOT reactivate (negative test).
+- `withChangeCapture` (ApiSpec.hs:672) captures `ChangedArea`, not `lists` frames; U4 needs a new lists-recording helper.
+- Frontend: `groupSessions` in core/sessions/list.ts; `createArchive` in core/sessions/archive.ts is the shape `createMark` must differ from
+  (`shown` must return `to` at `pending`, which createArchive does not).
+- `SessionRail.tsx` row is currently one `<a class="srow">`; U8 splits it into a wrapper div[data-session-id] + two anchors.
+- `.srow` base rules live in **seal.css** (:199 padding/gap, :204 min-height), not app.css.
+- `HarnessGroup.tsx` must NOT change (operator dropped the harness-cell pill, finding 94).
