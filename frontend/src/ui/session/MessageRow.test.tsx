@@ -75,3 +75,16 @@ it('a note from Seal is one small line, with no fork', () => {
   expect(row).toHaveTextContent('Model changed to fake:latest (ollama)')
   expect(screen.queryByRole('link', { name: /Branch/ })).toBeNull()
 })
+
+it('your message is marked as yours, so the transcript can put it on the right', () => {
+  render(<MessageRow row={{ ...reply, from: 'you', sender: 'You' }} agent="seal-coder" />)
+  expect(screen.getByRole('article')).toHaveClass('msg', 'is-you')
+})
+
+it.each([
+  ['a reply', reply],
+  ['a note from Seal', { kind: 'message' as const, key: 'm-model', entry: 'm', from: 'seal' as const, sender: 'Seal', at, model: null, tokens: null, text: 'Model changed', note: true as const, streaming: false }],
+])('%s is not marked as yours: it stays on the left', (_, row) => {
+  render(<MessageRow row={row} agent="seal-coder" />)
+  expect(screen.getByRole('article')).not.toHaveClass('is-you')
+})
