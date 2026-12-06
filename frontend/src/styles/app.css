@@ -156,6 +156,34 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
 .seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
 .seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+
+/* The session-mark control: immediately left of the age, in the age's own line.
+   srow-end is a right-aligned column as wide as its widest mark, so a sibling
+   before it would sit one badge-width from the age on any row carrying a reply
+   count or a tab badge. srow-end-top is the nested row that fixes that.
+   Scoped to a.srow-end so HarnessRow's span.srow-end keeps its column rule. */
+.seal a.srow-end { align-items: flex-end; }
+.seal .srow-end-top { display: flex; align-items: baseline; gap: 8px; }
+.seal .srow-mark { position: relative; display: flex; align-self: stretch; }
+/* A bordered pill, not a bare glyph: ChevronDown also marks the collapsible
+   group headings two rows away, and treatment is what tells them apart. */
+.seal .srow-mark-btn { min-width: 24px; align-self: stretch; display: flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--faint); }
+.seal .srow:hover .srow-mark-btn, .seal .srow.is-active .srow-mark-btn, .seal .srow-mark-btn[aria-expanded="true"] { color: var(--muted); }
+.seal .srow-mark-btn[aria-disabled="true"] { opacity: 0.6; }
+.seal .srow-mark-panel { position: absolute; right: 0; top: 100%; z-index: 6; display: flex; flex-direction: column;
+  min-width: 132px; padding: 4px; background: var(--surface); border: 1px solid var(--control); border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%); overflow-y: auto; }
+.seal .srow-mark-panel[data-open-up] { top: auto; bottom: 100%; }
+.seal .srow-mark-item { text-align: left; padding: 6px 8px; border: none; border-radius: 6px; background: transparent;
+  color: var(--text); font-size: 13px; }
+.seal .srow-mark-item:hover, .seal .srow-mark-item:focus-visible { background: var(--sunken); }
+/* The Done / Abandoned label on a Recent row. Part of the row's accessible
+   name, not aria-hidden: hiding it would leave screen-reader users hearing
+   "Idle" for a finished session. */
+.seal .srow-mark-pill { font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 8px;
+  border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.seal .rail-notice { padding: 4px 8px; color: var(--bad, var(--muted)); }
 /* the reply count and the tab's character share the line under the age */
 .seal .srow-marks { display: flex; align-items: center; gap: 4px; }
 .seal .srow-count { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 16px; font-weight: 600; text-align: center; }

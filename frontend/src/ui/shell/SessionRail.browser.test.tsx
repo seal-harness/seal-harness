@@ -49,7 +49,7 @@ const frame = () => new Promise((r) => requestAnimationFrame(() => r(undefined))
 
 const rail = () => document.querySelector<HTMLElement>('nav.rail')!
 const scroller = () => document.querySelector<HTMLElement>('.rail-scroll')!
-const archivedRow = (n: number) => [...document.querySelectorAll<HTMLElement>('.srow')].find((r) => r.querySelector('.srow-title')?.textContent === `Session arch${n}`)!
+const archivedRow = (n: number) => [...document.querySelectorAll<HTMLElement>('.srow[data-session-id]')].find((r) => r.querySelector('.srow-title')?.textContent === `Session arch${n}`)!
 
 /** Whether the element is drawn inside the visible part of the list. */
 function inView(el: HTMLElement): boolean {
@@ -101,7 +101,7 @@ describe('rows and headings', () => {
     await page.viewport(1280, 720)
     mount({}, marked, unreadOne, { tab1: 3 })
     await frame()
-    const rows = [...document.querySelectorAll<HTMLElement>('.rail-scroll .srow')]
+    const rows = [...document.querySelectorAll<HTMLElement>('.rail-scroll .srow[data-session-id]')]
     const heights = new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height)))
     expect(document.querySelector('.rail-scroll .srow-count')).not.toBeNull()
     expect(document.querySelector('.rail-scroll .srow-tab')).not.toBeNull()
@@ -114,10 +114,135 @@ describe('rows and headings', () => {
     await page.viewport(1280, 720)
     mount()
     await frame()
-    const heading = [...document.querySelectorAll<HTMLElement>('.rail-group')].find((h) => /Idle/.test(h.textContent ?? ''))!
+    const heading = [...document.querySelectorAll<HTMLElement>('.rail-group')].find((h) => /Recent/.test(h.textContent ?? ''))!
     const title = document.querySelector<HTMLElement>('.srow-title')!
     const h = getComputedStyle(heading)
     expect(Number(h.fontWeight)).toBeGreaterThan(Number(getComputedStyle(title).fontWeight))
     expect(parseFloat(h.borderTopWidth)).toBeGreaterThanOrEqual(1)
+  })
+})
+
+// --- U8: the row split's geometry, and the two other .srow consumers ---------
+
+describe('the split row', () => {
+  const tab = (index: number, sessionId: string) => ({ index, kind: 'session', label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  // A row carrying BOTH a reply count and a tab badge: the case the rejected
+  // "control before the whole column" layout fails.
+  const both: Lists = { ...lists, tabs: [tab(1, 'tab0')] }
+  const unreadTab0: Unread = { get: () => 1, subscribe: () => () => {}, isUnread: (x) => x.id === 'tab0' }
+
+  it('the control is immediately left of the age, on a row with a reply count AND a tab badge', async () => {
+    await page.viewport(1280, 720)
+    mount({}, both, unreadTab0, { tab0: 3 })
+    await frame()
+    const row = document.querySelector<HTMLElement>('[data-session-id="tab0"]')!
+    const control = row.querySelector<HTMLElement>('.srow-mark-btn')!
+    const age = row.querySelector<HTMLElement>('.srow-age')!
+    const c = control.getBoundingClientRect()
+    const a = age.getBoundingClientRect()
+    // The real adjacency bound: one column gap, not "somewhere to the left".
+    // A control placed before the whole right-aligned column is one badge
+    // width further away and fails this.
+    expect(a.left - c.right).toBeLessThanOrEqual(8)
+    expect(a.left - c.right).toBeGreaterThanOrEqual(0)
+    // And vertically inside the age's line box, so they share a baseline.
+    const mid = c.top + c.height / 2
+    expect(mid).toBeGreaterThanOrEqual(a.top)
+    expect(mid).toBeLessThanOrEqual(a.bottom)
+  })
+
+  it('the age, the reply count and the tab badge keep their places relative to the right edge', async () => {
+    await page.viewport(1280, 720)
+    mount({}, both, unreadTab0, { tab0: 3 })
+    await frame()
+    const row = document.querySelector<HTMLElement>('[data-session-id="tab0"]')!
+    const right = row.getBoundingClientRect().right
+    const age = row.querySelector<HTMLElement>('.srow-age')!
+    const count = row.querySelector<HTMLElement>('.srow-count')!
+    const badge = row.querySelector<HTMLElement>('.srow-tab')!
+    // Age on its own line above the marks, and the marks flush to the row's
+    // right edge with the count to the left of the badge (its documented place).
+    expect(age.getBoundingClientRect().bottom).toBeLessThanOrEqual(count.getBoundingClientRect().top + 2)
+    expect(right - badge.getBoundingClientRect().right).toBeLessThanOrEqual(12)
+    expect(count.getBoundingClientRect().right).toBeLessThanOrEqual(badge.getBoundingClientRect().left)
+  })
+
+  it('no point inside the row is a dead zone: its edges hit an anchor', async () => {
+    await page.viewport(1280, 720)
+    mount({}, both, unreadTab0, { tab0: 3 })
+    await frame()
+    const row = document.querySelector<HTMLElement>('[data-session-id="tab0"]')!
+    const r = row.getBoundingClientRect()
+    const points: [number, number][] = [
+      [r.left + 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.left + 2, r.top + r.height / 2],
+      [r.right - 2, r.top + 2], [r.right - 2, r.bottom - 2],
+    ]
+    for (const [x, y] of points) {
+      const hit = document.elementFromPoint(x, y)
+      expect(hit?.closest('a')).not.toBeNull()
+    }
+  })
+
+  // Plan Gate finding 84: .seal a would otherwise make every rail title
+  // accent-coloured and underlined.
+  it("the title keeps the row's colour and decoration", async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const main = document.querySelector<HTMLElement>('a.srow-main')!
+    const title = main.querySelector<HTMLElement>('.srow-title')!
+    const rowStyle = getComputedStyle(document.querySelector<HTMLElement>('div.srow[data-session-id]')!)
+    // .seal a would otherwise give both the accent colour and an underline.
+    expect(getComputedStyle(main).textDecorationLine).toBe('none')
+    expect(getComputedStyle(title).textDecorationLine).toBe('none')
+    // The anchors re-declare color:inherit, so the row's text colour reaches
+    // the title rather than the link accent.
+    expect(getComputedStyle(main).color).toBe(rowStyle.color)
+    expect(getComputedStyle(title).color).toBe(rowStyle.color)
+  })
+
+  // Plan Gate finding 73: two other consumers are <button class="srow"> and
+  // rely on the very padding/gap that moved onto the anchors.
+  it('the two other .srow buttons keep their padding and gap', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const archivedBtn = [...document.querySelectorAll<HTMLElement>('button.srow')]
+      .find((b) => /Archived/.test(b.textContent ?? ''))
+    expect(archivedBtn).toBeTruthy()
+    const s = getComputedStyle(archivedBtn!)
+    expect(s.paddingLeft).toBe('8px')
+    expect(s.paddingTop).toBe('5px')
+    expect(s.rowGap || s.gap).toBe('8px')
+    // And a session row's anchors carry that padding instead of the wrapper.
+    const wrapper = document.querySelector<HTMLElement>('div.srow[data-session-id]')!
+    expect(getComputedStyle(wrapper).paddingLeft).toBe('0px')
+    expect(getComputedStyle(wrapper.querySelector('a.srow-main')!).paddingLeft).toBe('8px')
+  })
+
+  it('the menu is inside the scroller at the first and the last row', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const rows = [...document.querySelectorAll<HTMLElement>('.rail-scroll .srow[data-session-id]')]
+    const heads = [...document.querySelectorAll<HTMLElement>('.rail-group')]
+      .filter((h) => h.textContent?.startsWith('Active tabs'))
+    expect(heads).toHaveLength(1)
+    // The Active-tabs rows are the ones that carry the control; check the
+    // first and the last of them.
+    const withControl = rows.filter((r) => r.querySelector('.srow-mark-btn'))
+    expect(withControl.length).toBeGreaterThan(1)
+    const first = withControl[0]!
+    const last = withControl[withControl.length - 1]!
+    for (const row of [first, last]) {
+      const btn = row.querySelector<HTMLElement>('.srow-mark-btn')!
+      await userEvent.click(btn)
+      await frame()
+      const panel = row.querySelector<HTMLElement>('.srow-mark-panel')
+      expect(panel).not.toBeNull()
+      expect(inView(panel!)).toBe(true)
+      await userEvent.keyboard('{Escape}')
+      await frame()
+    }
   })
 })
