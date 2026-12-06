@@ -1,14 +1,11 @@
-import type { Result } from '../api/client'
+import type { ApiError, Result } from '../api/client'
 import { createStore, type Store } from '../store'
 import type { Lists, SessionInfo, SessionMark } from '../wire/session'
-
-/** What `createMark` needs of an error; the api client's `ApiError` satisfies it. */
-export type MarkError = { kind: string; message?: string }
 
 export type MarkState =
   | { phase: 'idle' }
   | { phase: 'pending' | 'done'; to: SessionMark }
-  | { phase: 'refused' | 'failed' | 'unknown'; to: SessionMark; error: MarkError }
+  | { phase: 'refused' | 'failed' | 'unknown'; to: SessionMark; error: ApiError }
 
 /**
  * Setting one session's mark. Shaped like `createArchive`, and deliberately
