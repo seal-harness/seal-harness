@@ -59,7 +59,7 @@ import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
 import Seal.Attachment (AttachmentRef)
-import Seal.Agent.PromptParts (injectAvailableAgents, injectStaticGuidance, leafAgentNote, childAutoAnnounceNote)
+import Seal.Agent.PromptParts (injectAvailableAgents, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
   ( ChildTask (..), ctContext, fromFileConfig, resolveDelegationConfig
   , ChildProviderInfo (..), endpointHostOf )
@@ -72,9 +72,7 @@ import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
   , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs, streamTimeoutConfig
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
-  , resolvedParallelToolGuidance
-  , resolvedToolUseEnforcement, resolvedTaskCompletionGuidance, toolTimeoutConfig
-  , resolvedCredentialToolGuidance
+  , toolTimeoutConfig
   , WebConfig (..), providerBaseUrl, defaultRuntimeConfig )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
@@ -223,10 +221,10 @@ unwrapOptMaybe = maybe Nothing
 --    autoload skill body, the codegraph skill body, the available-skills
 --    catalog (if enabled), and the available-agents catalog (if enabled).
 --
--- The flags ('autoloadId', 'injectCatalog', 'parallel', 'toolUse',
--- 'taskCompletion') are passed as explicit args — the caller computes
--- them from the loaded 'RuntimeConfig'. This matches the web path's
--- existing convention and avoids re-reading config inside the resolver.
+-- The flags ('autoloadId', 'injectCatalog', 'injectAgents') are passed as
+-- explicit args — the caller computes them from the loaded
+-- 'RuntimeConfig'. This matches the web path's existing convention and
+-- avoids re-reading config inside the resolver.
 resolveSystemPrompt
   :: Def.AgentDefBackend
   -> Skill.SkillBackend
@@ -240,22 +238,13 @@ resolveSystemPrompt
   -> [AgentDef]
   -- ^ The agent-def catalog source (the per-turn union backend's
   -- 'adbList' — the caller fetches once; injection stays pure).
-  -> Bool
-  -- ^ Whether to inject the parallel tool-call guidance block.
-  -> Bool
-  -- ^ Whether to inject the tool-use enforcement guidance block.
-  -> Bool
-  -- ^ Whether to inject the task-completion guidance block.
-  -> Bool
-  -- ^ Whether to inject the credential-bearing-tool guidance block.
   -> Maybe Text
   -- ^ The codegraph skill body to inject ('Nothing' when no repo with
   -- @.codegraph/@ is in the workdir — skips codegraph injection).
   -> SessionMeta
   -> IO (Maybe Text)
 resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
-                    injectAgents agentDefs
-                    parallel toolUse taskCompletion credentialTool mCodegraphBody meta = do
+                    injectAgents agentDefs mCodegraphBody meta = do
   base <- case smSystemOverride meta of
     Just t | not (T.null (T.strip t)) -> pure (Just t)
     _ -> case smAgent meta of
@@ -263,14 +252,13 @@ resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
            Just aid -> maybe Nothing adSystem <$> Def.adbRead agentDefBackend aid
   -- The "Add Seal Harness front matter" toggle (the session-setup form's
   -- checkbox). When OFF, the system prompt is the selected agent's prompt
-  -- and NOTHING else: no static guidance blocks, no auto-loaded skill, no
-  -- codegraph skill, no available-skills catalog, no available-agents
-  -- catalog. The base is returned verbatim.
+  -- and NOTHING else: no auto-loaded skill, no codegraph skill, no
+  -- available-skills catalog, no available-agents catalog. The base is
+  -- returned verbatim.
   if not (smSealFrontMatter meta)
     then pure base
     else do
-      let withGuidance = injectStaticGuidance parallel toolUse taskCompletion credentialTool base
-      withAutoload <- injectAutoloadSkill skillBackend autoloadId withGuidance
+      withAutoload <- injectAutoloadSkill skillBackend autoloadId base
       let withCodegraph = injectCodegraphSkill mCodegraphBody withAutoload
       withSkills <- if injectCatalog
                       then injectAvailableSkills skillBackend withCodegraph
@@ -862,10 +850,6 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       agentDefBackend = bAgentDefs sessionBackends
       autoloadId = either (const Nothing) resolvedAutoloadSkill eCfg
       injectCatalog = either (const True) resolvedAvailableSkills eCfg
-      parallel = either (const True) resolvedParallelToolGuidance eCfg
-      toolUse = either (const True) resolvedToolUseEnforcement eCfg
-      taskCompletion = either (const True) resolvedTaskCompletionGuidance eCfg
-      credentialTool = either (const True) resolvedCredentialToolGuidance eCfg
   -- [engine] Check if any cloned repo has a .codegraph/ directory; if so,
   -- inject the codegraph skill body into the system prompt.
   mCodegraphBody <- codegraphSkillBodyFor wfs sessionSkills
@@ -876,7 +860,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   -- [engine] System prompt (single resolver, honors smSystemOverride).
   mSystem <- resolveSystemPrompt agentDefBackend sessionSkills
               autoloadId injectCatalog injectAgents catalogAgentDefs
-              parallel toolUse taskCompletion credentialTool mCodegraphBody meta'
+              mCodegraphBody meta'
   turnAbortFlag <- maybe id acceptedAfterStops (taAcceptedStops adapter)
     <$> lookupOrCreateAbortFlag (tdAbortReg td) sid
   turnRepeatTrack <- lookupOrCreateRepeatTrack (tdRepeatReg td) sid
@@ -1461,10 +1445,6 @@ callDispatcher td caps sid channelLabel callOpName val = do
                     metaFallback = fromMaybe (error "callDispatcher: SETUP_REPO without session meta") mMeta
                     autoloadId = either (const Nothing) resolvedAutoloadSkill eCfg
                     injectCatalog = either (const True) resolvedAvailableSkills eCfg
-                    parallel = either (const True) resolvedParallelToolGuidance eCfg
-                    toolUse = either (const True) resolvedToolUseEnforcement eCfg
-                    taskCompletion = either (const True) resolvedTaskCompletionGuidance eCfg
-                    credentialTool = either (const True) resolvedCredentialToolGuidance eCfg
                 freshSkills <- Skill.staticSkillBackend freshSkillsList
                 -- Rebuild sessionBackends with the FRESH agent defs (after
                 -- autoBindRepoAgent re-bound the agent to the repo's
@@ -1482,7 +1462,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
                 mSystem <- resolveSystemPrompt
                   (bAgentDefs freshBackends) freshSessionSkills
                   autoloadId injectCatalog injectAgents catalogAgentDefs'
-                  parallel toolUse taskCompletion credentialTool mCodegraphBody meta'
+                  mCodegraphBody meta'
                 let model = maybe (ModelId "") (ModelId . smModel) mMetaAfterBind
                 recordPreamble tHandle model mSystem isaReg
             broadcastAgentDefsChanged (tdBroker td)
@@ -1907,10 +1887,6 @@ childSystemPrompt td eCfg unionDefBackend orchEnabled sealFrontMatter agentDef t
         (Nothing, Nothing)                -> Nothing
       autoloadId = either (const Nothing) resolvedAutoloadSkill eCfg
       injectCatalog = either (const True) resolvedAvailableSkills eCfg
-      parallel = either (const True) resolvedParallelToolGuidance eCfg
-      toolUse = either (const True) resolvedToolUseEnforcement eCfg
-      taskCompletion = either (const True) resolvedTaskCompletionGuidance eCfg
-      credentialTool = either (const True) resolvedCredentialToolGuidance eCfg
       injectAgents = either (const True) resolvedAvailableAgents eCfg
       -- W3 (§3.4): the effective role (def-authoritative, ctRole
       -- narrowed) + the kill switch + the per-def @adAllowSpawn@
@@ -1923,13 +1899,12 @@ childSystemPrompt td eCfg unionDefBackend orchEnabled sealFrontMatter agentDef t
       effRole = Worker.effectiveRole (adRole agentDef) (ctRole task)
       roleCanSpawn = effRole == Just "orchestrator" && orchEnabled
       canSpawn = fromMaybe roleCanSpawn (adAllowSpawn agentDef)
-      withGuidance = injectStaticGuidance parallel toolUse taskCompletion credentialTool basePrompt
   -- The parent opted out of the harness front matter: the child's prompt is
   -- the def's prompt (plus the task context) and nothing else.
   if not sealFrontMatter
     then pure basePrompt
     else do
-      withAutoload <- injectAutoloadSkill (bSkills (tdBaseBackends td)) autoloadId withGuidance
+      withAutoload <- injectAutoloadSkill (bSkills (tdBaseBackends td)) autoloadId basePrompt
       withSkills <- if injectCatalog
         then injectAvailableSkills (bSkills (tdBaseBackends td)) withAutoload
         else pure withAutoload
