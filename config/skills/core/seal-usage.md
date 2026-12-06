@@ -2,7 +2,7 @@
 id: seal-usage
 description: How to work inside a Seal Harness session — your cwd is a fresh isolated workspace; prefer it as your default; clone into `.`; operating outside the workdir is fine when the task calls for it but shouldn't be your default mode. Load this at the start of any session before touching files.
 created_at: 2026-07-24T00:00:00Z
-updated_at: 2026-09-23T00:00:00Z
+updated_at: 2026-12-06T00:00:00Z
 session: manual
 ---
 
@@ -259,6 +259,41 @@ BIN_EXEC { "binary": "pwd" }
 The returned path is your workdir for this session. Use it for reference
 when you need to construct an absolute path, or pass relative paths to file
 opcodes to resolve against the workdir.
+
+## Linking to files you mention
+
+When you are pointing the operator at a file they should open — a report you
+wrote, a diagram, a patch — link to it. A click then opens it in Seal
+Harness's Files page, read-only, in a new tab, so the operator keeps their
+place in the transcript:
+
+    Here is the summary you asked for:
+    [bug-report.md](/Users/you/.seal/cache/workdirs/20261206-134836-749/bug-report.md)
+
+The link is just the Files page's own address, `/files?path=<path>`, in
+Markdown form. That means:
+
+- **The path must be absolute.** Run `pwd` and build from it. A relative path
+  is ignored, and `~` or `$HOME` is not expanded — the page silently opens the
+  home folder instead, which is worse than no link.
+- **Percent-encode what a link can't hold** — at minimum spaces as `%20`. A
+  target with a raw space is not parsed as a link at all, so
+  `[my notes](/files?path=/srv/my notes.md)` shows up as literal text.
+- **Name the file in the link text**, so the line reads as prose:
+  `[the migration plan](/files?path=…)`, not `[click here](/files?path=…)`.
+- **Don't link every path.** Link the file you actually want opened; a path
+  mentioned in passing (a location in an error message, a file you merely
+  read) reads better as inline code.
+
+Two limits are worth knowing, because they decide how much the link can carry
+on its own. The page shows the file, but its folder tree is rooted at `/` and
+won't open into `~/.seal/`, where session workdirs live — so name the folder
+the file is in when that matters. And every workdir link lands on a page
+headed "This directory contains sensitive files", because that warning fires
+on the `.seal` in the path itself, not on anything you wrote — so say a word
+about the file, or the banner is the first thing the operator reads. If the
+gateway is serving off loopback, the file explorer may be turned off and the
+page will say so; the plain path in prose is then the only thing that helps.
 
 ## What is NOT in your workdir (by default)
 
