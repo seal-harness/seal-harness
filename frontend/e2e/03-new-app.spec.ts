@@ -797,7 +797,10 @@ test('a status change during a turn stops nothing: the menu has no destructive a
   // about — offering "Stop this turn" from a status menu would invent a
   // destructive action the menu has no business performing. Stop stays on its
   // own as the existing danger button.
-  const id = await sessionWithTurn(page, `Park while working ${Date.now()}`)
+  // `slow:` makes the stand-in provider hold the turn open, so it is genuinely
+  // MID-TURN for the whole test. Without it the fake provider answers instantly and
+  // the turn can finish before the assertions, which is what made this flaky on CI.
+  const id = await sessionWithTurn(page, `slow: park while working ${Date.now()}`)
   await page.goto(`/sessions/${id}?ui=new`)
   const head = page.locator('.page-head')
   await expect(head.getByRole('button', { name: 'Stop this turn' })).toBeVisible()
