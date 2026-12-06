@@ -760,8 +760,9 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
-      -- An archived session gets no tab: a chat message to it still runs
-      -- and is recorded, but the session stays archived.
+      -- A closed session (archived, or marked on_hold/done/abandoned) gets no
+      -- tab: a chat message to it still runs and is recorded, but the session
+      -- stays where the operator filed it.
       when (shouldAutoTab meta) $
         ensureTabUnlessClosed (tdPaths td) (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
