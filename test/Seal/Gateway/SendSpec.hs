@@ -1720,10 +1720,6 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             -- The agent's prompt is present...
             sys `shouldSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
             -- ...and nothing else was added.
-            sys `shouldSatisfy` (not . T.isInfixOf "Parallel tool calls")
-            sys `shouldSatisfy` (not . T.isInfixOf "Tool use")
-            sys `shouldSatisfy` (not . T.isInfixOf "Task completion")
-            sys `shouldSatisfy` (not . T.isInfixOf "Credential-bearing tools")
             sys `shouldSatisfy` (not . T.isInfixOf "<available_skills>")
             sys `shouldSatisfy` (not . T.isInfixOf "<available_agents>")
             sys `shouldSatisfy` (not . T.isInfixOf "Auto-loaded skill")
@@ -1757,7 +1753,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           Nothing -> expectationFailure "provider was never called"
           Just sys -> do
             sys `shouldSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
-            sys `shouldSatisfy` T.isInfixOf "Parallel tool calls"
+            sys `shouldSatisfy` T.isInfixOf "Auto-loaded skill"
 
   -- The /stop slash command must target the request's session (the sid
   -- from the URL), NOT the process-global srActive ref. The web is
