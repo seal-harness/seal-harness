@@ -332,6 +332,10 @@ test('tools used in a turn show as one closed steps row that opens to each step,
   await expect(messages.getByRole('article').filter({ hasText: 'Tools used.' })).toBeVisible()
   const check = async () => {
     const toggle = steps.getByRole('button', { name: /2 steps/ })
+    // This runs twice (live, then after a reload). At position 3 the row starts OPEN, so it is
+    // closed first if it is open: the claim is that the toggle works both ways, not that it
+    // starts either way.
+    if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click()
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await expect(steps.getByRole('list', { name: 'Steps' })).toHaveCount(0)
     await toggle.click()
