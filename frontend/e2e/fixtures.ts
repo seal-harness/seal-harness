@@ -82,6 +82,9 @@ async function setUp(browser: Browser, gateway: Gateway): Promise<string> {
     await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
     await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Finish setup' }).click()
+    // Setup now ends with an optional repository step; leaving it reaches the
+    // completion page.
+    await page.getByRole('button', { name: 'Not now' }).click({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Open Seal without sending' }).click({ timeout: 20_000 })
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
     await page.goto('/?ui=old')

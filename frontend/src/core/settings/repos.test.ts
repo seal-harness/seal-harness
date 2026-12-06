@@ -2,7 +2,7 @@ import type { Repo } from '../api/repos'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
 import {
-  checkBlocked, checkFailureSentence, checkPassDetail, createReposPage, emptyNewRepo, formOfRepo, idTaken, newRepoBody, newRepoId, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeBody, signInChangeProblem, splitAddress,
+  SEAL_VAULT_KEYS, checkBlocked, checkFailureSentence, checkPassDetail, createReposPage, emptyNewRepo, formOfRepo, idTaken, newRepoBody, newRepoId, newRepoProblem, repoChangeBody, repoDrift, repoOnReload, signInChangeBody, signInChangeProblem, splitAddress, tokenNameProblem, wizardRepoBody, wizardRepoProblem, type NewRepoForm,
 } from './repos'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -334,4 +334,63 @@ it('every cause has its own fixed sentence; an unknown cause falls back and serv
   expect(checkFailureSentence('toString', docs)).toBe('Seal could not check this repository.')
   expect(checkPassDetail({ ok: true, how: 'https', latencyMs: 120 })).toBe('120 ms · over HTTPS')
   expect(checkPassDetail({ ok: true, how: 'ssh', latencyMs: 9 })).toBe('9 ms · over SSH')
+})
+
+// ── The wizard's Add form ───────────────────────────────────────────────────
+// These are separate from Settings' builders on purpose: on this page a typed
+// name means "store the token under this name", where Settings' `newRepoBody`
+// reads a non-empty `secret` as "reuse a secret, send no token".
+
+const wizardForm = (extra: Partial<NewRepoForm> = {}): NewRepoForm => ({
+  ...emptyNewRepo(), signIn: 'pat', owner: 'acme', name: 'e2e-readable',
+  token: 'ghp_e2e-readable', secret: 'github-pat', id: null, ...extra,
+})
+
+it('R1: the wizard sends the token AND names the secret, so one request stores and registers', () => {
+  const body = wizardRepoBody(wizardForm())
+  // The regression guard: a typed name on Settings' builder would OMIT `token`
+  // (repos.ts:104), the server would take its "vault untouched" branch, and
+  // every Add would land on `secret-missing`.
+  expect(body.token).toBe('ghp_e2e-readable')
+  expect(body.credential.kind).toBe('pat')
+  expect(body.vcs_kind).toBe('github')
+  expect(body.generate_key).toBeUndefined()
+})
+
+it('R2: the wizard uses the typed name verbatim, and the typed id when given', () => {
+  expect(wizardRepoBody(wizardForm({ secret: 'my-github-pat' })).credential.vault_key).toBe('my-github-pat')
+  // The id follows the repository name unless one was typed.
+  expect(wizardRepoBody(wizardForm()).id).toBe('e2e-readable')
+  expect(wizardRepoBody(wizardForm({ id: 'tools' })).id).toBe('tools')
+  // Padded input is trimmed, as Settings trims it.
+  expect(wizardRepoBody(wizardForm({ secret: '  spaced  ' })).credential.vault_key).toBe('spaced')
+  // A PAT signs in over HTTPS.
+  expect(wizardRepoBody(wizardForm()).url).toBe('https://github.com/acme/e2e-readable.git')
+})
+
+it('R4: Seal’s own vault keys cannot be used as the token name', () => {
+  // Each name Seal itself reads is refused: a token stored under one would be
+  // used as that credential (design §5.1).
+  for (const name of SEAL_VAULT_KEYS) expect(tokenNameProblem(name)).toBe('That name is one of Seal’s own keys.')
+  expect(tokenNameProblem('PROVIDER_APIKEY_local-vllm')).toBe('That name is one of Seal’s own keys.')
+  expect(tokenNameProblem('TELEGRAM_BOT_TOKEN_work')).toBe('That name is one of Seal’s own keys.')
+  // The vault slot is case-insensitive: `secretNameProblem` permits either case.
+  expect(tokenNameProblem('telegram_bot_token')).toBe('That name is one of Seal’s own keys.')
+  expect(tokenNameProblem('anthropic_api_key')).toBe('That name is one of Seal’s own keys.')
+  // An ordinary name is fine, including ones that merely look similar.
+  for (const ok of ['github-pat', 'GitHub-PAT', 'my-github-pat', 'github_pat_2', 'PAT']) expect(tokenNameProblem(ok)).toBeNull()
+  // The charset rule still applies first.
+  expect(tokenNameProblem('')).toBe('Add a name and a value.')
+  expect(tokenNameProblem('has space')).toBe('A name uses only letters, digits, dashes and underscores.')
+})
+
+it('R5: the Add form says what is missing, one thing at a time', () => {
+  expect(wizardRepoProblem(wizardForm())).toBeNull()
+  expect(wizardRepoProblem(wizardForm({ owner: '' }))).toBe('Add an owner and a repository name.')
+  expect(wizardRepoProblem(wizardForm({ name: '' }))).toBe('Add an owner and a repository name.')
+  expect(wizardRepoProblem(wizardForm({ secret: 'ANTHROPIC_API_KEY' }))).toBe('That name is one of Seal’s own keys.')
+  expect(wizardRepoProblem(wizardForm({ token: '   ' }))).toBe('Add the access token.')
+  // A bad name is reported before a missing token: the name is what makes the
+  // secret reusable, and fixing both at once is one edit.
+  expect(wizardRepoProblem(wizardForm({ secret: 'bad name', token: '' }))).toBe('A name uses only letters, digits, dashes and underscores.')
 })

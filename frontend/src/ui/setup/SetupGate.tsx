@@ -7,9 +7,10 @@ import { navigate } from '../shell/router'
 import { connectFailed } from './ConnectResult'
 import { ConnectStep } from './ConnectStep'
 import { DoneStep } from './DoneStep'
-import type { ConnectState } from '../../core/setup/flow'
+import type { ConnectState, RepoStepState } from '../../core/setup/flow'
 import { FailCard, Frame, type RailStep } from './parts'
 import { ProviderStep } from './ProviderStep'
+import { RepositoryStep } from './RepositoryStep'
 import { providerName } from './providers'
 import { setupRail } from './rail'
 import { VAULT_FAILED, VaultStep } from './VaultStep'
@@ -58,12 +59,17 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
     vault: { hint: vaultShut ? 'Created · locked right now' : 'Vault open', tone: vaultShut ? ('warn' as const) : undefined },
     provider: { hint: card ? providerName(card) : 'Chosen' },
     connect: connectedHint(s.connect),
+    repository: s.data.steps.find((st) => st.id === 'repository')?.status === 'ready'
+      ? { hint: 'Set up' }
+      : { hint: 'Not set up', tone: 'faint' as const },
   }
 
-  // Finished steps after the vault can be opened again from the rail.
-  const back = (rail: RailStep[]): RailStep[] => rail.map((r, i) => (r.state !== 'done' ? r
-    : i === 2 ? { ...r, onOpen: flow.back }
-    : i === 3 && card ? { ...r, onOpen: flow.toKey }
+  // Finished steps can be opened again from the rail. Keyed by id, not by
+  // position, so a step inserted earlier cannot silently move a back link.
+  const back = (rail: RailStep[]): RailStep[] => rail.map((r) => (r.state !== 'done' ? r
+    : r.id === 'provider' ? { ...r, onOpen: flow.back }
+    : r.id === 'connect' && card ? { ...r, onOpen: flow.toKey }
+    : r.id === 'repository' ? { ...r, onOpen: flow.toRepository }
     : r))
 
   switch (s.page) {
@@ -79,9 +85,15 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
       return <ConnectStep rail={back(connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect))} card={card} state={s.connect}
         onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()} onBack={flow.back} onFinish={() => void flow.finish()}
         onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} onChooseModel={async (m) => (await flow.chooseModel(m)).ok} />
+    case 'repository':
+      return <RepositoryStep rail={setupRail('repository', done, repoFailed(s.repo))} step={stepOf(s.data, 'repository')}
+        state={s.repo} onAdd={(f) => void flow.addRepo(f)} onCheck={() => void flow.checkRepo()}
+        onReplace={(t) => void flow.replaceToken(t)} onNext={() => void flow.finish()} onSkip={flow.skipRepo}
+        onReopen={() => void flow.reopenForKey()} />
     case 'done':
       return <DoneStep rail={back(setupRail('done', done))} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
-        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toKey}
+        repos={s.repos}
+        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toKey} onFixRepo={flow.toRepository}
         onSend={async (text) => {
           const created = await newSession(ports)
           if (!created.ok) return created.error.message
@@ -92,6 +104,14 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
           return null
         }} />
   }
+}
+
+/** The rail's line for a repository whose access check did not pass. */
+function repoFailed(state: RepoStepState): string | false {
+  if (state.phase !== 'added') return false
+  if (state.check.phase === 'checking') return false
+  if (state.check.phase === 'failed') return 'Not checked'
+  return state.check.result.ok ? false : 'Can’t read it'
 }
 
 /** A throttled test leaves the step current, with a hint that the key isn't tested. */

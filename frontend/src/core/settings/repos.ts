@@ -8,6 +8,7 @@ import type { Drift } from './drafts'
 import type { Tone } from './providers'
 import { createItemList } from './list'
 import { createSelection } from './selection'
+import { secretNameProblem } from './secrets'
 
 export const SIGN_IN: Record<RepoSignIn, { label: string; about: string }> = {
   deploy_key: { label: 'Deploy key', about: 'A key that works for this repository only' },
@@ -102,6 +103,70 @@ export function newRepoBody(f: NewRepoForm, repos: readonly Repo[]): RepoBody {
     vcs_kind: 'github',
     credential: { kind: f.signIn, vault_key: stored ? f.secret : vaultKeyFor(id, f.signIn), ...(f.signIn === 'machine_user' ? { username: f.username.trim() } : {}) },
     ...(!usesToken(f.signIn) ? { generate_key: true } : stored ? {} : { token }),
+  }
+}
+
+/**
+ * The vault key names Seal itself reads. A token stored under one of these
+ * would be used as that credential — a provider API key, an OAuth token, or a
+ * channel bot token — so the wizard refuses them (design §5.1).
+ *
+ * The list is a snapshot, not a boundary: the vault is one flat namespace with
+ * no ownership, so it will fall behind the next credential Seal adds. The
+ * durable fix (a reserved prefix, or an existence check where the step writes)
+ * changes `/api/secrets` repo-wide and is a separate change.
+ */
+export const SEAL_VAULT_KEYS: readonly string[] = [
+  // Provider credentials (Seal.Providers.Registry.vaultKeyName).
+  'ANTHROPIC_API_KEY', 'OLLAMA_API_KEY', 'OLLAMA_CLOUD_API_KEY',
+  'OPENROUTER_API_KEY', 'OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY',
+  // The Anthropic OAuth token bucket (Registry.hs:217).
+  'ANTHROPIC_OAUTH_TOKENS',
+  // Channel credentials (Seal.Channels.Config.telegramVaultKeyFor).
+  'TELEGRAM_BOT_TOKEN',
+]
+
+/** Seal's own names that are a prefix rather than a fixed name: a custom
+ *  OpenAI-compatible instance and a second Telegram channel are suffixed. */
+const SEAL_VAULT_KEY_PREFIXES: readonly string[] = ['PROVIDER_APIKEY_', 'TELEGRAM_BOT_TOKEN_']
+
+/**
+ * Why a token cannot be kept under this name, or null. It is
+ * `secretNameProblem`'s charset rule plus a refusal of the names Seal itself
+ * reads — the one collision that is silent and harmful.
+ */
+export function tokenNameProblem(name: string): string | null {
+  const base = secretNameProblem(name)
+  if (base) return base
+  // Uppercased for comparison only: the charset rule permits either case, and
+  // `telegram_bot_token` is the same vault slot as `TELEGRAM_BOT_TOKEN`.
+  const n = name.trim().toUpperCase()
+  if (SEAL_VAULT_KEYS.includes(n) || SEAL_VAULT_KEY_PREFIXES.some((p) => n.startsWith(p))) {
+    return 'That name is one of Seal’s own keys.'
+  }
+  return null
+}
+
+/** Why the wizard's Add form cannot be sent yet, or null. */
+export function wizardRepoProblem(f: NewRepoForm): string | null {
+  return partsProblem(f.owner, f.name)
+    ?? tokenNameProblem(f.secret)
+    ?? (f.token.trim() ? null : 'Add the access token.')
+}
+
+/**
+ * The body for the wizard's Add form. Unlike `newRepoBody`, a typed name here
+ * means "store the token under this name" — not "reuse a stored secret" — so
+ * the token is always sent. `kind` is always `'pat'`: this page registers
+ * access-token repositories only.
+ */
+export function wizardRepoBody(f: NewRepoForm): RepoBody {
+  return {
+    id: f.id !== null && f.id.trim() !== '' ? f.id.trim() : repoIdFor(f.name),
+    url: addressFor({ host: f.host, owner: f.owner.trim(), name: f.name.trim() }, false),
+    vcs_kind: 'github',
+    credential: { kind: 'pat', vault_key: f.secret.trim() },
+    token: f.token.trim(),
   }
 }
 

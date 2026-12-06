@@ -90,7 +90,7 @@ export function PasskeyStep(p: PasskeyStepProps) {
         ? 'Without a passkey, anyone who can reach this address can use Seal. To add a passkey later, create a new link in the terminal.'
         : 'Enrolment links are created in a terminal on purpose: only someone with access to that machine can let a new device in.'}</span>}
     >
-      <Heading eyebrow={first ? 'Step 1 of 4' : 'Add this device'} progress={first ? progress(1) : undefined} title={first ? 'Protect this page' : 'Add a passkey on this device'}>
+      <Heading eyebrow={first ? 'Step 1 of 5' : 'Add this device'} progress={first ? progress(1) : undefined} title={first ? 'Protect this page' : 'Add a passkey on this device'}>
         {first
           ? 'Anyone who can open this address can run commands through your agents. Register a passkey (Touch ID, Windows Hello or a security key) so only you can.'
           : <>This link lets you add one passkey for <span className="code">{p.status.origin ?? p.address}</span>. The passkey is made here and then signs you in from this device.</>}

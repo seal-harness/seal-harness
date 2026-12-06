@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import type { Repo } from '../../core/api/repos'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
+import type { Resource } from '../../core/resources/resource'
 import type { ConnectState } from '../../core/setup/flow'
 import { DoneStep } from './DoneStep'
 import { stubMatchMedia, withPorts } from './testing'
@@ -24,9 +26,10 @@ const data: SetupState = {
 
 const noop = () => {}
 
-function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212, modelNames: [] }, more: { onFixProvider?: () => void } = {}) {
-  render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} onSend={async () => null} onOpen={noop}
-    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} />, { wrapper: withPorts })
+function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212, modelNames: [] }, more: { onFixProvider?: () => void; onFixRepo?: () => void; repos?: Resource<Repo[]> } = {}) {
+  render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} repos={more.repos ?? { phase: 'ready', data: [] }}
+    onSend={async () => null} onOpen={noop}
+    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} onFixRepo={more.onFixRepo ?? noop} />, { wrapper: withPorts })
   return within(screen.getByRole('list', { name: 'Setup check' }))
 }
 
@@ -48,7 +51,9 @@ it('a provider that did not answer fails its check, says so, and offers to fix i
   const fixed: string[] = []
   const check = show(ollama('fake:latest'), { phase: 'test-failed', saved: true, cause: 'provider-unreachable', at: 0 }, { onFixProvider: () => fixed.push('provider') })
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is almost ready')
-  expect(screen.getByText('3 of 4 checks passed')).toBeVisible()
+  // Five rows now: Access, Vault, Provider, Model and the optional Repository.
+  // The denominator is the row count, as the requirement words it.
+  expect(screen.getByText('3 of 5 checks passed')).toBeVisible()
   const row = check.getByText('Provider').closest('li')!
   expect(row).toHaveTextContent('Ollama (local) did not answer')
   expect(row).toHaveTextContent('Needs attention')
