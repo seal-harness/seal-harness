@@ -1,0 +1,122 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | @/machine@ — inspect and pin execution machines (WU-14).
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- __Operator-facing, never model-facing.__ Everything here is read by the human
+<span class="lineno">    5 </span>-- typing the command, so it may name the machine and, for an unusable one, the
+<span class="lineno">    6 </span>-- condition an operator has to fix in @~\/.seal\/machines.toml@. The
+<span class="lineno">    7 </span>-- model-facing renderer ('Seal.ISA.Ops.Machine.renderMachineError') is a
+<span class="lineno">    8 </span>-- different function with a different type, and structurally cannot print a
+<span class="lineno">    9 </span>-- host. Keeping the two apart is the reason 'RejectReason' and
+<span class="lineno">   10 </span>-- 'UnusableReason' are separate types rather than one with two renderings.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- @/machine list@ deliberately REUSES
+<span class="lineno">   13 </span>-- 'Seal.Session.Machine.renderMachineConfigError' rather than formatting the
+<span class="lineno">   14 </span>-- reasons itself. A second renderer would drift from the boot report, and the
+<span class="lineno">   15 </span>-- operator would see two different explanations of one broken machine.
+<span class="lineno">   16 </span>module Seal.Command.Machine
+<span class="lineno">   17 </span>  ( machineCommandSpec
+<span class="lineno">   18 </span>  , renderMachineList
+<span class="lineno">   19 </span>  ) where
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   22 </span>import Data.Text (Text)
+<span class="lineno">   23 </span>import Data.Text qualified as T
+<span class="lineno">   24 </span>import Options.Applicative
+<span class="lineno">   25 </span>  ( Parser, ParserInfo, command, helper, info, progDesc, subparser, (&lt;**&gt;) )
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>import Seal.Channel.Caps (ChannelCaps (..))
+<span class="lineno">   28 </span>import Seal.Command.Spec
+<span class="lineno">   29 </span>  ( Availability (..), CommandAction (..), CommandGroup (..), CommandName (..)
+<span class="lineno">   30 </span>  , CommandSpec (..), commandAction )
+<span class="lineno">   31 </span>import Seal.Config.Machines (MachineRegistry (..), machineNameText)
+<span class="lineno">   32 </span>import Seal.Session.Machine (renderMachineConfigError)
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>-- | The @/machine@ command spec. Registered under 'GroupGeneral': a new
+<span class="lineno">   35 </span>-- 'CommandGroup' constructor would renumber the @Enum@ and reorder @\/help@.
+<span class="lineno">   36 </span>--
+<span class="lineno">   37 </span>-- The registry is supplied by a reader rather than captured at construction,
+<span class="lineno">   38 </span>-- because @machines.toml@ is re-read whenever it changes and a command bound to
+<span class="lineno">   39 </span>-- a boot-time snapshot would report machines the operator has since removed.
+<span class="lineno">   40 </span>machineCommandSpec :: IO MachineRegistry -&gt; CommandSpec
+<span class="lineno">   41 </span><span class="decl"><span class="nottickedoff">machineCommandSpec loadReg = CommandSpec</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="nottickedoff">{ csName         = CommandName &quot;machine&quot;</span>
+<span class="lineno">   43 </span><span class="spaces">  </span><span class="nottickedoff">, csAliases      = []</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="nottickedoff">, csGroup        = GroupGeneral</span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="nottickedoff">, csSynopsis     = &quot;List the execution machines and pin a host key&quot;</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="nottickedoff">, csParserInfo   = machineParserInfo loadReg</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="nottickedoff">, csAvailability = AlwaysAvailable</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="nottickedoff">}</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>machineParserInfo :: IO MachineRegistry -&gt; ParserInfo CommandAction
+<span class="lineno">   51 </span><span class="decl"><span class="nottickedoff">machineParserInfo loadReg =</span>
+<span class="lineno">   52 </span><span class="spaces">  </span><span class="nottickedoff">info (machineParser loadReg &lt;**&gt; helper)</span>
+<span class="lineno">   53 </span><span class="spaces">    </span><span class="nottickedoff">(progDesc &quot;List the execution machines and pin a host key&quot;)</span></span>
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>machineParser :: IO MachineRegistry -&gt; Parser CommandAction
+<span class="lineno">   56 </span><span class="decl"><span class="nottickedoff">machineParser loadReg =</span>
+<span class="lineno">   57 </span><span class="spaces">  </span><span class="nottickedoff">subparser</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="nottickedoff">( command &quot;list&quot;</span>
+<span class="lineno">   59 </span><span class="spaces">        </span><span class="nottickedoff">(info (pure listAction)</span>
+<span class="lineno">   60 </span><span class="spaces">              </span><span class="nottickedoff">(progDesc &quot;List selectable, default and unusable machines&quot;))</span>
+<span class="lineno">   61 </span><span class="spaces">    </span><span class="nottickedoff">)</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">   63 </span><span class="spaces">    </span><span class="nottickedoff">listAction = commandAction $ \caps -&gt; do</span>
+<span class="lineno">   64 </span><span class="spaces">      </span><span class="nottickedoff">reg &lt;- loadReg</span>
+<span class="lineno">   65 </span><span class="spaces">      </span><span class="nottickedoff">ccSend caps =&lt;&lt; renderMachineList reg</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>-- | Render the registry for a human.
+<span class="lineno">   68 </span>--
+<span class="lineno">   69 </span>-- Three sections, each omitted when empty — an operator reading a clean install
+<span class="lineno">   70 </span>-- should see one line, not three headers and nothing under them:
+<span class="lineno">   71 </span>--
+<span class="lineno">   72 </span>-- @
+<span class="lineno">   73 </span>--   selectable: alpha, local
+<span class="lineno">   74 </span>--   default: alpha
+<span class="lineno">   75 </span>--   unusable: beta (machines.toml: machine &quot;beta&quot; is unusable: workspace not
+<span class="lineno">   76 </span>--             configured.)
+<span class="lineno">   77 </span>-- @
+<span class="lineno">   78 </span>--
+<span class="lineno">   79 </span>-- Coordinates are NOT rendered. 'MachineTarget' carries the host, user and
+<span class="lineno">   80 </span>-- workspace; printing them would put the operator's SSH details in terminal
+<span class="lineno">   81 </span>-- scrollback and in any transcript the channel records, for no diagnostic
+<span class="lineno">   82 </span>-- value — the name is what a command takes back.
+<span class="lineno">   83 </span>renderMachineList :: MachineRegistry -&gt; IO Text
+<span class="lineno">   84 </span><span class="decl"><span class="istickedoff">renderMachineList reg = pure $ T.intercalate &quot;\n&quot; (concat</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">[ [ &quot;selectable: &quot; &lt;&gt; T.intercalate &quot;, &quot; (map machineNameText selectableNames) ]</span>
+<span class="lineno">   86 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">not (null selectableNames)</span> ]</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">++ [ &quot;default: &quot; &lt;&gt; machineNameText d | Just d &lt;- [regDefault reg] ]</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">++ [ unusableSection | not (Map.null (regRejected reg)) ]</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">)</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">-- Selectable = what resolution accepted, in name order. Sorted because</span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff">-- Map.keys is already ordered and an operator scanning for a name should</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">-- not have to read the whole list to find it.</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">selectableNames = Map.keys (regMachines reg)</span>
+<span class="lineno">   95 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">unusableSection =</span>
+<span class="lineno">   97 </span><span class="spaces">      </span><span class="istickedoff">&quot;unusable:\n&quot; &lt;&gt; T.intercalate <span class="nottickedoff">&quot;\n&quot;</span></span>
+<span class="lineno">   98 </span><span class="spaces">        </span><span class="istickedoff">[ &quot;  &quot; &lt;&gt; T.strip (renderMachineConfigError name reason)</span>
+<span class="lineno">   99 </span><span class="spaces">        </span><span class="istickedoff">| (name, reason) &lt;- Map.toList (regRejected reg) ]</span></span>
+
+</pre>
+</body>
+</html>

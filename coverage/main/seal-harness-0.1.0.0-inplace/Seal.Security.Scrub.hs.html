@@ -1,0 +1,264 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Cleaning an error text of secrets before it is kept anywhere new.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- A failure's own text (a provider's answer, an exception's message) is what
+<span class="lineno">    5 </span>-- a person needs to find out what went wrong, but it can carry a secret: a
+<span class="lineno">    6 </span>-- provider that echoes the request, a URL with a password in it, a header
+<span class="lineno">    7 </span>-- copied into a message. 'scrubDetail' is the only way to make a 'Scrubbed'
+<span class="lineno">    8 </span>-- value, so code that keeps a detail can only keep a cleaned one.
+<span class="lineno">    9 </span>--
+<span class="lineno">   10 </span>-- What is removed, in order:
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- 1. every known secret value (the vault's values, which include the
+<span class="lineno">   13 </span>--    providers' API keys), wherever it sits;
+<span class="lineno">   14 </span>-- 2. the value after an @Authorization@ header, a @Bearer@ token, and the
+<span class="lineno">   15 </span>--    value of fields like @api_key@, @access_token@, @password@ or @secret@
+<span class="lineno">   16 </span>--    (as @name=value@, @name: value@ or JSON);
+<span class="lineno">   17 </span>-- 3. tokens that announce themselves by a prefix (@sk-@, @ghp_@, @xoxb-@,
+<span class="lineno">   18 </span>--    @glpat-@ and the like);
+<span class="lineno">   19 </span>-- 4. the user and password in a URL (@https://user:pass\@host@).
+<span class="lineno">   20 </span>--
+<span class="lineno">   21 </span>-- Each is replaced by @[redacted]@. The result is at most 'detailCap'
+<span class="lineno">   22 </span>-- characters; a longer text is cut on a character boundary and ends with
+<span class="lineno">   23 </span>-- @(cut)@. When the vault's values are not known (the vault is locked or not
+<span class="lineno">   24 </span>-- open), only the patterns are removed, and the text says so.
+<span class="lineno">   25 </span>--
+<span class="lineno">   26 </span>-- Pure and total: the values to remove are plain inputs, so this module needs
+<span class="lineno">   27 </span>-- no access to the vault or to any secret type.
+<span class="lineno">   28 </span>module Seal.Security.Scrub
+<span class="lineno">   29 </span>  ( Scrubbed
+<span class="lineno">   30 </span>  , scrubbedText
+<span class="lineno">   31 </span>  , scrubDetail
+<span class="lineno">   32 </span>  , detailCap
+<span class="lineno">   33 </span>  ) where
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>import Data.Aeson (FromJSON (..), ToJSON (..), withText)
+<span class="lineno">   36 </span>import Data.Char (isAlphaNum, isAsciiLower, isAsciiUpper, isDigit, toLower)
+<span class="lineno">   37 </span>import Data.List (isPrefixOf, sortOn)
+<span class="lineno">   38 </span>import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
+<span class="lineno">   39 </span>import Data.Ord (Down (..))
+<span class="lineno">   40 </span>import Data.Text (Text)
+<span class="lineno">   41 </span>import Data.Text qualified as T
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>-- | A text that went through 'scrubDetail'.
+<span class="lineno">   44 </span>newtype Scrubbed = Scrubbed Text
+<span class="lineno">   45 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>scrubbedText :: Scrubbed -&gt; Text
+<span class="lineno">   48 </span><span class="decl"><span class="istickedoff">scrubbedText (Scrubbed t) = t</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON Scrubbed</span></span></span></span></span></span></span></span> where
+<span class="lineno">   51 </span>  <span class="decl"><span class="istickedoff">toJSON = toJSON . scrubbedText</span></span>
+<span class="lineno">   52 </span>
+<span class="lineno">   53 </span>-- | Read back as stored, then cleaned of the patterns again: a line read from
+<span class="lineno">   54 </span>-- disk is never trusted to have been cleaned.
+<span class="lineno">   55 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON Scrubbed</span></span></span></span> where
+<span class="lineno">   56 </span>  <span class="decl"><span class="istickedoff">parseJSON = withText <span class="nottickedoff">&quot;Scrubbed&quot;</span> (pure . scrubDetail (Just []))</span></span>
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>-- | The longest detail kept, in characters.
+<span class="lineno">   59 </span>detailCap :: Int
+<span class="lineno">   60 </span><span class="decl"><span class="istickedoff">detailCap = 4096</span></span>
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>-- | Clean @raw@. @Just values@ are the known secret values to remove;
+<span class="lineno">   63 </span>-- 'Nothing' means they could not be read (a locked vault), and the result
+<span class="lineno">   64 </span>-- says so.
+<span class="lineno">   65 </span>scrubDetail :: Maybe [Text] -&gt; Text -&gt; Scrubbed
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">scrubDetail known raw0 =</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">let values = sortOn (Down . T.length) (concatMap (filter ((&gt;= minSecretLength) . T.length)) known)</span>
+<span class="lineno">   68 </span><span class="spaces">      </span><span class="istickedoff">notes = maybe lockedNote (const &quot;&quot;) known</span>
+<span class="lineno">   69 </span><span class="spaces">      </span><span class="istickedoff">-- Cleaned before with the values unknown: the note is added once.</span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff">raw = case known of</span>
+<span class="lineno">   71 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; fromMaybe raw0 (T.stripSuffix lockedNote raw0)</span>
+<span class="lineno">   72 </span><span class="spaces">        </span><span class="istickedoff">Just _ -&gt; raw0</span>
+<span class="lineno">   73 </span><span class="spaces">      </span><span class="istickedoff">longest = maybe <span class="nottickedoff">0</span> T.length (listToMaybe values)</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="istickedoff">bounded</span>
+<span class="lineno">   75 </span><span class="spaces">        </span><span class="istickedoff">| T.length raw &gt; inputLimit =</span>
+<span class="lineno">   76 </span><span class="spaces">            </span><span class="istickedoff">T.dropEnd (longest + 128) (T.take inputLimit raw)</span>
+<span class="lineno">   77 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = raw</span>
+<span class="lineno">   78 </span><span class="spaces">      </span><span class="istickedoff">replaced = foldl' (\t v -&gt; T.replace v redactedMark t) bounded values</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">cleaned = T.pack (scanPatterns (T.unpack replaced))</span>
+<span class="lineno">   80 </span><span class="spaces">      </span><span class="istickedoff">out = capWith notes cleaned</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">in Scrubbed (if <span class="tickonlyfalse">any (`T.isInfixOf` out) values</span> then <span class="nottickedoff">withheld values</span> else out)</span></span>
+<span class="lineno">   82 </span>
+<span class="lineno">   83 </span>-- | A value shorter than this is not looked for: it would mangle ordinary
+<span class="lineno">   84 </span>-- words and could not be told from them anyway.
+<span class="lineno">   85 </span>minSecretLength :: Int
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">minSecretLength = 4</span></span>
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>-- | How much of a very long text is looked at. The end of what is looked at
+<span class="lineno">   89 </span>-- is dropped by the longest secret's length, so no part of a secret is cut in
+<span class="lineno">   90 </span>-- half there.
+<span class="lineno">   91 </span>inputLimit :: Int
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">inputLimit = 65536</span></span>
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>redactedMark :: Text
+<span class="lineno">   95 </span><span class="decl"><span class="istickedoff">redactedMark = &quot;[redacted]&quot;</span></span>
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>cutNote :: Text
+<span class="lineno">   98 </span><span class="decl"><span class="istickedoff">cutNote = &quot;\n(cut)&quot;</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>lockedNote :: Text
+<span class="lineno">  101 </span><span class="decl"><span class="istickedoff">lockedNote =</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">&quot;\n(Seal could not read the vault's values, so only key and token \</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">\patterns were removed.)&quot;</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>-- | When a known value survived (it is part of the marker itself), keep
+<span class="lineno">  106 </span>-- nothing of the text.
+<span class="lineno">  107 </span>withheld :: [Text] -&gt; Text
+<span class="lineno">  108 </span><span class="decl"><span class="nottickedoff">withheld values =</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="nottickedoff">let msg = &quot;[the detail was withheld: it could not be cleaned of secrets]&quot;</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="nottickedoff">in if any (`T.isInfixOf` msg) values then &quot;&quot; else msg</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>-- | Fit @t@ and @notes@ into 'detailCap', cutting @t@ when needed. A cut
+<span class="lineno">  113 </span>-- never leaves part of a @[redacted]@ marker behind.
+<span class="lineno">  114 </span>capWith :: Text -&gt; Text -&gt; Text
+<span class="lineno">  115 </span><span class="decl"><span class="istickedoff">capWith notes t</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">| T.length t + T.length notes &lt;= detailCap = t &lt;&gt; notes</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">let room = detailCap - T.length cutNote - T.length notes</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">in dropPartialMark (T.take room t) &lt;&gt; cutNote &lt;&gt; notes</span></span>
+<span class="lineno">  120 </span>
+<span class="lineno">  121 </span>dropPartialMark :: Text -&gt; Text
+<span class="lineno">  122 </span><span class="decl"><span class="istickedoff">dropPartialMark t =</span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">case [ i | i &lt;- [T.length redactedMark - 1, T.length redactedMark - 2 .. 1]</span>
+<span class="lineno">  124 </span><span class="spaces">           </span><span class="istickedoff">, T.takeEnd i t == T.take i redactedMark ] of</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">(i : _) -&gt; T.dropEnd i t</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt; t</span></span>
+<span class="lineno">  127 </span>
+<span class="lineno">  128 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  129 </span>-- Patterns
+<span class="lineno">  130 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  131 </span>
+<span class="lineno">  132 </span>mark :: String
+<span class="lineno">  133 </span><span class="decl"><span class="istickedoff">mark = T.unpack redactedMark</span></span>
+<span class="lineno">  134 </span>
+<span class="lineno">  135 </span>-- | Field names whose value is a secret.
+<span class="lineno">  136 </span>secretFields :: [String]
+<span class="lineno">  137 </span><span class="decl"><span class="istickedoff">secretFields =</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;api_key&quot;, &quot;api-key&quot;, &quot;apikey&quot;, &quot;access_token&quot;, &quot;refresh_token&quot;, &quot;auth_token&quot;</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">, &quot;id_token&quot;, &quot;client_secret&quot;, &quot;password&quot;, &quot;passwd&quot;, &quot;secret&quot;, &quot;token&quot; ]</span></span>
+<span class="lineno">  140 </span>
+<span class="lineno">  141 </span>-- | Prefixes that mark a token by themselves.
+<span class="lineno">  142 </span>tokenPrefixes :: [String]
+<span class="lineno">  143 </span><span class="decl"><span class="istickedoff">tokenPrefixes =</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;sk-&quot;, &quot;sk_&quot;, &quot;ghp_&quot;, &quot;gho_&quot;, &quot;ghs_&quot;, &quot;ghu_&quot;, &quot;github_pat_&quot;</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">, &quot;xoxb-&quot;, &quot;xoxp-&quot;, &quot;xoxa-&quot;, &quot;glpat-&quot; ]</span></span>
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>scanPatterns :: String -&gt; String
+<span class="lineno">  148 </span><span class="decl"><span class="istickedoff">scanPatterns = go Nothing</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  151 </span><span class="spaces">    </span><span class="istickedoff">go prev s@(c : cs)</span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">| mark `isPrefixOf` s = mark ++ go (Just ']') (drop (length mark) s)</span>
+<span class="lineno">  153 </span><span class="spaces">      </span><span class="istickedoff">| Just (out, rest) &lt;- firstRule prev s = out ++ go (lastOf out) rest</span>
+<span class="lineno">  154 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = c : go (Just c) cs</span>
+<span class="lineno">  155 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">lastOf out = case reverse out of</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">(x : _) -&gt; Just x</span>
+<span class="lineno">  158 </span><span class="spaces">      </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  159 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  160 </span><span class="spaces">    </span><span class="istickedoff">boundary = maybe True (not . isAlphaNum)</span>
+<span class="lineno">  161 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  162 </span><span class="spaces">    </span><span class="istickedoff">firstRule prev s = listToMaybe (catMaybes</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff">[ fieldRule True &quot;authorization&quot; s</span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="istickedoff">, guarded prev (firstJust [ fieldRule False f s | f &lt;- secretFields ])</span>
+<span class="lineno">  165 </span><span class="spaces">      </span><span class="istickedoff">, guarded prev (bearerRule s)</span>
+<span class="lineno">  166 </span><span class="spaces">      </span><span class="istickedoff">, guarded prev (firstJust [ tokenRule p s | p &lt;- tokenPrefixes ])</span>
+<span class="lineno">  167 </span><span class="spaces">      </span><span class="istickedoff">, urlRule s</span>
+<span class="lineno">  168 </span><span class="spaces">      </span><span class="istickedoff">])</span>
+<span class="lineno">  169 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">-- A field name, @Bearer@ or a token prefix counts only at the start of</span>
+<span class="lineno">  171 </span><span class="spaces">    </span><span class="istickedoff">-- a word.</span>
+<span class="lineno">  172 </span><span class="spaces">    </span><span class="istickedoff">guarded prev r = if boundary prev then r else Nothing</span>
+<span class="lineno">  173 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  174 </span><span class="spaces">    </span><span class="istickedoff">firstJust = listToMaybe . catMaybes</span></span>
+<span class="lineno">  175 </span>
+<span class="lineno">  176 </span>-- | Case-insensitive prefix: the prefix as it is in @s@, and the rest.
+<span class="lineno">  177 </span>ciPrefix :: String -&gt; String -&gt; Maybe (String, String)
+<span class="lineno">  178 </span><span class="decl"><span class="istickedoff">ciPrefix p s =</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">let (h, rest) = splitAt (length p) s</span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">in if map toLower h == p then Just (h, rest) else Nothing</span></span>
+<span class="lineno">  181 </span>
+<span class="lineno">  182 </span>isBlank :: Char -&gt; Bool
+<span class="lineno">  183 </span><span class="decl"><span class="istickedoff">isBlank c = c == ' ' || c == '\t'</span></span>
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>-- | @name@, an optional closing quote, @:@ or @=@, then the value. The value
+<span class="lineno">  186 </span>-- of a header (@wholeLine@) runs to the end of the line; any other unquoted
+<span class="lineno">  187 </span>-- value ends at a space or a delimiter. A quoted value ends at its quote.
+<span class="lineno">  188 </span>fieldRule :: Bool -&gt; String -&gt; String -&gt; Maybe (String, String)
+<span class="lineno">  189 </span><span class="decl"><span class="istickedoff">fieldRule wholeLine name s = do</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">(n, r0) &lt;- ciPrefix name s</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">let (q, r1) = case r0 of</span>
+<span class="lineno">  192 </span><span class="spaces">        </span><span class="istickedoff">(x : xs) | x == '&quot;' || x == '\'' -&gt; ([x], xs)</span>
+<span class="lineno">  193 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; ([], r0)</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="istickedoff">(sp1, r2) = span isBlank r1</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">(sep, r3) &lt;- case r2 of</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">(x : xs) | x == ':' || x == '=' -&gt; Just (x, xs)</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; Nothing</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">let (sp2, r4) = span isBlank r3</span>
+<span class="lineno">  199 </span><span class="spaces">      </span><span class="istickedoff">lead = n ++ q ++ sp1 ++ [sep] ++ sp2</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">case r4 of</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">(qc : r5) | qc == '&quot;' || qc == '\'' -&gt;</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">let (v, r6) = break (== qc) r5</span>
+<span class="lineno">  203 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">null v || v == mark</span> then <span class="nottickedoff">Nothing</span> else Just (lead ++ [qc] ++ mark, r6)</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">_ | <span class="tickonlyfalse">mark `isPrefixOf` r4</span> -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt;</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">let ends c = if wholeLine then c == '\n' || c == '\r' else isValueEnd c</span>
+<span class="lineno">  207 </span><span class="spaces">          </span><span class="istickedoff">(v, r5) = break ends r4</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">null v</span></span>
+<span class="lineno">  209 </span><span class="spaces">           </span><span class="istickedoff">then <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  210 </span><span class="spaces">           </span><span class="istickedoff">else Just (lead ++ mark, r5)</span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  212 </span><span class="spaces">    </span><span class="istickedoff">isValueEnd c = c `elem` (&quot; \t\n\r&amp;,;}])\&quot;'&lt;&gt;&quot; :: String)</span></span>
+<span class="lineno">  213 </span>
+<span class="lineno">  214 </span>-- | @Bearer@, blanks, then a token.
+<span class="lineno">  215 </span>bearerRule :: String -&gt; Maybe (String, String)
+<span class="lineno">  216 </span><span class="decl"><span class="istickedoff">bearerRule s = do</span>
+<span class="lineno">  217 </span><span class="spaces">  </span><span class="istickedoff">(b, r0) &lt;- ciPrefix &quot;bearer&quot; s</span>
+<span class="lineno">  218 </span><span class="spaces">  </span><span class="istickedoff">let (sp, r1) = span isBlank r0</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">null sp || mark `isPrefixOf` r1</span></span>
+<span class="lineno">  220 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  221 </span><span class="spaces">    </span><span class="istickedoff">else</span>
+<span class="lineno">  222 </span><span class="spaces">      </span><span class="istickedoff">let (tok, r2) = break (`elem` (&quot; \t\n\r\&quot;',;)}]&lt;&gt;&quot; :: String)) r1</span>
+<span class="lineno">  223 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">null tok</span> then <span class="nottickedoff">Nothing</span> else Just (b ++ sp ++ mark, r2)</span></span>
+<span class="lineno">  224 </span>
+<span class="lineno">  225 </span>-- | A self-announcing token: its prefix and at least 8 token characters.
+<span class="lineno">  226 </span>tokenRule :: String -&gt; String -&gt; Maybe (String, String)
+<span class="lineno">  227 </span><span class="decl"><span class="istickedoff">tokenRule prefix s = do</span>
+<span class="lineno">  228 </span><span class="spaces">  </span><span class="istickedoff">(_, r0) &lt;- ciPrefix prefix s</span>
+<span class="lineno">  229 </span><span class="spaces">  </span><span class="istickedoff">let (tok, r1) = span isTokenChar r0</span>
+<span class="lineno">  230 </span><span class="spaces">  </span><span class="istickedoff">if length tok &gt;= 8 then Just (mark, r1) else Nothing</span>
+<span class="lineno">  231 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  232 </span><span class="spaces">    </span><span class="istickedoff">isTokenChar c = isAsciiLower c || isAsciiUpper c || isDigit c || c == '-' || c == '_'</span></span>
+<span class="lineno">  233 </span>
+<span class="lineno">  234 </span>-- | @://user:pass\@@ or @://token\@@: the part before the @\@@.
+<span class="lineno">  235 </span>urlRule :: String -&gt; Maybe (String, String)
+<span class="lineno">  236 </span><span class="decl"><span class="istickedoff">urlRule s = do</span>
+<span class="lineno">  237 </span><span class="spaces">  </span><span class="istickedoff">rest &lt;- if &quot;://&quot; `isPrefixOf` s then Just (drop 3 s) else Nothing</span>
+<span class="lineno">  238 </span><span class="spaces">  </span><span class="istickedoff">let (info, r1) = break (`elem` (&quot;/?#@ \t\n\r\&quot;'&lt;&gt;&quot; :: String)) rest</span>
+<span class="lineno">  239 </span><span class="spaces">  </span><span class="istickedoff">case r1 of</span>
+<span class="lineno">  240 </span><span class="spaces">    </span><span class="istickedoff">('@' : r2) | <span class="tickonlytrue">not (null info) &amp;&amp; info /= mark</span> -&gt; Just (&quot;://&quot; ++ mark ++ &quot;@&quot;, r2)</span>
+<span class="lineno">  241 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; Nothing</span></span>
+
+</pre>
+</body>
+</html>

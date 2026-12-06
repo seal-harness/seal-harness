@@ -1,0 +1,167 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE LambdaCase #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>-- | 'UntrustedExecBackend' — a smart-constructed type that can ONLY be
+<span class="lineno">    4 </span>-- built from an 'Ssh' backend (spec 4). A local container/VM shares the
+<span class="lineno">    5 </span>-- harness kernel and does NOT count as remote (spec 2 sharpening), so
+<span class="lineno">    6 </span>-- 'Container' cannot produce this type either.
+<span class="lineno">    7 </span>--
+<span class="lineno">    8 </span>-- This is the type the remote-only arm of 'selectUntrustedBackend' returns;
+<span class="lineno">    9 </span>-- the dispatcher's full-sum selection is 'selectExecBackend' (4a-T2), which
+<span class="lineno">   10 </span>-- also yields the 'EbLocal' arm. 'UntrustedExecBackend' is the
+<span class="lineno">   11 </span>-- type-guaranteed &quot;this came from SSH&quot; proof.
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- == What moved out of this module
+<span class="lineno">   14 </span>--
+<span class="lineno">   15 </span>-- 'UntrustedExecConfig' used to carry both the mode /and/ the resolved remote
+<span class="lineno">   16 </span>-- 'SshConfig'. The coordinates now live in @machines.toml@ as named machines
+<span class="lineno">   17 </span>-- ('Seal.Config.Machines'), so all that is left here is the mode — which is
+<span class="lineno">   18 </span>-- what 'allow_localhost' resolves to ('Seal.Config.Security').
+<span class="lineno">   19 </span>module Seal.Tools.Exec.Untrusted
+<span class="lineno">   20 </span>  ( UntrustedExecBackend
+<span class="lineno">   21 </span>  , mkUntrustedExecBackend
+<span class="lineno">   22 </span>  , untrustedBackendSshConfig
+<span class="lineno">   23 </span>  , UntrustedExecConfig (..)
+<span class="lineno">   24 </span>  , selectUntrustedBackend
+<span class="lineno">   25 </span>  , selectExecBackend
+<span class="lineno">   26 </span>  , enforceRemoteOnly
+<span class="lineno">   27 </span>  ) where
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>import Data.Text (Text)
+<span class="lineno">   30 </span>import Seal.Tools.Exec.Types
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>-- | A backend that untrusted dispatch is allowed to run through. Smart-
+<span class="lineno">   33 </span>-- constructed so it can ONLY come from an 'Ssh' backend (spec §4). A local
+<span class="lineno">   34 </span>-- container/VM shares the harness kernel and does NOT count as remote
+<span class="lineno">   35 </span>-- (spec §2 sharpening), so 'Container' cannot produce this type either.
+<span class="lineno">   36 </span>newtype UntrustedExecBackend = UntrustedExecBackend SshConfig
+<span class="lineno">   37 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>-- | The only way to obtain an 'UntrustedExecBackend' is to hand in an
+<span class="lineno">   40 </span>-- 'Ssh' 'TerminalBackend'. Local/Tmux/Container all fail with the
+<span class="lineno">   41 </span>-- appropriate 'ExecError'.
+<span class="lineno">   42 </span>mkUntrustedExecBackend :: TerminalBackend -&gt; Either ExecError UntrustedExecBackend
+<span class="lineno">   43 </span><span class="decl"><span class="istickedoff">mkUntrustedExecBackend = \case</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">TbSsh cfg       -&gt; Right <span class="nottickedoff">(UntrustedExecBackend cfg)</span></span>
+<span class="lineno">   45 </span><span class="spaces">  </span><span class="istickedoff">TbLocal         -&gt; Left ExecLocalNotPermittedForUntrusted</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">TbTmux _       -&gt; Left ExecNotImplemented</span>
+<span class="lineno">   47 </span><span class="spaces">  </span><span class="istickedoff">TbContainer _  -&gt; Left ExecNotImplemented</span></span>
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>-- | The startup check for the @remote-only-untrusted@ Cabal flag (spec 3
+<span class="lineno">   50 </span>-- Layer B). A hardened binary has no local untrusted executor, so
+<span class="lineno">   51 </span>-- @allow_localhost = true@ is a configuration it cannot honour: boot must
+<span class="lineno">   52 </span>-- refuse rather than start and then fail every local call.
+<span class="lineno">   53 </span>--
+<span class="lineno">   54 </span>-- __The input is the resolved, total config — not a @Maybe@.__ The previous
+<span class="lineno">   55 </span>-- shape took a @Maybe@-collapsed 'UntrustedExecConfig' that was 'Nothing' in
+<span class="lineno">   56 </span>-- exactly the state this check exists to reject: an absent
+<span class="lineno">   57 </span>-- @[untrusted_execution]@ section, which defaults to @allow_localhost =
+<span class="lineno">   58 </span>-- true@. A check whose input cannot express the forbidden state cannot fire,
+<span class="lineno">   59 </span>-- which is why this had no call site. 'untrustedExecConfigFromSecurity' is
+<span class="lineno">   60 </span>-- now total ('Seal.Config.Security'), so the forbidden state is representable
+<span class="lineno">   61 </span>-- here and the check can do its job.
+<span class="lineno">   62 </span>--
+<span class="lineno">   63 </span>-- Pure, so the startup check is testable without booting.
+<span class="lineno">   64 </span>enforceRemoteOnly :: UntrustedExecConfig -&gt; Either Text ()
+<span class="lineno">   65 </span><span class="decl"><span class="istickedoff">enforceRemoteOnly cfg</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">| uecAllowLocalhost cfg = Left <span class="nottickedoff">hardenedBuildMessage</span></span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>             = Right ()</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">hardenedBuildMessage =</span></span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&quot;remote-only-untrusted build: allow_localhost = true is rejected &quot;</span></span>
+<span class="lineno">   71 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;(the local executor is absent from this binary). Set &quot;</span></span>
+<span class="lineno">   72 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;allow_localhost = false in ~/.seal/security.toml, or use a &quot;</span></span>
+<span class="lineno">   73 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;default build.&quot;</span></span></span>
+<span class="lineno">   74 </span>
+<span class="lineno">   75 </span>-- | Recover the 'SshConfig' from an 'UntrustedExecBackend' (the remote
+<span class="lineno">   76 </span>-- executor in 4g consumes this).
+<span class="lineno">   77 </span>untrustedBackendSshConfig :: UntrustedExecBackend -&gt; SshConfig
+<span class="lineno">   78 </span><span class="decl"><span class="nottickedoff">untrustedBackendSshConfig (UntrustedExecBackend cfg) = cfg</span></span>
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   81 </span>-- UntrustedExecConfig + the two pure select functions (4a-T2)
+<span class="lineno">   82 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>-- | The untrusted-execution configuration the pure select functions consume.
+<span class="lineno">   85 </span>-- Exactly one field, and it is the operator's @allow_localhost@ decision.
+<span class="lineno">   86 </span>--
+<span class="lineno">   87 </span>-- There is no separate @local@/@remote@ mode any more: the two were the same
+<span class="lineno">   88 </span>-- fact spelled two ways, and the @Bool@ is the one the config file actually
+<span class="lineno">   89 </span>-- holds. Keeping both invited the bug design 8 records — a selector that read
+<span class="lineno">   90 </span>-- the mode as &quot;may this target run at all&quot;, refusing every remote machine
+<span class="lineno">   91 </span>-- under the default. @allow_localhost@ gates @local@ and nothing else.
+<span class="lineno">   92 </span>--
+<span class="lineno">   93 </span>-- It also no longer carries a remote 'SshConfig'. With named machines there is
+<span class="lineno">   94 </span>-- no single remote, so a field claiming to be /the/ remote could only be wrong;
+<span class="lineno">   95 </span>-- per-call machine resolution ('Seal.Tools.Exec.Machine') picks a target now.
+<span class="lineno">   96 </span>newtype UntrustedExecConfig = UntrustedExecConfig
+<span class="lineno">   97 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">uecAllowLocalhost</span></span></span> :: Bool
+<span class="lineno">   98 </span>  }
+<span class="lineno">   99 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>-- | The spec's @selectUntrustedBackend@, narrowed to the remote arm.
+<span class="lineno">  102 </span>-- Returns 'Right' ONLY when the backend is an 'Ssh' one. NEVER yields a
+<span class="lineno">  103 </span>-- local-capable backend — the 'UntrustedExecBackend' type is Ssh-only by
+<span class="lineno">  104 </span>-- construction.
+<span class="lineno">  105 </span>--
+<span class="lineno">  106 </span>-- @allow_localhost@ does not gate this function. It is the remote-only
+<span class="lineno">  107 </span>-- selector, so a local handle is never its answer regardless of the flag; the
+<span class="lineno">  108 </span>-- flag's job is to decide whether @MtLocal@ is offered at all, which happens
+<span class="lineno">  109 </span>-- in resolution ('Seal.Config.Machines.resolveMachines') and in the
+<span class="lineno">  110 </span>-- full-sum selector below.
+<span class="lineno">  111 </span>selectUntrustedBackend
+<span class="lineno">  112 </span>  :: UntrustedExecConfig -&gt; TerminalBackend -&gt; Either ExecError UntrustedExecBackend
+<span class="lineno">  113 </span><span class="decl"><span class="istickedoff">selectUntrustedBackend _cfg = \case</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">TbSsh cfg'     -&gt; mkUntrustedExecBackend (TbSsh <span class="nottickedoff">cfg'</span>)</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">TbLocal        -&gt; Left ExecLocalNotPermittedForUntrusted</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">TbTmux _       -&gt; Left <span class="nottickedoff">ExecNotImplemented</span></span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">TbContainer _  -&gt; Left <span class="nottickedoff">ExecNotImplemented</span></span></span>
+<span class="lineno">  118 </span>
+<span class="lineno">  119 </span>-- | The full-sum selector: what does this target become?
+<span class="lineno">  120 </span>--
+<span class="lineno">  121 </span>-- __The corrected truth table__ (design 8 step 2). Revision 1's table gated
+<span class="lineno">  122 </span>-- remote machines on the local/remote mode, which refused *every* machine
+<span class="lineno">  123 </span>-- under the default configuration. @allow_localhost@ gates @MtLocal@ and
+<span class="lineno">  124 </span>-- nothing else:
+<span class="lineno">  125 </span>--
+<span class="lineno">  126 </span>-- @
+<span class="lineno">  127 </span>--   target    | allow_localhost = true | false
+<span class="lineno">  128 </span>--   ----------+------------------------+--------------------------------------
+<span class="lineno">  129 </span>--   MtLocal   | EbLocal                | Left ExecLocalNotPermittedForUntrusted
+<span class="lineno">  130 </span>--   MtSsh c   | EbRemote c             | EbRemote c
+<span class="lineno">  131 </span>-- @
+<span class="lineno">  132 </span>--
+<span class="lineno">  133 </span>-- The property this gives: 'MtLocal' under a false flag is never 'EbLocal',
+<span class="lineno">  134 </span>-- and 'MtSsh' is never 'EbLocal'. Both are asserted in
+<span class="lineno">  135 </span>-- @Seal.Tools.Exec.UntrustedSpec@.
+<span class="lineno">  136 </span>selectExecBackend
+<span class="lineno">  137 </span>  :: UntrustedExecConfig -&gt; TerminalBackend -&gt; Either ExecError ExecBackend
+<span class="lineno">  138 </span><span class="decl"><span class="istickedoff">selectExecBackend cfg = \case</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">TbLocal        | uecAllowLocalhost cfg -&gt; Right <span class="nottickedoff">(EbLocal mkLocalExecHandlePlaceholder)</span></span>
+<span class="lineno">  140 </span><span class="spaces">                 </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>             -&gt; Left ExecLocalNotPermittedForUntrusted</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">TbSsh sshCfg   -&gt; Right (EbRemote sshCfg)</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">TbTmux _       -&gt; Left ExecNotImplemented</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">TbContainer _  -&gt; Left ExecNotImplemented</span></span>
+<span class="lineno">  144 </span>
+
+</pre>
+</body>
+</html>

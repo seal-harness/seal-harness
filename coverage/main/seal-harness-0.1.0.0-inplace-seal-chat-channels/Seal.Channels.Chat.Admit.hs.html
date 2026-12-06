@@ -1,0 +1,94 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Admission control for inbound chat-channel messages.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- The single place that decides whether a message from a given sender is
+<span class="lineno">    5 </span>-- allowed to enter the harness. Both live adapters
+<span class="lineno">    6 </span>-- ('Seal.Channels.Chat.Signal', 'Seal.Channels.Chat.Telegram') call this from
+<span class="lineno">    7 </span>-- their reader loop, so the two channels cannot drift apart.
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- Why this exists: @allow_from@ was parsed, validated, threaded all the way to
+<span class="lineno">   10 </span>-- the channel and then never read. 'Seal.Gateway.Types.AllowList.isAllowed'
+<span class="lineno">   11 </span>-- had no production call site at all, so every sender was processed as if
+<span class="lineno">   12 </span>-- allow-listed, and one message permanently retargeted the channel's replies
+<span class="lineno">   13 </span>-- into that sender's chat (issue #332).
+<span class="lineno">   14 </span>--
+<span class="lineno">   15 </span>-- The decision is deliberately a pure function over the allow-list and the
+<span class="lineno">   16 </span>-- sender identity, so it is testable without a platform and so the caller
+<span class="lineno">   17 </span>-- cannot accidentally check it after mutating state: the adapters consult it
+<span class="lineno">   18 </span>-- /before/ writing the reply target.
+<span class="lineno">   19 </span>module Seal.Channels.Chat.Admit
+<span class="lineno">   20 </span>  ( Admission (..)
+<span class="lineno">   21 </span>  , admission
+<span class="lineno">   22 </span>  , describeRejection
+<span class="lineno">   23 </span>  ) where
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>import Data.Text (Text)
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>import Seal.Gateway.Types.AllowList (AllowList (..), isAllowed)
+<span class="lineno">   28 </span>import Seal.Gateway.Types.MessageSource (UserId, userIdText)
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>-- | The outcome of the admission decision.
+<span class="lineno">   31 </span>data Admission
+<span class="lineno">   32 </span>  = Admitted
+<span class="lineno">   33 </span>  | -- | @allow_from@ is a non-empty list and the transport reported no sender
+<span class="lineno">   34 </span>    -- identity. An unidentifiable sender is not an allow-listed sender, so
+<span class="lineno">   35 </span>    -- this fails closed.
+<span class="lineno">   36 </span>    RejectedNoIdentity
+<span class="lineno">   37 </span>  | -- | @allow_from@ is a non-empty list and the sender is not on it.
+<span class="lineno">   38 </span>    RejectedNotAllowed
+<span class="lineno">   39 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   40 </span>
+<span class="lineno">   41 </span>-- | Decide whether a message from @mSender@ may be processed under @allow@.
+<span class="lineno">   42 </span>--
+<span class="lineno">   43 </span>-- An absent or empty @allow_from@ ('AllowAll') admits everyone — that is the
+<span class="lineno">   44 </span>-- long-standing meaning of the field, and changing it would silently lock out
+<span class="lineno">   45 </span>-- every deployment whose config predates enforcement.
+<span class="lineno">   46 </span>admission :: AllowList UserId -&gt; Maybe UserId -&gt; Admission
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">admission AllowAll _ = Admitted</span>
+<span class="lineno">   48 </span><span class="spaces"></span><span class="istickedoff">admission (AllowOnly _) Nothing = RejectedNoIdentity</span>
+<span class="lineno">   49 </span><span class="spaces"></span><span class="istickedoff">admission allow@(AllowOnly _) (Just uid)</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">| isAllowed uid allow = Admitted</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>           = RejectedNotAllowed</span></span>
+<span class="lineno">   52 </span>
+<span class="lineno">   53 </span>-- | The operator-visible one-line record of a rejection, or 'Nothing' when the
+<span class="lineno">   54 </span>-- message was admitted (nothing to report).
+<span class="lineno">   55 </span>--
+<span class="lineno">   56 </span>-- Carries the channel and the sender identity — needed to tell a
+<span class="lineno">   57 </span>-- misconfigured deployment from a probing stranger — and deliberately never
+<span class="lineno">   58 </span>-- the message body, which may carry anything. The reason is included so the
+<span class="lineno">   59 </span>-- two failure modes are distinguishable in a log: a sender that is present
+<span class="lineno">   60 </span>-- but not allowed, versus a transport that reported no identity at all.
+<span class="lineno">   61 </span>describeRejection :: Text -&gt; Maybe UserId -&gt; Admission -&gt; Maybe Text
+<span class="lineno">   62 </span><span class="decl"><span class="istickedoff">describeRejection _         _    Admitted = Nothing</span>
+<span class="lineno">   63 </span><span class="spaces"></span><span class="istickedoff">describeRejection channel mUid reason = Just $</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">&quot;[channel] rejected message from &quot; &lt;&gt; who &lt;&gt; &quot; on &quot; &lt;&gt; channel &lt;&gt; &quot; (&quot; &lt;&gt; why &lt;&gt; &quot;)&quot;</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   66 </span><span class="spaces">    </span><span class="istickedoff">who = maybe &quot;unknown sender&quot; userIdText mUid</span>
+<span class="lineno">   67 </span><span class="spaces">    </span><span class="istickedoff">-- Total by construction: 'Admitted' returned 'Nothing' above, so the only</span>
+<span class="lineno">   68 </span><span class="spaces">    </span><span class="istickedoff">-- reachable forms here are the two rejections.</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff">why = case reason of</span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff">RejectedNoIdentity   -&gt; &quot;no sender identity&quot;</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">RejectedNotAllowed   -&gt; &quot;not on allow_from&quot;</span></span>
+
+</pre>
+</body>
+</html>

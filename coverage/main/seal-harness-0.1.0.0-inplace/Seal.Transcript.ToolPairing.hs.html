@@ -1,0 +1,85 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE PatternSynonyms #-}
+<span class="lineno">    3 </span>-- | Closing tool calls that never got a result, in the request sent to the
+<span class="lineno">    4 </span>-- provider.
+<span class="lineno">    5 </span>--
+<span class="lineno">    6 </span>-- A turn that ends while one of its tool calls is still running (the
+<span class="lineno">    7 </span>-- gateway is restarted while a question waits for its answer, or the
+<span class="lineno">    8 </span>-- dispatch throws) leaves the assistant's tool use in @conversation.jsonl@
+<span class="lineno">    9 </span>-- with no tool result after it. OpenAI-compatible endpoints and Anthropic
+<span class="lineno">   10 </span>-- refuse a request with such a call (HTTP 400), so without a repair every
+<span class="lineno">   11 </span>-- later turn of the session fails.
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- 'closeOpenToolCalls' is applied to the outgoing request only: the
+<span class="lineno">   14 </span>-- transcript stays append-only and unchanged, and the result it adds says
+<span class="lineno">   15 </span>-- truthfully that the tool never finished.
+<span class="lineno">   16 </span>module Seal.Transcript.ToolPairing
+<span class="lineno">   17 </span>  ( closeOpenToolCalls
+<span class="lineno">   18 </span>  , unfinishedToolText
+<span class="lineno">   19 </span>  ) where
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>import Data.List (nub)
+<span class="lineno">   22 </span>import Data.Set qualified as Set
+<span class="lineno">   23 </span>import Data.Text (Text)
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>import Seal.Core.Types (ToolCallId)
+<span class="lineno">   26 </span>import Seal.Providers.Class
+<span class="lineno">   27 </span>  ( ContentBlock (..), Message (..), Role (..), pattern Message, ToolResultPart (..) )
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>-- | The error result given to a tool call that never finished.
+<span class="lineno">   30 </span>unfinishedToolText :: Text
+<span class="lineno">   31 </span><span class="decl"><span class="istickedoff">unfinishedToolText = &quot;The turn ended before this tool finished.&quot;</span></span>
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>-- | Give every tool use without a result an error result, in the user
+<span class="lineno">   34 </span>-- message right after its assistant message (inserting one when the next
+<span class="lineno">   35 </span>-- message is not a user message). Results come before the user's other
+<span class="lineno">   36 </span>-- blocks, as providers expect. A conversation whose tool uses are all
+<span class="lineno">   37 </span>-- answered is returned unchanged, and the function is idempotent.
+<span class="lineno">   38 </span>closeOpenToolCalls :: [Message] -&gt; [Message]
+<span class="lineno">   39 </span><span class="decl"><span class="istickedoff">closeOpenToolCalls = \case</span>
+<span class="lineno">   40 </span><span class="spaces">  </span><span class="istickedoff">[] -&gt; []</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">(m : rest)</span>
+<span class="lineno">   42 </span><span class="spaces">    </span><span class="istickedoff">| msgRole m == Assistant, ids@(_ : _) &lt;- toolUseIds m -&gt; case rest of</span>
+<span class="lineno">   43 </span><span class="spaces">        </span><span class="istickedoff">(n : rest') | msgRole n == User -&gt;</span>
+<span class="lineno">   44 </span><span class="spaces">          </span><span class="istickedoff">let answered = Set.fromList [ i | CbToolResult i _ _ &lt;- msgContent n ]</span>
+<span class="lineno">   45 </span><span class="spaces">              </span><span class="istickedoff">missing = filter (`Set.notMember` answered) ids</span>
+<span class="lineno">   46 </span><span class="spaces">              </span><span class="istickedoff">blocks = msgContent n</span>
+<span class="lineno">   47 </span><span class="spaces">              </span><span class="istickedoff">n' | null missing = n</span>
+<span class="lineno">   48 </span><span class="spaces">                 </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = n { msgContent =</span>
+<span class="lineno">   49 </span><span class="spaces">                     </span><span class="istickedoff">[ b | b@CbToolResult{} &lt;- blocks ]</span>
+<span class="lineno">   50 </span><span class="spaces">                       </span><span class="istickedoff">&lt;&gt; map unfinished missing</span>
+<span class="lineno">   51 </span><span class="spaces">                       </span><span class="istickedoff">&lt;&gt; [ b | b &lt;- blocks, not (isResult b) ] }</span>
+<span class="lineno">   52 </span><span class="spaces">          </span><span class="istickedoff">in m : n' : closeOpenToolCalls rest'</span>
+<span class="lineno">   53 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; m : Message User (map unfinished ids) : closeOpenToolCalls rest</span>
+<span class="lineno">   54 </span><span class="spaces">    </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; m : closeOpenToolCalls rest</span>
+<span class="lineno">   55 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   56 </span><span class="spaces">    </span><span class="istickedoff">toolUseIds msg = nub [ i | CbToolUse i _ _ &lt;- msgContent msg ]</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="istickedoff">isResult = \case</span>
+<span class="lineno">   58 </span><span class="spaces">      </span><span class="istickedoff">CbToolResult{} -&gt; True</span>
+<span class="lineno">   59 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; False</span></span>
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>unfinished :: ToolCallId -&gt; ContentBlock
+<span class="lineno">   62 </span><span class="decl"><span class="istickedoff">unfinished i = CbToolResult i [TrpText unfinishedToolText] True</span></span>
+
+</pre>
+</body>
+</html>
