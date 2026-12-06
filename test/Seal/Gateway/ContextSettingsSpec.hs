@@ -119,13 +119,39 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
     (okCode, okBody) <- put env (A.object ["warnAtPercent" A..= (60 :: Int)])
     okCode `shouldBe` 200
     field "warnAtPercent" okBody `shouldBe` Just (A.Number 60)
+    -- The response must be the FULL settings JSON, not just the value: the
+    -- page does state.put(r.value) and renders defaults and bounds from it.
+    field "defaults" okBody `shouldBe` Just (A.object ["warnAtPercent" A..= (80 :: Int)])
+    field "bounds" okBody
+      `shouldBe` Just (A.object [ "warnAtPercent" A..= A.object
+                   [ "min" A..= (1 :: Int), "max" A..= (100 :: Int) ] ])
     Right cfg <- loadRuntimeConfig (configFilePath (atePaths env))
     resolveContextThreshold cfg `shouldBe` (60, [])
 
-    (badCode, _) <- put env (A.object ["warnAtPercent" A..= (101 :: Int)])
-    badCode `shouldBe` 400
-    Right cfg2 <- loadRuntimeConfig (configFilePath (atePaths env))
-    resolveContextThreshold cfg2 `shouldBe` (60, [])
+    -- Every refusal kind leaves the file alone. Checked for each, not just one:
+    -- a write-on-refusal for a single input kind would otherwise go unnoticed.
+    mapM_ (\bad -> do
+      (badCode, _) <- put env bad
+      badCode `shouldBe` 400
+      Right unchanged <- loadRuntimeConfig (configFilePath (atePaths env))
+      resolveContextThreshold unchanged `shouldBe` (60, []))
+      [ A.object ["warnAtPercent" A..= (0 :: Int)]
+      , A.object ["warnAtPercent" A..= (101 :: Int)]
+      , A.object ["warnAtPercent" A..= (60.5 :: Double)]
+      , A.object ["warnAtPercent" A..= ("60" :: Text)]
+      , A.object ["nope" A..= (60 :: Int)]
+      ]
+
+    -- PUT null removes the key, leaving the default in effect.
+    (clearCode, clearBody) <- put env (A.object ["warnAtPercent" A..= A.Null])
+    clearCode `shouldBe` 200
+    field "warnAtPercent" clearBody `shouldBe` Just (A.Number 80)
+    Right cleared <- loadRuntimeConfig (configFilePath (atePaths env))
+    rcContext cleared `shouldBe` Nothing
+    resolveContextThreshold cleared `shouldBe` (80, [])
+    -- And the file no longer mentions the section at all.
+    fileText <- TIO.readFile (configFilePath (atePaths env))
+    fileText `shouldSatisfy` not . T.isInfixOf "warn_at_percent"
 
     seen <- newIORef ([] :: [ChangedArea])
     let sid = either (error . show) id (mkSessionId "changes")
@@ -143,8 +169,11 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
 
     -- An unparseable file is refused rather than shown as defaults.
     TIO.writeFile (configFilePath (atePaths env)) "[context]\nwarn_at_percent = 60.5\n"
-    (unreadableCode, _) <- getSettings env
+    (unreadableCode, unreadableBody) <- getSettings env
     unreadableCode `shouldBe` 503
+    -- The CODE, not just the status: the page switches on it to show its
+    -- fixed sentence, so asserting only 503 would let it drift.
+    field "code" unreadableBody `shouldBe` Just (A.String "settings_unreadable")
 
 isLeftWith :: Text -> Either Text a -> Bool
 isLeftWith needle = \case
