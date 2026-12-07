@@ -66,15 +66,14 @@ export async function chooseModel(page: Page, provider: string, model: string): 
 /**
  * First-run setup through the app, as a person does it (01-setup.spec.ts
  * checks each step; this only gets through them), then the signed-in state
- * saved for the worker's tests. The tests start from today's app unless they
- * ask for the new one, so that choice is remembered in the saved state too.
+ * saved for the worker's tests.
  */
 async function setUp(browser: Browser, gateway: Gateway): Promise<string> {
   const context = await browser.newContext({ baseURL: gateway.url })
   try {
     const page = await context.newPage()
     await addVirtualPasskey(page)
-    await page.goto(`/?ui=new#enroll=${await enrollmentToken()}`)
+    await page.goto(`/#enroll=${await enrollmentToken()}`)
     await page.getByRole('button', { name: 'Register a passkey' }).click({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 20_000 })
     await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
@@ -84,8 +83,6 @@ async function setUp(browser: Browser, gateway: Gateway): Promise<string> {
     await page.getByRole('button', { name: 'Finish setup' }).click()
     await page.getByRole('button', { name: 'Open Seal without sending' }).click({ timeout: 20_000 })
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
-    await page.goto('/?ui=old')
-    await expect(page.getByText('Active Tabs').first()).toBeVisible({ timeout: 15_000 })
     const authFile = join(gateway.home, 'auth.json')
     await context.storageState({ path: authFile })
     return authFile

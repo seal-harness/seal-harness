@@ -35,7 +35,7 @@ const transcript = (page: Page) => page.getByRole('region', { name: 'Messages' }
 test('a session opens at the first position, and a turn reads as a conversation there', async ({ page }) => {
   // A turn that ran several tools, so there is work to fold.
   const id = await session(page, 'tool: read the failing test')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
   await expect(t).toContainText('read the failing test', { timeout: 15_000 })
 
@@ -59,7 +59,7 @@ test('a session opens at the first position, and a turn reads as a conversation 
 
 test('position 2 adds every reply and one line per step; position 3 adds inputs and results', async ({ page }) => {
   const id = await session(page, 'tool: look around')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
   await expect(t).toContainText('look around', { timeout: 15_000 })
 
@@ -81,7 +81,7 @@ test('position 2 adds every reply and one line per step; position 3 adds inputs 
 
 test('a position chosen by the reader is remembered after a reload', async ({ page }) => {
   const id = await session(page, 'Cache the provider model list')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await expect(transcript(page)).toContainText('Cache the provider model list', { timeout: 15_000 })
   expect(await detailPosition(page)).toBe(1)
 
@@ -93,7 +93,7 @@ test('a position chosen by the reader is remembered after a reload', async ({ pa
 
   // And it applies to another session too: one level for the reader.
   const other = await session(page, 'another session entirely')
-  await page.goto(`/sessions/${other}?ui=new`)
+  await page.goto(`/sessions/${other}`)
   await expect(transcript(page)).toContainText('another session entirely', { timeout: 15_000 })
   expect(await detailPosition(page)).toBe(3)
 })
@@ -101,7 +101,7 @@ test('a position chosen by the reader is remembered after a reload', async ({ pa
 test('the questions, notes and failures stay visible at every position', async ({ page }) => {
   // The rows the level never folds: an event the reader is a party to, not detail.
   const id = await session(page, 'tool: ask me something')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
   await expect(t).toContainText('ask me something', { timeout: 15_000 })
   for (const position of [1, 3]) {

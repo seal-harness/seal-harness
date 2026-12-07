@@ -95,7 +95,7 @@ jobs:
       # The frontend's fast checks run before the long build, so a type error,
       # a lint finding or a failing unit test is reported in about a minute.
       # `npm test` = exact-pin check, oxlint (+ its self-test), then the
-      # core, ui and old unit groups.
+      # core and ui unit groups.
       - name: Frontend types, lint and unit tests
         run: nix develop --command bash -c 'cd frontend && npm ci --prefer-offline && npx tsc -p . && npm test'
 
@@ -173,6 +173,15 @@ jobs:
           # Prove the installed binary actually starts: it must resolve the
           # libs it ships beside itself.
           "$TMP/bin/seal" --help > /dev/null
+      # The design agents ship as prose that other agents follow, so a stale
+      # copy in the start/ skill silently teaches an outdated standard, and a
+      # stale fixture seal.css scores visual reviews against a house language
+      # the app no longer has. Both are cheap to assert and invisible by eye.
+      - name: Agent definitions and fixture stylesheet are in sync
+        run: |
+          make check-agents
+          cmp frontend/src/styles/seal.css frontend/e2e/fixtures/seal.css
+
       # hlint is a documented requirement (`make check`) that CI did not
       # previously enforce. See issue #7.
       - name: Lint (hlint)

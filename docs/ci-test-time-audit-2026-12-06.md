@@ -220,11 +220,8 @@ The two `vite build`s produce the same `frontend/dist`. Building once and
 reusing it saves one full Vite build. Small (the frontend steps are 54 s + 36 s
 in total) but free.
 
-Related: the `old` project in `vitest.config.ts` is the previous app, which
-`AGENTS.md` says is kept only "until it is deleted" and "never extended". 45
-test files / ~19.9k lines still run in every gate. If `?ui=old` is still load-
-bearing that's justified; if the retirement plan is real, that is ~19.9k lines
-of test to remove alongside the app, not before it.
+Done (issue #422): the `old` project and the previous app are gone — 47 test
+files / 21,127 lines removed from every gate, alongside the app itself.
 
 ---
 
@@ -309,8 +306,8 @@ Ranked by (minutes saved) ÷ (risk × effort):
 5. **Path-filter the browser/e2e/visual layers** — ~5 min on backend PRs.
 6. **Move hlint to a parallel matrix job** — ~3 min.
 7. **Single frontend build reused by e2e + visual** — ~1 min.
-8. *(Later, separately)* Consolidate the Phase capstone specs; retire the
-   `old` vitest project with the old app.
+8. *(Done, #422)* The `old` vitest project was retired with the old app.
+   Consolidating the Phase capstone specs is still open.
 
 Steps 1–5 turn an 87-minute gate into roughly **20–25 minutes** without
 removing a single test. That is the outcome worth having.

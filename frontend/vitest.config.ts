@@ -7,7 +7,6 @@ import viteConfig from './vite.config'
 // wait fails fast instead of stretching the run):
 // - core: the new app's core, in Node. Any DOM use there fails the test.
 // - ui: the new app's screens (src/ui, src/app), in jsdom.
-// - old: the old app, in jsdom, until it is deleted. Never extended.
 // - browser: real Chromium and WebKit. Defined only when asked for by name
 //   (`npm run test:browser`), so a plain run never starts a browser.
 const args = process.argv
@@ -36,22 +35,9 @@ const ui = {
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test-setup.ts'],
-    include: ['src/{ui,app}/**/*.test.{ts,tsx}', 'src/chooseUi.test.ts', 'src/styles/**/*.test.ts'],
+    include: ['src/{ui,app}/**/*.test.{ts,tsx}', 'src/styles/**/*.test.ts'],
     exclude: [browserTests, '**/node_modules/**'],
     testTimeout: 2000,
-  },
-}
-
-const old = {
-  extends: true,
-  test: {
-    name: 'old',
-    environment: 'jsdom',
-    globals: true,
-    setupFiles: ['./src/test-setup.ts'],
-    include: ['src/{components,hooks,lib,proto,test,__tests__}/**/*.test.{ts,tsx}'],
-    exclude: [browserTests, '**/node_modules/**'],
-    testTimeout: 5000,
   },
 }
 
@@ -77,10 +63,10 @@ export default mergeConfig(
   defineConfig({
     test: {
       passWithNoTests: true,
-      projects: wantsBrowser ? [core, ui, old, browser] : [core, ui, old],
+      projects: wantsBrowser ? [core, ui, browser] : [core, ui],
       // `npm run coverage`: the new app only, measured by the core and ui
-      // groups. The old app is not measured; neither is the browser group,
-      // which proves much of src/ui. Targets: src/core 95 on every figure,
+      // groups. The browser group is not measured, though it proves much of
+      // src/ui. Targets: src/core 95 on every figure,
       // src/ui 80 % of lines. The thresholds are today's figures rounded
       // down, so coverage can only rise; raise them as it does.
       coverage: {

@@ -68,9 +68,11 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const head = main?.querySelector('.page-head')
     const pill = head?.querySelector('.pill')
     // The title's own button is the title, read below; the chat channel's Copy belongs to the tab, not the state.
-    // The detail control is a view setting this tab holds, like the reading place: it says nothing about the
-    // session, so it is not one of the head's facts.
-    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1, .chat-address, .detail-scale')).map((b) => {
+    // The detail control (1 of 3 …) is this tab's own reading preference, like the reading place:
+    // it says nothing about the session, and reading it here made every view disagree with every
+    // other by three buttons. Selected by its role and name, not a class, so a restyle cannot
+    // silently put the buttons back into the facts.
+    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1, .chat-address, [role="group"][aria-label="Detail, less to more"]')).map((b) => {
       // The Files button carries "open" while the panel is open: that is this tab's own layout.
       const name = fold(b.childNodes.length ? Array.from(b.childNodes).filter((n) => !(n instanceof Element && n.classList.contains('t-meta'))).map((n) => n.textContent).join('') : b.textContent)
       return b.disabled ? `${name} (off)` : name
@@ -240,7 +242,7 @@ export async function expectListFollowsHead(page: Page, id: string, timeout = 1_
 
 /** Opens the session in a page (the new app). */
 export async function openSession(page: Page, id: string): Promise<void> {
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await settled(page)
 }
 

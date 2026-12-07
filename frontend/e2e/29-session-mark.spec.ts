@@ -44,7 +44,7 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext({ baseURL: gw.url })
   page = await context.newPage()
   // First-run setup without a passkey: a vault and the Ollama stand-in.
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
   await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
@@ -65,7 +65,7 @@ test('a Done mark survives a reload, a gateway restart, and shows in a second cl
   const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
   const id = created.session_id as string
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'hello' } })).ok()).toBe(true)
-  await page.goto(`/?ui=new&session=${id}`)
+  await page.goto(`/?session=${id}`)
   await expect(row(page, id)).toBeVisible({ timeout: 20_000 })
 
   await markDone(page, id)
@@ -78,13 +78,13 @@ test('a Done mark survives a reload, a gateway restart, and shows in a second cl
   // 2. A RESTART: this is what proves the mark is on disk, not in memory.
   await gw.kill()
   await gw.start()
-  await page.goto(`/?ui=new&session=${id}`)
+  await page.goto(`/?session=${id}`)
   await expect(row(page, id)).toContainText('Done', { timeout: 30_000 })
   await expect(recentHead(page)).toBeVisible()
 
   // 3. A second client: same placement, no reload needed on its side.
   const second = await context.newPage()
-  await second.goto(`/?ui=new&session=${id}`)
+  await second.goto(`/?session=${id}`)
   await expect(row(second, id)).toContainText('Done', { timeout: 20_000 })
   await expect(recentHead(second)).toBeVisible()
   await second.close()
@@ -94,7 +94,7 @@ test('a message brings a Done session back to Active tabs with a tab', async () 
   const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
   const id = created.session_id as string
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'first' } })).ok()).toBe(true)
-  await page.goto(`/?ui=new&session=${id}`)
+  await page.goto(`/?session=${id}`)
   await expect(row(page, id)).toBeVisible({ timeout: 20_000 })
   await markDone(page, id)
 
