@@ -208,7 +208,7 @@ test.describe('settings', () => {
   test('"Saved" goes as soon as the item is edited again', async ({ page }) => {
     const id = `e2e-claim-${stamp()}`
     expect((await page.request.post('/api/skills', { data: { id, group: null, description: 'Claim check', body: 'First rules' } })).ok()).toBe(true)
-    await page.goto('/settings/skills?ui=new')
+    await page.goto('/settings/skills')
     await settings(page).getByRole('region', { name: 'Skills' }).getByRole('button', { name: new RegExp(id) }).click()
     const instructions = page.getByLabel('Instructions')
     await instructions.fill('Second rules')
@@ -222,7 +222,7 @@ test.describe('settings', () => {
 
   /** Opens the Ollama provider in settings; returns its saved address. */
   async function openOllama(page: Page): Promise<string> {
-    await page.goto('/settings/providers?ui=new')
+    await page.goto('/settings/providers')
     await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
     const address = await page.getByLabel('Address').inputValue()
     expect(address).not.toBe('')
@@ -279,7 +279,7 @@ test.describe('settings', () => {
       await route.fulfill({ response: res, json: locked ? rows.map((r) => (r.name === 'openai' ? { ...r, authStatus: 'vault-locked' } : r)) : rows })
     })
     await page.route('**/api/setup/vault/reopen', (route) => { locked = false; return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
-    await page.goto('/settings/providers?ui=new')
+    await page.goto('/settings/providers')
     const list = settings(page).getByRole('region', { name: 'Providers' })
     const row = list.getByRole('button', { name: /^OpenAI/ }).first()
     await expect(row).toContainText('Vault locked')
@@ -298,7 +298,7 @@ test('a schedule\'s "On" goes once another tab switches it off', async ({ page }
   const made = await page.request.post('/api/cron', { data: { name, schedule: '0 3 * * *', prompt: 'Check the dependencies.', enabled: true } })
   expect(made.ok()).toBe(true)
   const id = ((await made.json()) as { id: string }).id
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   const row = page.getByRole('main', { name: 'Automation' }).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: new RegExp(name) })
   await expect(row).toContainText('On')
   expect((await page.request.put(`/api/cron/${id}`, { data: { enabled: false } })).ok()).toBe(true)

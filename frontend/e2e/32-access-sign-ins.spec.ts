@@ -23,13 +23,13 @@ test('removing a passkey ends the sign-in of each browser that used it; this bro
   try {
     const second = await other.newPage()
     await addVirtualPasskey(second)
-    await second.goto(`/?ui=new#enroll=${await terminalToken(gateway.home)}`)
+    await second.goto(`/#enroll=${await terminalToken(gateway.home)}`)
     await second.getByRole('button', { name: 'Register a passkey' }).click({ timeout: 20_000 })
     await expect(second.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
     expect((await second.request.get('/api/sessions')).status()).toBe(200)
     const added = (await ids(page)).find((id) => !before.includes(id))!
 
-    await page.goto('/settings/access?ui=new')
+    await page.goto('/settings/access')
     await settings(page).getByRole('region', { name: 'Passkeys' }).getByRole('button').filter({ hasText: added.slice(0, 8) }).click()
     await settings(page).getByRole('button', { name: 'Remove passkey' }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Remove passkey' }).click()
@@ -55,12 +55,12 @@ test('while access control is off, a passkey offers no sign-out and the status p
     real.checks = real.checks.map((c) => (c.id === 'access' ? { ...c, status: 'ok', code: 'access_open', data: {} } : c))
     await route.fulfill({ json: real })
   })
-  await page.goto('/settings/access?ui=new')
+  await page.goto('/settings/access')
   await settings(page).getByRole('region', { name: 'Passkeys' }).getByRole('button').filter({ hasText: 'Works here' }).first().click()
   await expect(settings(page).getByRole('button', { name: 'Remove passkey' })).toBeVisible()
   await expect(settings(page).getByText('Sign out of this browser')).toHaveCount(0)
 
-  await page.goto('/health?ui=new')
+  await page.goto('/health')
   const access = page.getByRole('main', { name: 'System health' }).getByLabel('Access', { exact: true })
   await expect(access).toContainText('Off')
   await expect(access).toContainText('Access control is off')

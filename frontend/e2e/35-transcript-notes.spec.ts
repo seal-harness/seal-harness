@@ -22,7 +22,7 @@ async function sessionWithTurn(page: Page, message: string, model?: string): Pro
 
 test('a model change is a small note after the failed turn, not an empty reply, and offers no fork', async ({ page }) => {
   const id = await sessionWithTurn(page, `fail: model note ${Date.now()}`, 'other-model')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
   await expect(t.getByRole('button', { name: 'Send again' })).toBeVisible()
   await page.locator('.composer').getByRole('combobox', { name: 'Model' }).selectOption(FAKE_MODEL)
@@ -45,7 +45,7 @@ test('a provider set up elsewhere is offered by the model picker of an open sess
   const openai = process.env.SEAL_E2E_OPENAI_URL
   if (!openai) throw new Error('SEAL_E2E_OPENAI_URL is not set; run through playwright test')
   const id = await sessionWithTurn(page, `Picker ${Date.now()}`)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const picker = page.locator('.composer').getByRole('combobox', { name: 'Model' })
   await expect(picker.locator('option', { hasText: FAKE_MODEL })).toHaveCount(1)
   const name = `picker-${Date.now().toString(36)}`
@@ -59,7 +59,7 @@ test('a provider set up elsewhere is offered by the model picker of an open sess
 
 test('a stop with nothing running is a small note, kept after a reload, and changes no reply', async ({ page }) => {
   const id = await sessionWithTurn(page, `Stop note ${Date.now()}`)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
   // Your message and the reply.
   await expect(t.getByRole('link', { name: 'Branch session from here' })).toHaveCount(2)
@@ -78,7 +78,7 @@ test('a loaded skill is its own row, named, and opens to the skill', async ({ pa
   const skill = `e2e-notes-${Date.now()}`
   expect((await page.request.post('/api/skills', { data: { id: skill, group: null, description: 'Notes for the test', body: '# Notes\n\nWrite tidy notes.' } })).ok()).toBe(true)
   const id = await sessionWithTurn(page, 'hello')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await box(page).fill(`/skill load ${skill}`)
   await page.getByRole('button', { name: 'Send', exact: true }).click()
 
@@ -94,7 +94,7 @@ test('an answer to a question can run over several lines: Shift+Enter starts a l
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'ask: Which steps?' } })).ok()).toBe(true)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const field = page.getByRole('textbox', { name: 'Your answer' })
   await field.click()
   await page.keyboard.type('first step')
@@ -111,7 +111,7 @@ test('messages from an earlier day show their date, not only the time', async ({
   const id = await sessionWithTurn(page, `Dated ${Date.now()}`)
   // Open the page two days later.
   await page.clock.setFixedTime(new Date(Date.now() + 2 * 24 * 3600 * 1000))
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const first = transcript(page).getByRole('article').first()
   await expect(first.locator('.msg-meta time')).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/)
 })

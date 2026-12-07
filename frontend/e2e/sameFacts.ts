@@ -230,7 +230,7 @@ export async function expectListFollowsHead(page: Page, id: string, timeout = 1_
 
 /** Opens the session in a page (the new app). */
 export async function openSession(page: Page, id: string): Promise<void> {
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await settled(page)
 }
 

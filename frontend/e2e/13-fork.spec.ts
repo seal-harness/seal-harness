@@ -18,7 +18,7 @@ const transcriptText = async (page: Page, id: string) =>
 
 test('Fork at a reply: a draft with the copied messages; Start fork opens the new session with them and a link back', async ({ page }) => {
   const original = await sessionWithReply(page, 'Cache the provider model list')
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
   await expect(messages).toHaveCount(2)
   // Nothing is made until the fork starts.
@@ -54,7 +54,7 @@ test('Fork at a reply: a draft with the copied messages; Start fork opens the ne
 
 test('Cancel leaves the draft without making a session', async ({ page }) => {
   const original = await sessionWithReply(page, 'Write the changelog')
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   const before = (await (await page.request.get('/api/sessions')).json()).length as number
   await page.getByRole('link', { name: 'Branch session from here' }).last().click()
   await page.getByRole('textbox', { name: 'First message to the fork' }).fill('Never sent')
@@ -65,7 +65,7 @@ test('Cancel leaves the draft without making a session', async ({ page }) => {
 
 test('Branch at a step: the fork copies the turn up to that step and its result', async ({ page }) => {
   const original = await sessionWithReply(page, 'tool: look around')
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   const t = page.getByRole('region', { name: 'Messages' })
   // Wait for the whole turn: the reply after the steps.
   await expect(t.getByRole('article').filter({ hasText: 'Tools used.' })).toHaveCount(1)
@@ -90,7 +90,7 @@ test('Branch at a step: the fork copies the turn up to that step and its result'
 
 test('A fork of a long session opens at its end, where the fork starts', async ({ page }) => {
   const original = await sessionWithReply(page, Array.from({ length: 120 }, (_, i) => `Line ${i}`).join('\n\n'))
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   await page.getByRole('link', { name: 'Branch session from here' }).last().click()
   await expect(page.getByRole('separator', { name: 'The fork starts here' })).toBeInViewport()
   await expect(page.getByRole('note')).toBeInViewport()

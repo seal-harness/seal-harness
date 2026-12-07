@@ -30,9 +30,9 @@ test('a large tool result opens as a preview and loads the rest in parts', async
     else if (url.pathname === `/api/sessions/${id}/transcript`) loads.push(url.search)
   })
   // The app has met the server once, so it knows to ask for previews from the first load on.
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
 
   const messages = page.getByRole('region', { name: 'Messages' })
   const steps = messages.getByRole('article', { name: '1 step' })
