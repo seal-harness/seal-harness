@@ -1,8 +1,8 @@
 /**
  * The level, in a real browser: the reader's place survives a change that folds
  * rows away, a follower stays at the end, focus and selection survive, the
- * scrollbar keeps standing for the whole session, and the control's own labels
- * survive a narrow window.
+ * scrollbar keeps standing for the whole session, and the control stays one
+ * small box in the page head.
  */
 import { describe, expect, it } from 'vitest'
 import { MOST } from '../../core/transcript/detail'
@@ -77,11 +77,14 @@ describe.each([1, MOST])('at position %i', (level) => {
 })
 
 describe('the control at a narrow width', () => {
-  it.each([1200, 420])('keeps both end labels visible and untruncated at %ipx', async (width) => {
+  it.each([1200, 420, 360])('stays one small box of three digits at %ipx, never wrapping', async (width) => {
     // jsdom has no layout, so this claim can only be made in a real browser. It is the test
-    // that can fail for the operator's decision that the end labels keep their words at every
-    // width. The fixture has no page head, so the control is mounted on its own.
+    // for the operator's decision that the control take as little of the page head as
+    // possible: three digits in one box, narrower than a single button, on one line.
     const { render } = await import('vitest-browser-react')
+    // The stylesheet the app really loads: the control's size is a layout claim, and seal.css
+    // alone does not carry it.
+    await import('../../styles/app.css')
     const { DetailControl } = await import('./DetailControl')
     const { createDetail } = await import('../../core/transcript/detail')
     const map = new Map<string, string>()
@@ -97,17 +100,20 @@ describe('the control at a narrow width', () => {
       </div>,
     )
     await frames(2)
-    for (const word of ['Less detail', 'More detail']) {
-      const el = [...document.querySelectorAll<HTMLElement>('.seal span')].find((n) => n.textContent === word)
-      expect(el, `${word} is on screen`).toBeTruthy()
-      // Visible and untruncated: the words are not ellipsised or pushed out of the row.
-      expect(el!.scrollWidth).toBeLessThanOrEqual(el!.clientWidth + 1)
-      expect(el!.getBoundingClientRect().width).toBeGreaterThan(0)
-      expect(getComputedStyle(el!).textOverflow).not.toBe('ellipsis')
-    }
-    // Both ends are on one line together: the direction is legible, not split apart.
     const groupEl = document.querySelector('[role="group"][aria-label="Detail, less to more"]') as HTMLElement
-    expect(groupEl.getBoundingClientRect().width).toBeLessThanOrEqual(width)
+    const box = groupEl.getBoundingClientRect()
+    // Compact: narrower than one 32 px button, and one short line tall.
+    expect(box.width).toBeLessThan(96)
+    expect(box.height).toBeLessThan(26)
+    // All three digits are on that one line.
+    for (const button of groupEl.querySelectorAll('button')) {
+      expect(button.getBoundingClientRect().top).toBeCloseTo(box.top, 0)
+    }
+    // Nothing around them: the words of the first design are gone from the screen. What a
+    // reader can see or reach is the three digits and their box; the descriptions are
+    // invisible, so they add no width.
+    expect([...groupEl.children].filter((c) => (c as HTMLElement).style.position !== 'absolute').map((c) => c.textContent)).toEqual(['1', '2', '3'])
+    expect(box.width).toBeLessThan(3 * 40)
   })
 })
 

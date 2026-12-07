@@ -17,6 +17,8 @@ function fakeDetail(level = 1) {
 }
 
 const group = () => screen.getByRole('group', { name: 'Detail, less to more' })
+/** Everything in the control a reader can see or reach. */
+const drawn = () => [...group().children].filter((el) => (el as HTMLElement).style.position !== 'absolute')
 
 describe('the detail control', () => {
   it('offers one numbered position per level, with the current one pressed', () => {
@@ -55,21 +57,28 @@ describe('the detail control', () => {
     expect(chosen).toEqual([3])
   })
 
-  it('says which way is more detail, in words, before and after the numbers', () => {
+  it('draws the three digits and nothing else, so the page head is not competing with it for space', () => {
+    // Superseded decision: the first design drew "Less detail [1] [2] [3] More detail", about
+    // 250 px of the head. The operator asked for the smallest control that still reads as a
+    // scale, so the words are gone from the screen and the numbers are one small box.
     const { detail } = fakeDetail()
-    const { container } = render(<DetailControl detail={detail} />)
-    const text = container.textContent ?? ''
-    // The direction survives wrapping and is never carried by shape or colour alone.
-    expect(text.indexOf('Less detail')).toBeGreaterThanOrEqual(0)
-    expect(text.indexOf('More detail')).toBeGreaterThan(text.indexOf('Less detail'))
-    // DOM order, not CSS order: "Less detail" really precedes the numbers and "More
-    // detail" really follows them, so the direction survives any wrapping.
-    const less = [...group().querySelectorAll('span')].find((s) => s.textContent === 'Less detail')!
-    const more = [...group().querySelectorAll('span')].find((s) => s.textContent === 'More detail')!
-    const first = screen.getByRole('button', { name: `1 of ${LEVELS}` })
-    const last = screen.getByRole('button', { name: `${LEVELS} of ${LEVELS}` })
-    expect(less.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(last.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    render(<DetailControl detail={detail} />)
+    expect(drawn().map((el) => el.tagName)).toEqual(['BUTTON', 'BUTTON', 'BUTTON'])
+    expect(drawn().map((el) => el.textContent)).toEqual(['1', '2', '3'])
+    expect(group().textContent).not.toContain('Less detail')
+    expect(group().textContent).not.toContain('More detail')
+    // One box, not three chips with a gap between them: the box is the control's whole width.
+    expect(group().className).toContain('detail-scale')
+  })
+
+  it('still says which way is more detail, to assistive technology and on hover', () => {
+    const { detail } = fakeDetail()
+    render(<DetailControl detail={detail} />)
+    const described = document.getElementById(group().getAttribute('aria-describedby')!)
+    // The direction is not carried by left-to-right order or by colour: it is stated in words,
+    // which is what the earlier decision asked of the control — kept, without drawing it.
+    expect(described?.textContent).toMatch(/^Position 1 shows the least detail.*position 3 shows the most/)
+    expect(group().getAttribute('title')).toBe(described?.textContent)
   })
 
   it('names each position shortly and describes it with that position\'s own hint', () => {
@@ -85,7 +94,7 @@ describe('the detail control', () => {
     }
   })
 
-  it('offers the same hint on hover, and keeps it off the screen', () => {
+  it('offers the same hint on hover, and keeps the hints off the screen', () => {
     const { detail } = fakeDetail()
     render(<DetailControl detail={detail} />)
     for (let n = 1; n <= LEVELS; n++) {
@@ -94,9 +103,9 @@ describe('the detail control', () => {
     }
     // Hidden from sight but not from assistive technology: inline styles, which jsdom can read
     // (no stylesheet is resolved in this environment).
-    const hints = screen.getByRole('group', { name: 'Detail, less to more' }).querySelectorAll<HTMLElement>('[data-hint]')
-    expect(hints.length).toBe(LEVELS)
-    for (const el of hints) {
+    const hidden = group().querySelectorAll<HTMLElement>('[data-hint], [data-direction]')
+    expect(hidden.length).toBe(LEVELS + 1)
+    for (const el of hidden) {
       expect(el.style.position).toBe('absolute')
       expect(el.style.width).toBe('1px')
       expect(el.style.height).toBe('1px')

@@ -8,6 +8,7 @@ const reply: Row = {
   kind: 'message', key: '1', entry: '1', from: 'agent', sender: null, at, model: 'gemma4:31b', tokens: null,
   text: 'The five new tests fail as expected. Next I', streaming: false,
 }
+const yours: Row = { ...reply, from: 'you', sender: 'You', model: null, text: 'Are the tests green?' }
 
 it('a stopped reply keeps its text and says it was stopped, and when', () => {
   render(<MessageRow row={{ ...reply, stopped: true }} agent="seal-coder" />)
@@ -26,7 +27,7 @@ const branch = (ui: React.ReactNode) =>
 
 it.each([
   ['a reply', reply],
-  ['your message', { ...reply, from: 'you' as const, sender: 'You' }],
+  ['your message', yours],
 ])('%s offers "Branch session from here" with the branch icon, a link to the fork draft at its point', (_, row) => {
   window.history.replaceState(null, '', '/sessions/s1')
   branch(<MessageRow row={{ ...row, forkAt: 4 }} agent="seal-coder" />)
@@ -77,8 +78,8 @@ it('a note from Seal is one small line, with no fork', () => {
 })
 
 it('your message is marked as yours, so the transcript can put it on the right', () => {
-  render(<MessageRow row={{ ...reply, from: 'you', sender: 'You' }} agent="seal-coder" />)
-  expect(screen.getByRole('article')).toHaveClass('msg', 'is-you')
+  render(<MessageRow row={yours} agent="seal-coder" />)
+  expect(screen.getByRole('article', { name: 'Message from You' })).toHaveClass('msg', 'is-you')
 })
 
 it.each([
@@ -87,4 +88,68 @@ it.each([
 ])('%s is not marked as yours: it stays on the left', (_, row) => {
   render(<MessageRow row={row} agent="seal-coder" />)
   expect(screen.getByRole('article')).not.toHaveClass('is-you')
+})
+
+/**
+ * A message of yours is not labelled: who wrote it is plain from where it
+ * stands, and a "You" row above it cost a whole line of the transcript. What
+ * was on that line — when it was written, and the three tools — ends the
+ * message instead, right-justified after the text.
+ */
+describe('your own message: no label row, its facts at the end of the text', () => {
+  it('says "You" nowhere on the row, and spends no line on it', () => {
+    render(<MessageRow row={yours} agent="seal-coder" detail={3} />)
+    const article = screen.getByRole('article', { name: 'Message from You' })
+    expect(article.textContent).not.toContain('You')
+    // One line of facts, and it is below the text rather than above it.
+    const foot = article.querySelector('.msg-foot')
+    expect(foot).not.toBeNull()
+    expect(article.querySelector('.msg-meta')).toBeNull()
+  })
+
+  it('puts the time first and then the three tools, at the right end of that line', () => {
+    render(
+      <ForkContext.Provider value={(at) => ({ page: 'fork', id: 's1', at })}>
+        <MessageRow row={{ ...yours, forkAt: 4 }} agent="seal-coder" detail={3} />
+      </ForkContext.Provider>,
+    )
+    const article = screen.getByRole('article', { name: 'Message from You' })
+    const foot = article.querySelector('.msg-foot')!
+    // After the text, not before it.
+    const text = [...article.querySelectorAll('p')].find((p) => p.textContent === 'Are the tests green?')!
+    expect(text.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // The time first, then the tools, and nothing else on the line.
+    const drawn = [...foot.children].filter((c) => !(c as HTMLElement).classList.contains('clip'))
+    expect(drawn[0]!.tagName).toBe('TIME')
+    // The tools are the same three the metadata line carried: here, Seal can fork but not
+    // copy a link, so the one it offers is the branch link. The order is what matters.
+    expect(screen.getAllByRole('link', { name: 'Branch session from here' })).toHaveLength(1)
+    expect(drawn[1]!.contains(screen.getByRole('link', { name: 'Branch session from here' }))).toBe(true)
+    expect(drawn).toHaveLength(2)
+    // Right-justified: the line's own class ends it at the right edge (jsdom has no layout,
+    // so where it actually lands is measured in MessageRow.browser.test.tsx).
+    expect(foot.className).toContain('msg-foot')
+  })
+
+  it('shows its time at every position, because it always opens a turn', () => {
+    // Not "at the turn's first row at the first two positions": a message of the reader's is
+    // always a turn's opening row, so it always wears the time. It also keeps this row the
+    // same height at every position, which is what stops a level change moving it.
+    for (const detail of [1, 2, 3]) {
+      for (const header of [false, true]) {
+        const { container, unmount } = render(<MessageRow row={yours} agent="seal-coder" detail={detail} header={header} />)
+        expect(container.querySelector('time'), `detail ${detail}, header ${header}`).not.toBeNull()
+        unmount()
+      }
+    }
+  })
+
+  it('keeps the name of a person who wrote over a chat channel, because the name is the news', () => {
+    // In a group chat the sender is real information: only the generic "You" goes.
+    render(<MessageRow row={{ ...yours, sender: 'zoe' }} agent="seal-coder" detail={3} />)
+    const article = screen.getByRole('article', { name: 'Message from zoe' })
+    expect(article.textContent).toContain('zoe')
+    // And it keeps the line above the text, as any agent row does.
+    expect(article.firstElementChild!.className).toContain('msg-meta')
+  })
 })

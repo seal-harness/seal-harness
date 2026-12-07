@@ -203,14 +203,26 @@ export async function toTop(m: Mounted): Promise<void> {
   await frames(2)
 }
 
-/** The key of the row at a height inside the view (0 top, 1 bottom). */
+/**
+ * The key of the row at a height inside the view (0 top, 1 bottom).
+ *
+ * The point may land in the space between two rows, or beside a row that does not reach
+ * that far across the column (a message of the reader's own stands at the right edge), so
+ * the look walks down and then up from the requested height, across the column's width,
+ * until it finds a row rather than giving up at a fixed offset.
+ */
 export function keyAt(m: Mounted, fraction = 0.5): string {
   const r = m.scroller.getBoundingClientRect()
-  // The point may fall in the space between two rows; look a little lower.
-  for (let dy = 0; dy < 120; dy += 8) {
-    const hit = document.elementFromPoint(r.left + 40, r.top + r.height * fraction + dy)
-    const key = hit?.closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
-    if (key) return key
+  const xs = [r.left + 40, r.left + Math.min(r.width / 2, 200), r.right - 40]
+  for (let step = 0; step <= 24; step++) {
+    for (const dy of step === 0 ? [0] : [step * 8, -step * 8]) {
+      const y = r.top + r.height * fraction + dy
+      if (y < r.top || y > r.bottom) continue
+      for (const x of xs) {
+        const key = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-scroll-key]')?.dataset.scrollKey
+        if (key) return key
+      }
+    }
   }
   throw new Error('nothing under the point')
 }

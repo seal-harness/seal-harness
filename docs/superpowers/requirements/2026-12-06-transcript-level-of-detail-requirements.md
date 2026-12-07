@@ -1,7 +1,8 @@
 # Transcript level of detail — Requirements
 
 **Status**: approved 2026-12-06 (operator accepted all five flagged defaults by
-replying "defaults"). **Frozen.**
+replying "defaults"). Amended 2026-12-07 by operator sign-off (see *Amendment 1*
+below). **Frozen.**
 **Branch**: `feat/transcript-level-of-detail`
 **Scope**: the web session transcript viewer (the new app, `?ui=new`). The CLI/TUI
 and the chat channels are out of scope.
@@ -29,6 +30,41 @@ and the chat channels are out of scope.
    on hover and to assistive technology, never permanently on screen.
 5. **A session opens at position 1 (least detail)** before anyone has chosen —
    for everyone, including sessions opened before this change.
+
+### Amendment 1 — 2026-12-07 (operator sign-off, after the transcript design overhaul)
+
+Two decisions taken at approval no longer state what the control does. The
+change is smaller, not larger: nothing shows more, and one thing stops being
+drawn.
+
+1. **Decision 3 is superseded: the end labels are no longer drawn.** The
+   control is the three numbered positions in one hairline box — about 56 × 22 px,
+   where "Less detail [1] [2] [3] More detail" was about 250 px of the page
+   head. The operator's words: *"the level of detail control in the transcript
+   header takes up way too much space… the smallest possible control that still
+   clearly communicates the purpose via existing metaphors."*
+   **What is not lost:** the direction of the scale (`Position 1 shows the least
+   detail, position 3 shows the most.`) is the group's description and its
+   hover title; each position keeps its own hint as its description and its
+   `N of 3` name; every position stays a real button, so keyboard and touch
+   reach it exactly. Nothing is conveyed by colour or position alone to
+   someone who cannot see it — only the printed words are gone.
+   Consequence accepted: a sighted reader learns "which way is more" from the
+   digits' order and from hovering, not from two words on screen.
+2. **Metadata moves for the reader's own messages.** Their label line ("You")
+   is no longer drawn either, because it cost a whole row: the row's time and
+   its three tools end the message instead, right-justified after the text. A
+   *named* sender from a chat channel (a Telegram or Signal user) keeps its
+   label, because that name says which person wrote, which is not a repeat of
+   anything. **Timestamps for these rows appear at every position**, not only at
+   a turn's start at positions 1–2 — they always open a turn, and keeping the
+   row's content fixed is also what stops a level change moving it.
+
+   The other three items of the same overhaul need no amendment, being new
+   behaviour rather than a change to a frozen decision: a turn's work line now
+   wears the transcript's own box so its chevron lines up with the thinking
+   boxes, and an answer to a question stands right-justified with a one-line
+   preview at positions 1–2.
 
 ### Earlier flags, superseded
 
@@ -259,9 +295,10 @@ gap; none is *this* problem.
 
 ## Done when
 
-1. A control on the session page sets one of three numbered positions on a
-   scale labelled less-detail to more-detail, and the setting is remembered
-   after a reload.
+1. A control on the session page sets one of three numbered positions on one
+   scale, from less detail to more, and the setting is remembered after a
+   reload. (Amended: the scale's direction is stated to assistive technology
+   and on hover rather than printed — see *Amendment 1*.)
 2. **A test asserts the scale is monotone**: for a session containing every row
    kind the viewer can draw, everything visible at position n is visible at
    position n+1, and nothing is visible at n+1 that was hidden at n *for a
