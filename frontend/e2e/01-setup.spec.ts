@@ -18,7 +18,7 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   await addVirtualPasskey(page)
 
   // ── Protect this page: open the enrolment link, as the terminal prints it ──
-  await page.goto(`/?ui=new#enroll=${await enrollmentToken()}`)
+  await page.goto(`/#enroll=${await enrollmentToken()}`)
   await expect(page.getByRole('heading', { level: 1, name: 'Protect this page' })).toBeVisible({ timeout: 20_000 })
   // The token left the address at once.
   expect(new URL(page.url()).hash).toBe('')

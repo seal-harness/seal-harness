@@ -95,7 +95,7 @@ jobs:
       # The frontend's fast checks run before the long build, so a type error,
       # a lint finding or a failing unit test is reported in about a minute.
       # `npm test` = exact-pin check, oxlint (+ its self-test), then the
-      # core, ui and old unit groups.
+      # core and ui unit groups.
       - name: Frontend types, lint and unit tests
         run: nix develop --command bash -c 'cd frontend && npm ci --prefer-offline && npx tsc -p . && npm test'
 

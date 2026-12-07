@@ -36,7 +36,7 @@ const stamp = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1000
 /** First-run setup through the page: a passkey when the gateway asks for one, a local vault, the Ollama stand-in. */
 async function setUp(page: Page, gw: OwnGateway): Promise<void> {
   const token = gw.home && (await readFile(join(gw.home, 'state', 'enrollment-token'), 'utf8').catch(() => '')).trim()
-  await page.goto(`/?ui=new${token ? `#enroll=${token}` : ''}`)
+  await page.goto(`/${token ? `#enroll=${token}` : ''}`)
   const protect = page.getByRole('heading', { level: 1, name: 'Protect this page' })
   const vault = page.getByRole('heading', { level: 1, name: 'Create your vault' })
   await expect(protect.or(vault)).toBeVisible({ timeout: 30_000 })

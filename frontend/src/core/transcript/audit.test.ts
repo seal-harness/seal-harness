@@ -37,7 +37,7 @@ it('finds the row a link leads to, and the step inside a steps row', () => {
 })
 
 it('makes a link to a row from the page address, and reads it back', () => {
-  expect(permalink('http://h/sessions/a?ui=new#old', '1-user')).toBe('http://h/sessions/a?ui=new#1-user')
+  expect(permalink('http://h/sessions/a#old', '1-user')).toBe('http://h/sessions/a#1-user')
   expect(permalink('http://h/sessions/a', 'tc-x y')).toBe('http://h/sessions/a#tc-x%20y')
   expect(anchorFromHash('#tc-x%20y')).toBe('tc-x y')
   expect(anchorFromHash('')).toBeNull()

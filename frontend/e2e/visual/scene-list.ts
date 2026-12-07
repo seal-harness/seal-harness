@@ -21,7 +21,7 @@ const heading = (name: string) => async (page: import('@playwright/test').Page) 
 export const scenes: Scene[] = [
   {
     name: 'WorkSession.light',
-    path: '/sessions/s-cache?ui=new',
+    path: '/sessions/s-cache',
     ...cacheSession,
     ready: async (page) => {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cache provider model list')
@@ -31,7 +31,7 @@ export const scenes: Scene[] = [
   },
   {
     name: 'WorkSessionFailed.light',
-    path: '/sessions/s-nightly?ui=new',
+    path: '/sessions/s-nightly',
     ...failedSession,
     ready: async (page) => {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nightly dependency check')
@@ -40,7 +40,7 @@ export const scenes: Scene[] = [
   },
   {
     name: 'WorkFork.light',
-    path: '/sessions/s-cache/fork/2?ui=new',
+    path: '/sessions/s-cache/fork/2',
     ...forkDraft,
     api: { ...forkDraft.api, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS },
     ready: async (page) => {
@@ -50,7 +50,7 @@ export const scenes: Scene[] = [
   },
   {
     name: 'WorkFirstSession.light',
-    path: '/?ui=new',
+    path: '/',
     api: {
       ...appApi(NO_SESSIONS), 'GET /api/agents': AGENTS, 'GET /api/providers': PROVIDERS, 'GET /api/providers/all': PROVIDERS,
       'GET /api/repos': [], 'GET /api/ui/state': { last_options: null, custom_models: [], repo_history: [] },
@@ -65,14 +65,14 @@ export const scenes: Scene[] = [
   },
   {
     name: 'SetSkills.light',
-    path: '/settings/skills?ui=new',
+    path: '/settings/skills',
     api: { ...appApi(), 'GET /api/skills': SKILLS },
     stream: quietStream,
     ready: async (page) => { await expect(page.getByRole('textbox').filter({ hasText: '# Commit message' })).toBeVisible() },
   },
   {
     name: 'AutoSchedules.light',
-    path: '/automation/schedules?ui=new',
+    path: '/automation/schedules',
     api: schedulesApi,
     stream: quietStream,
     ready: async (page) => {
@@ -82,7 +82,7 @@ export const scenes: Scene[] = [
   },
   {
     name: 'AutoScheduleHelper.light',
-    path: '/automation/schedules?ui=new',
+    path: '/automation/schedules',
     api: schedulesApi,
     stream: quietStream,
     act: async (page) => {
@@ -93,7 +93,7 @@ export const scenes: Scene[] = [
   },
   {
     name: 'OnbSignIn.light',
-    path: '/?ui=new',
+    path: '/',
     api: { 'GET /api/auth/status': SIGN_IN_NEEDED },
     stream: {},
     ready: heading('Sign in to Seal Harness'),
@@ -113,7 +113,7 @@ const testFails = (cause: string) => ({ ok: false, cause, models: null })
 scenes.push(
   {
     name: 'Onb2VaultNeedsAge.light',
-    path: '/?ui=new',
+    path: '/',
     api: vaultFails({ status: 422, body: { error: 'a required key-generation tool is not installed', code: 'age_missing', hint: 'install age-keygen or age-plugin-yubikey, then retry' } }),
     stream: {},
     act: createVault,
@@ -121,7 +121,7 @@ scenes.push(
   },
   {
     name: 'Onb2VaultCannotOpen.light',
-    path: '/?ui=new',
+    path: '/',
     api: vaultFails({ status: 422, body: { error: 'the vault file cannot be opened with the recorded key', code: 'vault_unreadable' } }, true),
     stream: {},
     act: async (page) => { await page.getByRole('button', { name: 'Reopen the vault' }).click() },
@@ -129,7 +129,7 @@ scenes.push(
   },
   {
     name: 'Onb2VaultYubiKey.light',
-    path: '/?ui=new',
+    path: '/',
     api: vaultFails({ status: 422, body: { error: 'the new key failed its encrypt/decrypt round-trip; nothing was written', code: 'key_no_answer' } }),
     stream: {},
     act: async (page) => {
@@ -140,7 +140,7 @@ scenes.push(
   },
   {
     name: 'Onb4KeyRejected.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 200, body: {} }, testFails('provider-key-rejected')),
     stream: {},
     act: saveKey,
@@ -148,7 +148,7 @@ scenes.push(
   },
   {
     name: 'Onb4Unreachable.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 200, body: {} }, testFails('provider-timeout')),
     stream: {},
     act: saveKey,
@@ -156,7 +156,7 @@ scenes.push(
   },
   {
     name: 'Onb4RateLimited.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 200, body: {} }, testFails('provider-rate-limited')),
     stream: {},
     act: saveKey,
@@ -164,7 +164,7 @@ scenes.push(
   },
   {
     name: 'Onb4VaultLocked.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 500, body: { error: 'vault not configured — run /vault setup', code: 'vault_not_open', state: 'locked' } }, null),
     stream: {},
     act: saveKey,
@@ -172,7 +172,7 @@ scenes.push(
   },
   {
     name: 'Onb4Connected.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 200, body: {} }, { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 }),
     stream: {},
     act: saveKey,
@@ -180,7 +180,7 @@ scenes.push(
   },
   {
     name: 'Onb4ConnectedDetails.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 200, body: {} }, { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 }),
     stream: {},
     act: async (page) => {
@@ -191,7 +191,7 @@ scenes.push(
   },
   {
     name: 'OnbDoneCheckFailed.light',
-    path: '/?ui=new',
+    path: '/',
     api: connectAnswers({ status: 200, body: {} }, testFails('provider-unreachable')),
     stream: {},
     act: async (page) => {
@@ -217,14 +217,14 @@ scenes.push(
   },
   {
     name: 'SetNarrowList.light',
-    path: '/settings/agents?ui=new',
+    path: '/settings/agents',
     api: agentsApi,
     stream: quietStream,
     ready: async (page) => { await expect(page.getByRole('region', { name: 'Agents' }).getByRole('button', { name: /seal-coder/ })).toBeVisible() },
   },
   {
     name: 'SetNarrowEditor.light',
-    path: '/settings/agents?ui=new',
+    path: '/settings/agents',
     api: agentsApi,
     stream: quietStream,
     act: async (page) => { await page.getByRole('region', { name: 'Agents' }).getByRole('button', { name: /seal-coder/ }).click() },

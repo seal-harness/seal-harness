@@ -15,7 +15,7 @@ test('an agent is created, edited, renamed into another group, made the default 
   const id = `e2e-ag${Date.now()}`
   const group = `e2e-team${Date.now()}`
   try {
-    await page.goto('/settings/agents?ui=new')
+    await page.goto('/settings/agents')
     await expect(list(page, 'Agents')).toHaveAttribute('data-loaded', 'true')
     await list(page, 'Agents').getByRole('button', { name: 'New agent' }).click()
     const create = settings(page).getByRole('button', { name: 'Create agent' })
@@ -87,7 +87,7 @@ test('an agent is created, edited, renamed into another group, made the default 
 test('a new skill can be given a group, and group headings fold and show a count', async ({ page }) => {
   const name = `e2e-sk${Date.now()}`
   const group = `e2e-grp${Date.now()}`
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   await expect(list(page, 'Skills')).toHaveAttribute('data-loaded', 'true')
   await list(page, 'Skills').getByRole('button', { name: 'New skill' }).click()
   await page.getByLabel('Name', { exact: true }).fill(name)

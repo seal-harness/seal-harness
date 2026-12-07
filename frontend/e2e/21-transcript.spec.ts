@@ -30,7 +30,7 @@ const transcript = (page: Page) => page.getByRole('region', { name: 'Messages' }
 
 test('what the agent shows the person is a message; thinking, the system prompt and the tools can be opened', async ({ page }) => {
   const id = await session(page, 'think: the plan', 'show: **Look** at the plan')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -70,7 +70,7 @@ test('what the agent shows the person is a message; thinking, the system prompt 
 
 test("a step's whole input shows; a message's entry shows as recorded, as a tree or as text, and Escape closes it", async ({ page }) => {
   const id = await session(page, 'tool: look around')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -123,7 +123,7 @@ test('a link to a message or a step opens the session there, marked; Copy link p
   await expect(reply).toHaveClass(/is-target/)
 
   const call = (await entriesOf(page, id)).flatMap((e) => e.payload.content ?? []).find((b) => b.name === 'NO_SUCH_TOOL')
-  await page.goto(`/sessions/${id}?ui=new#tc-${call!.id}`)
+  await page.goto(`/sessions/${id}#tc-${call!.id}`)
   const step = t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' })
   await expect(step).toHaveClass(/is-target/)
   await expect(step).toBeInViewport()
@@ -134,7 +134,7 @@ test('Go to start takes the reader to the first message of a long session, loadi
   test.setTimeout(120_000)
   const id = await session(page, ...Array.from({ length: 27 }, (_, i) => `message ${i + 1}`))
   await page.setViewportSize({ width: 1200, height: 600 })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
   // Wait for the rows before choosing a position: the control is in the page head as soon as
   // that renders, but folding before the transcript has loaded folds nothing.

@@ -13,7 +13,7 @@ test('a turn that goes on after a question shows as Working in the session list,
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: `slow ask: ${word}? | Yes | No` } })).ok()).toBe(true)
   await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/questions`)).json()).length).toBe(1)
   // The page, and so its session list, loads while the turn waits for the answer.
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   const row = rail.getByRole('link', { name: new RegExp(word) })
   await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()

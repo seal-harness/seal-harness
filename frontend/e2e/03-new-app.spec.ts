@@ -31,7 +31,7 @@ async function replied(page: Page, id: string): Promise<void> {
 
 test('a session opens by its address and shows its title', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Cache the provider model list')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -41,7 +41,7 @@ test('a session opens by its address and shows its title', async ({ page }) => {
 test('the session list shows sessions and opens the one clicked', async ({ page }) => {
   const first = await sessionWithTurn(page, 'Write the release notes')
   await sessionWithTurn(page, 'Fix the flaky cron test')
-  await page.goto(`/sessions/${first}?ui=new`)
+  await page.goto(`/sessions/${first}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -55,7 +55,7 @@ test('the session list shows sessions and opens the one clicked', async ({ page 
 test('each session keeps its own draft, also after a reload', async ({ page }) => {
   const a = await sessionWithTurn(page, 'Draft session A')
   const b = await sessionWithTurn(page, 'Draft session B')
-  await page.goto(`/sessions/${a}?ui=new`)
+  await page.goto(`/sessions/${a}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -73,7 +73,7 @@ test('Send posts the message once and clears the box', async ({ page }) => {
   await replied(page, id)
   const sends: string[] = []
   page.on('request', (r) => { if (r.url().endsWith('/send')) sends.push(r.postData() ?? '') })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -92,7 +92,7 @@ test('Send posts the message once and clears the box', async ({ page }) => {
 test('a session shows its messages: who wrote them, when, and the formatted reply', async ({ page }) => {
   const id = await sessionWithTurn(page, 'List the open pull requests')
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -110,7 +110,7 @@ test('a session shows its messages: who wrote them, when, and the formatted repl
 
 test('a session without messages says so', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
-  await page.goto(`/sessions/${created.session_id as string}?ui=new`)
+  await page.goto(`/sessions/${created.session_id as string}`)
   await expect(page.getByRole('region', { name: 'Messages' })).toContainText('No messages yet.')
 })
 
@@ -129,7 +129,7 @@ test('loading shows progress, a failed load offers Try again, and trying again s
       await route.continue()
     }
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -149,7 +149,7 @@ test('a new message and its reply appear without reloading, and the reply grows 
   const id = created.session_id as string
   let loads = 0
   page.on('request', (r) => { if (r.url().includes(`/api/sessions/${id}/transcript`)) loads += 1 })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -191,7 +191,7 @@ test('a new message and its reply appear without reloading, and the reply grows 
 test('a reply keeps its row when it finishes', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -227,7 +227,7 @@ async function sessionAsking(page: Page, ask: string): Promise<string> {
 
 test('an open question shows as a card with its choices', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Which colour should the badge be? | Blue | Green')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -242,7 +242,7 @@ test('an open question shows as a card with its choices', async ({ page }) => {
 test('a question asked while the page is open appears without reloading', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -255,7 +255,7 @@ test('a choice answers the question: the card closes and the turn continues with
   const id = await sessionAsking(page, 'ask: Which colour should the badge be? | Blue | Green')
   const answers: string[] = []
   page.on('request', (r) => { if (r.url().endsWith('/answer')) answers.push(r.postData() ?? '') })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -270,7 +270,7 @@ test('a choice answers the question: the card closes and the turn continues with
 
 test('an answered question stays in the transcript with the answer chosen, live and after a reload', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Which colour should the badge be? | Blue | Green')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -296,7 +296,7 @@ test('an answered question stays in the transcript with the answer chosen, live 
 
 test('a question cancelled without an answer shows as not answered, live and after a reload', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -319,7 +319,7 @@ test('a question cancelled without an answer shows as not answered, live and aft
 test('tools used in a turn show as one closed steps row that opens to each step, the failed one marked', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -368,7 +368,7 @@ test('a question answered elsewhere first says it is no longer open', async ({ p
     ws.onMessage((m) => server.send(m))
     server.onMessage((m) => { if (!String(m).includes('"ask_resolved"')) ws.send(m) })
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -384,7 +384,7 @@ test('a question answered elsewhere first says it is no longer open', async ({ p
 
 test('an answer typed on the card answers the question and the turn continues with it', async ({ page }) => {
   const id = await sessionAsking(page, 'ask: Which environment should I deploy to?')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -400,7 +400,7 @@ test('while a question is open, the message box points to the question and sends
   const id = await sessionAsking(page, 'ask: Merge now? | Yes | No')
   const posts: string[] = []
   page.on('request', (r) => { if (r.method() === 'POST') posts.push(new URL(r.url()).pathname) })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -448,7 +448,7 @@ test('a working session shows Working with Stop; Stop shows Stopping until the t
       else ws.send(m)
     })
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -474,7 +474,7 @@ test('a working session shows Working with Stop; Stop shows Stopping until the t
 test('the session list follows the gateway: new sessions and questions appear without reloading', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Already here')
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -501,7 +501,7 @@ test('the top bar says whether live updates arrive, and a lost connection is exp
     current = ws
     ws.connectToServer()
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -598,7 +598,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
       ws.send(m)
     })
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -635,7 +635,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   const caughtUp = await shownRows(page)
   // The page shows exactly what a freshly opened page shows.
   const fresh = await page.context().newPage()
-  await fresh.goto(`/sessions/${id}?ui=new`)
+  await fresh.goto(`/sessions/${id}`)
   await expect(fresh.locator('.topbar .health')).toHaveText(connected)
   await expect(fresh.locator('section.transcript article').last()).toBeVisible()
   expect(caughtUp).toEqual(await shownRows(fresh))
@@ -664,7 +664,7 @@ test('after the gateway restarts, the session is loaded again once and nothing i
       ws.send(restarted && text.includes('"type":"hello"') ? text.replace(/"bootId":"[^"]*"/, '"bootId":"restarted"') : text)
     })
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -703,7 +703,7 @@ test('Files opens the working copy beside the transcript; folders, crumbs and a 
   const { id, root } = await sessionWithFiles(page, 'Files panel session')
   const asked: string[] = []
   page.on('request', (r) => { if (r.url().includes('/api/files')) asked.push(new URL(r.url()).searchParams.get('path') ?? '') })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -741,7 +741,7 @@ test('Download saves the shown file through a request, once', async ({ page }) =
   const { id } = await sessionWithFiles(page, 'Files download session')
   const downloads: string[] = []
   page.on('request', (r) => { if (r.url().includes('/api/files/download')) downloads.push(r.url()) })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -758,7 +758,7 @@ test('Download saves the shown file through a request, once', async ({ page }) =
 
 test('a session whose working copy does not exist yet says so', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
-  await page.goto(`/sessions/${created.session_id as string}?ui=new`)
+  await page.goto(`/sessions/${created.session_id as string}`)
   await page.getByRole('button', { name: 'Files', exact: true }).click()
   const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
   await expect(panel).toContainText(/isn't there|empty/)
@@ -766,7 +766,7 @@ test('a session whose working copy does not exist yet says so', async ({ page })
 
 test('New session opens the start page; Start makes one session, sends the message and opens it', async ({ page }) => {
   const id = await sessionWithTurn(page, 'Some earlier session')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -796,7 +796,7 @@ test('a start with no answer is not repeated by itself; only Start anyway tries 
     if (calls === 1) await route.abort('connectionreset')
     else await route.continue()
   })
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const title = `Lost answer task ${Date.now()}`
   await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
   await page.getByRole('button', { name: 'Start session' }).click()
@@ -811,7 +811,7 @@ test('a start with no answer is not repeated by itself; only Start anyway tries 
 
 test('the first message of a session started here appears without reloading', async ({ page }) => {
   const title = `First words ${Date.now()}`
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
   await page.getByRole('button', { name: 'Start session' }).click()
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
@@ -823,7 +823,7 @@ test('the first message of a session started here appears without reloading', as
 
 test('a session started here has its title in the page head and the list while its first turn still runs', async ({ page }) => {
   const title = `slow: Title while working ${Date.now()}`
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
   await page.getByRole('button', { name: 'Start session' }).click()
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
@@ -846,7 +846,7 @@ test('Archive makes the session read-only and moves it to Archived; Restore brin
     if (r.method() === 'PUT' && r.url().endsWith(`/api/sessions/${id}/archived`)) puts.push(r.postData() ?? '')
     if (new URL(r.url()).pathname.startsWith('/api/tabs')) tabs.push(`${r.method()} ${new URL(r.url()).pathname}`)
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -876,7 +876,7 @@ test('Archive while working asks first: Cancel changes nothing, Stop and archive
   const title = `Long job ${Date.now()}`
   const id = await sessionWithTurn(page, title)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -906,7 +906,7 @@ test('Archive while working asks first: Cancel changes nothing, Stop and archive
 test('while a turn runs, a working line and "Working since" show; both go when it ends', async ({ page }) => {
   const id = await sessionWithTurn(page, `Status bar check ${Date.now()}`)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -945,7 +945,7 @@ async function followCheck(page: Page, frames: number): Promise<{ worst: number;
 test('the transcript follows a reply while it is written', async ({ page }) => {
   const id = await sessionWithTurn(page, `Follow check ${Date.now()}`)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -966,7 +966,7 @@ for (const motion of ['no-preference', 'reduce'] as const) {
     await page.emulateMedia({ reducedMotion: motion })
     const id = await sessionWithTurn(page, `Reading check ${Date.now()}`)
     await replied(page, id)
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1007,7 +1007,7 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 test('a reload returns to the place you were reading', async ({ page }) => {
   const id = await sessionWithTurn(page, `Place check ${Date.now()}`)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1039,7 +1039,7 @@ test('switching back to a session shows its messages and reading place at once, 
   const a = await sessionWithTurn(page, `Switch back A ${stamp}`)
   await replied(page, a)
   await sessionWithTurn(page, `Switch back B ${stamp}`)
-  await page.goto(`/sessions/${a}?ui=new`)
+  await page.goto(`/sessions/${a}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1079,13 +1079,13 @@ test('Alt Down and Alt Up open the next and previous session in the list, never 
   for (const id of [one, two, three]) await replied(page, id)
   // Each one seen, so no unread one is listed above the others.
   for (const id of [one, two]) {
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
     await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   }
-  await page.goto(`/sessions/${three}?ui=new`)
+  await page.goto(`/sessions/${three}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1117,12 +1117,12 @@ test('a session whose turn ended while another was shown has an unread dot until
   await replied(page, old)
   await replied(page, a)
   // Shown to its end once, so it has nothing new.
-  await page.goto(`/sessions/${old}?ui=new`)
+  await page.goto(`/sessions/${old}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
-  await page.goto(`/sessions/${a}?ui=new`)
+  await page.goto(`/sessions/${a}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1146,7 +1146,7 @@ test('a turn that ends while no page of Seal is open still leaves an unread dot'
   const b = await sessionWithTurn(page, `Away B ${stamp}`)
   await replied(page, a)
   await replied(page, b)
-  await page.goto(`/sessions/${a}?ui=new`)
+  await page.goto(`/sessions/${a}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1163,7 +1163,7 @@ test('a turn that ends while no page of Seal is open still leaves an unread dot'
     const entries = await (await page.request.get(`/api/sessions/${a}/transcript`)).json()
     return (entries as { direction: string }[]).filter((e) => e.direction === 'response').length
   }).toBe(2)
-  await page.goto(`/sessions/${b}?ui=new`)
+  await page.goto(`/sessions/${b}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1181,7 +1181,7 @@ test("the status bar says the session's token total, live and after a reload", a
   expect(listed?.tokensTotal).toBeGreaterThan(0)
   const total = listed!.tokensTotal!
   const words = `${total < 1000 ? total : `${(Math.round(total / 100) / 10).toString()}k`} tokens used in total`
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1203,7 +1203,7 @@ test('while live updates are lost, a working session says it was working when la
     current = ws
     ws.connectToServer()
   })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1239,7 +1239,7 @@ test('a Send with no answer keeps its warning while you type; after a reload the
   const id = await sessionWithTurn(page, `Lost send ${Date.now()}`)
   await replied(page, id)
   await page.route(`**/api/sessions/${id}/send`, (route) => route.abort('connectionreset'))
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1267,7 +1267,7 @@ test('text typed while Send is on its way stays in the box; only the sent text i
   let release!: () => void
   const held = new Promise<void>((r) => (release = r))
   await page.route(`**/api/sessions/${id}/send`, async (route) => { await held; await route.continue() })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1286,7 +1286,7 @@ test('text typed while Send is on its way stays in the box; only the sent text i
 test('without an agent, the session page calls the one answering Seal everywhere', async ({ page }) => {
   const id = await sessionWithTurn(page, `Agent name ${Date.now()}`)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1294,16 +1294,16 @@ test('without an agent, the session page calls the one answering Seal everywhere
   await expect(messages.nth(1).locator('.msg-meta')).toContainText('Seal')
   const box = page.getByRole('textbox', { name: 'Message to Seal' })
   await expect(box).toHaveAttribute('placeholder', 'Message Seal…')
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await expect(page.getByRole('combobox', { name: 'Agent' }).locator('option:checked')).toHaveText('Seal')
-  await page.goto('/settings/agents?ui=new')
+  await page.goto('/settings/agents')
   await expect(page.getByRole('main', { name: 'Settings' })).toContainText('Until then, new sessions use Seal without an agent.')
 })
 
 test('the session message box says how to send, and Ctrl Enter sends', async ({ page }) => {
   const id = await sessionWithTurn(page, `Send hint ${Date.now()}`)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1319,7 +1319,7 @@ test('the session message box says how to send, and Ctrl Enter sends', async ({ 
 test('message times are the same live and after a reload', async ({ page }) => {
   const id = await sessionWithTurn(page, `Times ${Date.now()}`)
   await replied(page, id)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1371,7 +1371,7 @@ test.describe('attaching files to a message', () => {
     const id = await emptySession(page)
     const sends: string[] = []
     page.on('request', (r) => { if (r.url().endsWith('/send')) sends.push(r.postData() ?? '') })
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1407,7 +1407,7 @@ test.describe('attaching files to a message', () => {
 
   test('an image in the transcript opens large in a viewer that steps through the message\'s images and gives focus back', async ({ page }) => {
     const id = await emptySession(page)
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1444,7 +1444,7 @@ test.describe('attaching files to a message', () => {
 
   test('a pasted image becomes an attachment', async ({ page }) => {
     const id = await emptySession(page)
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1463,7 +1463,7 @@ test.describe('attaching files to a message', () => {
     const id = await emptySession(page)
     const uploads: string[] = []
     page.on('request', (r) => { if (r.url().includes('/api/sessions/') && r.url().includes('/attachments')) uploads.push(r.url()) })
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1484,7 +1484,7 @@ test.describe('attaching files to a message', () => {
       seen.push({ uploadId, answer })
       if (first) { first = false; await route.abort('connectionreset') } else await route.fulfill({ response: res })
     })
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -1512,7 +1512,7 @@ test.describe('attaching files to a message', () => {
     })
     expect(made.status()).toBe(201)
     const before = ((await (await page.request.get(`${mock}/_mock/requests`)).json()) as unknown[]).length
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await chooseModel(page, name, 'mock-gpt')
     const title = `Describe this picture ${Date.now()}`
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(title)
