@@ -505,10 +505,16 @@ by reading prose — exactly the judgement call this section exists to remove.
 These are the only capturable routes, by name:
 
 ```
-/                      /settings/agents       /settings/providers
-/health                /settings/automation   /settings/secrets
-/sessions              /settings/repositories
+/                      /settings/agents
+/health                /settings/automation
+/sessions              /settings/providers
 ```
+
+**`/settings/secrets` and `/settings/repositories` are deliberately absent** —
+both render vault key names (see the row below). An earlier draft listed both in
+the allowlist while also refusing screens that render key names, which is a
+self-contradiction; a route cannot be simultaneously permitted and refused, and
+the refusal wins.
 
 **Not capturable, for the reasons given:**
 
