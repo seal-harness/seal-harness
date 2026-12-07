@@ -614,7 +614,7 @@ records that as the stronger option.
 | `.agents/skills/start/agents/designer-agent.md` | **sync by hand** — body only, no frontmatter (see below) |
 | `.agents/skills/design-review-gate/SKILL.md` | **edit** — Designer prompt (§6) + four triage rows |
 | `.opencode/commands/design-review-gate.md` | **edit** — Designer prompt only (§6.1.1) |
-| `.agents/skills/visual-review/SKILL.md` | **edit** — critique mode, rubric link, viewport set, and the §7.1 reconcile: rewrite `:19` and `:54`, **delete the `:205` row**, replace 13 `/tmp/visual-review` literals |
+| `.agents/skills/visual-review/SKILL.md` | **edit** — critique mode, rubric link, viewport set, and the **ten-site §7.1.2 reconcile**: rewrite `:19`, `:54`, `:64`, `:65`, `:85`; **delete** `:72`, `:73`, `:91`, `:205` and the `:135-150` HTTP-server recipe; replace 13 `/tmp/visual-review` literals with a per-session `mkdtemp` |
 | `.agents/skills/start/SKILL.md` | **edit** — add the sixth rubric to the index (`:797-802`) with its `# Used by Designer Agent` comment |
 | `Makefile` | **edit** — `check-agents` target (§8.2) |
 | 18 role sites (below) | **edit** — one-line string each |
@@ -692,7 +692,7 @@ DRIFT: researcher-agent           DRIFT: security-auditor-agent
 DRIFT: swarm-coordinator-agent    NO COPY: todo-manager
 ```
 
-**19 pairs: nine drifted, one missing.** `designer-agent` — the pair this PR
+**20 canonical agents, 19 with a `start/` copy: nine drifted, one missing.** `designer-agent` — the pair this PR
 touches — **passes clean**, so nothing needs reconciling here. `NO COPY:
 todo-manager` is informational: `todo-manager` genuinely has no `start/` copy
 today, and a hard failure would make `make check` red on `main` before this PR
@@ -834,7 +834,7 @@ an unfalsifiable item.
 | 2 | **Visual findings reopen scope** | §3.7 non-findings + §6.1: shipped unrelated screens are NEW REQUIREMENTS, default declined |
 | 3 | **The Designer pass gets long and the gate slows** | Passes run cheapest-first with `PASS` lines; the design is read once before Pass 3 |
 | 4 | **Tufte's chart criteria cargo-culted onto UI** | Decision 5: C5 limited to information surfaces, stated in the rubric |
-| 5 | **The `start/` copy drifts** | §8.2's `make check-agents` guard, which detects all 19 pairs |
+| 5 | **The `start/` copy drifts** | §8.2's `make check-agents` guard, which detects all 20 canonical agents |
 | 6 | **A prose review reported as a visual one** | `Basis:` is mandatory with two allowed values |
 | 7 | **Taste debate replaces review** | Every finding names a criterion; a finding without one is invalid |
 | 8 | **The capture path becomes a file-read primitive** | §4.1's contract + §7.1's route allowlist with no path/query, written into the skill so every caller is bound |
@@ -876,9 +876,18 @@ scanner, no change to `seal.css` or the token set.
    This PR adds the guard that detects them; reconciling them is separate work.
 6. **The house table has no drift detection against `seal.css`.** §9.1's grep
    catches errors at authoring time; nothing catches `seal.css` changing later.
-7. **`visual-review`'s `python3 -m http.server` recipe** is fine for showing a
-   screenshot to a human and a poor default near an automated path. §7.1 keeps it
-   out of the review path; removing it entirely is the operator's call.
+7. **A non-parameterised preview page for state-heavy surfaces.** §7.1.1
+   forbids interaction, so focused/selected/hover states are reviewed from the
+   static fixture rather than the live app. A dedicated preview page that renders
+   those states from fixture data would restore live-state review without a
+   scripted browser. §4.2's files-view preview (§11.1.2) is the same shape of work.
+8. **Hand the grader its file list** rather than letting it derive paths from
+   reviewer citations at all. §7.2 validates the path, which is adequate, but a
+   grader that only greps files it enumerated itself removes the design-derived
+   path from the pipeline entirely — strictly stronger.
+9. **Review whether `visual-review` should remain auto-invocable.** Its
+   frontmatter keeps `auto_activate: false`, so the exposure is a deliberate call
+   by the operator, not something a session stumbles into.
 
 ---
 
