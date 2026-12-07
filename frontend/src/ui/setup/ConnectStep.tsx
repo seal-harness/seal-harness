@@ -74,7 +74,7 @@ export function ConnectStep({ rail, card, state, onConnect, onTest, onBack, onFi
             : closed
             ? <span className="hint push">Reopening changes nothing in the vault. Keys already in it stay as they are.</span>
             : failed && saved
-            ? <button type="button" className="btn btn-quiet push" onClick={onFinish}>{outcome === 'unreachable' ? 'Continue anyway (the key stays untested)' : 'Continue anyway (sessions fail until this is fixed)'}</button>
+            ? <button type="button" className="btn push" onClick={onFinish}>{outcome === 'unreachable' ? 'Continue anyway (the key stays untested)' : 'Continue anyway (sessions fail until this is fixed)'}</button>
             : <span className="hint push">The test only lists models. Your key is never shown again after saving.</span>}
         </>
       }

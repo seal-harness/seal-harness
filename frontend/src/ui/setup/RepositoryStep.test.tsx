@@ -99,11 +99,13 @@ it('a readable repository is confirmed with how long the check took, and announc
 it('an unreadable repository says why in fixed words, and offers to continue anyway', () => {
   show({ phase: 'added', repo, check: { phase: 'done', result: { ok: false, cause: 'token-rejected' } } })
   expect(screen.getByText(/GitHub rejected the token/)).toBeVisible()
-  // The step is optional, so leaving is always offered — quietly, with its
-  // consequence, and never as the primary.
+  // The step is optional, so leaving is always offered: an outlined button that
+  // carries its consequence, never as the primary. It is not `btn-quiet` —
+  // underlined muted text reads as a link, not as a way out.
   const anyway = screen.getByRole('button', { name: /Continue anyway/ })
   expect(anyway).toBeEnabled()
-  expect(anyway.className).toContain('btn-quiet')
+  expect(anyway.className).toContain('btn')
+  expect(anyway.className).not.toContain('btn-quiet')
   expect(anyway).toHaveAttribute('title', expect.stringContaining('fail'))
   // Fixing it in place is the primary.
   expect(screen.getByRole('button', { name: 'Replace the token' }).className).toContain('btn-primary')

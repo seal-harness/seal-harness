@@ -32,7 +32,7 @@ export const VAULT_FAILED: Record<VaultFailure['kind'], string> = {
 function Failure({ f, onCheckAgain }: { f: VaultFailure; onCheckAgain: () => void }) {
   const details = { summary: `1 request to this server, ${f.status ? `answered with HTTP ${f.status}` : 'no answer'}: ${f.message}`, lines: [`${f.request} → ${f.status ?? 'no answer'}`, f.message, ...(f.hint ? [f.hint] : [])] }
   const report = <ReportButton facts={{ step: 'vault', request: f.request, status: f.status, code: f.code, at: f.at }} />
-  const again = <><button type="button" className="btn btn-sm btn-primary" onClick={onCheckAgain}>Check again</button>{report}</>
+  const again = <><button type="button" className="btn btn-primary" onClick={onCheckAgain}>Check again</button>{report}</>
   switch (f.kind) {
     case 'needs-tool':
       return (
@@ -66,7 +66,7 @@ function Failure({ f, onCheckAgain }: { f: VaultFailure; onCheckAgain: () => voi
       )
     case 'no-answer':
       return (
-        <FailCard title="No YubiKey answered" details={details} actions={<><button type="button" className="btn btn-sm btn-primary" onClick={onCheckAgain}>Try again</button>{report}</>}>
+        <FailCard title="No YubiKey answered" details={details} actions={<><button type="button" className="btn btn-primary" onClick={onCheckAgain}>Try again</button>{report}</>}>
           <div className="muted">Seal asked for a YubiKey and none responded. No vault was created.</div>
           <Tries>
             <li>Plug the YubiKey into this machine, then press Try again.</li>
@@ -170,21 +170,21 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
         ) : actions.includes('resume') ? (
           <Notice title="The vault was not finished">
             <p>A key is already recorded, but the vault file was not made yet.</p>
-            <div><button type="button" className="btn btn-sm" disabled={busy} onClick={() => create({ backend: 'resume' })}>
+            <div><button type="button" className="btn" disabled={busy} onClick={() => create({ backend: 'resume' })}>
               <BusyLabel busy={busy} idle="Finish creating the vault" working="Finishing…" />
             </button></div>
           </Notice>
         ) : actions.includes('reopen') ? (
           <Notice title="The vault is not open">
             <p>{step?.detail ?? 'The vault exists, but Seal has not opened it.'}</p>
-            <div><button type="button" className="btn btn-sm" disabled={busy} onClick={reopen}>
+            <div><button type="button" className="btn" disabled={busy} onClick={reopen}>
               <BusyLabel busy={busy} idle="Reopen the vault" working="Opening…" />
             </button></div>
           </Notice>
         ) : step && step.status !== 'ready' ? (
           <Notice title="The vault needs attention">
             <p>{step.detail ?? 'Seal cannot use the vault yet.'}</p>
-            <div><button type="button" className="btn btn-sm" onClick={onReload}>Check again</button></div>
+            <div><button type="button" className="btn" onClick={onReload}>Check again</button></div>
           </Notice>
         ) : null}
         {busy && last === 'create' ? (

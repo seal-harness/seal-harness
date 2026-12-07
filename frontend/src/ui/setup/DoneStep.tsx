@@ -153,7 +153,7 @@ export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend
                 : <span className={`mark ${MARK[r.state]}`} role="img" aria-label={MARK_LABEL[r.state]}>{r.state === 'ok' ? <CheckIcon /> : r.state === 'bad' ? <CrossIcon /> : <WarnIcon />}</span>}
               <span className="strong" style={{ width: 84, flexShrink: 0 }}>{r.name}</span>
               <span className="muted grow">{r.text}</span>
-              {r.fix ? <button type="button" className="btn btn-sm" onClick={r.fix}>Fix this</button> : null}
+              {r.fix ? <button type="button" className="btn" onClick={r.fix}>Fix this</button> : null}
               {r.state === 'none' ? null : <span className={`pill ${PILL[r.state]}`}>{PILL_TEXT[r.state]}</span>}
             </li>
           ))}
@@ -161,7 +161,7 @@ export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend
         {bad.length ? (
           <div className="row-16">
             <span className="muted grow">Only what is marked Needs attention failed. You can finish setup now and fix it later in Settings.</span>
-            <button type="button" className="btn btn-sm" disabled={checking} onClick={onCheckAgain}>
+            <button type="button" className="btn" disabled={checking} onClick={onCheckAgain}>
               <BusyLabel busy={checking} idle="Check again" working="Checking…" />
             </button>
           </div>

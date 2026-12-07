@@ -17,16 +17,16 @@ function DownNotice({ card, skipFailure, onCheckAgain, onOtherAddress, onSkip }:
     <Notice title={card.readiness === 'no-models' ? 'Ollama has no models yet' : 'Seal cannot reach Ollama on this machine'} live>
       <div className="muted">{text}</div>
       <div className="row-12">
-        <button type="button" className="btn btn-sm" onClick={onCheckAgain}>Check again</button>
-        {card.id === 'ollama' ? <button type="button" className="btn btn-sm" onClick={onOtherAddress}>Use Ollama on another machine</button> : null}
-        {skipping ? null : <button type="button" className="btn btn-sm btn-quiet" onClick={() => setSkipping(true)}>Continue without a working provider</button>}
+        <button type="button" className="btn" onClick={onCheckAgain}>Check again</button>
+        {card.id === 'ollama' ? <button type="button" className="btn" onClick={onOtherAddress}>Use Ollama on another machine</button> : null}
+        {skipping ? null : <button type="button" className="btn" onClick={() => setSkipping(true)}>Continue without a working provider</button>}
       </div>
       {skipping ? (
         <div className="col-4" role="group" aria-label="Continue without a working provider">
           <span className="muted">Open Seal now? Messages fail until {providerName(card)} is available or another provider is set up in Settings › Providers.</span>
           <div className="row-12">
-            <button type="button" className="btn btn-sm" onClick={onSkip}>Open Seal</button>
-            <button type="button" className="btn btn-sm btn-quiet" onClick={() => setSkipping(false)}>Go back</button>
+            <button type="button" className="btn" onClick={onSkip}>Open Seal</button>
+            <button type="button" className="btn" onClick={() => setSkipping(false)}>Go back</button>
           </div>
           {skipFailure ? <span className="bad" role="alert">Seal could not make {providerName(card)} the default, so setup is not finished: {skipFailure.message}</span> : null}
         </div>

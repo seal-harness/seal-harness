@@ -34,13 +34,13 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
       <Frame subtitle="First-run setup">
         {s.load === 'failed' && s.error?.status === 403 ? (
           <div className="onb-content">
-            <FailCard title="Set up access first" actions={<button type="button" className="btn btn-sm btn-primary" onClick={() => void flow.reload()}>Check again</button>}>
+            <FailCard title="Set up access first" actions={<button type="button" className="btn btn-primary" onClick={() => void flow.reload()}>Check again</button>}>
               <div className="muted">Seal answers setup questions only once access to this page is set up. In a terminal on the machine that runs Seal Harness, run <span className="code">seal access-control enroll</span> and open the link it prints, then check again.</div>
             </FailCard>
           </div>
         ) : s.load === 'failed' && s.error ? (
           <div className="onb-content">
-            <FailCard title="Seal did not report its setup state" actions={<button type="button" className="btn btn-sm btn-primary" onClick={() => void flow.reload()}>Try again</button>}
+            <FailCard title="Seal did not report its setup state" actions={<button type="button" className="btn btn-primary" onClick={() => void flow.reload()}>Try again</button>}
               details={{ summary: s.error.status ? `Answered with HTTP ${s.error.status}` : 'No answer', lines: [`GET /api/setup: ${s.error.message}`] }}>
               <div className="muted">{s.error.message}</div>
             </FailCard>

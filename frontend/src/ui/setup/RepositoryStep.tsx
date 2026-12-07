@@ -38,7 +38,7 @@ function VaultClosed({ closed, onReopen }: { closed: 'locked' | 'missing'; onReo
           : 'The vault is locked, so Seal could not store the token. Reopening changes nothing in it.'}
       </span>
       {closed === 'locked'
-        ? <button type="button" className="btn btn-sm btn-primary" onClick={onReopen}>Reopen the vault</button>
+        ? <button type="button" className="btn btn-primary" onClick={onReopen}>Reopen the vault</button>
         : null}
     </div>
   )
@@ -95,7 +95,7 @@ export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, o
         <Notice title="Seal could not read its list of repositories">
           <p className="muted">{step?.detail ?? 'The list of repositories could not be read.'}</p>
           <div className="row-12">
-            <button type="button" className="btn btn-sm" onClick={onCheck}>Check again</button>
+            <button type="button" className="btn" onClick={onCheck}>Check again</button>
           </div>
         </Notice>
       )
@@ -111,8 +111,8 @@ export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, o
             <>
               {closed ? <VaultClosed closed={closed} onReopen={onReopen} /> : null}
               {state.stage === 'check'
-                ? <button type="button" className="btn btn-sm btn-primary" onClick={onCheck}>Check again</button>
-                : <button type="button" className="btn btn-sm btn-primary" onClick={() => onAdd(form)}>Try again</button>}
+                ? <button type="button" className="btn btn-primary" onClick={onCheck}>Check again</button>
+                : <button type="button" className="btn btn-primary" onClick={() => onAdd(form)}>Try again</button>}
             </>
           }
         >
@@ -177,12 +177,12 @@ export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, o
             </button>
           ) : null}
           {failedCheck ? (
-            <button type="button" className="btn btn-quiet push" title="Sessions that use this repository will fail until it is fixed." onClick={onNext}>
+            <button type="button" className="btn" title="Sessions that use this repository will fail until it is fixed." onClick={onNext}>
               Continue anyway
             </button>
           ) : null}
           {/* The step is optional, so no state may be a dead end. */}
-          <button type="button" className={canContinue || failedCheck ? 'btn' : 'btn btn-quiet push'} disabled={working} onClick={onSkip}>Not now</button>
+          <button type="button" className="btn" disabled={working} onClick={onSkip}>Not now</button>
         </>
       }
     >
@@ -264,7 +264,7 @@ function CheckLine({ repo, check, onCheck }: { repo: { url: string; id: string; 
     return (
       <Notice title="Not checked" live>
         <p className="muted">{why}</p>
-        <div className="row-12"><button type="button" className="btn btn-sm" onClick={onCheck}>Check again</button></div>
+        <div className="row-12"><button type="button" className="btn" onClick={onCheck}>Check again</button></div>
       </Notice>
     )
   }
@@ -280,7 +280,7 @@ function CheckLine({ repo, check, onCheck }: { repo: { url: string; id: string; 
   return (
     <Notice title="Seal could not read this repository" live>
       <p className="muted">{checkFailureSentence(r.cause, { id: repo.id, url: repo.url, vaultKey: repo.vaultKey } as never)}</p>
-      <div className="row-12"><button type="button" className="btn btn-sm" onClick={onCheck}>Check again</button></div>
+      <div className="row-12"><button type="button" className="btn" onClick={onCheck}>Check again</button></div>
     </Notice>
   )
 }
