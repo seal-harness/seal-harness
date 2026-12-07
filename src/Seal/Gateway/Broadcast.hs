@@ -19,6 +19,7 @@ module Seal.Gateway.Broadcast
   , broadcastHarnessStatus
   , broadcastReplyDelivered
   , broadcastTurnFailure
+  , ensureTabAndAnnounce
   , broadcastAgentDefsChanged
   , broadcastSkillsChanged
   , broadcastReposChanged
@@ -47,6 +48,7 @@ import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Foldable (for_)
+import Control.Monad (unless)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (getCurrentTime)
@@ -76,7 +78,9 @@ import Seal.Gateway.StreamBroker
   , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
   , workingSessions )
 import Seal.Gateway.Transcript (showIso)
-import Seal.Tabs (TabsHandle)
+import Seal.Tabs (ensureTabForSession, snapshotTabs, TabsHandle)
+import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
+import Seal.Handles.Tab (TabKind)
 
 -- | Build the WS @lists@ envelope (@{"type": "lists", ...}@) from the
 -- current state and push it to every WS subscriber via 'broadcastLists'.
@@ -96,6 +100,34 @@ broadcastListsSnapshot broker tabsH paths = do
         other      -> KeyMap.singleton (Key.fromText "snapshot") other
       envelope = A.Object (KeyMap.insert (Key.fromText "type") (A.String "lists") snapObj)
   broadcastLists broker envelope
+
+-- | Idempotently give @sid@ a tab, and tell every open page about it.
+--
+-- 'ensureTabForSession' inserts the tab but says nothing, so a caller that
+-- does not also broadcast leaves the new tab invisible until some unrelated
+-- state change happens to push a @lists@ frame. That is not a race a caller
+-- can be expected to remember: every path that grants a tab wants the same
+-- two steps, so they live together here.
+--
+-- The announce is skipped when the tab was already bound. 'ensureTabForSession'
+-- cannot report whether it inserted anything, and an unconditional broadcast
+-- would make a repeated call (a resume, a second handoff for the same
+-- session) push a redundant frame to every connection.
+--
+-- 'Nothing' broker (tests, standalone CLI) still inserts the tab and
+-- announces nothing.
+ensureTabAndAnnounce
+  :: Maybe StreamBroker
+  -> SealPaths
+  -> TabsHandle
+  -> TabKind
+  -> SessionId
+  -> IO ()
+ensureTabAndAnnounce mBroker paths tabsH kind sid = do
+  wasBound <- any ((== BoundSession sid) . tRef) . tlTabs <$> snapshotTabs tabsH
+  ensureTabForSession tabsH kind sid
+  for_ mBroker $ \broker ->
+    unless wasBound (broadcastListsSnapshot broker tabsH paths)
 
 -- | Push a per-session @harness-status@ activity signal to every WS
 -- subscriber focused on the session. The frontend's

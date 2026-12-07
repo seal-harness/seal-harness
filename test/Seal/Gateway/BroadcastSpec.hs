@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 module Seal.Gateway.BroadcastSpec (spec) where
@@ -13,6 +14,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (addUTCTime)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Data.Default (def)
@@ -20,9 +22,13 @@ import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
-import Seal.Core.Types (mkSessionId, OpName (..), SessionId)
-import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
+import Seal.Core.Types (mkSessionId, OpName (..), SessionId, sessionIdText)
+import Seal.Config.Paths (SealPaths (..))
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastToolCall, ensureTabAndAnnounce, wrapCapsForAskStatus)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Handles.Tab (TabKind (..))
+import Seal.Tabs (newTabsHandle, snapshotTabs)
+import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Skills.Backend qualified as Skill
 import Seal.Skills.Types (mkSkillId)
 import Seal.Agent.Def.Backend qualified as Def
@@ -37,6 +43,36 @@ import Seal.Gateway.StreamBroker
 
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
+
+-- | Seal paths rooted in a temp dir, so the snapshot builder's session
+-- scans read an empty tree instead of the operator's real state.
+tmpPaths :: FilePath -> SealPaths
+tmpPaths root = SealPaths
+  { spHome = root
+  , spConfig = root <> "/config"
+  , spState = root <> "/state"
+  , spKeys = root <> "/keys"
+  , spCache = root <> "/cache"
+  }
+
+-- | The session ids a @lists@ frame names as bound to a tab, in tab order.
+listsTabSids :: BrokerEvent -> Maybe [Text]
+listsTabSids (BeListsSnapshot payload) =
+  case payload of
+    A.Object o -> case KM.lookup "tabs" o of
+      Just (A.Array tabs) -> Just [ sid | t <- foldr (:) [] tabs, Just sid <- [boundSid t] ]
+      _ -> Nothing
+    _ -> Nothing
+  where
+    boundSid (A.Object t) = case KM.lookup "session_id" t of
+      Just (A.String s) -> Just s
+      _ -> Nothing
+    boundSid _ = Nothing
+listsTabSids _ = Nothing
+
+-- | Every @lists@ frame's bound session ids, oldest first.
+listsAt :: [BrokerEvent] -> [[Text]]
+listsAt = foldr (\e acc -> maybe acc (: acc) (listsTabSids e)) []
 
 -- | Subscribe with a no-op close action and collect events into an IORef.
 collectEvents :: StreamBroker -> SessionId -> IO (TVar SessionId, IORef [BrokerEvent])
@@ -348,3 +384,66 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       events <- readIORef ref
       hasStatus "idle" events `shouldBe` True
       hasStatus "thinking" events `shouldBe` True
+
+  describe "ensureTabAndAnnounce" $ do
+    -- A handoff (AGENT_MANAGE action=handoff) inserts a tab for the new
+    -- top-level session but used to announce nothing, so an open page kept
+    -- the session invisible until some unrelated state change happened to
+    -- broadcast a `lists` frame. These pin the announce.
+
+    it "tells every connection about the new tab, with the session it binds" $
+      withSystemTempDirectory "seal-tab-announce" $ \tmp -> do
+        broker <- newStreamBroker 10
+        (_, ref) <- collectEvents broker (mkSid "watcher")
+        tabsH <- newTabsHandle
+        let sid = mkSid "20261206-205047-786-b0bb"
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        announced <- waitFor 5000000 (readIORef ref) (not . null . listsAt)
+        announced `shouldBe` True
+        events <- readIORef ref
+        listsAt events `shouldBe` [[sessionIdText sid]]
+
+    it "still inserts the tab when there is no broker (CLI, tests)" $
+      withSystemTempDirectory "seal-tab-nobroker" $ \tmp -> do
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-cli"
+        ensureTabAndAnnounce Nothing (tmpPaths tmp) tabsH KindAi sid
+        tl <- snapshotTabs tabsH
+        map tRef (tlTabs tl) `shouldBe` [BoundSession sid]
+
+    it "does not announce when the tab was already there" $
+      withSystemTempDirectory "seal-tab-idempotent" $ \tmp -> do
+        broker <- newStreamBroker 10
+        (_, ref) <- collectEvents broker (mkSid "watcher")
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-dup"
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        -- Drop the first frame so only a second announce could be seen.
+        _ <- waitFor 5000000 (readIORef ref) (not . null)
+        modifyIORef' ref (const [])
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        threadDelay 200000
+        events <- readIORef ref
+        filter (\case BeListsSnapshot _ -> True; _ -> False) events `shouldBe` []
+
+    it "announces only once for the same session (a second call is a no-op)" $
+      withSystemTempDirectory "seal-tab-once" $ \tmp -> do
+        broker <- newStreamBroker 10
+        (_, ref) <- collectEvents broker (mkSid "watcher")
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-once"
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        threadDelay 200000
+        events <- readIORef ref
+        length (filter (\case BeListsSnapshot _ -> True; _ -> False) events) `shouldBe` 1
+
+    it "leaves the tab list unchanged when the session is already bound" $
+      withSystemTempDirectory "seal-tab-bound" $ \tmp -> do
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-bound"
+        ensureTabAndAnnounce Nothing (tmpPaths tmp) tabsH KindAi sid
+        ensureTabAndAnnounce Nothing (tmpPaths tmp) tabsH KindProvider sid
+        tl <- snapshotTabs tabsH
+        length (tlTabs tl) `shouldBe` 1
+        map tKind (tlTabs tl) `shouldBe` [KindAi]
