@@ -16,7 +16,7 @@ function sent(page: Page, prefix: string): string[] {
 }
 
 test('providers: plain http to another machine is accepted, with a warning', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   await providers(page).getByRole('button', { name: 'New provider' }).click()
   await page.getByLabel('Provider', { exact: true }).selectOption('openai-compatible')
   await page.getByLabel('Name', { exact: true }).fill('e2e-lan')
@@ -29,7 +29,7 @@ test('providers: plain http to another machine is accepted, with a warning', asy
 })
 
 test('providers: the default cannot be unticked, only moved to another provider', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   await providers(page).getByRole('button', { name: /Ollama \(local\)/ }).click()
   const useIt = page.getByLabel('Use this provider for new sessions')
   await expect(useIt).toBeChecked()
@@ -42,7 +42,7 @@ test('providers: Ollama can be reset to its defaults', async ({ page }) => {
   const ollama = before.find((p) => p.name === 'ollama')
   const address = ollama?.baseUrl ?? ''
   try {
-    await page.goto('/settings/providers?ui=new')
+    await page.goto('/settings/providers')
     await providers(page).getByRole('button', { name: /Ollama \(local\)/ }).click()
     await expect(page.getByLabel('Address')).toHaveValue(address)
     await settings(page).getByRole('button', { name: 'Reset to defaults' }).click()
@@ -63,7 +63,7 @@ test('providers: Ollama can be reset to its defaults', async ({ page }) => {
 })
 
 test('secrets: a value of only spaces is refused', async ({ page }) => {
-  await page.goto('/settings/secrets?ui=new')
+  await page.goto('/settings/secrets')
   await settings(page).getByRole('region', { name: 'Secrets' }).getByRole('button', { name: /Add (a )?secret/ }).first().click()
   await page.getByLabel('Name', { exact: true }).fill('E2E_SPACES')
   await page.getByLabel('Value', { exact: true }).fill('   ')
@@ -75,7 +75,7 @@ test('repositories: a token already in the vault is used instead of pasting it a
   await page.request.post('/api/secrets', { data: { name: 'E2E_SHARED_PAT', value: 'ghp_shared-example' } })
   const changes = sent(page, '/api/repos')
   try {
-    await page.goto('/settings/repositories?ui=new')
+    await page.goto('/settings/repositories')
     const list = settings(page).getByRole('region', { name: 'Repositories' })
     await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
     await page.getByLabel('Owner').fill('acme')
@@ -98,7 +98,7 @@ test('repositories: a token already in the vault is used instead of pasting it a
 test('repositories: a bot account can be changed to another bot account', async ({ page }) => {
   await page.request.post('/api/repos', { data: { id: 'e2e-bot', url: 'https://github.com/acme/e2e-bot.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'seal-machine_user-e2e-bot', username: 'old-bot' }, token: 'ghp_old-example' } })
   try {
-    await page.goto('/settings/repositories?ui=new')
+    await page.goto('/settings/repositories')
     await settings(page).getByRole('region', { name: 'Repositories' }).getByRole('button', { name: /e2e-bot/ }).click()
     await expect(page.getByLabel('Bot account', { exact: true })).toHaveValue('old-bot')
     await settings(page).getByRole('button', { name: 'Change sign-in…' }).click()
@@ -116,7 +116,7 @@ test('repositories: a bot account can be changed to another bot account', async 
 
 test('machines: with no other default, local shows as the default', async ({ page }) => {
   await page.request.put('/api/machines/default', { data: { name: null } })
-  await page.goto('/machines?ui=new')
+  await page.goto('/machines')
   const local = machines(page).getByRole('button').filter({ hasText: 'local' })
   await expect(local).toContainText('Default')
   await local.click()
@@ -126,7 +126,7 @@ test('machines: with no other default, local shows as the default', async ({ pag
 })
 
 test('machines: a refused Add does not point at a Revert the form does not have', async ({ page }) => {
-  await page.goto('/machines?ui=new')
+  await page.goto('/machines')
   await machines(page).getByRole('button', { name: 'Add machine' }).click()
   await page.getByLabel('Name', { exact: true }).fill(`e2e-loop-${Date.now()}`)
   await page.getByLabel('Host', { exact: true }).fill('localhost')
@@ -142,7 +142,7 @@ test("providers: Anthropic's address can be set and cleared again", async ({ pag
   await page.request.post('/api/providers', { data: { name: 'anthropic', api_key: 'sk-ant-example' } })
   const changes = sent(page, '/api/providers/anthropic')
   try {
-    await page.goto('/settings/providers?ui=new')
+    await page.goto('/settings/providers')
     await providers(page).getByRole('button', { name: /Anthropic/ }).click()
     const address = page.getByLabel('Address')
     await address.fill('https://proxy.example.com')

@@ -15,7 +15,7 @@ test('a stopped Ollama can be skipped, or given another address; finished steps 
     body.providers = body.providers.map((p) => (p.id === 'ollama' ? { ...p, readiness: 'not-running' } : p))
     return route.fulfill({ response: res, body: JSON.stringify(body) })
   })
-  await page.goto(`/?ui=new#enroll=${await enrollmentToken()}`)
+  await page.goto(`/#enroll=${await enrollmentToken()}`)
   await page.getByRole('button', { name: 'Register a passkey' }).click({ timeout: 20_000 })
   await page.getByRole('radio', { name: /YubiKey/i }).check({ timeout: 20_000 })
   await expect(page.getByLabel('Require a touch')).toBeChecked()

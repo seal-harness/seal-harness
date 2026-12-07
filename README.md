@@ -388,10 +388,9 @@ nix develop --command cabal test >test.log 2>&1; head -80 test.log
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
-**Frontend:** React 19 + TS + Vite + Tailwind, embedded into the binary,
+**Frontend:** React 19 + TS + Vite, embedded into the binary,
 so `frontend/dist` must exist when `cabal build` runs
-(the Makefile gates this). The new web app is served at `?ui=new`, the
-previous one at `?ui=old`.
+(the Makefile gates this).
 
 ### Project Standards
 

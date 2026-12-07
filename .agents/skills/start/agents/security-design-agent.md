@@ -430,7 +430,7 @@ The Security Design Agent runs in parallel with:
 
 - Product Manager Agent (use case/user benefit review)
 - Architect Agent (technical architecture)
-- Designer Agent (UX/API design)
+- Designer Agent (visual design, UX/API design)
 - CTO Agent (TDD readiness)
 
 **All five must approve** before implementation proceeds.

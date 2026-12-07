@@ -20,9 +20,9 @@ async function fixture(home: string): Promise<string> {
   return dir
 }
 
-const filesUrl = (path: string) => `/files?ui=new&path=${encodeURIComponent(path)}`
+const filesUrl = (path: string) => `/files?path=${encodeURIComponent(path)}`
 /** The address the page shows for a path: always in the query. */
-const addressOf = (path: string) => new RegExp(`/files\\?(?:ui=new&)?path=${encodeURIComponent(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+const addressOf = (path: string) => new RegExp(`/files\\?path=${encodeURIComponent(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
 async function openFolder(page: Page, dir: string) {
   await page.goto(filesUrl(dir))
@@ -173,7 +173,7 @@ test('a folder that is not there says so and offers the home folder', async ({ p
   const list = page.getByRole('region', { name: 'Folder' })
   await expect(list.getByRole('alert')).toContainText("This folder isn't there any more.")
   await list.getByRole('link', { name: 'Go to your home folder' }).click()
-  await expect(page).toHaveURL(/\/files\?ui=new$|\/files$/)
+  await expect(page).toHaveURL(/\/files$/)
   await expect(list.getByRole('navigation', { name: 'Folder path' })).toBeVisible()
 })
 

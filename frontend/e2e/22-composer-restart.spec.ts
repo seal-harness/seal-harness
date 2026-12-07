@@ -25,7 +25,7 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext({ baseURL: gw.url })
   page = await context.newPage()
   // First-run setup without a passkey: a vault and the Ollama stand-in.
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
   await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()

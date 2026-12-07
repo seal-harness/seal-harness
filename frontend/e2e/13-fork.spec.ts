@@ -18,7 +18,7 @@ const transcriptText = async (page: Page, id: string) =>
 
 test('Fork at a reply: a draft with the copied messages; Start fork opens the new session with them and a link back', async ({ page }) => {
   const original = await sessionWithReply(page, 'Cache the provider model list')
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -57,7 +57,7 @@ test('Fork at a reply: a draft with the copied messages; Start fork opens the ne
 
 test('Cancel leaves the draft without making a session', async ({ page }) => {
   const original = await sessionWithReply(page, 'Write the changelog')
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -71,7 +71,7 @@ test('Cancel leaves the draft without making a session', async ({ page }) => {
 
 test('Branch at a step: the fork copies the turn up to that step and its result', async ({ page }) => {
   const original = await sessionWithReply(page, 'tool: look around')
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
@@ -103,7 +103,7 @@ test('Branch at a step: the fork copies the turn up to that step and its result'
 
 test('A fork of a long session opens at its end, where the fork starts', async ({ page }) => {
   const original = await sessionWithReply(page, Array.from({ length: 120 }, (_, i) => `Line ${i}`).join('\n\n'))
-  await page.goto(`/sessions/${original}?ui=new`)
+  await page.goto(`/sessions/${original}`)
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)

@@ -38,7 +38,7 @@ export type ModelRow =
 
 export const choiceLabel = (m: ModelOption): string => `${m.model} · ${m.provider}`
 
-/** Ollama's state as the old app named it; nothing for a provider that has none, or before Seal looked. */
+/** Ollama's state as the server names it; nothing for a provider that has none, or before Seal looked. */
 export function readinessLabel(r: Readiness | null, models: number | null): string {
   switch (r) {
     case 'unknown': return 'Status Unknown'

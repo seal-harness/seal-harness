@@ -10,7 +10,7 @@ test('a session in the list and a top-bar area open on their own in a new tab', 
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: word } })).ok()).toBe(true)
-  await page.goto('/?ui=new')
+  await page.goto('/')
 
   const row = page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: new RegExp(word) })
   const rowHref = await row.getAttribute('href')
@@ -30,7 +30,7 @@ test('a session in the list and a top-bar area open on their own in a new tab', 
   await opened.waitForLoadState()
   await expect(opened).toHaveURL(/\/settings/)
   await expect(opened.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
-  await expect(page).toHaveURL(/\/(\?ui=new)?$/)
+  await expect(page).toHaveURL(/\/$/)
   await opened.close()
 
   // A plain click stays in this tab.

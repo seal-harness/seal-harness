@@ -144,9 +144,9 @@ decodeServerEvent bs = A.decode bs >>= parseServerEvent
 
 -- | The WS wire event union — the discriminated union the WS peer
 -- receives. Tagged by the @type@ field. This is the Haskell mirror of the
--- frontend's @ServerEvent@ TypeScript type
--- (@frontend/src/types/stream.ts@). The server encodes 'BrokerEvent's into
--- these wire shapes; the channel WS client decodes them.
+-- frontend's @Frame@ TypeScript type (@frontend/src/core/wire/stream.ts@,
+-- decoded by @decodeFrame@). The server encodes 'BrokerEvent's into these
+-- wire shapes; the channel WS client decodes them.
 --
 -- Currently only the 'FocusOp' and 'BrokerEvent' types are wired. The full
 -- 'ServerEvent' union will be fleshed out as the chat-channel WS client

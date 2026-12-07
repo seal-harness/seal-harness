@@ -1,0 +1,17 @@
+# Agents whose canonical and start/ copies currently differ.
+# Pre-existing drift, not introduced by any one change. The check-agents
+# target fails only on a NEW drift: a name in the list is tolerated, an
+# absent name is a fresh omission.
+# To inspect: make check-agents. To accept a pair as known-drifted, append its
+# name here deliberately and say why in the PR — appending is how a real drift
+# gets laundered in, so treat every addition as a decision.
+architect-agent
+code-review-agent
+coder-agent
+cto-agent
+issue-orchestrator
+pr-shepherd-agent
+researcher-agent
+security-auditor-agent
+swarm-coordinator-agent
+todo-manager
