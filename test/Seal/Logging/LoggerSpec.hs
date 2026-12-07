@@ -151,6 +151,15 @@ spec = describe "Seal.Logging.Logger" $ do
         logIO logger InfoS "before\rafter"
       rendered `shouldBe` ["before\\rafter"]
 
+    it "escapes other control characters instead of letting them reach the terminal" $ do
+      -- Dropping 'show' also dropped its incidental escaping of every control
+      -- character, so a raw ESC in an exception message would reach the
+      -- operator's terminal and act on it. Escaping only \n and \r would be a
+      -- regression; render any other control character visibly instead.
+      (_, rendered) <- withMessageLogger $ \logger ->
+        logIO logger ErrorS "before\ESC[2Jafter"
+      rendered `shouldBe` ["before\\x1b[2Jafter"]
+
     it "does not throw when the scribe fails (logger self-failure defense)" $ do
       let badScribe = Scribe
             { liPush = \_ -> throwIO (userError "scribe dead")
