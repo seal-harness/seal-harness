@@ -13,13 +13,13 @@ function writes(page: Page): string[] {
 }
 
 test('the settings menu opens each section by its address', async ({ page }) => {
-  await page.goto('/settings?ui=new')
+  await page.goto('/settings')
   const menu = page.getByRole('navigation', { name: 'Settings' })
   await expect(menu.locator('[aria-current=page]')).toHaveText('Agents')
   await menu.getByRole('link', { name: 'Skills' }).click()
   await expect(page).toHaveURL(/\/settings\/skills/)
   await expect(menu.locator('[aria-current=page]')).toHaveText('Skills')
-  await page.goto('/agents?ui=new')
+  await page.goto('/agents')
   await expect(page).toHaveURL(/\/settings\/agents/)
 })
 
@@ -27,7 +27,7 @@ test('the agents list shows each agent and a failed load never looks empty', asy
   const made = await page.request.post('/api/agents', { data: { id: 'e2e-reviewer', provider: 'ollama', model: 'gemma4:31b', system: 'You review changes.', tools: ['FILE_READ'] } })
   expect(made.ok()).toBe(true)
   const changes = writes(page)
-  await page.goto('/settings/agents?ui=new')
+  await page.goto('/settings/agents')
   const list = settings(page).getByRole('region', { name: 'Agents' })
   await expect(list.getByRole('button', { name: /e2e-reviewer/ })).toContainText('ollama · gemma4:31b')
 
@@ -47,7 +47,7 @@ test('the agents list shows each agent and a failed load never looks empty', asy
 test('an agent opens with its fields, and opening it writes nothing', async ({ page }) => {
   await page.request.post('/api/agents', { data: { id: 'e2e-notes', provider: 'ollama', model: 'gemma4:12b', system: 'You write release notes.', tools: ['FILE_READ', 'SKILL_LOAD'] } })
   const changes = writes(page)
-  await page.goto('/settings/agents?ui=new')
+  await page.goto('/settings/agents')
   await settings(page).getByRole('button', { name: /e2e-notes/ }).click()
   const head = settings(page).getByRole('heading', { name: 'e2e-notes' })
   await expect(head).toBeVisible()
@@ -73,7 +73,7 @@ test('skills are listed by group and one opens with its instructions', async ({ 
   await skill(page, 'e2e-release/changelog-entry', 'e2e-release', 'Add one changelog line per merged change', '# Changelog\n\nOne line per change.')
   await skill(page, 'e2e-loose', null, 'A skill without a group')
   const changes = writes(page)
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   const list = settings(page).getByRole('region', { name: 'Skills' })
   await expect(list).toContainText('e2e-release')
   await list.getByRole('button', { name: /changelog-entry/ }).click()
@@ -86,7 +86,7 @@ test('skills are listed by group and one opens with its instructions', async ({ 
 test('an edit is marked unsaved, kept after leaving and reloading, and Revert drops it', async ({ page }) => {
   await skill(page, 'e2e-drafts', null, 'Draft me', 'Original text')
   const changes = writes(page)
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   const list = settings(page).getByRole('region', { name: 'Skills' })
   await list.getByRole('button', { name: /e2e-drafts/ }).click()
   await page.getByLabel('Instructions').fill('Original text\nwith a second line')
@@ -105,7 +105,7 @@ test('an edit is marked unsaved, kept after leaving and reloading, and Revert dr
 
 test('closing the tab with an unsaved edit asks first', async ({ page }) => {
   await skill(page, 'e2e-leave', null, 'Leave me', 'Text')
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   await settings(page).getByRole('button', { name: /e2e-leave/ }).click()
   await page.getByLabel('Description').fill('Changed')
   const asked = page.waitForEvent('dialog')
@@ -117,7 +117,7 @@ test('closing the tab with an unsaved edit asks first', async ({ page }) => {
 
 test('Save stores the edit, says when, and the gateway has it', async ({ page }) => {
   await skill(page, 'e2e-save/style', 'e2e-save', 'Style rules', 'Old rules')
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   const list = settings(page).getByRole('region', { name: 'Skills' })
   await list.getByRole('button', { name: /style/ }).click()
   await page.getByLabel('Instructions').fill('New rules\n\n- one\n- two')
@@ -132,7 +132,7 @@ test('Save stores the edit, says when, and the gateway has it', async ({ page })
 
 test('a refused save shows why, keeps the edits, and saving again works', async ({ page }) => {
   await skill(page, 'e2e-refused', null, 'Refuse me', 'Before')
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   await settings(page).getByRole('button', { name: /e2e-refused/ }).click()
   await page.getByLabel('Instructions').fill('After')
   let refuse = true
@@ -153,7 +153,7 @@ test('a refused save shows why, keeps the edits, and saving again works', async 
 test('a new skill is created only by Create skill, refuses a name in use, and opens once made', async ({ page }) => {
   await skill(page, 'e2e-taken', null, 'Already here')
   const changes = writes(page)
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   const list = settings(page).getByRole('region', { name: 'Skills' })
   await list.getByRole('button', { name: 'New skill' }).click()
   await expect(list.getByRole('button', { name: /New skill.*Not created/ })).toBeVisible()
@@ -178,7 +178,7 @@ test('Delete asks first, removes only the chosen skill, and Cancel sends nothing
   await skill(page, 'e2e-del-a/twin', 'e2e-del-a', 'First twin')
   await skill(page, 'e2e-del-b/twin', 'e2e-del-b', 'Second twin')
   const changes = writes(page)
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   const list = settings(page).getByRole('region', { name: 'Skills' })
   await list.getByRole('button', { name: /First twin/ }).click()
   await settings(page).getByRole('button', { name: 'Delete skill' }).click()
@@ -200,7 +200,7 @@ test('a secret shows only its name; a new value is sent once and the field is cl
   expect(made.ok()).toBe(true)
   const bodies: string[] = []
   page.on('request', (r) => { if (r.url().includes('/api/secrets') && r.method() !== 'GET') bodies.push(`${r.method()} ${new URL(r.url()).pathname} ${r.postData() ?? ''}`) })
-  await page.goto('/settings/secrets?ui=new')
+  await page.goto('/settings/secrets')
   const list = settings(page).getByRole('region', { name: 'Secrets' })
   await list.getByRole('button', { name: 'E2E_TOKEN' }).click()
   await expect(settings(page)).not.toContainText('first-example-value')
@@ -218,7 +218,7 @@ test('a secret shows only its name; a new value is sent once and the field is cl
 test('deleting a secret says Seal cannot tell what uses it, and Cancel sends nothing', async ({ page }) => {
   await page.request.post('/api/secrets', { data: { name: 'E2E_DOOMED', value: 'example-value' } })
   const changes = writes(page)
-  await page.goto('/settings/secrets?ui=new')
+  await page.goto('/settings/secrets')
   const list = settings(page).getByRole('region', { name: 'Secrets' })
   await list.getByRole('button', { name: 'E2E_DOOMED' }).click()
   await settings(page).getByRole('button', { name: 'Delete secret' }).click()
@@ -236,7 +236,7 @@ test('deleting a secret says Seal cannot tell what uses it, and Cancel sends not
 test('adding a secret with a name in use asks before replacing it; Cancel sends nothing', async ({ page }) => {
   await page.request.post('/api/secrets', { data: { name: 'E2E_SHARED', value: 'example-value' } })
   const changes = writes(page)
-  await page.goto('/settings/secrets?ui=new')
+  await page.goto('/settings/secrets')
   const list = settings(page).getByRole('region', { name: 'Secrets' })
   await list.getByRole('button', { name: 'Add secret' }).click()
   await page.getByLabel('Name').fill('E2E_SHARED')
@@ -270,7 +270,7 @@ function sent(page: Page, prefix: string): string[] {
 
 test('providers: only the set-up ones are listed, and New provider offers the rest', async ({ page }) => {
   const changes = sent(page, '/api/providers')
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const list = settings(page).getByRole('region', { name: 'Providers' })
   const ollama = list.getByRole('button', { name: /Ollama \(local\)/ })
   await expect(ollama).toContainText('Default')
@@ -286,7 +286,7 @@ test('providers: only the set-up ones are listed, and New provider offers the re
 })
 
 test('providers: Test connection checks the saved setup and says what it found', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
   await settings(page).getByRole('button', { name: 'Test connection' }).click()
   // Ollama on this machine needs no key, so the test says only that it answered.
@@ -294,7 +294,7 @@ test('providers: Test connection checks the saved setup and says what it found',
 })
 
 test('providers: after Save, Test connection shows its own result, and a failed test is not shown as Running', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const list = settings(page).getByRole('region', { name: 'Providers' })
   await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
   const address = page.getByLabel('Address')
@@ -323,7 +323,7 @@ test('providers: after Save, Test connection shows its own result, and a failed 
 
 test('providers: a key is sent once on create, never shown, and removing takes only that provider', async ({ page }) => {
   const changes = sent(page, '/api/providers')
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const list = settings(page).getByRole('region', { name: 'Providers' })
   await settings(page).getByRole('button', { name: 'New provider', exact: true }).click()
   await page.getByLabel('Provider', { exact: true }).selectOption('openrouter')
@@ -364,7 +364,7 @@ test('providers: a key is sent once on create, never shown, and removing takes o
 test('providers: choosing the provider for new sessions is its own action', async ({ page }) => {
   await page.request.post('/api/providers', { data: { name: 'openai', api_key: 'sk-openai-example' } })
   const changes = sent(page, '/api/providers')
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const list = settings(page).getByRole('region', { name: 'Providers' })
   await list.getByRole('button', { name: /OpenAI/ }).first().click()
   await page.getByLabel('Use this provider for new sessions').click()
@@ -388,7 +388,7 @@ test('providers: a provider whose key sits in a locked vault says so and offers 
   const reopened: string[] = []
   await page.route('**/api/setup/vault/reopen', (route) => { reopened.push(route.request().method()); return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
   try {
-    await page.goto('/settings/providers?ui=new')
+    await page.goto('/settings/providers')
     const list = settings(page).getByRole('region', { name: 'Providers' })
     const row = list.getByRole('button', { name: /^OpenAI/ }).first()
     await expect(row).toContainText('Vault locked')
@@ -415,7 +415,7 @@ test('secrets: a locked vault is not shown as an empty list, and Reopen the vaul
     ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"vault locked — run /vault unlock","code":"vault_locked"}' })
     : route.continue()))
   await page.route('**/api/setup/vault/reopen', (route) => { locked = false; return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
-  await page.goto('/settings/secrets?ui=new')
+  await page.goto('/settings/secrets')
   const list = settings(page).getByRole('region', { name: 'Secrets' })
   await expect(list).toContainText('Not shown: the vault is locked')
   await expect(list.getByRole('button', { name: 'Add secret' })).toHaveCount(0)
@@ -428,7 +428,7 @@ test('providers: a save refused because the settings file is unreadable says to 
   await page.route('**/api/providers/ollama', (route) => (route.request().method() === 'PUT'
     ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.", code: 'settings_unreadable' }) })
     : route.continue()))
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
   await page.getByLabel('Address').fill('http://127.0.0.1:9')
   await settings(page).getByRole('button', { name: 'Save changes' }).click()
@@ -440,7 +440,7 @@ test('providers: a save refused because the settings file is unreadable says to 
 
 test('repositories: add one with an access token, which is sent once and never shown', async ({ page }) => {
   const changes = sent(page, '/api/repos')
-  await page.goto('/settings/repositories?ui=new')
+  await page.goto('/settings/repositories')
   const list = settings(page).getByRole('region', { name: 'Repositories' })
   await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
   const create = settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true })
@@ -480,7 +480,7 @@ test('repositories: add one with an access token, which is sent once and never s
 test('repositories: the address can change while the sign-in stays; removing says what is left behind', async ({ page }) => {
   await page.request.post('/api/repos', { data: { id: 'e2e-docs', url: 'https://github.com/acme/e2e-docs.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-docs' }, token: 'ghp_docs-example' } })
   const changes = sent(page, '/api/repos')
-  await page.goto('/settings/repositories?ui=new')
+  await page.goto('/settings/repositories')
   const list = settings(page).getByRole('region', { name: 'Repositories' })
   await list.getByRole('button', { name: /e2e-docs/ }).click()
   await expect(page.getByRole('radio', { name: /Access token/ })).toBeChecked()
@@ -505,7 +505,7 @@ test('repositories: the address can change while the sign-in stays; removing say
 test('repositories: a sign-in change asks first, is one change, and the old token goes only after the new one is stored', async ({ page }) => {
   await page.request.post('/api/repos', { data: { id: 'e2e-swap', url: 'https://github.com/acme/e2e-swap.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-swap' }, token: 'ghp_swap-old-example' } })
   const changes = sent(page, '/api/repos')
-  await page.goto('/settings/repositories?ui=new')
+  await page.goto('/settings/repositories')
   const list = settings(page).getByRole('region', { name: 'Repositories' })
   await list.getByRole('button', { name: /e2e-swap/ }).click()
   await settings(page).getByRole('button', { name: 'Change sign-in…' }).click()
@@ -535,7 +535,7 @@ test('repositories: a sign-in change asks first, is one change, and the old toke
 
 test('access: passkeys are listed with where they work, and switching off is left to the terminal', async ({ page }) => {
   const changes = sent(page, '/api/auth/credentials')
-  await page.goto('/settings/access?ui=new')
+  await page.goto('/settings/access')
   const list = settings(page).getByRole('region', { name: 'Passkeys' })
   await expect(list.getByRole('button').filter({ hasText: 'Works here' })).toHaveCount(1)
   await expect(settings(page)).toContainText('Access control is on')
@@ -553,7 +553,7 @@ test('access: passkeys are listed with where they work, and switching off is lef
 
 test('access: a failed sign-out keeps this browser signed in and says so', async ({ page }) => {
   await page.route('**/api/auth/logout', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }))
-  await page.goto('/settings/access?ui=new')
+  await page.goto('/settings/access')
   await settings(page).getByRole('button', { name: 'Sign out' }).click()
   await expect(settings(page).getByRole('alert')).toContainText('This browser is still signed in')
   await expect(settings(page).getByRole('region', { name: 'Passkeys' })).toBeVisible()
@@ -561,7 +561,7 @@ test('access: a failed sign-out keeps this browser signed in and says so', async
 
 test('access: Add a passkey offers a one-time link and adding on this computer, and nothing is sent until asked', async ({ page }) => {
   const changes = sent(page, '/api/auth')
-  await page.goto('/settings/access?ui=new')
+  await page.goto('/settings/access')
   await settings(page).getByRole('region', { name: 'Passkeys' }).getByRole('button', { name: 'Add a passkey' }).click()
   await expect(settings(page).getByRole('heading', { name: 'Add a passkey' })).toBeVisible()
   await expect(settings(page).getByRole('button', { name: 'Make a one-time link' })).toBeEnabled()
@@ -571,7 +571,7 @@ test('access: Add a passkey offers a one-time link and adding on this computer, 
 })
 
 test('live: a change made elsewhere shows on the open lists without a reload', async ({ page }) => {
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   const skills = settings(page).getByRole('region', { name: 'Skills' })
   await expect(skills).toHaveAttribute('data-loaded', 'true')
   // Made through the API, as another tab or the CLI would.
@@ -596,7 +596,7 @@ test('live: a change made elsewhere shows on the open lists without a reload', a
 })
 
 test('live: a provider set up or removed elsewhere shows on the open list without a reload', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const providers = settings(page).getByRole('region', { name: 'Providers' })
   await expect(providers).toHaveAttribute('data-loaded', 'true')
   const made = await page.request.post('/api/providers', { data: { name: 'e2e-live-vllm', type: 'openai-compatible', api_key: 'sk-live-example', base_url: 'http://127.0.0.1:9/v1' } })
@@ -607,7 +607,7 @@ test('live: a provider set up or removed elsewhere shows on the open list withou
 })
 
 test('live: secrets and passkeys changed elsewhere show on the open page without a reload', async ({ page }) => {
-  await page.goto('/settings/secrets?ui=new')
+  await page.goto('/settings/secrets')
   const secrets = settings(page).getByRole('region', { name: 'Secrets' })
   await expect(secrets).toHaveAttribute('data-loaded', 'true')
   expect((await page.request.post('/api/secrets', { data: { name: 'E2E_LIVE_SECRET', value: 'live-example-value' } })).ok()).toBe(true)
@@ -615,7 +615,7 @@ test('live: secrets and passkeys changed elsewhere show on the open page without
   expect((await page.request.delete('/api/secrets/E2E_LIVE_SECRET')).ok()).toBe(true)
   await expect(secrets.getByRole('button', { name: 'E2E_LIVE_SECRET' })).toHaveCount(0)
 
-  await page.goto('/settings/access?ui=new')
+  await page.goto('/settings/access')
   const passkeys = settings(page).getByRole('region', { name: 'Passkeys' })
   await expect(passkeys.getByRole('button').filter({ hasText: 'Works here' })).toHaveCount(1)
   const [mine] = (await (await page.request.get('/api/auth/credentials')).json()) as { id: string; label: string }[]
@@ -632,7 +632,7 @@ test('live: attachment limits changed elsewhere reach an open message box withou
   try {
     const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
     const loaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/attachments') && r.request().method() === 'GET')
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
     await loaded
     // The message box loads the limits again when the gateway says they changed.
     const reloaded = page.waitForResponse((r) => r.url().endsWith('/api/settings/attachments') && r.request().method() === 'GET')
@@ -648,7 +648,7 @@ test('live: attachment limits changed elsewhere reach an open message box withou
 test('live: a skill changed elsewhere while edited keeps the draft and asks which version to go on with', async ({ page }) => {
   await skill(page, 'e2e-conflict', null, 'Conflict me', 'Original')
   const put = (body: string) => page.request.put('/api/skills/' + encodeURIComponent('user/e2e-conflict'), { data: { description: 'Conflict me', body } })
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   await settings(page).getByRole('button', { name: /e2e-conflict/ }).click()
   await page.getByLabel('Instructions').fill('Mine')
   await put('Theirs')
@@ -674,7 +674,7 @@ test('live: a skill changed elsewhere while edited keeps the draft and asks whic
 test('a skill saved elsewhere unseen by this page is refused by Seal, keeps the typed text and offers the three choices', async ({ page }) => {
   await skill(page, 'e2e-stale', null, 'Stale me', 'Original')
   const path = '/api/skills/' + encodeURIComponent('user/e2e-stale')
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   await settings(page).getByRole('button', { name: /e2e-stale/ }).click()
   await page.getByLabel('Instructions').fill('Mine')
   // This page keeps the old list, so only Seal can tell the skill changed.
@@ -699,7 +699,7 @@ test('a skill saved elsewhere unseen by this page is refused by Seal, keeps the 
 
 test('live: a repository whose address changed elsewhere while edited asks which version to go on with', async ({ page }) => {
   await page.request.post('/api/repos', { data: { id: 'e2e-clash', url: 'https://github.com/acme/e2e-clash.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-clash' }, token: 'ghp_clash-example' } })
-  await page.goto('/settings/repositories?ui=new')
+  await page.goto('/settings/repositories')
   await settings(page).getByRole('button', { name: /e2e-clash/ }).click()
   await page.getByLabel('Owner').fill('mine')
   await page.request.put('/api/repos/e2e-clash', { data: { url: 'https://github.com/theirs/e2e-clash.git', vcs_kind: 'github', credential: { kind: 'pat', vault_key: 'seal-pat-e2e-clash' } } })
@@ -714,7 +714,7 @@ test('live: a repository whose address changed elsewhere while edited asks which
 
 test('attachments: a lower limit set here refuses a larger file in the message box before any upload', async ({ page }) => {
   try {
-    await page.goto('/settings/attachments?ui=new')
+    await page.goto('/settings/attachments')
     const field = page.getByLabel('Largest file (MB)')
     await expect(field).toHaveValue('20')
     await field.fill('0')
@@ -729,12 +729,12 @@ test('attachments: a lower limit set here refuses a larger file in the message b
     const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
     const uploads: string[] = []
     page.on('request', (r) => { if (r.url().includes('/api/sessions/') && r.url().includes('/attachments')) uploads.push(r.url()) })
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
     await page.locator('input[type=file][multiple]').setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024 * 1024 + 1) })
     await expect(page.locator('.composer')).toContainText('big.bin is larger than 1 MB, so it was not added.')
     expect(uploads).toEqual([])
 
-    await page.goto('/settings/attachments?ui=new')
+    await page.goto('/settings/attachments')
     await settings(page).getByRole('button', { name: 'Reset to default' }).first().click()
     await settings(page).getByRole('button', { name: 'Save changes' }).click()
     await expect(settings(page).getByRole('status')).toHaveText(/^Saved/)
@@ -747,12 +747,12 @@ test('attachments: a lower limit set here refuses a larger file in the message b
 test('the theme chosen under Appearance applies at once in every tab and from the first paint', async ({ page }) => {
   const root = (p: Page) => p.locator('.seal-app')
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.goto('/settings/appearance?ui=new')
+  await page.goto('/settings/appearance')
   const choices = settings(page).getByRole('radiogroup', { name: 'Theme' })
   await expect(choices.getByRole('radio', { name: /^System/ })).toBeChecked()
   const other = await page.context().newPage()
   await other.emulateMedia({ colorScheme: 'light' })
-  await other.goto('/?ui=new')
+  await other.goto('/')
   await expect(root(other)).toHaveClass(/seal-light/)
 
   await choices.getByRole('radio', { name: /^Dark/ }).check()

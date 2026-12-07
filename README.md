@@ -233,7 +233,7 @@ The install lands in `~/.local/share/seal/` with a symlink at
 `~/.local/bin/seal`. Options:
 
 ```bash
-... | bash -s -- --version 0.1.0     # a specific release instead of latest
+... | bash -s -- --version 0.1.0     # a specific release instead of the newest
 ... | bash -s -- --no-modify-path    # don't touch shell config; print the line
 ```
 
@@ -264,13 +264,18 @@ Pre-releases (tags like `beta-0`, `alpha-1`, `rc-0.1.0`) are published on the
 same page and are flagged as pre-releases. Their tarball name uses the tag
 without the leading keyword, e.g. `seal-0-x86_64-linux.tar.gz` for `beta-0`.
 
-**Bleeding edge** (rolling `latest` tag, rebuilt on every push to main):
+**There is no rolling/nightly build channel.** Releases are cut by pushing a
+tag (see `CONTRIBUTING.md`); nothing is published automatically from `main`.
+If you want to run unreleased code from `main`, build it yourself:
 
 ```bash
-# Linux (x86_64)
-curl -L https://github.com/seal-harness/seal-harness/releases/download/latest/seal-x86_64-linux.tar.gz | tar xz
-./bin/seal --help
+git clone https://github.com/seal-harness/seal-harness.git
+cd seal-harness
+make build      # or: make serve
 ```
+
+The Nix flake provides the whole toolchain, so `nix develop` is all the setup
+there is — no separate GHC or cabal install.
 
 Verify download integrity with the SHA256 checksums provided alongside
 each release asset.
@@ -383,10 +388,9 @@ nix develop --command cabal test >test.log 2>&1; head -80 test.log
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
-**Frontend:** React 19 + TS + Vite + Tailwind, embedded into the binary,
+**Frontend:** React 19 + TS + Vite, embedded into the binary,
 so `frontend/dist` must exist when `cabal build` runs
-(the Makefile gates this). The new web app is served at `?ui=new`, the
-previous one at `?ui=old`.
+(the Makefile gates this).
 
 ### Project Standards
 

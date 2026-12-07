@@ -26,7 +26,7 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext({ baseURL: gw.url })
   page = await context.newPage()
   // First-run setup without a passkey: a vault and the Ollama stand-in.
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
   await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
@@ -51,7 +51,7 @@ test('a schedule left open shows its runs as they happen', async () => {
   try {
     let reloaded = false
     page.on('load', () => { reloaded = true })
-    await page.goto('/automation/schedules?ui=new')
+    await page.goto('/automation/schedules')
     reloaded = false
     const main = page.getByRole('main', { name: 'Automation' })
     await main.getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-every-minute/ }).click()
@@ -67,7 +67,7 @@ test('a schedule left open shows its runs as they happen', async () => {
 })
 
 test('an open Providers page shows Ollama stopping without being reloaded', async () => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const settings = page.getByRole('main', { name: 'Settings' })
   const row = settings.getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ })
   await expect(row).toContainText('Running')

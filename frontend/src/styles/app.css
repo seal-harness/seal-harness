@@ -123,6 +123,19 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 /* harness: the Harnesses group header is a button; a dead or stale harness row is dimmed. */
 .seal .harness-group { width: 100%; border: none; background: transparent; cursor: pointer; text-align: left; }
 .seal .harness-group > span:first-of-type { flex: 1; }
+/* A collapsible group heading (On hold) is a button, and .rail-group styles a
+   div: the UA button chrome (its own border, background and padding) has to be
+   cleared or the heading renders as a box apart from every other heading. Same
+   reset as .harness-group, which is the heading that already looked right. No
+   `font` shorthand here on purpose: it would reset the 12px uppercase size that
+   .rail-group sets, and UA button fonts are already beaten by that rule. */
+/* Longhands, not `border: none` + `border-top`: the shorthand sets
+   border-top-style to `none`, and a later `border-top` in the same block loses
+   to it (source order inside a declaration block does not re-enable the style).
+   That is why the heading kept rendering without its rule. */
+.seal button.rail-group { width: 100%; background: transparent; cursor: pointer; text-align: left;
+  border-style: none; border-width: 0; border-top-style: solid; border-top-width: 1px; border-color: var(--line); }
+.seal button.rail-group > span:first-of-type { flex: 1; }
 .seal .srow.harness-dim { opacity: 0.6; }
 
 /* The top bar's health is a link to the health page, styled like the button it was. */
@@ -156,6 +169,37 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
 .seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
 .seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+
+/* The session-mark control: immediately left of the age, in the age's own line.
+   srow-end is a right-aligned column as wide as its widest mark, so a sibling
+   before it would sit one badge-width from the age on any row carrying a reply
+   count or a tab badge. srow-end-top is the nested row that fixes that.
+   Scoped to a.srow-end so HarnessRow's span.srow-end keeps its column rule. */
+.seal a.srow-end { align-items: flex-end; }
+.seal .srow-end-top { display: flex; align-items: baseline; gap: 8px; }
+.seal .srow-mark { position: relative; display: flex; align-self: stretch; }
+/* A bare glyph: the operator dropped the pill once they saw it sitting directly
+   above the tab badge. The 24 px width and the stretched hit area stay — they are
+   the tap target, and they keep the row's edges inside an anchor (no dead zone).
+   The chevron no longer has treatment to separate it from a group heading's, so
+   the two are told apart by position (inside a row's end column, not a heading). */
+.seal .srow-mark-btn { min-width: 24px; align-self: stretch; display: flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--faint); }
+.seal .srow:hover .srow-mark-btn, .seal .srow.is-active .srow-mark-btn, .seal .srow-mark-btn[aria-expanded="true"] { color: var(--muted); }
+.seal .srow-mark-btn[aria-disabled="true"] { opacity: 0.6; }
+.seal .srow-mark-panel { position: absolute; right: 0; top: 100%; z-index: 6; display: flex; flex-direction: column;
+  min-width: 132px; padding: 4px; background: var(--surface); border: 1px solid var(--control); border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%); overflow-y: auto; }
+.seal .srow-mark-panel[data-open-up] { top: auto; bottom: 100%; }
+.seal .srow-mark-item { text-align: left; padding: 6px 8px; border: none; border-radius: 6px; background: transparent;
+  color: var(--text); font-size: 13px; }
+.seal .srow-mark-item:hover, .seal .srow-mark-item:focus-visible { background: var(--sunken); }
+/* The Done / Abandoned label on a Recent row. Part of the row's accessible
+   name, not aria-hidden: hiding it would leave screen-reader users hearing
+   "Idle" for a finished session. */
+.seal .srow-mark-pill { font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 8px;
+  border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.seal .rail-notice { padding: 4px 8px; color: var(--bad, var(--muted)); }
 /* the reply count and the tab's character share the line under the age */
 .seal .srow-marks { display: flex; align-items: center; gap: 4px; }
 .seal .srow-count { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 16px; font-weight: 600; text-align: center; }
@@ -244,3 +288,13 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .step-summary:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 /* The list is part of the box, not a card of its own: no frame, no rounding. */
 .seal .step[data-steps-box] ul[aria-label="Steps"] { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; overflow: visible; }
+
+/* A turn's work line: the one control standing in for everything the turn did.
+   `qrow-text` (seal.css) already gives it the faint, borderless, ellipsised one-line
+   treatment and its hover/press states; these are the properties it does not set.
+   `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
+   stretched item in the transcript's column flex, so without them the hover fill
+   would become a full-width band. One rule, and no font, colour, padding or margin. */
+.seal .turn-work { display: flex; align-items: center; gap: 6px; align-self: flex-start; width: fit-content;
+  max-width: 100%; min-height: 20px; margin-left: 8px; font-size: 12px; line-height: 16px;
+  color: var(--faint); border-radius: 4px; }

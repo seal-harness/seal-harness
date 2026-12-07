@@ -47,7 +47,7 @@ make check                                 # Check system health
 | **Researcher Agent**      | Codebase exploration           | Orchestrator creates research task |
 | **Architect Agent**       | Implementation planning        | Research complete                  |
 | **Product Manager Agent** | Use case & user benefit review | Design review gate (parallel)      |
-| **Designer Agent**        | UX/API design review           | Design review gate (parallel)      |
+| **Designer Agent**        | Visual design, UX/API review           | Design review gate (parallel)      |
 | **Security Design Agent** | Security threat modeling       | Design review gate (parallel)      |
 | **CTO Agent**             | TDD readiness & plan review    | Design review gate (parallel)      |
 | **Coder Agent**           | TDD implementation             | Design review gate approved        |
@@ -73,7 +73,7 @@ Design Document Created
 │                                                  │
 │  Spawns in PARALLEL:                            │
 │  • Architect Agent (technical architecture)     │
-│  • Designer Agent (UX/API design)               │
+│  • Designer Agent (visual design, UX/API design)               │
 │  • UX Reviewer (user flows, integration WUs)    │
 │  • CTO Agent (TDD readiness)                    │
 │                                                  │
@@ -237,7 +237,7 @@ Checks installation, authentication, and reachability of all configured adapters
 
 ## Visual Review
 
-The `visual-review` skill enables agents to take screenshots of web pages, presentations, and UIs using Playwright for visual inspection. This bridges the gap where agents cannot see rendered output.
+The `visual-review` skill enables agents to screenshot **allowlisted app routes** using Playwright for visual inspection. This bridges the gap where agents cannot see rendered output. It is not a general web-page screenshot tool: capture is bounded to a fixed route allowlist, with no scripting and no interaction.
 
 ### Usage
 
@@ -249,7 +249,7 @@ The skill is triggered when tasks involve visual output (web UIs, Reveal.js pres
 npx playwright install chromium
 ```
 
-For remote/headless environments, the skill serves screenshots via HTTP file server so users can view them in their local browser.
+For remote/headless environments, open the captured files directly — do **not** start an HTTP server on the review path, which would serve screenshots of the harness UI to every interface.
 
 See the `visual-review` skill for the complete workflow.
 
@@ -779,7 +779,7 @@ skills/start/                   # This skill (main orchestration)
 │   ├── researcher-agent.md     # Codebase exploration
 │   ├── architect-agent.md      # Implementation planning
 │   ├── product-manager-agent.md # Use case & user benefit review
-│   ├── designer-agent.md       # UX/API design review
+│   ├── designer-agent.md       # visual design, UX/API review
 │   ├── security-design-agent.md # Security threat modeling
 │   ├── cto-agent.md            # TDD readiness review
 │   ├── coder-agent.md          # TDD implementation
@@ -799,7 +799,8 @@ skills/start/                   # This skill (main orchestration)
 │   ├── code-review-rubric.md   # Used by Code Review Agent (collaborative mode)
 │   ├── adversarial-review-rubric.md # Used by Code Review Agent (adversarial mode)
 │   ├── security-review-rubric.md # Used by Security Auditor Agent
-│   └── release-engineering-rubric.md # Used by Release Engineer Agent
+│   ├── release-engineering-rubric.md # Used by Release Engineer Agent
+│   └── visual-design-rubric.md # Used by Designer Agent
 └── references/                 # Reference docs for other tools
     ├── codex-tools.md          # OpenAI Codex CLI reference
     ├── cursor-tools.md         # Cursor tools reference

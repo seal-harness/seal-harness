@@ -194,8 +194,10 @@ import Seal.Session.Store
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
   , saveSessionMeta, updateSessionAgent
   , updateSessionArchived, updateSessionSystemOverride
+  , updateSessionMark
   , updateSessionDescription
   , updateSessionSealFrontMatter )
+import Seal.Session.Mark (SessionMark, markAllowsTab, parseMark)
 import Seal.Command.Tab (TabCloseNotifier)
 import Seal.Tabs (TabsHandle, closeTabForSession, insertTabH, removeTabH, rebindTabH, renameTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs, lookupTab)
@@ -615,6 +617,19 @@ dispatchApi deps req respond =
         Right sId -> case parseArchivedFlag body of
           Nothing       -> respond (errJson status400 "missing or invalid 'archived' field")
           Just archived -> respond =<< handleSessionArchived deps sId archived
+    -- PUT /api/sessions/:id/mark — set or clear the session's mark. Body:
+    -- {"mark": "on_hold"|"done"|"abandoned"|"active"}. Persists via
+    -- 'updateSessionMark' (a marker file beside `archived`). Returns 200
+    -- {ok:true}, 404 when the session has no session.json, 400 for a
+    -- malformed id or a word outside the closed set. The 400 texts are fixed
+    -- and never echo the caller-supplied id.
+    (m', ["api", "sessions", sid, "mark"]) | m' == methodPut -> do
+      body <- collectBody req
+      case mkSessionId sid of
+        Left _   -> respond (errJson status400 "invalid session id")
+        Right sId -> case parseMarkField body of
+          Nothing    -> respond (errJson status400 "missing or invalid 'mark' field")
+          Just mark  -> respond =<< handleSessionMark deps sId mark
     -- PUT /api/sessions/:id/prompt — set or clear an ad-hoc system prompt
     -- override for the session (the Session setup screen's "Use a one-off
     -- agent file" upload). Body: {"prompt":"<text>"} (empty/missing
@@ -2352,6 +2367,40 @@ handleSessionArchived deps sid archived = do
       when closed (adTabCloseNotifier deps (BoundSession sid))
     triggerBroadcast deps
     pure (jsonOk (object ["ok" .= True]))
+
+-- | Handle PUT /api/sessions/:id/mark. Body: {"mark": <word>}. Persists via
+-- 'updateSessionMark' (a marker file in the session directory, beside
+-- @archived@). Returns 200 {ok:true}, 404 when the session has no
+-- @session.json@, 400 for an invalid id or a word outside the closed set.
+--
+-- A non-active mark closes the session's own tab, exactly as archiving does,
+-- so the tab slot is freed and attached channels learn the chat address is
+-- gone. A running turn is NOT stopped: a mark files a session, it does not
+-- end one.
+handleSessionMark :: ApiDeps -> SessionId -> SessionMark -> IO Response
+handleSessionMark deps sid mark = do
+  ok <- updateSessionMark (srPaths (adSessionRuntime deps)) sid mark
+  if not ok then pure (errJson status404 "session not found") else do
+    -- Only a non-active mark closes the tab. `active` clears the mark and
+    -- deliberately does NOT open one: an idle, tabless session stays in
+    -- Recent, exactly as {"archived": false} leaves one without a tab. It is
+    -- not a second way back to Active tabs — a message is (design §5.3).
+    unless (markAllowsTab mark) $ do
+      closed <- closeTabForSession (adTabsHandle deps) sid
+      when closed (adTabCloseNotifier deps (BoundSession sid))
+    triggerBroadcast deps
+    pure (jsonOk (object ["ok" .= True]))
+
+-- | Parse the @mark@ field of a PUT /api/sessions/:id/mark body. 'Nothing'
+-- for a missing field, a non-string, or a word outside the closed set — the
+-- route turns that into a fixed 400.
+parseMarkField :: BL.ByteString -> Maybe SessionMark
+parseMarkField body =
+  case A.decode body :: Maybe A.Value of
+    Just (A.Object o) -> case KeyMap.lookup (Key.fromText "mark") o of
+      Just (A.String t) -> either (const Nothing) Just (parseMark t)
+      _                 -> Nothing
+    _ -> Nothing
 
 -- | Handle PUT /api/sessions/:id/description. Parses the @description@
 -- field from the body (an empty/missing/whitespace value clears it),

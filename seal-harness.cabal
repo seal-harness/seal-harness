@@ -1,9 +1,17 @@
 cabal-version: 3.0
 extra-source-files:
-    -- Inputs for the `file-embed` splices in Seal.Config.Templates, and what
-    -- makes a source distribution buildable.
+    -- Inputs for the `file-embed` splices in Seal.Config.Templates and
+    -- Seal.Skills.Builtins, and what makes a source distribution buildable.
+    -- Listing them is what makes an edit reach the binary: the splices call
+    -- qAddDependentFile, but that only helps once GHC runs — and cabal skips
+    -- the whole component unless it knows the input is part of the source.
     config/templates/config.toml
     config/templates/security.toml
+    config/templates/machines.toml
+    config/skills/core/seal-usage.md
+    config/skills/core/codegraph.md
+    config/skills/core/self-reflect-skill.md
+    src/Seal/SourceControl/data/github-known-hosts
 
 name: seal-harness
 version: 0.1.0.0
@@ -219,6 +227,7 @@ library
         Seal.Session.ExecCache
         Seal.Session.Branch
         Seal.Session.Machine
+        Seal.Session.Mark
         Seal.Session.Meta
         Seal.Session.Store
         Seal.Session.Workdir
@@ -693,6 +702,7 @@ test-suite tests
         Seal.Session.ExecCacheSpec
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
+        Seal.Session.MarkSpec
         Seal.Session.MetaSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec
@@ -748,6 +758,7 @@ test-suite tests
         Seal.TestHelpers.FakeVault
         Seal.TestHelpers.SshAgentGuard
         Seal.TestHelpers.SshAgentGuardSpec
+        Seal.Scripts.InstallScriptSpec
         Seal.TestHelpers.TimingFormatter
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort

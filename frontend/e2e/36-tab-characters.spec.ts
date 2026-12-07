@@ -37,7 +37,7 @@ test("rows show their tab's character, which follows the tabs as they change, an
   const stamp = Date.now()
   const first = await sessionInTab(page.request, `tab-first-${stamp}`)
   const second = await sessionInTab(page.request, `tab-second-${stamp}`)
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const row = (name: string) => rail(page).getByRole('link').filter({ hasText: name })
   const at = (await indexOf(page.request, second))!
   await expect(row(`tab-second-${stamp}`).getByRole('img', { name: `Tab ${char(at)}` })).toBeVisible()
@@ -67,7 +67,7 @@ test('a harness row shows its tab character, and its page says how to write to i
   try {
     expect((await page.request.post('/api/tabs/new', { data: { kind: 'harness', harness_id: label } })).ok()).toBe(true)
     const index = (await tabs(page.request)).filter((t) => t.label === label).pop()!.index
-    await page.goto('/?ui=new')
+    await page.goto('/')
     const row = rail(page).getByRole('link').filter({ hasText: label })
     await expect(row.getByRole('img', { name: `Tab ${char(index)}` })).toHaveAttribute('title', `Tab ${char(index)}. From Telegram or Signal: /${char(index)} <message>`)
     await expect(row.getByText(label)).toHaveAttribute('title', label)

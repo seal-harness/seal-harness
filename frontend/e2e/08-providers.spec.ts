@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { chooseModel, test, expect } from './fixtures'
+import { chooseDetail, chooseModel, test, expect } from './fixtures'
 import { closedAddress, GOOD_KEY, RAW_ERROR_MARKER, STREAM_OPTIONS_KEY, type SeenRequest } from './fake-openai'
 
 /**
@@ -27,7 +27,7 @@ async function seenSince(page: Page, from = 0): Promise<SeenRequest[]> {
 
 /** Fill in New provider for an OpenAI-compatible server and create it. */
 async function addThroughForm(page: Page, name: string, key: string, address = OPENAI()): Promise<void> {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   await settings(page).getByRole('button', { name: 'New provider', exact: true }).click()
   await page.getByLabel('Provider', { exact: true }).selectOption('openai-compatible')
   await page.getByLabel('Name', { exact: true }).fill(name)
@@ -154,7 +154,7 @@ test('a failed test stays shown after a save that changes neither the key nor th
 })
 
 test('Ollama saved at an address nothing answers on is not shown as Running', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   const list = settings(page).getByRole('region', { name: 'Providers' })
   await list.getByRole('button', { name: /Ollama \(local\)/ }).click()
   const head = settings(page).locator('.editor .page-head')
@@ -176,7 +176,7 @@ test('Ollama saved at an address nothing answers on is not shown as Running', as
 test('a provider added with a default model can be chosen on the start page', async ({ page }) => {
   const name = unique('mock-pick')
   await addThroughForm(page, name, GOOD_KEY)
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('combobox', { name: 'Provider' }).selectOption(name)
   await expect(page.getByRole('combobox', { name: 'Model' })).toHaveValue(MODEL)
   await page.getByRole('combobox', { name: 'Model' }).focus()
@@ -205,7 +205,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
   /** Start a session from the start page on that provider's model; returns its id. */
   async function startSession(page: Page, providerName: string, text: string): Promise<string> {
     const before = (await seenSince(page)).length
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await chooseModel(page, providerName, MODEL)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(text)
     await page.getByRole('button', { name: 'Start session' }).click()
@@ -349,7 +349,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
       await route.continue()
     })
     try {
-      await page.goto('/?ui=new')
+      await page.goto('/')
       await chooseModel(page, name, MODEL)
       await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`ask: Which tag should I use? | v1 | v2 ${Date.now()}`)
       await page.getByRole('button', { name: 'Start session' }).click()
@@ -373,7 +373,10 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
   test('a provider that refuses a request field: the session shows only the fixed sentence, never the provider\'s text', async ({ page }) => {
     const name = await provider(page, STREAM_OPTIONS_KEY)
     const id = await failedSession(page, name, `Draft the release notes ${Date.now()}`)
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
     await expectFailedTurn(page, 'the provider returned an error')
     await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('stream_options')
     const transcript = await (await page.request.get(`/api/sessions/${id}/transcript`)).text()
@@ -467,7 +470,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     const name = await provider(page, 'bad-key')
     const text = `Summarise the notes ${Date.now()}`
     const before = (await seenSince(page)).length
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await chooseModel(page, name, MODEL)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(text)
     await page.locator('input[type=file][multiple]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('three notes') })

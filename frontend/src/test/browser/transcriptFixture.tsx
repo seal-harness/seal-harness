@@ -11,12 +11,25 @@ import { createStore, type WritableStore } from '../../core/store'
 import type { MessageRow, TranscriptRow } from '../../core/transcript/messages'
 import type { OlderState, TranscriptView } from '../../core/transcript/session'
 import { scrollerOf } from '../../ui/platform/scrollDom'
-import { Transcript, type SeenRecord } from '../../ui/session/Transcript'
+import { Transcript, type SeenRecord, type TranscriptHandle } from '../../ui/session/Transcript'
+import { MOST, createDetail, type Detail } from '../../core/transcript/detail'
 import { startSampler, worstDrift } from './sampler'
 
 export const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
 export const frames = async (n: number) => {
   for (let i = 0; i < n; i++) await frame()
+}
+
+/** A storage the fixture owns, so the level it drives is not shared between tests. */
+function fakeShared(level: number) {
+  const map = new Map<string, string>()
+  if (level) map.set('seal.detail', String(level))
+  return {
+    get: (k: string) => map.get(k) ?? null,
+    set: (k: string, v: string) => void map.set(k, v),
+    remove: (k: string) => void map.delete(k),
+    onChange: () => () => {},
+  }
 }
 
 const WORDS = 'the parser now rejects a step of zero and three tests cover it while ranges that run backwards are refused too'.split(' ')
@@ -74,6 +87,10 @@ export type Mounted = {
   grow(n: number): void
   /** A finished message arrives at the end. */
   append(text?: string): void
+  /** The level control, so a test can choose a position the way the page does. */
+  detail: Detail
+  /** Chooses a position through the same ceremony the page uses. */
+  choose(level: number): Promise<void>
 }
 
 export async function mountTranscript(
@@ -83,6 +100,11 @@ export async function mountTranscript(
   place?: PlaceKeeper,
   seen?: SeenRecord,
   slim = false,
+  /**
+   * The position to mount at. The default lives in THIS SIGNATURE, so the thirty-four
+   * existing mounts stay untouched while production opens at the first position.
+   */
+  level: number = MOST,
 ): Promise<Mounted> {
   let asked = 0
   const source = Object.assign(createStore<TranscriptView>({ phase: 'ready', rows, older, gap: 'none', replaced: new Map() }), {
@@ -91,13 +113,16 @@ export async function mountTranscript(
     loadOlder: () => void asked++,
   })
   let show: (on: boolean) => void = () => {}
+  const handle: { current: TranscriptHandle | null } = { current: null }
+  // A level this test drives, standing in for `detailFor(sharedStore)`.
+  const detail = createDetail(fakeShared(level))
   function Host() {
     const [on, setOn] = useState(true)
     show = setOn
     return (
       <div className={slim ? 'seal is-narrow is-slim' : 'seal'} style={{ height, display: 'flex', flexDirection: 'column' }}>
         {slim ? <div style={{ height: 80, flexShrink: 0 }}>Page head</div> : null}
-        {on ? <Transcript transcript={source} agent="seal-coder" place={place} seen={seen} /> : null}
+        {on ? <Transcript transcript={source} agent="seal-coder" place={place} seen={seen} detail={detail} handle={handle} /> : null}
         {slim ? <div style={{ height: 120, flexShrink: 0 }}>Message box</div> : null}
       </div>
     )
@@ -145,6 +170,13 @@ export async function mountTranscript(
       const last = all[all.length - 1]
       if (last?.kind === 'message' && last.streaming) setRows([...all.slice(0, -1), { ...last, text: `${last.text} ${words(r, n)}` }])
       else setRows([...all, { kind: 'message', key: `live-${all.length}`, entry: null, from: 'agent', sender: null, at: '', model: null, tokens: null, text: words(r, n), streaming: true }])
+    },
+    detail,
+    async choose(next) {
+      // Exactly what the control does: choose the position. The transcript's own subscription
+      // runs the fold ceremony, keyed on the level VALUE.
+      detail.choose(next)
+      await frames(4)
     },
     append(text) {
       const all = current()

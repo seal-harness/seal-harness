@@ -4,7 +4,7 @@ import { nextNeedingYou, sessionKey, sessionKeyTarget, stepSession } from './nav
 const s = (id: string, minutesAgo: number): SessionInfo => ({
   id, agent: null, model: 'm', runtime: 'r', channel: null, channelUserId: null, repoUrl: null,
   description: id, autoSummary: null, firstMessageSnippet: null, createdAt: '2026-11-30T10:00:00Z',
-  lastActive: new Date(Date.parse('2026-11-30T12:00:00Z') - minutesAgo * 60_000).toISOString(), tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null,
+  lastActive: new Date(Date.parse('2026-11-30T12:00:00Z') - minutesAgo * 60_000).toISOString(), tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, mark: 'active',
 })
 
 // List order: needs you n1, n2; working w; idle i1, i2; archived x.

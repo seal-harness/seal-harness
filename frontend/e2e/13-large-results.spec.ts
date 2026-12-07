@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 
 /** The result's size in MB: 1 for every run; SEAL_E2E_LARGE_MB=50 for the full-size check. */
 const MB = Number(process.env.SEAL_E2E_LARGE_MB ?? 1)
@@ -30,17 +30,30 @@ test('a large tool result opens as a preview and loads the rest in parts', async
     else if (url.pathname === `/api/sessions/${id}/transcript`) loads.push(url.search)
   })
   // The app has met the server once, so it knows to ask for previews from the first load on.
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
 
   const messages = page.getByRole('region', { name: 'Messages' })
-  const steps = messages.getByRole('article', { name: '1 step' })
+  // Production opens at position 1, where a turn's tool steps are behind its work line. This
+  // spec is about a shortened result staying behind a click, so it uses position 2: the steps
+  // row is open and one line per step shows, but no result is fetched until it is asked for.
+  // (At position 3 each result auto-opens, which is the fetch-volume item the plan records as
+  // a follow-up rather than something this spec should assert.)
+  await expect(messages).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 2)
+  // Exact: the turn's own work line also reads "... 1 step ...", so a loose name matches both.
+  const steps = messages.getByRole('article', { name: '1 step', exact: true })
   await expect(steps).toBeVisible()
   expect(loads.length).toBeGreaterThan(0)
   expect(loads.every((q) => q.includes('preview_bytes=16384'))).toBe(true)
 
-  await steps.getByRole('button', { name: /1 step/ }).click()
+  // Position 2 already opens the steps row, so this closes and reopens it.
+  const stepToggle = steps.getByRole('button', { name: /1 step/ })
+  await expect(stepToggle).toHaveAttribute('aria-expanded', 'true')
+  await stepToggle.click()
+  await expect(stepToggle).toHaveAttribute('aria-expanded', 'false')
+  await stepToggle.click()
   const step = steps.getByRole('listitem').filter({ hasText: 'FILE_READ' })
   await expect(step).toContainText(line(0).trim())
   expect(parts).toEqual([])

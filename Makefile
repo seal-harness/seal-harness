@@ -31,7 +31,36 @@ test: ## Run the test suite
 lint: ## Run hlint over src/ and test/ (must report: No hints)
 	$(NIX) hlint src/ test/
 
-check: build test lint frontend-test ## Build, test, lint, and run the frontend suite — the full local gate
+check-agents: ## Verify start/agents copies match their canonical agent.md (ignoring frontmatter)
+	@baseline=.agents/agent-drift-baseline; \
+	fail=0; \
+	for f in .agents/agents/*/agent.md; do \
+	  n=$$(basename $$(dirname $$f)); \
+	  t=$$(mktemp); \
+	  sed '1{/^---$$/!q};1,/^---$$/d' $$f | sed '/./,$$!d' > $$t; \
+	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then \
+	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
+	      echo "known missing: $$n"; \
+	    else \
+	      echo "NO COPY: $$n  (not in $$baseline - new omission)"; fail=1; \
+	    fi; \
+	  elif ! diff -q $$t .agents/skills/start/agents/$$n.md >/dev/null; then \
+	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
+	      echo "known drift: $$n"; \
+	    else \
+	      echo "DRIFT: $$n  (not in $$baseline - new drift)"; fail=1; \
+	    fi; \
+	  fi; \
+	  rm -f $$t; \
+	done; \
+	if ! cmp -s frontend/src/styles/seal.css frontend/e2e/fixtures/seal.css; then \
+	  echo "DRIFT: frontend/e2e/fixtures/seal.css is not a copy of frontend/src/styles/seal.css"; \
+	  echo "       the fixture would score reviews against a stale house language"; \
+	  fail=1; \
+	fi; \
+	exit $$fail
+
+check: build test lint frontend-test check-agents ## Build, test, lint, frontend suite, agent-copy drift — the full local gate
 
 run: ## Run the seal executable; pass flags via ARGS="..." (e.g. make run ARGS="--help")
 	$(NIX) cabal run -v0 seal -- $(ARGS)
@@ -41,9 +70,11 @@ frontend-test: frontend-install ## Run the frontend unit tests (vitest)
 
 # The hardened build: no local untrusted executor in the artifact, and
 # allow_localhost = true is refused at boot. Done-when 15 says `make check`
-# passes INCLUDING this configuration, so it is a gate step rather than a
-# follow-on project. The order matters — a build that links is the
-# precondition for a test that runs.
+# passes INCLUDING this configuration. CI runs it on release candidates only
+# (gate.yml's `release-checks` input): it answers "does the hardened artifact
+# link", which changes only when an import or the flag does — the *property* is
+# asserted in-process by Seal.Tools.Exec.HardenedBuildSpec. The order matters —
+# a build that links is the precondition for a test that runs.
 #
 # Uses its own builddir: GHC's recompilation checker would otherwise
 # invalidate every module each time the flag alternates.

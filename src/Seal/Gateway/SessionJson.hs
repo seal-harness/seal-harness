@@ -32,6 +32,7 @@ import Seal.Gateway.Transcript
   (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
 import Seal.Handles.Tab (TabKind (..), tabIndexToInt)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Mark (SessionMark, markWire, readSessionMark)
 import Seal.Tabs.Types (Tab (..), TabRef (..), TabStatus (..))
 
 import Control.Applicative ((<|>))
@@ -86,8 +87,8 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionMeta -> Value
-sessionInfoJson mFallback mSnippet facts m = object
+sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionMark -> SessionMeta -> Value
+sessionInfoJson mFallback mSnippet facts mark m = object
   -- The machine is NEVER null (design §5.6): a legacy session that recorded
   -- none reports the machine it RESOLVES to. 'smMachine' is the raw record;
   -- when it is absent the caller-supplied fallback (the registry's default,
@@ -129,6 +130,11 @@ sessionInfoJson mFallback mSnippet facts m = object
   , "agentFile" .= (agentFileName <$ smSystemOverride m)
   -- The session this one was forked from; null when it wasn't forked.
   , "branchedFrom" .= (sessionIdText <$> smBranchedFrom m)
+  -- The session's mark: `active`, `on_hold`, `done` or `abandoned`. Rides on
+  -- each session object, so it reaches `lists`, GET /api/lists and
+  -- GET /api/sessions with no new snapshot key. Passed in rather than read
+  -- here so this JSON builder stays pure and directly testable.
+  , "mark" .= markWire mark
   ]
   where
     agentFileName = fromMaybe "agent file" (smAgentName m)
@@ -146,7 +152,10 @@ sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionMeta -> I
 sessionInfoJsonWithSnippet mFallback paths m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
-  pure (sessionInfoJson mFallback mSnippet facts m)
+  -- One extra small read per session, on a path that already reads
+  -- conversation.jsonl and entries.jsonl (design §1a).
+  mark <- readSessionMark paths (smId m)
+  pure (sessionInfoJson mFallback mSnippet facts mark m)
 
 -- | The machine a session that recorded none resolves to: the registry's
 -- default, else the implicit @local@ when permitted. 'Nothing' when the
