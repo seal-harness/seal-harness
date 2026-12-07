@@ -8,7 +8,8 @@ const reply: Row = {
   kind: 'message', key: '1', entry: '1', from: 'agent', sender: null, at, model: 'gemma4:31b', tokens: null,
   text: 'The five new tests fail as expected. Next I', streaming: false,
 }
-const yours: Row = { ...reply, from: 'you', sender: 'You', model: null, text: 'Are the tests green?' }
+// A web message: the generic sender, so the row stands as the reader's own.
+const yours: Row = { ...reply, from: 'you', sender: 'You', genericSender: true, model: null, text: 'Are the tests green?' }
 
 it('a stopped reply keeps its text and says it was stopped, and when', () => {
   render(<MessageRow row={{ ...reply, stopped: true }} agent="seal-coder" />)
@@ -146,10 +147,28 @@ describe('your own message: no label row, its facts at the end of the text', () 
 
   it('keeps the name of a person who wrote over a chat channel, because the name is the news', () => {
     // In a group chat the sender is real information: only the generic "You" goes.
-    render(<MessageRow row={{ ...yours, sender: 'zoe' }} agent="seal-coder" detail={3} />)
+    render(<MessageRow row={{ ...yours, sender: 'zoe', genericSender: false }} agent="seal-coder" detail={3} />)
     const article = screen.getByRole('article', { name: 'Message from zoe' })
     expect(article.textContent).toContain('zoe')
     // And it keeps the line above the text, as any agent row does.
     expect(article.firstElementChild!.className).toContain('msg-meta')
+  })
+
+  it('keys "mine" off a fact, not off the sender\'s display text', () => {
+    // A person on a chat channel may genuinely be called "You". Comparing the display name to
+    // the string 'You' would then render their message as the reader's own and drop their name
+    // — attribution decided by user-facing text. The row carries the fact instead.
+    render(<MessageRow row={{ ...yours, sender: 'You', genericSender: false }} agent="seal-coder" detail={3} />)
+    const article = screen.getByRole('article', { name: 'Message from You' })
+    // A named sender keeps the label line, whatever they are called.
+    expect(article.querySelector('.msg-meta')).not.toBeNull()
+    expect(article.querySelector('.msg-foot')).toBeNull()
+  })
+
+  it('treats a web message as the reader\'s own, and drops its label', () => {
+    render(<MessageRow row={{ ...yours, genericSender: true }} agent="seal-coder" detail={3} />)
+    const article = screen.getByRole('article', { name: 'Message from You' })
+    expect(article.querySelector('.msg-meta')).toBeNull()
+    expect(article.querySelector('.msg-foot')).not.toBeNull()
   })
 })

@@ -116,9 +116,6 @@ function DayBreak({ day }: { day: string }) {
 const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 
-/** The one word the transcript uses for the reader themselves. */
-const GENERIC_SENDER = 'You'
-
 /** The row's classes: a note from Seal is its own small line, and your own message sits on the right. */
 function rowClass(row: Row, targeted: boolean): string {
   const kind = row.note ? ' msg-note' : row.from === 'you' ? ' is-you' : ''
@@ -164,13 +161,16 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
     )
   }
   /**
-   * The reader's own message usually says only "You", which is plain from where it stands:
-   * a line above it repeating it cost a whole row of the transcript, so the line goes and
-   * what it carried — the time, and the row's tools — ends the message instead. A name from
-   * a chat channel is not repeating anything; it says which person wrote, so that keeps its
-   * line.
+   * The reader's own message says only "You", which is plain from where it stands: a line
+   * above it repeating it cost a whole row of the transcript, so the line goes and what it
+   * carried — the time, and the row's tools — ends the message instead. A name from a chat
+   * channel is not repeating anything; it says which person wrote, so that keeps its line.
+   *
+   * Read from the row's own fact, never by comparing the display name to the string "You":
+   * a person on a chat channel can be called that, and their message would then lose their
+   * name and be shown as the reader's own.
    */
-  const mine = row.from === 'you' && sender === GENERIC_SENDER
+  const mine = row.genericSender === true
   /**
    * When it was written. A message of the reader's own always opens a turn, so the time is
    * always its own — that is what "timestamps at each turn's start" means, at every position,

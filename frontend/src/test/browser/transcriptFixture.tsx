@@ -61,6 +61,8 @@ export function makeRows(count: number, seed = 1, prefix = 'm'): MessageRow[] {
       entry: `${prefix}${i}`,
       from: i % 2 === 0 ? 'you' : 'agent',
       sender: i % 2 === 0 ? 'You' : null,
+      // These are a reader's own messages with no channel identity, as the real rows are.
+      ...(i % 2 === 0 ? { genericSender: true as const } : {}),
       at: '2026-11-30T14:02:00Z',
       model: null,
       tokens: null,

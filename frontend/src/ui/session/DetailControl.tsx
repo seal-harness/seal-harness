@@ -8,10 +8,24 @@ import { useStore } from '../bind/core'
 const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
 
 /**
- * What the whole control is, in words: the direction of the scale, for assistive
- * technology and on hover. The numbers alone would leave "which way is more?" unanswered.
+ * What the whole control is, in words: the direction of the scale, for assistive technology.
+ * The numbers alone would leave "which way is more?" unanswered.
  */
 export const DIRECTION = `Position 1 shows the least detail, position ${MOST} shows the most.`
+
+/**
+ * One position's hover text: its own hint, and the direction of the scale.
+ *
+ * The direction cannot live only on the group. The group's title was measured in a real
+ * browser and is **unreachable**: every pixel of the control's 56 x 22 box belongs to one of
+ * the three buttons, so a pointer never lands on the group itself. A title nobody can hover
+ * is a mitigation that does not execute. Riding it on each digit — the thing the pointer
+ * really lands on — is what puts "more detail" in front of a sighted reader at all.
+ */
+export function positionTitle(n: number): string {
+  const where = n === 1 ? 'least detail' : n === MOST ? 'most detail' : `more detail than ${n - 1}`
+  return `${HINTS[n - 1]} ${n} of ${LEVELS}: ${where}.`
+}
 
 /**
  * How much of the transcript to show: three numbered positions on one scale, from
@@ -40,7 +54,7 @@ export function DetailControl({ detail, disabled = false }: { detail: Detail; di
           aria-pressed={level === n}
           aria-label={`${n} of ${LEVELS}`}
           aria-describedby={`${id}-hint-${n}`}
-          title={HINTS[n - 1]}
+          title={positionTitle(n)}
           disabled={disabled}
           onClick={() => detail.choose(n)}
         >

@@ -236,12 +236,13 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
    that still reads as a scale, because it shares the page head with the session's own
    controls. The words that said which way is more detail are not drawn — the group's
    description and each position's hint carry them — so this is a control, not a sentence.
-   Three 18 px digits on one 20 px line: about 60 x 22 px in all. */
+   Three 18 px digits on one 22 px line: 24 x 56 px in all — the house's `btn-xs` height, not a
+   height of its own, and the house's 4 px radius, which is what `btn-xs` and `tag` wear. */
 .seal .detail-scale { display: inline-flex; flex-shrink: 0; align-items: stretch; overflow: hidden;
-  height: 22px; border: 1px solid var(--control); border-radius: 6px; background: transparent; }
+  height: 24px; border: 1px solid var(--control); border-radius: 4px; background: transparent; }
 .seal .detail-scale-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px;
   padding: 0; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted);
-  font: inherit; font-size: 11px; line-height: 20px; cursor: pointer; }
+  font: inherit; font-size: 12px; line-height: 22px; cursor: pointer; }
 /* The first digit wears no seam: the box's own left edge is the seam. */
 .seal .detail-scale-btn:first-of-type { border-left: 0; }
 .seal .detail-scale-btn:not([disabled]):is(:hover, .is-hover) { background: var(--raised); color: var(--text); }
@@ -324,7 +325,9 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
    `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
    stretched item in the transcript's column flex, so without them the box would run the
    full width of the reading column. */
-.seal .turn-work { align-self: flex-start; width: fit-content; max-width: 100%; min-height: 28px;
+/* No `min-height` here: `step` sets 32 and this box must be that box. An earlier version set
+   28, so the row wore the frame but not the height — chevrons aligned, edges did not. */
+.seal .turn-work { align-self: flex-start; width: fit-content; max-width: 100%;
   padding: 0 12px; color: var(--faint); font-size: 12px; line-height: 16px; text-align: left; cursor: pointer; }
 .seal .turn-work:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 

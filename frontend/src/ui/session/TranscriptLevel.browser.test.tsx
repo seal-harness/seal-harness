@@ -117,6 +117,83 @@ describe('the control at a narrow width', () => {
   })
 })
 
+describe('the control and the work row in a real browser', () => {
+  /** Mounts the detail control on its own, with the stylesheet the app really loads. */
+  const mountControl = async (level = 1) => {
+    const { render } = await import('vitest-browser-react')
+    await import('../../styles/app.css')
+    const { DetailControl } = await import('./DetailControl')
+    const { createDetail } = await import('../../core/transcript/detail')
+    const map = new Map<string, string>()
+    if (level) map.set('seal.detail', String(level))
+    const detail = createDetail({
+      get: (k: string) => map.get(k) ?? null,
+      set: (k: string, v: string) => void map.set(k, v),
+      remove: (k: string) => void map.delete(k),
+      onChange: () => () => {},
+    })
+    await render(<div className="seal" style={{ padding: 8 }}><DetailControl detail={detail} /></div>)
+    await frames(2)
+    return document.querySelector<HTMLElement>('.detail-scale')!
+  }
+
+  it('puts the direction of the scale where a pointer actually lands', async () => {
+    // A title on the group is unreachable: every pixel of the control's box belongs to one of
+    // its three buttons. This is the test that would have caught that, because it hit-tests
+    // rather than asking where the attribute was written.
+    const control = await mountControl(1)
+    const r = control.getBoundingClientRect()
+    const titles = new Set<string>()
+    // Sweep the whole box, not just its centre.
+    for (let x = r.left + 1; x < r.right - 1; x += 4) {
+      for (let y = r.top + 1; y < r.bottom - 1; y += 4) {
+        const el = document.elementFromPoint(x, y) as HTMLElement | null
+        const title = el?.closest<HTMLElement>('[title]')?.getAttribute('title')
+        if (title) titles.add(title)
+      }
+    }
+    // Whatever carries the pointer, it says which way is more detail — in words.
+    expect(titles.size).toBeGreaterThan(0)
+    expect([...titles].some((t) => /more detail|least detail|most detail/i.test(t))).toBe(true)
+  })
+
+  it('is the same height as the other boxes in the column', async () => {
+    // The row wears `step`, so it must be as tall as `step` makes a box — 32px, the height the
+    // steps summary and a thinking box both take. It used to override that with 28: the
+    // chevrons lined up, the edges did not.
+    const m = await mountTranscript(withWork(12), 700, 'start', undefined, undefined, false, 3)
+    await readAt(m, 0.3)
+    const work = [...m.scroller.querySelectorAll<HTMLElement>('.step.turn-work')]
+      .map((el) => Math.round(el.getBoundingClientRect().height))
+      .filter((h) => h > 0)
+    expect(work.length, 'the work row is on the page').toBeGreaterThan(0)
+    // The height `step` sets, from the stylesheet itself rather than from a second box that
+    // may not be on this page at this position.
+    const probe = document.createElement('div')
+    probe.className = 'seal'
+    const inner = document.createElement('div')
+    inner.className = 'step'
+    inner.textContent = 'x'
+    probe.appendChild(inner)
+    document.body.appendChild(probe)
+    const stepHeight = Math.round(inner.getBoundingClientRect().height)
+    probe.remove()
+    expect(stepHeight).toBeGreaterThan(0)
+    expect(work[0]).toBe(stepHeight)
+  })
+
+  it('takes a height and a radius from the house set, not its own', async () => {
+    const box = await mountControl()
+    const style = getComputedStyle(box)
+    // The house control heights are 20, 24, 32, 40, 44, 46, 48, 52, 56, 68; radii are 4, 8, 10.
+    expect([20, 24, 32, 40, 44, 46, 48, 52, 56, 68]).toContain(Math.round(box.getBoundingClientRect().height))
+    expect([4, 8, 10]).toContain(parseFloat(style.borderTopLeftRadius))
+    const digit = getComputedStyle(box.querySelector('button')!)
+    // Type comes from the house set: 12, 14, 16, 30.
+    expect([12, 14, 16, 30]).toContain(parseFloat(digit.fontSize))
+  })
+})
+
 describe('a long reply being written', () => {
   it('stays within its bound and does not push the previous message off the screen', async () => {
     const m = await mountTranscript(makeRows(8), 600, 'start', undefined, undefined, false, 1)

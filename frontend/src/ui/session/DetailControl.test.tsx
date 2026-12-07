@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { HINTS, LEVELS } from '../../core/transcript/detail'
 import type { Detail } from '../../core/transcript/detail'
 import { createStore } from '../../core/store'
-import { DetailControl } from './DetailControl'
+import { DetailControl, positionTitle } from './DetailControl'
 
 /** A level the test drives, standing in for `detailFor(sharedStore)`. */
 function fakeDetail(level = 1) {
@@ -71,14 +71,32 @@ describe('the detail control', () => {
     expect(group().className).toContain('detail-scale')
   })
 
-  it('still says which way is more detail, to assistive technology and on hover', () => {
+  it('says which way is more detail, to assistive technology and on hover', () => {
     const { detail } = fakeDetail()
     render(<DetailControl detail={detail} />)
     const described = document.getElementById(group().getAttribute('aria-describedby')!)
     // The direction is not carried by left-to-right order or by colour: it is stated in words,
     // which is what the earlier decision asked of the control — kept, without drawing it.
     expect(described?.textContent).toMatch(/^Position 1 shows the least detail.*position 3 shows the most/)
-    expect(group().getAttribute('title')).toBe(described?.textContent)
+  })
+
+  it('puts the direction on the digits themselves, because the box has no pixel of its own to hover', () => {
+    // Hit-testing the control in a real browser found every pixel of its 56 x 22 box taken by
+    // the three buttons: a title on the group is unreachable. The direction therefore rides on
+    // each digit's own title — the thing a pointer actually lands on.
+    const { detail } = fakeDetail()
+    render(<DetailControl detail={detail} />)
+    const titleOf = (n: number) => screen.getByRole('button', { name: `${n} of ${LEVELS}` }).getAttribute('title') ?? ''
+    for (let n = 1; n <= LEVELS; n++) {
+      // Its own hint, AND where it sits on the scale, in words.
+      expect(titleOf(n)).toContain(HINTS[n - 1])
+      expect(titleOf(n)).toContain(`${n} of ${LEVELS}`)
+    }
+    // The ends are named, so the direction reads from either end rather than only from a pair.
+    expect(titleOf(1)).toMatch(/least detail/i)
+    expect(titleOf(LEVELS)).toMatch(/most detail/i)
+    // And the middle says which way is more, because that is the word a person is looking for.
+    for (let n = 2; n < LEVELS; n++) expect(titleOf(n)).toMatch(/more detail/i)
   })
 
   it('names each position shortly and describes it with that position\'s own hint', () => {
@@ -99,7 +117,9 @@ describe('the detail control', () => {
     render(<DetailControl detail={detail} />)
     for (let n = 1; n <= LEVELS; n++) {
       const button = screen.getByRole('button', { name: `${n} of ${LEVELS}` })
-      expect(button.getAttribute('title')).toBe(HINTS[n - 1])
+      // Its own hint, and the direction of the scale, on the digit the pointer lands on.
+      expect(button.getAttribute('title')).toBe(positionTitle(n))
+      expect(button.getAttribute('title')).toContain(HINTS[n - 1])
     }
     // Hidden from sight but not from assistive technology: inline styles, which jsdom can read
     // (no stylesheet is resolved in this environment).
