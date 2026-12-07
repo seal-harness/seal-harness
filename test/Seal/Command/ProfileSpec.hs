@@ -16,7 +16,12 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Seal.Command.Profile (Outputs (..), runProfileWith)
+import Seal.Command.Profile
+  ( Outputs (..), buildReportInput, runProfileWith )
+import Seal.Profile.Analyse (Source (..))
+import Seal.Profile.Render (ReportInput (..), SourceSummary (..))
+import Seal.Profile.Types (Category (..), ProfileRow (..))
+import Data.Time (UTCTime (..))
 import Seal.Types.Command (ProfileOptions (..))
 
 -- | Capture the text and stderr channels so exit codes and messages are
@@ -35,6 +40,10 @@ capture = do
         }
       readBoth = (,) <$> readIORef outRef <*> readIORef errRef
   pure (outs, readBoth)
+
+-- | A fixed timestamp so header-count fixtures are deterministic.
+baseTime :: UTCTime
+baseTime = UTCTime (read "2026-12-06") 0
 
 opts :: [FilePath] -> ProfileOptions
 opts ps = ProfileOptions
@@ -59,6 +68,27 @@ writeFixture dir = do
 
 spec :: Spec
 spec = describe "Seal.Command.Profile" $ do
+
+  describe "buildReportInput — header counts" $ do
+
+    it "counts DISTINCT turns, not rows in turn 1" $ do
+      -- The regression this pins: ssTurns was
+      --   length [ () | r <- rows, prTurn r == 1 ]
+      -- which counts every row of turn 1. On a real 3-turn session with 318
+      -- rows in turn 1 the header printed "turns 318" — a 106x overcount
+      -- shown to the operator. A multi-row turn 1 is the normal case,
+      -- because the pre-anchor run-up folds into it.
+      let mkRow t = ProfileRow
+            { prSource = "e.jsonl", prSessionId = Nothing, prParent = Nothing
+            , prTurn = t, prSeq = 0, prCategory = CatModel, prOpcode = Nothing
+            , prProgram = Nothing, prRepo = Nothing, prMachine = Nothing
+            , prModel = Nothing, prLabel = Nothing
+            , prStart = baseTime, prEnd = baseTime, prDurationMs = 0
+            , prOk = True, prTokensIn = Nothing, prTokensOut = Nothing
+            , prStop = Nothing }
+          rows = map mkRow [1, 1, 1, 1, 1, 1, 1, 2, 3]  -- 9 rows, 3 distinct turns
+          srcS = Source "e.jsonl" Nothing Nothing Nothing Nothing Nothing Nothing [] 0
+      map ssTurns (riSources (buildReportInput 15 [srcS] rows)) `shouldBe` [3]   -- the buggy version would give 7
 
   it "exits 2 when no --entries is given (test 21b)" $
     withSystemTempDirectory "profile" $ \_ -> do

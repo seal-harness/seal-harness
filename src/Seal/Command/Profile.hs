@@ -194,7 +194,10 @@ buildReportInput top sources rows = ReportInput
       , ssChannel = srcChannel s
       , ssRepo = srcRepo s
       , ssSpanMs = spanOf s
-      , ssTurns = length [ () | r <- rows, prSource r == srcPath s, prTurn r == 1 ]
+      -- Count DISTINCT turn numbers, not rows in turn 1. The old expression
+      -- counted every row of turn 1, which printed 318 turns for a 3-turn
+      -- session: a 106x overcount shown to the operator.
+      , ssTurns = length (distinctOf [ prTurn r | r <- rows, prSource r == srcPath s ])
       , ssModelCalls = length [ () | r <- rows, prSource r == srcPath s
                                     , prCategory r == CatModel ]
       , ssToolCalls = length [ () | r <- rows, prSource r == srcPath s
@@ -214,3 +217,8 @@ buildReportInput top sources rows = ReportInput
       , qSubAgentSources = length [ () | s <- sources, isJust (srcParent s) ]
       , qHadSession = any ((/= Nothing) . srcSessionId) sources
       }
+
+
+-- | Distinct values, preserving first-seen order.
+distinctOf :: Ord a => [a] -> [a]
+distinctOf = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
