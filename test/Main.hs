@@ -112,6 +112,7 @@ import qualified Seal.Command.AgentSpec
 import qualified Seal.Command.BackgroundSpec
 import qualified Seal.Command.MachineSpec
 import qualified Seal.Profile.AnalyseSpec
+import qualified Seal.Command.ProfileSpec
 import qualified Seal.Profile.RenderSpec
 import qualified Seal.Command.CallSpec
 import qualified Seal.Command.ChannelSpec
@@ -387,6 +388,7 @@ specs = do
   Seal.Command.BackgroundSpec.spec
   Seal.Command.MachineSpec.spec
   Seal.Profile.AnalyseSpec.spec
+  Seal.Command.ProfileSpec.spec
   Seal.Profile.RenderSpec.spec
   Seal.Command.CallSpec.spec
   Seal.Command.ChannelSpec.spec

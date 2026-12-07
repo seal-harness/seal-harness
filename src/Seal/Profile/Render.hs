@@ -380,11 +380,18 @@ tshow = T.pack . show
 pad :: Int -> Text -> Text
 pad n t = t <> T.replicate (max 1 (n - T.length t)) " "
 
+-- | Render a group key without @show@'s quotes. Opcode and program names are
+-- 'Text', so they print bare; anything else falls back to @show@.
+plain :: Show a => a -> Text
+plain v = case show v of
+  ('"' : rest) | not (null rest), last rest == '"' -> T.pack (init rest)
+  s -> T.pack s
+
 -- | Group durations by a key, longest total first.
 groupDurations :: Show k
                => (ProfileRow -> Maybe k) -> [ProfileRow] -> [(Text, [Int])]
 groupDurations key rows =
-  let keyed = [ (tshow k, prDurationMs r) | r <- rows, Just k <- [key r] ]
+  let keyed = [ (plain k, prDurationMs r) | r <- rows, Just k <- [key r] ]
       names = distinctOfSorted (map fst keyed)
       totalOf nm = sum [ d | (k, d) <- keyed, k == nm ]
   in sortOn (\(nm, _) -> Down (totalOf nm))
