@@ -667,6 +667,7 @@ test-suite tests
         Seal.Command.BackgroundSpec
         Seal.Command.MachineSpec
         Seal.Command.ProfileSpec
+        Seal.CapabilityScopingProfileSpec
         Seal.Profile.AnalyseSpec
         Seal.Profile.RenderSpec
         Seal.Command.CallSpec

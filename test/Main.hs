@@ -113,6 +113,7 @@ import qualified Seal.Command.BackgroundSpec
 import qualified Seal.Command.MachineSpec
 import qualified Seal.Profile.AnalyseSpec
 import qualified Seal.Command.ProfileSpec
+import qualified Seal.CapabilityScopingProfileSpec
 import qualified Seal.Profile.RenderSpec
 import qualified Seal.Command.CallSpec
 import qualified Seal.Command.ChannelSpec
@@ -277,6 +278,10 @@ import qualified Seal.Tools.Exec.TimeoutSpec
 main :: IO ()
 main = do
   fmt <- timingFormatter
+  -- Force the profile guards' package root before any spec body runs: several
+  -- specs move (or delete) the process CWD, after which a lazy resolution
+  -- would read the wrong place and the guards would pass vacuously.
+  Seal.CapabilityScopingProfileSpec.prime
   withNoLeakedSshAgents $ hspecWith defaultConfig { configFormat = Just fmt } specs
 
 specs :: Spec
@@ -389,6 +394,7 @@ specs = do
   Seal.Command.MachineSpec.spec
   Seal.Profile.AnalyseSpec.spec
   Seal.Command.ProfileSpec.spec
+  Seal.CapabilityScopingProfileSpec.spec
   Seal.Profile.RenderSpec.spec
   Seal.Command.CallSpec.spec
   Seal.Command.ChannelSpec.spec
