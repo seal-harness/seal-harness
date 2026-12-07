@@ -96,8 +96,12 @@ separate change with its own justification.
 the `seal.ui` key, and the `?ui` parsing. `index.html` keeps pointing at
 `/src/boot.ts`.
 
-Test: a `boot` unit test asserting it always loads the new app entry, and that a
-stored `seal.ui = 'old'` changes nothing. `chooseUi.test.ts` goes (WU1).
+**No test.** An earlier draft asked for a `boot` test; a review correctly
+flagged it as the same creep withdrawn from WU2, and pointed out it would never
+run — no vitest project's include globs match `src/boot.test.ts`. `boot.ts` is
+11 lines of straight-line code whose behaviour the e2e suite exercises on every
+page load (and `npm run test:e2e` would fail loudly if it loaded the wrong
+module). So: no test file. `chooseUi.test.ts` goes with WU1.
 
 ### WU4 — Drop the old vitest project and its wiring
 
@@ -199,6 +203,15 @@ toolchain the code no longer uses.
   2026-12-06, not current documentation. Rewriting it would break the freeze
   rule (see the repo's workflow rules: a frozen baseline changes only by a
   scope-change request from the human).
+
+**Why the CI audit *is* edited, when the baseline is not.** The two look alike
+but are not the same kind of file. A requirements baseline records *what was
+agreed*, so rewriting it falsifies a decision. The CI audit is a live
+recommendation ("retire the `old` project with the old app", "~19.9k lines of
+test to remove"), and this change *carries that recommendation out* — leaving it
+open would make the document wrong about the state of CI. Dated plans, specs and
+handoffs under `docs/plans/` and `docs/superpowers/` are records and are left
+alone.
 
 ### WU7 — Prune `test-setup.ts`
 
