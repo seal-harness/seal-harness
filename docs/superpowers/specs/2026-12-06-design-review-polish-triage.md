@@ -167,3 +167,36 @@ invisible unless someone mechanically re-runs it.
 ### Cumulative
 
 **65 IN SCOPE · 3 CONSTRAINT CORRECTION · 5 PRE-EXISTING · 4 NEW REQUIREMENT (declined) · 3 reviewer claims rejected.**
+
+---
+
+## Round-3 triage
+
+Round 3 re-ran the checks rather than reading the prose, and found **two more of
+revision 3's own claims false** — the second recurrence of the same failure mode.
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 79 | **The guard could not emit `NO COPY:`** — the script `continue`d on a missing copy, yet §8 pasted `NO COPY: todo-manager` as its output. Claimed output the mechanism cannot produce | CTO | **IN SCOPE** | Guard rewritten with an explicit `else` branch; **re-run**, output verified byte-for-byte |
+| 80 | **The file map would have broken the guard it introduces.** Editing `product-manager-agent/agent.md:383` and `security-design-agent/agent.md:441` without their `start/` twins takes the repo from 9 DRIFT to 11 — the PR would fail its own new `make check` step | CTO | **IN SCOPE** | Both twins added to §8.1; site list is 18, verified by grep |
+| 81 | **Old-role site count wrong for the third round running** (said 16, tabulated 14, reality 18) | CTO | **IN SCOPE** | §8.1 rebuilt from `grep -rn` output, 18 sites across 12 files |
+| 82 | **§9 said "four checks"** while only three had pass conditions; 9.4 re-admitted the unfalsifiable item §9.0 claimed to have deleted | CTO | **IN SCOPE** | §9 restructured: three checks + one human sign-off explicitly labelled *not a check* |
+| 83 | **§13's arithmetic did not close** (65+3+5+4 = 78 but 77 by sum; three inconsistent round-2 counts) | CTO | **IN SCOPE** | §13 rewritten to state round-1 and round-2 outcomes in prose; the authoritative per-row counts live in this document only |
+| 84 | §9.3's checklist did not cite the exemplar; a triage row claimed it did | CTO | **IN SCOPE** | §9.3 item 1 now names the `.srow-sub`/`.srow-age` exemplar and its lines |
+| 85 | Guard used fixed `/tmp` paths, the same class of defect §7.1 fixes for screenshots | CTO | **IN SCOPE** | `mktemp` in the guard |
+| 86 | `36px` one-off cited `.onb-progress` rather than `.onb-progress span` | CTO | **IN SCOPE** | Corrected in §5 |
+| 87 | The Makefile has no target and `check:` does not include it | CTO | **IN SCOPE** | §8 gains the `check-agents` target; **run through `make`**, exit code verified |
+
+**Round-3 counts**: 9 IN SCOPE · 0 · 0 · 0.
+
+### What three rounds establish
+
+The same defect recurred in every round: **a claim written but not executed.**
+Round 2 found §9.3's grep had never been run. Round 3 found the guard's pasted
+output was not producible by the guard, and that the file map would fail the very
+check it introduced. Each was caught by a reviewer *running* the thing rather
+than reading it.
+
+That is the argument for this whole change, and it is now made three times in the
+PR's own history: a standard that is written but not run is exactly as good as no
+standard, and the failure is invisible unless someone mechanically re-runs it.

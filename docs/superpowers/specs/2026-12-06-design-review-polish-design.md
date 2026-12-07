@@ -808,11 +808,10 @@ None blocking. Two defaults taken:
 ## 13. Triage
 
 The full table is in
-`docs/superpowers/specs/2026-12-06-design-review-polish-triage.md`:
-**three rounds, five reviewers, 78+ findings.**
+`docs/superpowers/specs/2026-12-06-design-review-polish-triage.md` —
+**three rounds, five reviewers, 87 numbered findings.** The per-row triage — which rows are IN SCOPE, CONSTRAINT CORRECTION, PRE-EXISTING, NEW REQUIREMENT, or a rejected reviewer claim — lives in that document and nowhere else, so the counts cannot diverge between the two files as they did in an earlier revision.
 
-**65 IN SCOPE · 3 CONSTRAINT CORRECTION · 5 PRE-EXISTING · 4 NEW REQUIREMENT
-(all declined) · 3 reviewer claims rejected after verification.**
+IN SCOPE dominated every round, and **zero** findings became new scope: the four NEW REQUIREMENTs were all declined.
 
 Two observations the gate's proportionality check asks for:
 
