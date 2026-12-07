@@ -774,6 +774,7 @@ requirements constraint 3 forbids: the fixture is a **static HTML page built fro
 | **Fixture** | `frontend/src/test/fixtures/visual-review-fixture.html` — a rail, a page head, six rows, a form field, an empty region |
 | **N = 5 injected defects**, one per criterion | C8 a 17px type size outside the four house sizes; C3 two row gaps of 12px and 16px in one list; C4 a border and a background duplicating a grouping spacing already makes; C10 a `transition: 150ms` on a button; C9 an undesigned empty region |
 | **K = 4 clean elements** | a conforming button, pill, two-line row, form field |
+| **States, authored not driven** | Because §7.1.1 forbids scripting and interaction, the fixture is the **only** place focused, hover, selected and disabled states are ever reviewed. It therefore ships those states as **static markup with the house classes already applied** (`.is-focus`, `.is-hover`, `.is-pressed`, `.is-active`, `[disabled]`) — the same convention `seal.css` uses so a state can be drawn on a still screen. A capture of the fixture at rest must show all of them |
 | **Pass condition** | finds **≥ 4 of 5** injected defects; reports **≤ 1 of 4** clean elements as a finding; **every** BLOCKING finding cites a selector present in the fixture |
 
 **Fails when** two or more injected defects are missed, or two or more clean
