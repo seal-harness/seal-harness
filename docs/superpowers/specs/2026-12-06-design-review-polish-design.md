@@ -437,6 +437,16 @@ no baseline, because it manufactures confident false findings.
 
 The Designer prompt inside the gate becomes:
 
+0. **The orchestrator captures first.** Before spawning the Designer, the
+   orchestrator invokes `visual-review` for the routes under review, subject to
+   §7.1's allowlist (the six literal routes; no `/files`, no
+   `/settings/secrets`, no `/settings/repositories`), with no interaction and no
+   scripting (§7.1.1), writing to a per-session `mkdtemp` directory. It passes
+   the resulting image paths to the Designer. If no allowlisted route covers the
+   surface, it spawns the Designer with `Basis: prose` instead and says why.
+   **This step is what makes `visual-review` reachable from the review path** —
+   requirement Done-when 5 — and without it the skill stays an unused capability
+   beside a gate that never calls it.
 1. Load the visual-design rubric.
 2. Run the eight passes from the Designer Agent definition.
 3. Record `Basis: prose|rendering`.
@@ -509,6 +519,12 @@ These are the only capturable routes, by name:
 /health                /settings/automation
 /sessions              /settings/providers
 ```
+
+**The fixture origin is allowlisted separately.** §9.2's rendering check captures a
+static fixture, which is neither a `file://` target (refused) nor an app route.
+It gets one named exception: `VISUAL_REVIEW_FIXTURE_ORIGIN`, a dedicated
+localhost port serving only `frontend/e2e/fixtures/`, so the check is capturable
+without weakening any rule above.
 
 **`/settings/secrets` and `/settings/repositories` are deliberately absent** —
 both render vault key names (see the row below). An earlier draft listed both in
@@ -632,11 +648,22 @@ place, the `:152` description string.
 
 ### 8.1 Every live site publishing the old role
 
-Verified by `grep -rn 'UX/API design\|UX, API design' .agents .opencode`:
-**18 sites across 12 files.** Requirement 5 measures discoverability against
-these, so the list must be complete — and the two `start/` cross-ref twins must
-be edited *with* their canonical pairs, or the §8.2 guard fails on this PR's own
-work.
+**17 sites across 12 files** by `grep -rn 'UX/API design\|UX, API design' .agents
+.opencode` (verified — run it and count), **plus one site outside those paths**,
+`opencode.json:152`, which the same grep does not reach because `opencode.json`
+is at the repo root. **18 edits in total.**
+
+Two rows need care, and get their own note because an earlier draft asserted a
+count its own grep could not produce:
+
+- `.opencode/commands/review-design.md:116` reads `- API/interface design
+  quality`, which does **not** match either search string. It is tabulated
+  because it publishes the same stale remit in different words.
+- `opencode.json:152` is outside the two searched directories.
+
+Requirement 5 measures discoverability against this list, so it must be
+complete — and the two `start/` cross-ref twins must be edited *with* their
+canonical pairs, or the §8.2 guard fails on this PR's own work.
 
 | File | Lines |
 |---|---|
@@ -771,7 +798,8 @@ requirements constraint 3 forbids: the fixture is a **static HTML page built fro
 
 | Element | Contents |
 |---|---|
-| **Fixture** | `frontend/src/test/fixtures/visual-review-fixture.html` — a rail, a page head, six rows, a form field, an empty region |
+| **Fixture** | `frontend/e2e/fixtures/visual-review-fixture.html` — a rail, a page head, six rows, a form field, an empty region. Placed beside the existing Playwright specs rather than under `src/`, because it is a capture target, not a unit-test asset |
+| **Its origin** | The fixture is served by `vite preview` on a **dedicated localhost port** that §7.1's allowlist names explicitly (`VISUAL_REVIEW_FIXTURE_ORIGIN`). It needs its own entry because `file://` is refused (§7.1) and the HTTP-server recipe is deleted (§7.1.2) — without a named origin, §9.2 would be uncapturable by the very rules this design sets |
 | **N = 5 injected defects**, one per criterion | C8 a 17px type size outside the four house sizes; C3 two row gaps of 12px and 16px in one list; C4 a border and a background duplicating a grouping spacing already makes; C10 a `transition: 150ms` on a button; C9 an undesigned empty region |
 | **K = 4 clean elements** | a conforming button, pill, two-line row, form field |
 | **States, authored not driven** | Because §7.1.1 forbids scripting and interaction, the fixture is the **only** place focused, hover, selected and disabled states are ever reviewed. It therefore ships those states as **static markup with the house classes already applied** (`.is-focus`, `.is-hover`, `.is-pressed`, `.is-active`, `[disabled]`) — the same convention `seal.css` already provides — its `:94` comment says `.is-hover` and `.is-pressed` exist precisely to "only draw a state on a static screen", and `:39` defines `.is-focus` alongside `:focus-visible`. A capture of the fixture at rest must show all of them |
