@@ -205,6 +205,7 @@ library
         Seal.Command.Background
         Seal.Command.Machine
         Seal.Profile.Analyse
+        Seal.Profile.Render
         Seal.Profile.Types
         Seal.Command.AccessControl
         Seal.Command.Call
@@ -664,6 +665,7 @@ test-suite tests
         Seal.Command.BackgroundSpec
         Seal.Command.MachineSpec
         Seal.Profile.AnalyseSpec
+        Seal.Profile.RenderSpec
         Seal.Command.CallSpec
         Seal.Command.AccessControlSpec
         Seal.Command.ChannelSpec
