@@ -237,7 +237,7 @@ Checks installation, authentication, and reachability of all configured adapters
 
 ## Visual Review
 
-The `visual-review` skill enables agents to take screenshots of web pages, presentations, and UIs using Playwright for visual inspection. This bridges the gap where agents cannot see rendered output.
+The `visual-review` skill enables agents to screenshot **allowlisted app routes** using Playwright for visual inspection. This bridges the gap where agents cannot see rendered output. It is not a general web-page screenshot tool: capture is bounded to a fixed route allowlist, with no scripting and no interaction.
 
 ### Usage
 
@@ -249,7 +249,7 @@ The skill is triggered when tasks involve visual output (web UIs, Reveal.js pres
 npx playwright install chromium
 ```
 
-For remote/headless environments, the skill serves screenshots via HTTP file server so users can view them in their local browser.
+For remote/headless environments, open the captured files directly — do **not** start an HTTP server on the review path, which would serve screenshots of the harness UI to every interface.
 
 See the `visual-review` skill for the complete workflow.
 

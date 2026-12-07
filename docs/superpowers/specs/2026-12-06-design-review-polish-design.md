@@ -539,6 +539,19 @@ port served by a **static file server rooted literally at
 root and would expose the whole SPA on that port. The invariant is stated, not
 assumed: **no request may leave that directory.**
 
+**The fixture must be self-contained, and that is not automatic.** An earlier
+version linked `../../src/styles/seal.css`. Measured under the stated root, the
+document returned 200 and the stylesheet 404 — and the only rooting that made it
+load was `frontend/`, under which `frontend/src/core/routes.ts` also returns
+200. A whole-source read on an origin an agent may screenshot is the same
+arbitrary-read class the `/files` row refuses, so the exemption would have
+reopened the channel it exists beside.
+
+So `frontend/e2e/fixtures/` carries its own `seal.css`.
+**A copy can drift**, so `make check-agents` also asserts it is byte-identical to
+`frontend/src/styles/seal.css` and fails when it is not: a stale copy would score
+reviews against a house language the app no longer has.
+
 **`/settings/secrets` and `/settings/repositories` are deliberately absent** —
 both render vault key names (see the row below). An earlier draft listed both in
 the allowlist while also refusing screens that render key names, which is a
@@ -815,7 +828,7 @@ requirements constraint 3 forbids: the fixture is a **static HTML page built fro
 
 | Element | Contents |
 |---|---|
-| **Fixture** | `frontend/e2e/fixtures/visual-review-fixture.html` — a rail, a page head, six rows, a form field, an empty region. Placed beside the existing Playwright specs rather than under `src/`, because it is a capture target, not a unit-test asset |
+| **Fixture** | `frontend/e2e/fixtures/visual-review-fixture.html` plus its own in-root `seal.css` copy — four rows, a two-line row, a card, a note, a primary action, a search field, an authored state row, and an empty region. Placed beside the existing Playwright specs rather than under `src/`, because it is a capture target, not a unit-test asset |
 | **Its origin** | `VISUAL_REVIEW_FIXTURE_ORIGIN`, a dedicated localhost port served by a **static file server rooted literally at `frontend/e2e/fixtures/`** — **not** `vite preview`, which serves the built app root and would put the whole SPA behind that port, making the allowlist describe less than what is reachable. Invariant, stated not assumed: **no request may leave that directory.** It needs its own entry because `file://` is refused (§7.1) and the HTTP-server recipe is deleted (§7.1.2) |
 | **N = 5 injected defects**, one per criterion | C8 a 17px type size outside the four house sizes; C3 two row gaps of 12px and 16px in one list; C4 a border and a background duplicating a grouping spacing already makes; C10 a `transition: 150ms` on a button; C9 an undesigned empty region |
 | **K = 4 clean elements** | a conforming button, pill, two-line row, form field |

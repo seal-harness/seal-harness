@@ -53,6 +53,11 @@ check-agents: ## Verify start/agents copies match their canonical agent.md (igno
 	  fi; \
 	  rm -f $$t; \
 	done; \
+	if ! cmp -s frontend/src/styles/seal.css frontend/e2e/fixtures/seal.css; then \
+	  echo "DRIFT: frontend/e2e/fixtures/seal.css is not a copy of frontend/src/styles/seal.css"; \
+	  echo "       the fixture would score reviews against a stale house language"; \
+	  fail=1; \
+	fi; \
 	exit $$fail
 
 check: build test lint frontend-test check-agents ## Build, test, lint, frontend suite, agent-copy drift — the full local gate
