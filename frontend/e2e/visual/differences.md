@@ -14,9 +14,9 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 
 | Scene | Differing pixels | Share | Gate | Screenshot SHA-256 |
 |---|---:|---:|---|---|
-| AutoScheduleHelper.light | 616,049 of 1,296,000 | 47.5% | reported: not approved yet | `c4d90b625f88` |
-| AutoSchedules.dark | 739,468 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `a0a3f81054e1` |
-| AutoSchedules.light | 738,359 of 1,296,000 | 57.0% | reported: not approved yet | `ca262ee0ca8c` |
+| AutoScheduleHelper.light | 615,993 of 1,296,000 | 47.5% | reported: not approved yet | `95145ae468d3` |
+| AutoSchedules.dark | 739,416 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `afe1101c3388` |
+| AutoSchedules.light | 738,303 of 1,296,000 | 57.0% | reported: not approved yet | `6ccd08b940a7` |
 | Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
 | Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
 | Onb2VaultYubiKey.light | 299,443 of 912,000 | 32.8% | reported: not approved yet | `d2c255c8d808` |
@@ -29,21 +29,21 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | OnbDoneCheckFailed.light | 74,871 of 912,000 | 8.2% | reported: not approved yet | `ab5c13e7bd7f` |
 | OnbSignIn.dark | 47,340 of 912,000 | 5.2% | reported: dark scene, not approved yet | `b0bcdd99a08a` |
 | OnbSignIn.light | 47,290 of 912,000 | 5.2% | reported: not approved yet | `9ed539837b6a` |
-| SetNarrowEditor.dark | 294,225 of 540,000 | 54.5% | reported: dark scene, not approved yet | `62956a6abbfd` |
-| SetNarrowEditor.light | 293,752 of 540,000 | 54.4% | reported: not approved yet | `6e366cec1227` |
-| SetNarrowList.dark | 219,622 of 540,000 | 40.7% | reported: dark scene, not approved yet | `0894f10325f5` |
-| SetNarrowList.light | 219,537 of 540,000 | 40.7% | reported: not approved yet | `e25a8a60555b` |
-| SetSkills.dark | 657,955 of 1,296,000 | 50.8% | reported: dark scene, not approved yet | `c61327b96f2e` |
-| SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `d609d566514a` |
-| WorkFirstSession.dark | 116,151 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `920f090d886b` |
-| WorkFirstSession.light | 115,946 of 1,296,000 | 8.9% | reported: not approved yet | `065cb56829a8` |
-| WorkFork.light | 179,528 of 1,296,000 | 13.9% | reported: not approved yet | `d82463ef9124` |
-| WorkNarrow.dark | 268,590 of 720,000 | 37.3% | reported: dark scene, not approved yet | `92eb342f9628` |
-| WorkNarrow.light | 266,491 of 720,000 | 37.0% | reported: not approved yet | `a3dee6e4ecc9` |
-| WorkNarrowList.light | 210,416 of 720,000 | 29.2% | reported: not approved yet | `a5f7820021b9` |
-| WorkSession.dark | 245,467 of 1,296,000 | 18.9% | reported: dark scene, not approved yet | `e1af918987c6` |
-| WorkSession.light | 242,475 of 1,296,000 | 18.7% | reported: not approved yet | `38aded64a8ec` |
-| WorkSessionFailed.light | 334,843 of 1,296,000 | 25.8% | reported: not approved yet | `48133240c311` |
+| SetNarrowEditor.dark | 294,289 of 540,000 | 54.5% | reported: dark scene, not approved yet | `8df8ffebf407` |
+| SetNarrowEditor.light | 293,804 of 540,000 | 54.4% | reported: not approved yet | `58e95e2b853a` |
+| SetNarrowList.dark | 219,686 of 540,000 | 40.7% | reported: dark scene, not approved yet | `0294075cb37e` |
+| SetNarrowList.light | 219,589 of 540,000 | 40.7% | reported: not approved yet | `0b6a3685cc25` |
+| SetSkills.dark | 657,903 of 1,296,000 | 50.8% | reported: dark scene, not approved yet | `e68120976f03` |
+| SetSkills.light | 656,488 of 1,296,000 | 50.7% | reported: not approved yet | `0b7789143a15` |
+| WorkFirstSession.dark | 116,099 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `3309bddb64a1` |
+| WorkFirstSession.light | 115,890 of 1,296,000 | 8.9% | reported: not approved yet | `b95b6212279d` |
+| WorkFork.light | 181,887 of 1,296,000 | 14.0% | reported: not approved yet | `378049990ccc` |
+| WorkNarrow.dark | 261,092 of 720,000 | 36.3% | reported: dark scene, not approved yet | `938c404a6adf` |
+| WorkNarrow.light | 259,262 of 720,000 | 36.0% | reported: not approved yet | `6756c54d54be` |
+| WorkNarrowList.light | 207,992 of 720,000 | 28.9% | reported: not approved yet | `d32f012f7267` |
+| WorkSession.dark | 245,947 of 1,296,000 | 19.0% | reported: dark scene, not approved yet | `965bd7125730` |
+| WorkSession.light | 242,920 of 1,296,000 | 18.7% | reported: not approved yet | `656c0df9170f` |
+| WorkSessionFailed.light | 327,144 of 1,296,000 | 25.2% | reported: not approved yet | `804916234a67` |
 
 ## How to approve a scene
 
@@ -119,7 +119,7 @@ Scenes: WorkFirstSession.light, WorkFirstSession.dark.
 
 24. **Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server's defaults, and the app says so instead of naming them.
 25. **Repository comes first, before the agent and model pickers; "Attach files" added, so the bar wraps.** The repository is the first choice: one that is picked brings its own agent, so the Agent picker then goes away.
-26. **"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The old app offered both when a session was set up.
+26. **"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The design offered both when a session was set up.
 27. **The first hint says "Agent and model come from setup unless you choose others here."** No choice is remembered for the next session.
 28. **"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.
 
