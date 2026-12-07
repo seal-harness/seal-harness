@@ -88,7 +88,7 @@ for (const size of SIZES) {
       await expect(panel).toHaveCount(0)
       // Opening a session from it shows that session, with the list closed.
       await opener.click()
-      await panel.getByRole('link', { name: new RegExp(`Narrow list ${size.tag}: first`) }).click()
+      await panel.getByRole('link').filter({ hasText: `Narrow list ${size.tag}: first` }).click()
       await expect(panel).toHaveCount(0)
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Narrow list ${size.tag}: first`)
     })
