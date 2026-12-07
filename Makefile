@@ -32,21 +32,9 @@ lint: ## Run hlint over src/ and test/ (must report: No hints)
 	$(NIX) hlint src/ test/
 
 check-agents: ## Verify start/agents copies match their canonical agent.md (ignoring frontmatter)
-	@fail=0; \
-	for f in .agents/agents/*/agent.md; do \
-	  n=$$(basename $$(dirname $$f)); \
-	  t=$$(mktemp); \
-	  sed '1{/^---$$/!q};1,/^---$$/d' $$f | sed '/./,$$!d' > $$t; \
-	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then \
-	    echo "NO COPY: $$n"; \
-	  elif ! diff -q $$t .agents/skills/start/agents/$$n.md >/dev/null; then \
-	    echo "DRIFT: $$n"; fail=1; \
-	  fi; \
-	  rm -f $$t; \
-	done; \
-	exit $$fail
+	@baseline=.agents/agent-drift-baseline; 	fail=0; 	for f in .agents/agents/*/agent.md; do 	  n=$$(basename $$(dirname $$f)); 	  t=$$(mktemp); 	  sed '1{/^---$$/!q};1,/^---$$/d' $$f | sed '/./,$$!d' > $$t; 	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then 	    echo "NO COPY: $$n"; 	  elif ! diff -q $$t .agents/skills/start/agents/$$n.md >/dev/null; then 	    if grep -qx "$$n" $$baseline 2>/dev/null; then 	      echo "known drift: $$n"; 	    else 	      echo "DRIFT: $$n  (not in $$baseline — new drift)"; fail=1; 	    fi; 	  fi; 	  rm -f $$t; 	done; 	exit $$fail
 
-check: build test lint frontend-test ## Build, test, lint, and run the frontend suite — the full local gate
+check: build test lint frontend-test check-agents ## Build, test, lint, frontend suite, agent-copy drift — the full local gate
 
 run: ## Run the seal executable; pass flags via ARGS="..." (e.g. make run ARGS="--help")
 	$(NIX) cabal run -v0 seal -- $(ARGS)

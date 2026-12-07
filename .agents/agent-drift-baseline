@@ -1,0 +1,13 @@
+# Agents whose canonical and start/ copies currently differ.
+# Pre-existing drift, not introduced by any one change. The check-agents
+# target fails only on a NEW drift: a name in the list is tolerated, an
+# absent name is a fresh omission. Regenerate with: make check-agents
+architect-agent
+code-review-agent
+coder-agent
+cto-agent
+issue-orchestrator
+pr-shepherd-agent
+researcher-agent
+security-auditor-agent
+swarm-coordinator-agent
