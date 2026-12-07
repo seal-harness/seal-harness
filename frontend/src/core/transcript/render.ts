@@ -194,6 +194,12 @@ function rowOpen(row: TranscriptRow, overrides: Overrides, pinned: ReadonlySet<s
   }
   if (row.kind === 'steps') return resolveOpen({ id, minLevel: MIN_LEVEL.work, overrides, pinned: pinned.has(row.key), floor })
   if (row.kind === 'turnwork') return floor >= MIN_LEVEL.work
+  if (row.kind === 'decision') {
+    // Only an answered question opens, and only to show the question in full. A decided
+    // approval has nothing behind its summary line, so it is never a disclosure.
+    if (row.question === null) return false
+    return resolveOpen({ id, minLevel: MIN_LEVEL.everything, overrides, pinned: pinned.has(row.key), floor })
+  }
   return false
 }
 

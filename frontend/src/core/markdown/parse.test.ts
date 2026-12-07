@@ -16,6 +16,7 @@ import {
   sanitizeHref,
   clearMarkdownCache,
   markdownCacheSize,
+  markdownPreview,
   type MdBlock,
   type MdInline,
 } from './parse'
@@ -318,5 +319,41 @@ describe('parseMarkdownCached', () => {
     clearMarkdownCache()
     for (let i = 0; i < 1000; i++) parseMarkdownCached(`message ${i}`)
     expect(markdownCacheSize()).toBeLessThanOrEqual(256)
+  })
+})
+
+describe('markdownPreview', () => {
+  it('drops the markup and keeps the words', () => {
+    expect(markdownPreview('**Heads up**: the build is red.')).toBe('Heads up: the build is red.')
+    expect(markdownPreview('See [the guide](https://example.com/g) and `make check`.')).toBe('See the guide and make check.')
+    expect(markdownPreview('# Title\n\nThe *main* point.')).toBe('Title The main point.')
+  })
+
+  it('joins blocks with a space and never leaves a blank line or a stray mark', () => {
+    expect(markdownPreview('- one\n- two\n\n> quoted')).toBe('one two quoted')
+    expect(markdownPreview('```sh\nmake check\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |')).toBe('make check a b 1 2')
+    expect(markdownPreview('a  \nb')).toBe('a b')
+  })
+
+  it('collapses every run of whitespace, so the preview is one line', () => {
+    expect(markdownPreview('one\n\n\n   two\tthree')).toBe('one two three')
+    expect(markdownPreview('   ')).toBe('')
+    expect(markdownPreview('')).toBe('')
+  })
+
+  it('keeps raw HTML as its text and an unsafe link as its source', () => {
+    expect(markdownPreview('<b>Ship it</b>')).toBe('<b>Ship it</b>')
+    expect(markdownPreview('[x](javascript:alert(1))')).toBe('[x](javascript:alert(1))')
+  })
+
+  it('cuts a long preview at `max` characters with one ellipsis', () => {
+    const long = 'word '.repeat(80)
+    expect(markdownPreview(long, 20)).toBe('word word word word…')
+    expect(markdownPreview(long, 20).length).toBeLessThanOrEqual(20)
+    // Exactly `max` is not cut, and neither is a one-character tail.
+    expect(markdownPreview('abcde', 5)).toBe('abcde')
+    expect(markdownPreview('abcdefg', 6)).toBe('abcde…')
+    // A cut never leaves a trailing space before the ellipsis.
+    expect(markdownPreview('ab cd ef', 4)).toBe('ab…')
   })
 })

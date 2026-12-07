@@ -24,7 +24,7 @@ const steps = (over: Partial<StepsRow> = {}): StepsRow => ({
 
 const decision = (over: Partial<DecisionRow> = {}): DecisionRow => ({
   kind: 'decision', key: `d${next()}`, entry: 'e1', at: '2026-11-30T14:02:00Z', streaming: false,
-  outcome: 'Answered', ok: true, question: 'Which?', answer: 'This', tool: null, input: '', ...over,
+  outcome: 'Answered', ok: true, question: 'Which?', preview: 'Which?', answer: 'This', tool: null, input: '', ...over,
 })
 
 const preamble = (over: Partial<PreambleRow> = {}): PreambleRow => ({

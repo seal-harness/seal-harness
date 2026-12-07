@@ -21,6 +21,22 @@ it('shows the question and one button per choice', () => {
   expect(screen.getByRole('button', { name: 'Yes, update it' }).className).toBe(screen.getByRole('button', { name: 'No, leave it' }).className)
 })
 
+it('a question written as markdown is shown formatted, not as its source', () => {
+  render(<AskCard ask={ask({ question: '**Heads up**: the build is red.\n\n- fix the test\n- then merge' })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  expect(card.querySelector('p.msg-body strong.strong')).toHaveTextContent('Heads up')
+  expect(card.querySelectorAll('ul.msg-body > li')).toHaveLength(2)
+  expect(card).not.toHaveTextContent('**Heads up**')
+})
+
+it('a question keeps raw HTML as text and shows an unsafe link as its source', () => {
+  render(<AskCard ask={ask({ question: '<script>alert(1)</script> [x](javascript:alert(1))' })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  expect(card.querySelector('script')).toBeNull()
+  expect(card.querySelector('a')).toBeNull()
+  expect(card).toHaveTextContent('<script>alert(1)</script>')
+})
+
 const approval = (over: Partial<OpenAsk> = {}): OpenAsk => ask({
   question: 'Allow SHELL_EXEC {"command":"rm -rf build"}? [y/N] ',
   options: [],

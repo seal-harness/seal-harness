@@ -655,3 +655,54 @@ export function clearMarkdownCache(): void {
 export function markdownCacheSize(): number {
   return cache.size
 }
+
+// ── A one-line preview ────────────────────────────────────────────────────
+
+/** The words of one inline node, with its markup dropped. */
+function inlineWords(n: MdInline): string {
+  switch (n.kind) {
+    case 'text': return n.text
+    case 'break': return ' '
+    case 'code': return n.code
+    case 'bold':
+    case 'italic':
+    case 'strike': return n.inline.map(inlineWords).join('')
+    // A link reads as its words, never as its target: a preview is no place for a URL.
+    case 'link': return n.inline.map(inlineWords).join('')
+  }
+}
+
+/** The words of one block, in reading order, with its structure dropped. */
+function blockWords(b: MdBlock): string {
+  switch (b.kind) {
+    case 'heading':
+    case 'para': return b.inline.map(inlineWords).join('')
+    case 'code': return b.code
+    case 'list': return b.items.map((i) => [i.inline.map(inlineWords).join(''), ...i.blocks.map(blockWords)].join(' ')).join(' ')
+    case 'quote': return b.blocks.map(blockWords).join(' ')
+    case 'table': return [b.header, ...b.rows].map((row) => row.map((cell) => cell.map(inlineWords).join('')).join(' ')).join(' ')
+    case 'hr': return ''
+  }
+}
+
+/**
+ * A one-line preview of markdown text: its words with the markup taken off,
+ * every run of whitespace flattened to one space, and the whole cut at `max`
+ * characters.
+ *
+ * This is the summary line of a collapsed row, where the alternative is raw
+ * source (`**Heads up**`) or nothing. It reads the same tree the renderer
+ * draws, so a preview cannot disagree with what opening the row shows: raw
+ * HTML arrives as its text, and a rejected link as its source.
+ */
+export function markdownPreview(text: string, max = 120): string {
+  const flat = parseMarkdownCached(text).map(blockWords).join(' ').replace(/\s+/g, ' ').trim()
+  if (flat.length <= max) return flat
+  // Cut on a word where there is one, so a preview does not end mid-word: a cut
+  // that lands on a space is already clean, and one inside a word backs up to
+  // the space before it.
+  const cut = flat.slice(0, max - 1)
+  if (flat[max - 1] === ' ') return `${cut}…`
+  const at = cut.lastIndexOf(' ')
+  return `${(at > 0 ? cut.slice(0, at) : cut).trimEnd()}…`
+}

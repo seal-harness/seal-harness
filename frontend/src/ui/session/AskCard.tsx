@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ApprovalScope } from '../../core/api/questions'
 import { CANCELLING, type Approval, type OpenAsk } from '../../core/sessions/asks'
 import { Question } from '../kit/icons'
+import { Markdown } from './Markdown'
 
 const Warn = () => (
   <span className="warn" style={{ display: 'flex' }}>
@@ -128,7 +129,7 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
     >
       <div className="ask-head"><span className="acc" style={{ display: 'flex' }}><Question /></span><span className="t-head">{agent} is waiting for your answer</span></div>
       <div className="card-pad col-12">
-        <div className="t-body">{ask.question}</div>
+        <Markdown text={ask.question} />
         {s.phase === 'closed' ? (
           <span className="t-meta" role="status">This question is no longer open.</span>
         ) : (

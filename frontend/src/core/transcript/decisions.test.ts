@@ -37,8 +37,33 @@ it('an answered question shows what was asked, the answer chosen and when it was
   const row = messageRows('s1', answered)[1]
   expect(row).toEqual({
     kind: 'decision', key: '1-ask-call_0', entry: '3', at: '2026-12-01T06:59:10.222Z', streaming: false,
-    outcome: 'Answered', ok: true, question: 'Which colour?', answer: 'Green', tool: null, input: '',
+    outcome: 'Answered', ok: true, question: 'Which colour?', preview: 'Which colour?',
+    answer: 'Green', tool: null, input: '',
   })
+})
+
+it("an answered question's preview is its words without the markup", () => {
+  const markup = { question: '**Heads up**:\n\n- the build is red\n- `make check` failed', options: [{ label: 'Yes', description: '' }] }
+  const rows = messageRows('s1', [
+    said('0', 'ask: heads up'),
+    response('1', '2026-12-01T06:57:38.120Z', [{ type: 'tool_use', id: 'call_0', name: 'ASK_HUMAN', input: markup }]),
+    results('3', '2026-12-01T06:59:10.222Z', [result('call_0', 'Yes')]),
+  ])
+  expect(rows[1]).toMatchObject({ question: markup.question, preview: 'Heads up: the build is red make check failed' })
+})
+
+it('a question with no text has no preview', () => {
+  const rows = messageRows('s1', [
+    said('0', 'ask'),
+    response('1', '2026-12-01T06:57:38.120Z', [{ type: 'tool_use', id: 'call_0', name: 'ASK_HUMAN', input: { question: '   ' } }]),
+    results('3', '2026-12-01T06:59:10.222Z', [result('call_0', 'Yes')]),
+  ])
+  expect(rows[1]).toMatchObject({ question: null, preview: null })
+})
+
+it('an approval has no preview: its line is the tool input', () => {
+  const [row] = messageRows('s1', [approval('9', 'once')])
+  expect(row).toMatchObject({ preview: null })
 })
 
 it('a question that ended without an answer says so and shows no answer', () => {
@@ -82,7 +107,8 @@ it('a decided approval is a decision row with the outcome, the tool, a line of i
   const [row] = messageRows('s1', [approval('9', 'once')])
   expect(row).toEqual({
     kind: 'decision', key: '9-approval', entry: '9', at: '2026-12-01T14:21:00Z', streaming: false,
-    outcome: 'Allowed once', ok: true, question: null, answer: null, tool: 'SHELL_EXEC', input: 'git push origin fix/utf8-writer',
+    outcome: 'Allowed once', ok: true, question: null, preview: null, answer: null,
+    tool: 'SHELL_EXEC', input: 'git push origin fix/utf8-writer',
   })
 })
 

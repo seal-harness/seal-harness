@@ -90,7 +90,7 @@ describe('the line standing in for a turn\'s work', () => {
     // Pinned so a later reordering of the clauses is caught.
     const turn = one([
       you({ at: '2026-11-30T14:02:00Z' }),
-      { kind: 'decision', key: 'd1', entry: 'e1', at: '2026-11-30T14:02:05Z', streaming: false, outcome: 'Answered', ok: true, question: 'Which?', answer: 'This', tool: null, input: '' },
+      { kind: 'decision', key: 'd1', entry: 'e1', at: '2026-11-30T14:02:05Z', streaming: false, outcome: 'Answered', ok: true, question: 'Which?', preview: 'Which?', answer: 'This', tool: null, input: '' },
       agent({ at: '2026-11-30T14:02:08Z' }),
     ])
     const parts = turnWorkParts(turn)

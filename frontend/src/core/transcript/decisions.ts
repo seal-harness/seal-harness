@@ -5,6 +5,7 @@
  */
 
 import type { WireEntry } from '../wire/entry'
+import { markdownPreview } from '../markdown/parse'
 import { tryParsePayload } from './rows'
 import { inputLine, oneLine, type Call, type Result } from './tools'
 
@@ -21,6 +22,12 @@ export type DecisionRow = {
   ok: boolean
   /** The question asked; null on an approval, or when the question is not loaded. */
   question: string | null
+  /**
+   * The question as one line of plain words, for the row's closed state; null
+   * on an approval, and when there is no question. Kept here rather than
+   * derived in the view so the row object stays stable across renders.
+   */
+  preview: string | null
   /** The answer given; null when there was none. */
   answer: string | null
   /** The tool an approval was for; null on a question. */
@@ -50,7 +57,7 @@ export function approvalOf(e: WireEntry): DecisionRow | null {
   const tool = typeof op?.name === 'string' && op.name ? op.name : 'a tool'
   return {
     kind: 'decision', key: `${e.id}-approval`, entry: e.id, at: e.timestamp, streaming: false,
-    outcome, ok, question: null, answer: null, tool, input: inputLine(tool, p?.input),
+    outcome, ok, question: null, preview: null, answer: null, tool, input: inputLine(tool, p?.input),
   }
 }
 
@@ -65,10 +72,12 @@ const NO_ANSWER = new Set(['(cancelled — no answer given)', '(timed out — no
 export function answerRow(call: Call | undefined, result: Result, key: string): DecisionRow {
   const q = (call?.input as { question?: unknown } | undefined)?.question
   const answered = !result.failed && !NO_ANSWER.has(result.text.trim())
+  const question = typeof q === 'string' && q.trim() ? q : null
   return {
     kind: 'decision', key, entry: result.entry, at: result.at, streaming: false,
     outcome: answered ? 'Answered' : 'Not answered', ok: answered,
-    question: typeof q === 'string' && q.trim() ? q : null,
+    question,
+    preview: question === null ? null : markdownPreview(question),
     answer: answered ? result.text : null,
     tool: null, input: '',
     ...(result.convLen !== undefined ? { forkAt: result.convLen } : {}),

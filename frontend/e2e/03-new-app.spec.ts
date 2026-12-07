@@ -239,6 +239,18 @@ test('an open question shows as a card with its choices', async ({ page }) => {
   expect(await card.getByRole('button', { name: 'Blue' }).getAttribute('class')).toBe(await card.getByRole('button', { name: 'Green' }).getAttribute('class'))
 })
 
+test('a question written as markdown is shown formatted, not as its asterisks', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: **Heads up**: the build is red, so - read the log first. | Yes | No')
+  await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
+  const card = page.getByRole('region', { name: 'Question' })
+  await expect(card.locator('p.msg-body strong.strong')).toHaveText('Heads up')
+  await expect(card).toContainText('the build is red')
+  await expect(card).not.toContainText('**Heads up**')
+})
+
 test('a question asked while the page is open appears without reloading', async ({ page }) => {
   const created = await (await page.request.post('/api/sessions/new', { data: {} })).json()
   const id = created.session_id as string
@@ -279,6 +291,8 @@ test('an answered question stays in the transcript with the answer chosen, live 
   await expect(card).toHaveCount(0)
   const messages = page.getByRole('region', { name: 'Messages' })
   const decision = messages.getByRole('article', { name: 'Question: Answered' })
+  // Open at the last position: the question itself is drawn, in full.
+  await expect(decision.getByRole('button', { name: /Which colour should the badge be\?/ })).toHaveAttribute('aria-expanded', 'true')
   await expect(decision).toContainText('Which colour should the badge be?')
   await expect(decision).toContainText('Green')
   await expect(decision).not.toContainText('Blue')
@@ -289,9 +303,43 @@ test('an answered question stays in the transcript with the answer chosen, live 
   const live = await order()
   expect(live.indexOf('Question: Answered')).toBe(live.length - 2)
   await page.reload()
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   await expect(decision).toContainText('Which colour should the badge be?')
   await expect(decision).toContainText('Green')
   expect(await order()).toEqual(live)
+})
+
+test('an answered question is closed to one line of its words at the first positions, and the level opens it', async ({ page }) => {
+  const id = await sessionAsking(page, 'ask: **Heads up**: the build is red, so read the log first. | Yes | No')
+  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  const card = page.getByRole('region', { name: 'Question' })
+  await card.getByRole('button', { name: 'Yes' }).click()
+  await expect(card).toHaveCount(0)
+  const decision = page.getByRole('region', { name: 'Messages' }).getByRole('article', { name: 'Question: Answered' })
+  const control = decision.getByRole('button', { name: /Heads up/ })
+  // At the first position it is closed, and its one line is the question's words, never its markup.
+  await chooseDetail(page, 1)
+  await expect(control).toHaveAttribute('aria-expanded', 'false')
+  await expect(control).toContainText('Heads up: the build is red, so read the log first.')
+  await expect(control).not.toContainText('**')
+  await expect(decision.locator('.msg-body')).toHaveCount(0)
+  // The second position still folds it: only the last one opens it.
+  await chooseDetail(page, 2)
+  await expect(control).toHaveAttribute('aria-expanded', 'false')
+  // The last position draws the question as markdown.
+  await chooseDetail(page, 3)
+  await expect(control).toHaveAttribute('aria-expanded', 'true')
+  await expect(decision.locator('p.msg-body strong.strong')).toHaveText('Heads up')
+  await expect(decision).not.toContainText('**Heads up**')
+  // A person can close it again at the last position, and open it at the first.
+  await control.click()
+  await expect(control).toHaveAttribute('aria-expanded', 'false')
+  await chooseDetail(page, 1)
+  await control.click()
+  await expect(control).toHaveAttribute('aria-expanded', 'true')
+  await expect(decision.locator('p.msg-body strong.strong')).toHaveText('Heads up')
 })
 
 test('a question cancelled without an answer shows as not answered, live and after a reload', async ({ page }) => {

@@ -798,7 +798,13 @@ export function Transcript({
                         }}
                       />
                     ) : row.kind === 'decision' ? (
-                      <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
+                      <DecisionRow
+                        row={row}
+                        tabIndex={tab}
+                        targeted={targeted}
+                        open={shapeOf.get(row.key)?.open}
+                        onToggle={(next) => choose(`r:${row.key}`, next)}
+                      />
                     ) : row.kind === 'preamble' ? (
                       <PreambleRow
                         row={row}

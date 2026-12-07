@@ -26,7 +26,7 @@ const steps = (count = 2, over: Partial<StepsRow> = {}): StepsRow => ({
 
 const decision = (over: Partial<DecisionRow> = {}): DecisionRow => ({
   kind: 'decision', key: `d${next()}`, entry: 'e1', at: '2026-11-30T14:02:00Z', streaming: false,
-  outcome: 'Answered', ok: true, question: 'Which?', answer: 'This', tool: null, input: '', ...over,
+  outcome: 'Answered', ok: true, question: 'Which?', preview: 'Which?', answer: 'This', tool: null, input: '', ...over,
 })
 
 const preamble = (over: Partial<PreambleRow> = {}): PreambleRow => ({
@@ -172,6 +172,34 @@ describe('the rows the level never folds', () => {
     const rows = [preamble({ key: 'sys' }), preamble({ key: 'tools', what: 'tools' })]
     expect(at(rows, 1).map((r) => r.open)).toEqual([false, false])
     expect(at(rows, 3).map((r) => r.open)).toEqual([true, true])
+  })
+
+  it('closes an answered question at the first two positions and opens it at the third', () => {
+    const rows = [decision({ key: 'dec' })]
+    /** The answered question's own state, whichever turn it is drawn in. */
+    const openAt = (level: number) => at(rows, level).filter((r) => r.row.kind === 'decision').map((r) => r.open)
+    expect(openAt(1)).toEqual([false])
+    expect(openAt(2)).toEqual([false])
+    expect(openAt(3)).toEqual([true])
+  })
+
+  it('never opens a decided approval: it has nothing more to show', () => {
+    const rows = [decision({ key: 'app', question: null, preview: null, answer: null, tool: 'SHELL_EXEC', input: 'git push' })]
+    expect(at(rows, 3).filter((r) => r.row.kind === 'decision').map((r) => r.open)).toEqual([false])
+  })
+
+  it('opens only the answered question a person opened, and leaves the others closed', () => {
+    const rows = [decision({ key: 'd1' }), decision({ key: 'd2' })]
+    const map = { level: 1, map: new Map([['r:d1', true]]), version: 2 }
+    const shown = renderRows(groupTurns(rows), bundle({ level: 1, overrides: map }), 's1')
+    expect(shown.filter((r) => r.row.kind === 'decision').map((r) => [r.row.key, r.open])).toEqual([['d1', true], ['d2', false]])
+  })
+
+  it('closes an answered question a person closed at the last position', () => {
+    const rows = [decision({ key: 'd1' })]
+    const map = { level: 3, map: new Map([['r:d1', false]]), version: 2 }
+    const shown = renderRows(groupTurns(rows), bundle({ level: 3, overrides: map }), 's1')
+    expect(shown.filter((r) => r.row.kind === 'decision').map((r) => r.open)).toEqual([false])
   })
 
   it('keeps the opening turn\'s preambles, repo row and skill row together without losing one', () => {
