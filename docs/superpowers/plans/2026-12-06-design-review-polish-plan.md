@@ -136,7 +136,9 @@ grep -c 'IN SCOPE.*CONSTRAINT\|NEW REQUIREMENT' .agents/skills/design-review-gat
 **Verify** — this unit's verification is the whole point:
 ```bash
 f=.agents/skills/visual-review/SKILL.md
-grep -c 'file://' $f                     # must be 0
+grep -c 'file:///' $f                    # must be 0  (instruction form; the
+                                         # refusal row '`file://` of any kind'
+                                         # is the sole permitted mention)
 grep -c 'deployed' $f                    # must be 0
 grep -ci 'javascript injection' $f       # must be 0
 grep -c 'wait-for-timeout' $f            # must be 0
@@ -194,7 +196,7 @@ grep -A2 '^check:' Makefile | grep check-agents
 | Design check | How it is satisfied here |
 |---|---|
 | **9.1** House-table self-check | Unit 1 and 2 embed §5; run the six greps and paste output |
-| **9.2** Rendering check | Build `frontend/src/test/fixtures/visual-review-fixture.html` with N=5 defects and K=4 clean elements; run one Designer review on it; record found/flagged |
+| **9.2** Rendering check | Build `frontend/e2e/fixtures/visual-review-fixture.html` with N=5 defects and K=4 clean elements; serve it from a static server rooted at `frontend/e2e/fixtures/`; run one Designer review on it; record found/flagged |
 | **9.3** Blind review | Run the new prompt on the 2026-11-12 files-view design; grade against the 7-item checklist; commit the record |
 | **9.4** Human sign-off | Operator runs one real review and reads the Designer section |
 

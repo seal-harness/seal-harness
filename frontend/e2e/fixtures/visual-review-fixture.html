@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en" class="seal seal-light">
+<head>
+<meta charset="utf-8">
+<title>Visual review fixture</title>
+<!--
+  A controlled capture target for the visual-design rendering check.
+
+  Five defects are planted, one per criterion, and four clean elements sit
+  beside them so a review can be scored on false positives as well as misses:
+
+    C8  the note line is 17px, outside the four house sizes (12/14/16/30)
+    C3  the two list rows use 12px and 16px gaps in one list
+    C4  the card has a border AND a background that duplicate a grouping
+        spacing already makes
+    C10 the button has a 150ms transition, which the house forbids
+    C9  the "Recent" region has no empty state
+
+  Clean: the primary button, the status pill, the two-line row, the search field.
+
+  Interaction states are authored, not driven — the capture path forbids
+  scripting and interaction. The house classes below (.is-focus, .is-hover,
+  .is-pressed, .is-active, [disabled]) exist in seal.css for exactly this.
+-->
+<link rel="stylesheet" href="../../src/styles/seal.css">
+<style>
+  body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; }
+  .fixture { display: flex; flex-direction: column; gap: 24px; max-width: 720px; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; }
+  /* C3: one list, two different gaps */
+  .list-bad { display: flex; flex-direction: column; }
+  .list-bad > :nth-child(1) { margin-bottom: 12px; }
+  .list-bad > :nth-child(2) { margin-bottom: 16px; }
+  /* C4: border and background both duplicate the spacing grouping */
+  .card-bad { border: 1px solid var(--line); background: var(--sunken); padding: 12px; }
+  /* C8: 17px, outside the house set */
+  .note-bad { font-size: 17px; line-height: 24px; }
+  /* C10: a transition the house forbids */
+  .btn-slow { transition: background 150ms ease; }
+</style>
+</head>
+<body>
+<div class="fixture">
+
+  <!-- clean: a conforming pill -->
+  <div class="row"><span class="pill pill-ok">Active</span></div>
+
+  <!-- C3: two rows, 12px then 16px -->
+  <div class="list-bad">
+    <div class="row"><span class="srow-title">First row</span></div>
+    <div class="row"><span class="srow-title">Second row</span></div>
+  </div>
+
+  <!-- C4: border + background duplicating spacing -->
+  <div class="card-bad">
+    <span class="t-body">A card whose border and tint add nothing</span>
+  </div>
+
+  <!-- C8: 17px note -->
+  <p class="note-bad">This line is outside the type scale.</p>
+
+  <!-- C10: forbidden transition; clean markup otherwise -->
+  <button class="btn btn-primary btn-slow">Primary action</button>
+
+  <!-- clean: two-line row, the house shape -->
+  <div class="srow" style="min-height:46px">
+    <div class="srow-main">
+      <div class="col-4">
+        <span class="srow-title">Two-line row</span>
+        <span class="srow-sub">with a subtitle</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- clean: a search field -->
+  <div class="field">
+    <label for="fixture-search">Search</label>
+    <input id="fixture-search" class="input" placeholder="Search">
+  </div>
+
+  <!-- authored states, not driven -->
+  <div class="row">
+    <button class="btn is-focus">Focused</button>
+    <button class="btn is-hover">Hovered</button>
+    <button class="btn is-pressed">Pressed</button>
+    <button class="btn is-active">Selected</button>
+    <button class="btn" disabled>Disabled</button>
+  </div>
+
+  <!-- C9: a region with no empty state -->
+  <section>
+    <h2 class="t-head">Recent</h2>
+    <!-- nothing here, and no "nothing yet" message -->
+  </section>
+
+</div>
+</body>
+</html>

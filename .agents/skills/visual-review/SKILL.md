@@ -160,11 +160,14 @@ done
 
 #### Reveal.js presentations
 
-Presentation decks are a developer-visible artefact, not one of the harness's own
-routes. Serve the deck from a local origin and capture it there. Local file paths
-and remote origins are both outside this skill's scope: see the refusal table
-above. Slide hashes (`#/0`, `#/1`) are fragment-only and do not change the target
-path, so they are permitted.
+**Presentation decks are out of scope for capture.** They are not one of the six
+allowlisted routes, and this skill does not grant a general "serve it locally and
+screenshot it" permission — that would be a second arbitrary-target channel
+beside the allowlist, and a local directory served over a port is a directory
+read of exactly the class the `/files` row refuses. Review a deck from its
+source, or check it by eye. If deck capture is wanted later, it needs its own
+named constant with a fixed, explicit served root and a stated invariant — the
+same treatment the visual-review fixture gets — not a general grant.
 
 ### Phase 3: Show and Review Screenshots
 

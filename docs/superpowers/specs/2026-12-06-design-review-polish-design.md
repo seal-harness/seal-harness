@@ -951,7 +951,10 @@ None blocking. Two defaults taken:
    the Designer's API/DX rubric is separate and unchanged.
 2. **§9.2's HTML fixture and §9.3's review record are two files**, not one. §9.3
    commits to `2026-12-06-design-review-polish-fixture.md`; the HTML fixture lives
-   under `frontend/src/test/fixtures/` where the frontend test tooling expects it.
+   at **`frontend/e2e/fixtures/`**, beside the existing Playwright specs, because
+   it is a capture target rather than a unit-test asset. An earlier draft named
+   `frontend/src/test/fixtures/`; the same path is now used consistently in §7.1,
+   §9.2 and the plan.
 
 ---
 

@@ -32,7 +32,28 @@ lint: ## Run hlint over src/ and test/ (must report: No hints)
 	$(NIX) hlint src/ test/
 
 check-agents: ## Verify start/agents copies match their canonical agent.md (ignoring frontmatter)
-	@baseline=.agents/agent-drift-baseline; 	fail=0; 	for f in .agents/agents/*/agent.md; do 	  n=$$(basename $$(dirname $$f)); 	  t=$$(mktemp); 	  sed '1{/^---$$/!q};1,/^---$$/d' $$f | sed '/./,$$!d' > $$t; 	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then 	    echo "NO COPY: $$n"; 	  elif ! diff -q $$t .agents/skills/start/agents/$$n.md >/dev/null; then 	    if grep -qx "$$n" $$baseline 2>/dev/null; then 	      echo "known drift: $$n"; 	    else 	      echo "DRIFT: $$n  (not in $$baseline — new drift)"; fail=1; 	    fi; 	  fi; 	  rm -f $$t; 	done; 	exit $$fail
+	@baseline=.agents/agent-drift-baseline; \
+	fail=0; \
+	for f in .agents/agents/*/agent.md; do \
+	  n=$$(basename $$(dirname $$f)); \
+	  t=$$(mktemp); \
+	  sed '1{/^---$$/!q};1,/^---$$/d' $$f | sed '/./,$$!d' > $$t; \
+	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then \
+	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
+	      echo "known missing: $$n"; \
+	    else \
+	      echo "NO COPY: $$n  (not in $$baseline - new omission)"; fail=1; \
+	    fi; \
+	  elif ! diff -q $$t .agents/skills/start/agents/$$n.md >/dev/null; then \
+	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
+	      echo "known drift: $$n"; \
+	    else \
+	      echo "DRIFT: $$n  (not in $$baseline - new drift)"; fail=1; \
+	    fi; \
+	  fi; \
+	  rm -f $$t; \
+	done; \
+	exit $$fail
 
 check: build test lint frontend-test check-agents ## Build, test, lint, frontend suite, agent-copy drift — the full local gate
 
