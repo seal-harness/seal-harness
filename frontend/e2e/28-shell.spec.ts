@@ -1,5 +1,5 @@
 import type { Page, Route } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 
 /** A session with one turn sent, made through the API. */
 async function sessionWithTurn(page: Page, message: string): Promise<string> {
@@ -29,6 +29,9 @@ test('Sessions in the top bar leads back to the session that was open', async ({
   const title = `Come back ${Date.now()}`
   const id = await sessionWithTurn(page, title)
   await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
   const nav = page.getByRole('navigation', { name: 'Main' })
   await nav.getByRole('link', { name: 'Files' }).click()
@@ -43,6 +46,9 @@ test('session rows show their whole title on hover, and the details on each row 
   const id = await sessionWithTurn(page, title)
   await replied(page, id)
   await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   const row = rail.getByRole('link', { name: new RegExp(title) })
   await expect(row.locator('.srow-title')).toHaveAttribute('title', title)
@@ -81,6 +87,9 @@ test('a session archived and restored after it was read shows no unread dot', as
   await replied(page, a)
   await replied(page, b)
   await page.goto(`/sessions/${a}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   await expect(page.getByRole('region', { name: 'Messages' }).getByRole('article')).toHaveCount(2)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   const head = page.locator('.page-head')

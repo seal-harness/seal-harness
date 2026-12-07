@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 
 /** A session with one finished turn, made through the API; resolves once the reply is written. */
 async function sessionWithReply(page: Page, message: string): Promise<string> {
@@ -19,6 +19,9 @@ const transcriptText = async (page: Page, id: string) =>
 test('Fork at a reply: a draft with the copied messages; Start fork opens the new session with them and a link back', async ({ page }) => {
   const original = await sessionWithReply(page, 'Cache the provider model list')
   await page.goto(`/sessions/${original}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
   await expect(messages).toHaveCount(2)
   // Nothing is made until the fork starts.
@@ -55,6 +58,9 @@ test('Fork at a reply: a draft with the copied messages; Start fork opens the ne
 test('Cancel leaves the draft without making a session', async ({ page }) => {
   const original = await sessionWithReply(page, 'Write the changelog')
   await page.goto(`/sessions/${original}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const before = (await (await page.request.get('/api/sessions')).json()).length as number
   await page.getByRole('link', { name: 'Branch session from here' }).last().click()
   await page.getByRole('textbox', { name: 'First message to the fork' }).fill('Never sent')
@@ -66,10 +72,17 @@ test('Cancel leaves the draft without making a session', async ({ page }) => {
 test('Branch at a step: the fork copies the turn up to that step and its result', async ({ page }) => {
   const original = await sessionWithReply(page, 'tool: look around')
   await page.goto(`/sessions/${original}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const t = page.getByRole('region', { name: 'Messages' })
   // Wait for the whole turn: the reply after the steps.
   await expect(t.getByRole('article').filter({ hasText: 'Tools used.' })).toHaveCount(1)
-  await t.getByRole('button', { name: /2 steps/ }).click()
+  // At position 3 the steps row is already open, so this closes and reopens it.
+  const stepsToggle = t.getByRole('button', { name: /2 steps/ })
+  await stepsToggle.click()
+  await expect(stepsToggle).toHaveAttribute('aria-expanded', 'false')
+  await stepsToggle.click()
   const step = t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' })
   await step.getByRole('link', { name: 'Branch session from here' }).click()
 
@@ -91,6 +104,9 @@ test('Branch at a step: the fork copies the turn up to that step and its result'
 test('A fork of a long session opens at its end, where the fork starts', async ({ page }) => {
   const original = await sessionWithReply(page, Array.from({ length: 120 }, (_, i) => `Line ${i}`).join('\n\n'))
   await page.goto(`/sessions/${original}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   await page.getByRole('link', { name: 'Branch session from here' }).last().click()
   await expect(page.getByRole('separator', { name: 'The fork starts here' })).toBeInViewport()
   await expect(page.getByRole('note')).toBeInViewport()

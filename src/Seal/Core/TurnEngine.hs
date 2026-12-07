@@ -92,7 +92,7 @@ import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessi
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
-   noteLastTurnOutcome, wrapCapsForAskStatus)
+   ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
 import Seal.Handles.AskReply (ApprovalCache)
@@ -180,7 +180,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
-import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessClosed)
+import Seal.Tabs (TabsHandle, ensureTabUnlessClosed)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -870,7 +870,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       channelLabel = taChannelLabel adapter meta'
       handoffDeps = AgentHandoffDeps
         { ahdWorker = buildWorker td sessionBackends sid [sid] appEnv eCfg operatorCeiling channelLabel 0 True
-        , ahdEnsureTab = Just (ensureTabForSession (tdTabsHandle td) KindAi)
+        , ahdEnsureTab = Just (ensureTabAndAnnounce (tdBroker td) (tdPaths td) (tdTabsHandle td) KindAi)
         }
       -- Wrap the adapter's caps so ASK_HUMAN (and the confirmation gate)
       -- broadcast idle → thinking around the blocking ccPrompt call. This
@@ -1387,7 +1387,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
         startWiring = buildStartWiring td sessionBackends sid appEnv eCfg operatorCeiling channelLabel
         handoffDeps = AgentHandoffDeps
           { ahdWorker = buildWorker td sessionBackends sid [sid] appEnv eCfg operatorCeiling channelLabel 0 True
-          , ahdEnsureTab = Just (ensureTabForSession (tdTabsHandle td) KindAi)
+          , ahdEnsureTab = Just (ensureTabAndAnnounce (tdBroker td) (tdPaths td) (tdTabsHandle td) KindAi)
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                    (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps

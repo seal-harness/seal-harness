@@ -6,12 +6,14 @@ import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { titleChange } from '../../core/sessions/title'
 import { clockTime } from '../../core/transcript/messages'
+import type { Detail } from '../../core/transcript/detail'
 import { sessionTitle, type OpenTab, type SessionInfo } from '../../core/wire/session'
 import { ChatAddress } from '../harness/ChatAddress'
 import { usePorts, useStore } from '../bind/core'
 import { copyText } from '../platform/clipboard'
 import { archiveProblem } from './ArchivedNotice'
 import { Question } from '../kit/icons'
+import { DetailControl } from './DetailControl'
 import { ForkedFrom } from './ForkedFrom'
 import { StopArchiveDialog } from './StopArchiveDialog'
 
@@ -97,7 +99,7 @@ function CopyId({ sessionId }: { sessionId: string }) {
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
-export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab }: {
+export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab, detail }: {
   sessionId: string
   session: SessionInfo | undefined
   /** The tab the session is in, if any: a chat channel reaches it by its character. */
@@ -110,6 +112,8 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
   onStopped: (turnId: string | null) => void
   files: FilesToggle
   archive: ArchiveControl
+  /** How much of the transcript to show. A view setting, so it is offered here and used even in an archived session. */
+  detail: Detail
 }) {
   const ports = usePorts()
   const [stop] = useState(() => createAction(async () => {
@@ -141,6 +145,7 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
       <Title sessionId={sessionId} session={session} />
       {pill}
       <ChatAddress tab={tab} />
+      <DetailControl detail={detail} />
       {session?.branchedFrom && <ForkedFrom id={session.branchedFrom} title={original ? sessionTitle(original) : null} />}
       {state.s === 'working' && !offlineSince && (
         <button type="button" className="btn btn-sm btn-danger push" disabled={stopping.phase === 'pending'} onClick={() => void stop.start(undefined)}>
