@@ -355,20 +355,46 @@ quietly acquiring a file-read primitive.
 captured; `1050×800` sits in it. `700×900` and `720×450@2x` are the sizes the e2e
 suite already treats as canonical (`frontend/e2e/06-layout.spec.ts:42-45`).
 
-### 4.2 Reviewing the files view
+### 4.2 The files view is not capturable at all
 
-The one route whose purpose is reading disk cannot be reviewed by screenshot
-without reading whatever the path names. The rule:
+An earlier revision permitted `/files` *with no query*, on the stated
+justification that it "shows the empty/unset state". **That justification was
+false**, and running it down is the clearest example in this document of why the
+gate's insistence on execution matters.
 
-- **`/files` with no `?path=` may be captured** — it shows the empty/unset state.
-- **Any `/files` URL carrying a path is refused.** A design that changes the
-  files view has to specify its states in prose — which C9 already requires of
-  every surface — or use the dedicated non-parameterised preview page that
-  §11.1.2 records as a follow-up.
+Verified against the source: `parsePathQuery` returning `Nothing` does not mean
+"no path" — it means *resolve home*:
 
-This is a real cost, stated honestly: the files view is harder to review visually
-under this rule than any other screen. It is preferable to a capture path that is
-a general local-file reader.
+```haskell
+mPath <- case parsePathQuery req of
+  Nothing -> do                                    -- no path given
+    eHome <- feResolveHome (adFileExplorer deps)
+    Right home -> pure (Right (T.pack home))       -- -> lists $HOME
+  Just p -> pure (Right p)
+```
+
+(`src/Seal/Gateway/API.hs:3765-3777`.) So a path-free `/files` capture renders a
+listing of the operator's **home directory** — entry names, sizes and mtimes —
+and the folder tree independently walks `/` (`tree.start()` → `ensure()` →
+`walk('/')`), adding a listing of the filesystem root to the same screenshot.
+Dot-entries are hidden only because `visibleEntries` filters them and
+`showHidden` defaults to false from `sessionStorage` — which a design-steered
+click on "Show hidden" removes.
+
+That is the same disclosure class this design calls **blocking** for secret
+*names* two rows earlier. A one-line rule cannot make it safe.
+
+**So: `/files` is not in the capture allowlist at all — with or without a query.**
+The files view is reviewed in prose. This is a real cost and it is stated as one:
+
+- C9 already requires every state of every surface to be specified, and a state
+  table is a design artefact, not a rendering. The files view loses *no*
+  reviewability in the criterion that matters most.
+- What it loses is measurement precision (Pass 5) and the squint test (Pass 3).
+  The review records `Basis: prose` and says so.
+- §11.1.2 records the durable fix: a dedicated non-parameterised preview page
+  with fixture content, so the files view becomes capturable *without* reading
+  disk.
 
 ---
 
@@ -469,36 +495,78 @@ requirements constraint 4 says "no new runtime dependency", and the first draft
 read that as "no new capability", which was wrong — the skill is newly
 *reachable from a gate*, and reachability is the capability that matters.
 
-### 7.1 Capture scope — a route allowlist, not an origin bound
+### 7.1 Capture scope — an enumerated allowlist, and no interaction
 
 Written into `visual-review/SKILL.md` itself so it constrains every caller.
 
-| Must refuse | Why |
+**The allowlist is a literal set, not a property.** An earlier revision said
+"routes with no path and no query", which is a rule the implementer has to apply
+by reading prose — exactly the judgement call this section exists to remove.
+These are the only capturable routes, by name:
+
+```
+/                      /settings/agents       /settings/providers
+/health                /settings/automation   /settings/secrets
+/sessions              /settings/repositories
+```
+
+**Not capturable, for the reasons given:**
+
+| Refused | Why |
 |---|---|
+| `/files` — with **or** without a query | Path-free `/files` resolves `$HOME` (`API.hs:3765-3777`) and the tree walks `/`. It is a directory read, not an empty state. §4.2 |
+| Any URL with a path segment or query parameter | Closes `/files?path=` and every traversal form |
 | `file://` of any kind | A file read whose result is persisted; `AGENTS.md` rule 3 fences `~/.seal/` from every opcode |
 | Any path under `.seal/` | Same rule |
 | Origins other than the harness's own | A review must not be steered to a third party by design text |
-| **Any URL with a path segment or query parameter outside the allowlist** | Closes `/files?path=` — the permitted origin is itself a file reader (`routes.ts:74-81`, `Path.hs:54`) |
-| **The `/secrets` listing screen** | `GET /api/secrets` returns key **names** only (`src/Seal/Gateway/API.hs:854`) and names disclose which integrations exist — `STRIPE_LIVE_SECRET` is more informative than a value |
+| Any screen rendering vault key **names** — not just `/secrets` | `GET /api/secrets` returns names only (`API.hs:854`), and names disclose which integrations exist. Rendered by `/settings/secrets`, **and** by `NewRepositoryEditor.tsx:14` (`loadSecretNames()` on mount, emitting every key as a stored-secret option) and `RepositoryEditor.tsx:146` (`{r.vaultKey}`). **The rule is over the data, not the screen** — a per-screen rule misses the two repository editors, which is exactly what happened in round 2 |
 | Screens showing a vault value or credential entry field | `ConnectStep.tsx:112` is a `type="password"` provider key input |
-| Any route other than the one under review | Stops a "while I was there" capture becoming an undeclared scope excursion |
 
-Plus: per-session `mkdtemp`, never fixed `/tmp`; never serve that directory over
-the network in the review path; wait for a selector rather than a timeout, because
-a half-rendered capture is false evidence and every finding must cite.
+#### 7.1.1 No interaction, no scripting
 
-**The bound must be reconciled with the file, not appended to it.** Round 3
-found that `visual-review/SKILL.md` currently *instructs* the refused behaviour in
-four places read **before** any appended section:
+**URL bounds alone are insufficient, and this is the subtlest hole found in three
+rounds.** Every row above constrains *navigation*. Nothing constrained what the
+capture does **after** it arrives — and Pass 7 requires the focused, selected,
+hover, partial and long-content states, which a load-and-screenshot cannot
+produce. The orchestrator would therefore click, hover and type.
+
+Once interaction is on, `visual-review/SKILL.md:91`'s own advice — "use
+JavaScript injection via a Playwright script" — restores arbitrary DOM and fetch
+reach. `page.evaluate` can call `fetch('/api/files/content?path=...')` and render
+the result **inside the permitted origin, with no path ever appearing in a URL**.
+That is the round-1 primitive, intact, bypassing the entire allowlist.
+
+So capture is **load-and-screenshot only**: no `page.evaluate`, no script
+injection, no clicking, no typing, no hovering, no `showHidden`.
+
+**How the interaction states are then reviewed:** from the fixture (§9.2), not
+from the live app. The fixture is static HTML built from `seal.css`'s tokens, so
+its focused, selected and hover states are produced by *authoring the HTML with
+those classes applied*, not by driving a browser. Live captures cover the
+at-rest appearance; state coverage is C9's job at design time and the fixture's
+job at check time. This is weaker than driving the real UI, and it is the honest
+price of not handing a design document a scripted browser.
+
+#### 7.1.2 Reconciling the skill file
+
+The bound must be reconciled with the file, not appended to it. `visual-review`
+currently *instructs* the refused behaviour in eight places that are read
+**before** any appended section:
 
 | Line | Current text | Action |
 |---|---|---|
 | `:19` | "local files, localhost servers, or deployed URLs" | rewritten to the allowlist |
 | `:54` | "Determine the target — local file path, localhost URL, or deployed URL" | rewritten |
+| `:64`, `:85` | `--wait-for-timeout 3000` / `2000` | replaced with a selector wait — a half-rendered capture is false evidence |
+| `:65` | the `<URL_OR_FILE_PATH>` placeholder in the command template | replaced with `<ALLOWLISTED_ROUTE>` |
+| `:72` | "Use `file:///absolute/path/to/file.html` for local files" | **deleted** |
+| `:73` | "Use full URLs for deployed sites" | **deleted** — deployed origins are refused |
+| `:91` | "use JavaScript injection via a Playwright script" | **deleted** — §7.1.1 forbids scripting |
 | `:205` | Common Mistakes row: "Use `file:///absolute/path`" as the *correct* answer | **deleted** — it teaches the refused behaviour |
 | 13 sites | the literal `/tmp/visual-review` | replaced with the `mkdtemp` variable |
+| `:135-150` | the `python3 -m http.server` recipe | **deleted outright** — a policy boundary inside a file an agent reads is the pattern this PR exists to stop trusting |
 
-A bound that contradicts four earlier sections of its own document is not a
+A bound that contradicts eight earlier passages of its own document is not a
 control; it is a conflict the reading agent resolves, and the permissive text wins
 because it is read first.
 
@@ -507,14 +575,35 @@ because it is read first.
 §9.3 has a second agent grep every `file:line` the reviewer cites. Those derive
 from the design document, so strings from attacker-influenceable text reach a
 shell argument of a second agent — the same class of defect §3.5 closes, applied
-to the second reader. Mechanical mitigation:
+to the second reader.
 
-- a citation must match `^[A-Za-z0-9_./-]+:[0-9]+(-[0-9]+)?$` before use;
-- the grep is `grep -F -- '<citation>'` — fixed-string, with an argument
-  terminator, so a crafted "citation" cannot become a flag or a pattern;
-- anything failing the grammar is reported as **fabricated**, never grepped.
+The grammar was tested against fifteen adversarial inputs and rejects every one
+(`--include=*.md`, `a:1; rm -rf /:1`, `$(id):1`, `` `id`:1 ``, `a b:1`,
+`x:1 -o y:2` all fail `^[A-Za-z0-9_./-]+:[0-9]+(-[0-9]+)?$`; `-e:1` matches but
+is inert under `grep -F --`).
 
----
+**But the grammar alone is not enough**, and an earlier revision stopped there.
+It accepts `../../.aws/credentials:1`, `/etc/passwd:1` and `.seal/gateway/key:5`
+— because `[A-Za-z0-9_./-]` includes `.`, `/` and `..`. Since §9.3 requires
+grepping *every* cited file:line, the string is split and the file half is
+design-derived. Whether that becomes "a pattern over a fixed file set" (safe) or
+"a pattern plus a file argument" (grep opens an arbitrary path — a
+file-existence oracle and a read attempt on a path the design chose) depends
+entirely on an implementation detail the design did not specify.
+
+So three rules, all mechanical:
+
+1. A citation's file component must match the **same shape as §7.1's allowlist**:
+   repo-relative, no leading `/`, no `..` segment, no path outside the repo.
+2. It is validated against that shape **before** grep sees it. Anything else is
+   reported as **fabricated** — never grepped, and an absolute or traversing path
+   is fabricated by definition.
+3. The file is passed to grep as a **separate argument** from the pattern, which
+   is passed with `-F --`. The citation is never a single un-split string.
+
+A grader that is handed its file list, rather than deriving paths from reviewer
+output, removes the design-derived path from the pipeline entirely; §11.1.8
+records that as the stronger option.
 
 ## 8. File map
 
