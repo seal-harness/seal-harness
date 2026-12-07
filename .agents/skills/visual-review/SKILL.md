@@ -16,7 +16,9 @@ triggers:
 
 ## Purpose
 
-Agents cannot see rendered web pages, presentations, or UI. This skill bridges that gap by using Playwright to capture screenshots of web pages (local files, localhost servers, or deployed URLs) so agents can visually inspect their work, identify layout issues, and iterate.
+Agents cannot see rendered web pages, presentations, or UI. This skill bridges that gap by using Playwright to capture screenshots so agents can visually inspect their work, identify layout issues, and iterate.
+
+**Capture scope is bounded.** This skill may capture only the routes listed in the allowlist below, from the harness's own origin, with no interaction and no scripting. It is not a general web-page screenshot tool. See "Capture scope" before your first capture.
 
 This is especially useful for:
 - **Reveal.js presentations** — capture each slide individually
@@ -46,179 +48,229 @@ npx playwright install chromium
 
 ## Workflow
 
+### Capture scope — read this before capturing
+
+This skill's target is **not** an arbitrary URL. It is one of a fixed set of
+routes on the harness's own origin.
+
+**Allowed routes** (path-free, query-free, harness origin only):
+
+```
+/                      /settings/agents
+/health                /settings/skills
+/automation            /settings/appearance
+```
+
+Every entry is a real route, verified against `frontend/src/core/routes.ts`.
+`/sessions` and `/settings/automation` are **not** routes (the first resolves to
+the start page; the second does not exist). `/settings/providers` is excluded
+because it renders credential entry fields and opens its first item by default.
+
+**Refused, and why:**
+
+| Refused | Why |
+| --- | --- |
+| `/files` — with or without a query | A path-free `/files` resolves `$HOME` and the folder tree walks `/`. It is a directory read, not an empty state |
+| Any URL with a path segment or query parameter | Closes `/files?path=` and every traversal form |
+| `file://` of any kind | A file read whose result is persisted into the agent's context |
+| Any path under `.seal/` | That directory is agent-immutable security-critical state |
+| Origins other than the harness's own | A review must not be steered to a third party by text in a design document |
+| `/settings/secrets` and `/settings/repositories` | Both render vault key **names**. `GET /api/secrets` returns names only, and names disclose which integrations exist. The rule is over the data, not the screen — other screens render the same names (e.g. the repository editors' stored-secret options) |
+| Any screen showing a vault value or a credential entry field | A screenshot of one is a read of it |
+
+**One named exception:** the visual-review fixture at
+`frontend/e2e/fixtures/`, served on its own localhost port
+(`VISUAL_REVIEW_FIXTURE_ORIGIN`). It exists so the rendering check in the design
+review can capture a controlled page. It serves only that directory.
+
+### No interaction, no scripting
+
+Capture is **load-and-screenshot only**:
+
+- No `page.evaluate`, no script injection, no `--wait-for-selector` with a
+  script, no DevTools protocol evaluation.
+- No clicking, typing, hovering, or toggling state (including "Show hidden").
+
+This is not fussiness. Once a page can be scripted, `page.evaluate` can call
+`fetch('/api/files/content?path=...')` and render the result **inside the
+permitted origin with no path ever appearing in a URL** — which would bypass the
+allowlist entirely.
+
+Interaction states are therefore reviewed from the **static fixture**, where
+`focused`, `hover`, `pressed`, `selected` and `disabled` are produced by authoring
+the markup with the house classes already applied — `.is-focus`, `.is-hover`,
+`.is-pressed`, `.is-active`, `[disabled]`. `seal.css` provides those classes for
+exactly this purpose; its own comment says `.is-hover` and `.is-pressed` "only
+draw a state on a static screen".
+
+---
+
 ### Phase 1: Setup
 
 1. **Verify Playwright is available** — run `npx playwright --version`
 2. **If not installed** — run `npx playwright install chromium` and inform the user
-3. **Create output directory** — `mkdir -p /tmp/visual-review`
-4. **Determine the target** — local file path, localhost URL, or deployed URL
+3. **Create a per-session output directory** — `dir=$(mktemp -d)` and use `$dir`
+   throughout. Never a fixed path: a predictable world-readable directory lets one
+   session read another's screenshots, and lets a write target be pre-created.
+4. **Choose a target from the allowlist above.** If the surface under review is
+   not on the allowlist, do not capture it — review it from prose and say so.
 
 ### Phase 2: Capture Screenshots
 
-#### For a single page:
+#### A single allowlisted route:
 
 ```bash
+dir=$(mktemp -d)
 npx playwright screenshot \
   --browser chromium \
   --viewport-size "1456,816" \
-  --wait-for-timeout 3000 \
-  "<URL_OR_FILE_PATH>" \
-  /tmp/visual-review/page.png
+  --wait-for-selector "body" \
+  "<ALLOWLISTED_ROUTE>" \
+  "$dir/page.png"
 ```
 
-**Parameters:**
-- `--viewport-size "1456,816"` — 16:9 aspect ratio, good for presentations
-- `--wait-for-timeout 3000` — wait 3 seconds for fonts, images, and animations to settle
-- Use `file:///absolute/path/to/file.html` for local files
-- Use full URLs for deployed sites
+- `--viewport-size` — see the viewport set below
+- wait for a selector, **not** a fixed timeout: a half-rendered capture is
+  evidence that is false by construction, and every finding must cite
 
-#### For Reveal.js presentations (multiple slides):
+#### The viewport set
 
-Capture each slide by appending the slide hash to the URL:
+Capture these five when reviewing a surface:
+
+| Size | Why |
+| --- | --- |
+| `1456×816` | the design's default desktop |
+| `1050×800` | the **narrow-only** band (800–1100px), where the rail becomes a button but the page does not yet scroll as one |
+| `390×844` | phone width — triggers both `.is-narrow` and `.is-slim` |
+| `700×900` | the e2e suite's canonical narrow case |
+| `720×450` at 2× | 200% zoom on a 1440p screen |
+
+`390×844` alone is not enough: it triggers *both* narrow classes, so the
+narrow-only band would never be seen.
+
+#### Responsive testing
 
 ```bash
-# Capture all slides (adjust count as needed)
-for i in $(seq 0 15); do
-  npx playwright screenshot \
-    --browser chromium \
-    --viewport-size "1456,816" \
-    --wait-for-timeout 2000 \
-    "<BASE_URL>#/$i" \
-    "/tmp/visual-review/slide-$i.png"
+dir=$(mktemp -d)
+for size in "390,844" "700,900" "1050,800"; do
+  npx playwright screenshot --browser chromium \
+    --viewport-size "$size" "<ALLOWLISTED_ROUTE>" "$dir/$(echo $size | tr , x).png"
 done
 ```
 
-**Tip:** To capture slides with all fragments visible, add `?fragments=true` or use JavaScript injection via a Playwright script. The simpler approach is to accept that fragment-heavy slides will appear in their initial (pre-click) state.
+#### Reveal.js presentations
 
-#### For responsive testing:
-
-```bash
-# Mobile
-npx playwright screenshot --viewport-size "390,844" "<URL>" /tmp/visual-review/mobile.png
-
-# Tablet
-npx playwright screenshot --viewport-size "768,1024" "<URL>" /tmp/visual-review/tablet.png
-
-# Desktop wide
-npx playwright screenshot --viewport-size "1920,1080" "<URL>" /tmp/visual-review/desktop.png
-```
+**Presentation decks are out of scope for capture.** They are not one of the six
+allowlisted routes, and this skill does not grant a general "serve it locally and
+screenshot it" permission — that would be a second arbitrary-target channel
+beside the allowlist, and a local directory served over a port is a directory
+read of exactly the class the `/files` row refuses. Review a deck from its
+source, or check it by eye. If deck capture is wanted later, it needs its own
+named constant with a fixed, explicit served root and a stated invariant — the
+same treatment the visual-review fixture gets — not a general grant.
 
 ### Phase 3: Show and Review Screenshots
 
-Use the Read tool to analyze each screenshot:
+Use the Read tool on each captured image (`$dir/page.png`, …).
 
-```
-Read /tmp/visual-review/slide-0.png
-Read /tmp/visual-review/slide-1.png
-...
-```
-
-**Showing screenshots to the user:** The agent can see screenshots via Read, but the user cannot. When the user wants to see what you see — or when you want to discuss a visual issue together — there are two approaches depending on the environment:
-
-**Local machine (has a display):**
+**Showing screenshots to the user.** The agent can see an image via Read; the
+user cannot. When the user wants to see what you see:
 
 ```bash
-# Open a specific screenshot
-open /tmp/visual-review/slide-2.png
-
-# Open all screenshots at once
-open /tmp/visual-review/slide-*.png
+open "$dir/page.png"          # local machine with a display
+open "$dir"/*.png
 ```
 
-**Remote/headless machine (SSH, tmux, etc.):**
+On a headless or remote machine, **do not** start a web server on the review
+path — that serves screenshots of the harness UI, which can contain session
+content, to every interface. Ask the user to open the files directly, or copy
+them out of the session directory deliberately.
 
-Serve the screenshots directory over HTTP so the user can view them in their local browser:
+### Design critique mode
 
-```bash
-# Start a simple file server (runs in background)
-# Use a high port (>10000) to avoid conflicts with dev tools
-python3 -m http.server 18080 --directory /tmp/visual-review &
+When this skill is used to critique a design rather than to verify a layout,
+apply the eight passes from `.agents/agents/designer-agent/agent.md` and the
+criteria in `.agents/skills/start/rubrics/visual-design-rubric.md`:
 
-# User can now browse to:
-#   http://<hostname>:18080/
-#   http://<hostname>:18080/slide-2.png
-#   etc.
+| Pass | Name | What you look for in the image |
+| --- | --- | --- |
+| 1 | Scope | does a person look at this? |
+| 2 | Silence | anything visible that the design never described |
+| 3 | Squint | which block wins; is that the one that should |
+| 4 | Grouping | do the groups hold without their rules and boxes |
+| 5 | Rulers | edges, gaps, heights and type sizes that disagree |
+| 6 | Density | how much of the surface is content |
+| 7 | States | focused / hover / selected / disabled, in both themes |
+| 8 | House diff | anything outside the house language |
+
+A screenshot finding uses the same **four evidence fields** as any other visual
+finding, with the image as the citation:
+
 ```
-
-Pick any open high-numbered port (18080, 19090, etc.) — low ports like 8080 are often taken by dev tools. This serves the entire `/tmp/visual-review/` directory with an auto-generated file listing. The user can click through all screenshots in their browser. Stop the server when done:
-
-```bash
-# Stop the background server
-kill %1
-# Or find and kill by port
-lsof -ti:18080 | xargs kill
+Criterion:  C3 Alignment
+Element:    the row's trailing age and its title
+Evidence:   page.png @ 1456×816 — title baseline and age baseline sit 3px apart
+            (measured from the capture), while seal.css:199 gives both the same
+            5px row padding
+Problem:    a 3px disagreement between two same-role elements reads as an
+            intentional distinction that means nothing
+Fix:        align both to the row baseline, or state the intended offset
 ```
-
-Use whichever approach fits the environment. This is useful when collaborating on visual issues, when the user asks what something looks like, or when you want confirmation on a subjective design choice.
-
-For each screenshot, evaluate:
-- **Layout** — Is content centered/aligned as intended?
-- **Typography** — Are headings, body text, and code readable?
-- **Colors** — Do accent colors, backgrounds, and contrasts look right?
-- **Spacing** — Is there enough whitespace? Any cramped areas?
-- **Content** — Is all expected content visible? (Note: fragment content may be hidden)
-- **Responsiveness** — Does it work at the target viewport size?
 
 ### Phase 4: Document Findings
-
-Create a findings summary:
 
 ```markdown
 ## Visual Review — [Project Name]
 
-### Reviewed: [date]
+### Reviewed: [date]   Basis: rendering
 
-| Slide/Page | Status | Notes |
-|-----------|--------|-------|
-| slide-0   | Good   | Title centered, accent color correct |
-| slide-1   | Issue  | Text overflows right edge on mobile |
-| ...       | ...    | ... |
+| View | Status | Notes |
+| --- | --- | --- |
+| 1456×816 | Good | hierarchy reads; one primary action |
+| 1050×800 | Issue | rail collapses, header wraps awkwardly |
+| 390×844 | Issue | two controls clipped at the right edge |
 
 ### Issues to Fix
-1. [Description of issue + which slide/page]
-2. [...]
+1. [criterion, element, evidence, problem, fix]
 
 ### Looks Good
-- [Things that are working well]
+- [what is working, so it is not re-litigated]
 ```
 
 ### Phase 5: Fix and Re-capture
 
-After making fixes:
-1. Re-capture only the affected slides/pages
-2. Review the new screenshots
-3. Repeat until satisfied
+1. Re-capture only the affected views
+2. Review the new images
+3. Repeat until the pass set is clean or the findings are accounted for
 
-## Reveal.js-Specific Tips
-
-- **Slide numbering**: Reveal.js uses `#/0` for the first slide, `#/1` for the second, etc.
-- **Vertical slides**: Use `#/horizontal/vertical` format (e.g., `#/2/1`)
-- **Fragments**: Content with `class="fragment"` is hidden until clicked. Screenshots show the initial state. This is expected behavior, not a bug.
-- **Speaker notes**: Not visible in screenshots (they appear in a separate window with `S` key)
-- **Theme loading**: Use `--wait-for-timeout 3000` to ensure CDN-loaded themes and fonts are ready
+---
 
 ## Common Mistakes
 
-| Mistake | Why It's Wrong | Do This Instead |
-|---------|---------------|-----------------|
-| Not waiting for page load | Fonts/images may not render | Use `--wait-for-timeout 3000` |
-| Using `http://` for local files | File URLs need `file:///` protocol | Use `file:///absolute/path` |
-| Installing all Playwright browsers | Wastes time and disk | Only install `chromium` |
-| Treating fragment-hidden content as a bug | Fragments are designed to reveal on click | Note it as expected |
-| Forgetting to create output directory | Screenshots fail silently | Always `mkdir -p /tmp/visual-review` first |
-| Taking too many screenshots at once | Floods context window | Review in batches of 4-6 |
-| Not offering to `open` when discussing visuals | User can't see what you're describing | Use `open` when collaborating on visual issues |
+| Mistake | Why it is wrong | Do this instead |
+| --- | --- | --- |
+| Capturing a route outside the allowlist | It is not a review of the app; it can read disk or disclose secret names | Use an allowlisted route, or review from prose |
+| Scripting the page to reveal state | `page.evaluate` can fetch arbitrary API paths inside the permitted origin, bypassing the allowlist | Review interaction states from the static fixture |
+| Waiting a fixed timeout | A half-rendered capture is false evidence | Wait for a selector |
+| Writing to a fixed shared directory | One session can read another's screenshots; a write target can be pre-created | `mktemp -d` per session |
+| Serving screenshots over HTTP on the review path | Exposes harness UI to every interface | Open the files directly |
+| Installing every Playwright browser | Wastes time and disk | `chromium` only |
+| Treating fragment-hidden content as a bug | Fragments reveal on click by design | Note it as expected |
+| Reviewing images in huge batches | Floods the context window | Review 4–6 at a time |
 
 ## Integration Points
 
-**Upstream:** Any skill that produces visual output (presentations, web UIs, email templates)
+**Upstream:** the design review gate's orchestrator (which captures and hands
+over image paths), and any skill producing visual output.
 
-**Downstream:** Fixes feed back into the source files, then re-capture to verify
+**Downstream:** fixes feed back into the source, then re-capture to verify.
 
 ## Verification Checklist
 
-- [ ] Playwright is installed and working
-- [ ] Screenshots captured at correct viewport size
-- [ ] All pages/slides reviewed
-- [ ] Issues documented with specific descriptions
-- [ ] Fixes verified with re-captured screenshots
+- [ ] Playwright installed; `chromium` only
+- [ ] The target is on the allowlist
+- [ ] `mktemp -d` output directory, not a fixed path
+- [ ] No scripting, no interaction
+- [ ] Captured at the five viewport sizes
+- [ ] Findings use the four evidence fields with the image as citation
+- [ ] Fixes verified with re-captured images
