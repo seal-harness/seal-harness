@@ -5,6 +5,8 @@ import Control.Exception (throwIO)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Lazy qualified as TL
+import Data.Text.Lazy.Builder qualified as TB
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -17,7 +19,9 @@ import Seal.Logging.Logger
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Core.Types (mkSessionId)
 
-import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2))
+import Katip
+  ( Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2)
+  , Item (..), unLogStr )
 
 -- | A test scribe that captures log items into an IORef for assertions.
 -- Uses jsonFormat to render the full item (message + structured payload)
@@ -40,6 +44,33 @@ mkCaptureScribe = do
 withCaptureLogger :: (SealLogger -> IO a) -> IO (a, [Text])
 withCaptureLogger action = do
   (scribe, ref) <- mkCaptureScribe
+  logger <- newSealLoggerWithScribe scribe DebugS
+  result <- action logger
+  closeSealLogger logger
+  lines_ <- readIORef ref
+  pure (result, lines_)
+
+-- | A capture scribe that keeps only the *message* text of each item, with
+-- whatever escaping 'logIO' applied. This is the seam for asserting on how a
+-- message renders: 'mkCaptureScribe' renders the whole JSON item (needed for
+-- context-field assertions), and JSON re-escapes the message a second time,
+-- which hides formatting bugs in 'escapeNewlines'.
+mkMessageCapture :: IO (Scribe, IORef [Text])
+mkMessageCapture = do
+  ref <- newIORef []
+  let scribe = Scribe
+        { liPush = \item -> do
+            let rendered = TL.toStrict (TB.toLazyText (unLogStr (_itemMessage item)))
+            modifyIORef' ref (rendered :)
+        , scribePermitItem = permitItem DebugS
+        , scribeFinalizer = pure ()
+        }
+  pure (scribe, ref)
+
+-- | Build a logger over 'mkMessageCapture' and return the captured messages.
+withMessageLogger :: (SealLogger -> IO a) -> IO (a, [Text])
+withMessageLogger action = do
+  (scribe, ref) <- mkMessageCapture
   logger <- newSealLoggerWithScribe scribe DebugS
   result <- action logger
   closeSealLogger logger
@@ -84,6 +115,50 @@ spec = describe "Seal.Logging.Logger" $ do
       case lines_ of
         [] -> expectationFailure "expected at least one log line"
         (first:_) -> first `shouldSatisfy` not . T.isInfixOf "line1\nline2"
+
+    it "renders a multi-line message as text, not as an escaped string literal" $ do
+      -- The operator-facing warnings (the self-signed certificate hint, the
+      -- access-control refusals) are multi-line 'Text' blocks. A reader must
+      -- see
+      --
+      --   the generated certificate at /x is self-signed.\n  Browsers …
+      --
+      -- not the Haskell string literal that 'show' produces:
+      --
+      --   "the generated certificate at /x is self-signed.\n  Browsers …"
+      --
+      -- The difference is the surrounding quotes and the loss of every
+      -- character 'show' itself escapes. Assert on the exact rendered line.
+      (_, rendered) <- withMessageLogger $ \logger ->
+        logIO logger WarningS "first line\n  second line"
+      rendered `shouldBe` ["first line\\n  second line"]
+
+    it "leaves non-ASCII text readable rather than octal-escaped" $ do
+      -- 'show' escapes every non-ASCII character, so an em dash in a warning
+      -- reached the operator as \226\128\148. Escaping is for newlines; it
+      -- must not mangle the rest of the message.
+      (_, rendered) <- withMessageLogger $ \logger ->
+        logIO logger WarningS "Access control is NOT configured — the API is closed"
+      rendered `shouldBe` ["Access control is NOT configured — the API is closed"]
+
+    it "does not add quotes around a single-line message" $ do
+      (_, rendered) <- withMessageLogger $ \logger ->
+        logIO logger InfoS "a plain message"
+      rendered `shouldBe` ["a plain message"]
+
+    it "escapes a carriage return too, and emits exactly one line" $ do
+      (_, rendered) <- withMessageLogger $ \logger ->
+        logIO logger InfoS "before\rafter"
+      rendered `shouldBe` ["before\\rafter"]
+
+    it "escapes other control characters instead of letting them reach the terminal" $ do
+      -- Dropping 'show' also dropped its incidental escaping of every control
+      -- character, so a raw ESC in an exception message would reach the
+      -- operator's terminal and act on it. Escaping only \n and \r would be a
+      -- regression; render any other control character visibly instead.
+      (_, rendered) <- withMessageLogger $ \logger ->
+        logIO logger ErrorS "before\ESC[2Jafter"
+      rendered `shouldBe` ["before\\x1b[2Jafter"]
 
     it "does not throw when the scribe fails (logger self-failure defense)" $ do
       let badScribe = Scribe

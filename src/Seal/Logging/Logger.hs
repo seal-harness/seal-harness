@@ -31,9 +31,13 @@ module Seal.Logging.Logger
 
 import Control.Exception (catch, try, SomeException, bracket)
 import Control.Monad (void)
+import Data.Char (isControl)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Lazy qualified as TL
+import Data.Text.Lazy.Builder qualified as TB
+import Numeric (showHex)
 import System.IO (stderr, hPutStrLn, openFile, hSetBuffering, BufferMode (..), Handle, IOMode (..))
 
 import Katip
@@ -159,9 +163,24 @@ withChannelContext logger item =
   logger { slContext = slContext logger <> liftPayload item }
 
 -- | Escape newlines in a 'LogStr' to prevent log injection. Replaces @\n@
--- with @\\n@ and @\r@ with @\\r@ in the textual representation.
+-- with @\\n@ and @\r@ with @\\r@, and renders any other control character as
+-- @\\xNN@ so it cannot act on the terminal it is printed to.
+--
+-- The message is rendered to text first and then escaped. It must /not/ be
+-- @show@n: 'show' wraps the whole message in quotes and escapes every
+-- non-ASCII character, so a multi-line operator warning reached the terminal
+-- as one quoted Haskell string literal with @\\n@ and @\\8212@ inside it.
+-- Escaping is for control characters; the rest of the message must survive
+-- exactly as written.
 escapeNewlines :: LogStr -> LogStr
-escapeNewlines = K.ls . escapeText . T.pack . show . unLogStr
+escapeNewlines = K.ls . escapeText . TL.toStrict . TB.toLazyText . unLogStr
   where
     escapeText :: Text -> Text
-    escapeText = T.replace "\n" "\\n" . T.replace "\r" "\\r"
+    escapeText = T.concatMap escapeChar
+    escapeChar c = case c of
+      '\n' -> "\\n"
+      '\r' -> "\\r"
+      _ | isControl c ->
+            let hex = showHex (fromEnum c) ""
+            in "\\x" <> T.pack (replicate (2 - length hex) '0' <> hex)
+        | otherwise -> T.singleton c
