@@ -298,3 +298,21 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .turn-work { display: flex; align-items: center; gap: 6px; align-self: flex-start; width: fit-content;
   max-width: 100%; min-height: 20px; margin-left: 8px; font-size: 12px; line-height: 16px;
   color: var(--faint); border-radius: 4px; }
+
+/* Recording: the band under the top bar, and the preview.
+   The band is a block sibling of <header class="topbar">, never a child of it:
+   the wide bar is 52px tall with no flex-wrap (seal.css:180), so a full-width row
+   inside it would clip itself and push the status items off the right edge.
+   Being a flex item of .seal.app (seal.css:179), it must not be squeezed. */
+.seal .rec-note { flex-shrink: 0; padding: 6px 16px; font-size: 12px; line-height: 16px; }
+/* A standing condition: this page cannot record at all. Same treatment as the
+   files page's warning. */
+.seal .rec-note.is-warn { background: var(--warn-soft); color: var(--warn); font-weight: 600;
+  border-top: 1px solid var(--line); }
+/* A cancel or a refusal is NOT a banner: plain muted text, no background, no border. */
+.seal .rec-note:not(.is-warn) { color: var(--muted); }
+
+/* The preview: the house dialog, a little wider, with the player never taller
+   than the window can hold. min() keeps the house gutter at 390px. */
+.seal .rec-preview { width: min(560px, 100% - 32px); }
+.seal .rec-play { display: block; width: 100%; max-height: 60vh; border-radius: 8px; background: var(--sunken); }
