@@ -16,7 +16,7 @@ This skill automatically activates after a design document is created (typically
 
 1. **Product Manager Agent** - Use case validation and user benefit review
 2. **Architect Agent** - Technical architecture review
-3. **Designer Agent** - UX/API design quality review
+3. **Designer Agent** - Visual design, UX/API design quality review
 4. **Security Design Agent** - Security threat modeling and protection review
 5. **CTO Agent** - Codebase alignment and TDD readiness review
 

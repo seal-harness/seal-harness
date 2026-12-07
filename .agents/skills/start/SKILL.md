@@ -47,7 +47,7 @@ make check                                 # Check system health
 | **Researcher Agent**      | Codebase exploration           | Orchestrator creates research task |
 | **Architect Agent**       | Implementation planning        | Research complete                  |
 | **Product Manager Agent** | Use case & user benefit review | Design review gate (parallel)      |
-| **Designer Agent**        | UX/API design review           | Design review gate (parallel)      |
+| **Designer Agent**        | Visual design, UX/API review           | Design review gate (parallel)      |
 | **Security Design Agent** | Security threat modeling       | Design review gate (parallel)      |
 | **CTO Agent**             | TDD readiness & plan review    | Design review gate (parallel)      |
 | **Coder Agent**           | TDD implementation             | Design review gate approved        |
@@ -73,7 +73,7 @@ Design Document Created
 │                                                  │
 │  Spawns in PARALLEL:                            │
 │  • Architect Agent (technical architecture)     │
-│  • Designer Agent (UX/API design)               │
+│  • Designer Agent (visual design, UX/API design)               │
 │  • UX Reviewer (user flows, integration WUs)    │
 │  • CTO Agent (TDD readiness)                    │
 │                                                  │
@@ -779,7 +779,7 @@ skills/start/                   # This skill (main orchestration)
 │   ├── researcher-agent.md     # Codebase exploration
 │   ├── architect-agent.md      # Implementation planning
 │   ├── product-manager-agent.md # Use case & user benefit review
-│   ├── designer-agent.md       # UX/API design review
+│   ├── designer-agent.md       # visual design, UX/API review
 │   ├── security-design-agent.md # Security threat modeling
 │   ├── cto-agent.md            # TDD readiness review
 │   ├── coder-agent.md          # TDD implementation
@@ -799,7 +799,8 @@ skills/start/                   # This skill (main orchestration)
 │   ├── code-review-rubric.md   # Used by Code Review Agent (collaborative mode)
 │   ├── adversarial-review-rubric.md # Used by Code Review Agent (adversarial mode)
 │   ├── security-review-rubric.md # Used by Security Auditor Agent
-│   └── release-engineering-rubric.md # Used by Release Engineer Agent
+│   ├── release-engineering-rubric.md # Used by Release Engineer Agent
+│   └── visual-design-rubric.md # Used by Designer Agent
 └── references/                 # Reference docs for other tools
     ├── codex-tools.md          # OpenAI Codex CLI reference
     ├── cursor-tools.md         # Cursor tools reference

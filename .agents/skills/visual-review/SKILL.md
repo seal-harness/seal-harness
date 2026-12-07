@@ -57,9 +57,14 @@ routes on the harness's own origin.
 
 ```
 /                      /settings/agents
-/health                /settings/automation
-/sessions              /settings/providers
+/health                /settings/skills
+/automation            /settings/appearance
 ```
+
+Every entry is a real route, verified against `frontend/src/core/routes.ts`.
+`/sessions` and `/settings/automation` are **not** routes (the first resolves to
+the start page; the second does not exist). `/settings/providers` is excluded
+because it renders credential entry fields and opens its first item by default.
 
 **Refused, and why:**
 

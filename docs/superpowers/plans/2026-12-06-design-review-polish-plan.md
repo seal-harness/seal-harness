@@ -142,8 +142,22 @@ grep -ci 'javascript injection' $f       # must be 0
 grep -c 'wait-for-timeout' $f            # must be 0
 grep -c '/tmp/visual-review' $f          # must be 0
 grep -c 'http.server' $f                 # must be 0
+# and the gates that catch a FREE-FORM capture target, which the six above miss:
+grep -c '<URL>' $f                       # must be 0  (bare <URL> placeholders)
+grep -c 'BASE_URL' $f                    # must be 0
+grep -c 'URL_OR_FILE_PATH' $f            # must be 0
+# positive assertion: the ONLY target forms left are the allowlisted route and
+# the named fixture constant
+grep -o 'ALLOWLISTED_ROUTE\|VISUAL_REVIEW_FIXTURE_ORIGIN' $f | sort -u
 ```
-Any non-zero is a failure of this unit. Paste all six counts in the PR.
+Any non-zero on the first nine is a failure of this unit. Paste all counts in the
+PR.
+
+**Why the extra three exist.** A round-4 review found that the original six gates
+were blind to a free-form target: three bare `<URL>` responsive-testing commands
+and a `<BASE_URL>#/$i` slide loop would have survived a green run. The bound on
+*which URLs* is the load-bearing half of the fix, so the gates have to see a
+placeholder, not just a scheme.
 
 ---
 

@@ -516,15 +516,28 @@ These are the only capturable routes, by name:
 
 ```
 /                      /settings/agents
-/health                /settings/automation
-/sessions              /settings/providers
+/health                /settings/skills
+/automation            /settings/appearance
 ```
+
+**Verified against `frontend/src/core/routes.ts`**, not assumed. Three routes were
+in an earlier draft and are **not routes**: `/sessions` resolves to the start page
+and `/settings/automation` does not exist (`SETTINGS` has no `automation` member —
+the automation *page* is `/automation`, and its sections are `channels` and
+`schedules`, both of which hold Bot-token password fields and stay out).
+`/settings/providers` was also removed: it renders two `type="password"`
+credential entry fields (`ProviderEditor.tsx:94`, `NewProviderEditor.tsx:68`) and
+opens its first item by default, so a no-interaction capture would include one —
+permitted and refused at once, the same shape this list just eliminated for
+repositories.
 
 **The fixture origin is allowlisted separately.** §9.2's rendering check captures a
 static fixture, which is neither a `file://` target (refused) nor an app route.
-It gets one named exception: `VISUAL_REVIEW_FIXTURE_ORIGIN`, a dedicated
-localhost port serving only `frontend/e2e/fixtures/`, so the check is capturable
-without weakening any rule above.
+It gets one named exception: `VISUAL_REVIEW_FIXTURE_ORIGIN`, a dedicated localhost
+port served by a **static file server rooted literally at
+`frontend/e2e/fixtures/`** — *not* `vite preview`, which serves the built app
+root and would expose the whole SPA on that port. The invariant is stated, not
+assumed: **no request may leave that directory.**
 
 **`/settings/secrets` and `/settings/repositories` are deliberately absent** —
 both render vault key names (see the row below). An earlier draft listed both in
@@ -616,7 +629,11 @@ entirely on an implementation detail the design did not specify.
 So three rules, all mechanical:
 
 1. A citation's file component must match the **same shape as §7.1's allowlist**:
-   repo-relative, no leading `/`, no `..` segment, no path outside the repo.
+   repo-relative, no leading `/`, no `..` segment, **no `.seal` segment**, no path
+   outside the repo. The `.seal` clause is not redundant: `.seal/...` is lexically
+   *inside* the repo, so "no path outside" does not catch it — and `.seal` is
+   exactly the directory `AGENTS.md` fences off. §7.1 refuses it for capture;
+   §7.2 must refuse it for grep for the same reason.
 2. It is validated against that shape **before** grep sees it. Anything else is
    reported as **fabricated** — never grepped, and an absolute or traversing path
    is fabricated by definition.
@@ -799,7 +816,7 @@ requirements constraint 3 forbids: the fixture is a **static HTML page built fro
 | Element | Contents |
 |---|---|
 | **Fixture** | `frontend/e2e/fixtures/visual-review-fixture.html` — a rail, a page head, six rows, a form field, an empty region. Placed beside the existing Playwright specs rather than under `src/`, because it is a capture target, not a unit-test asset |
-| **Its origin** | The fixture is served by `vite preview` on a **dedicated localhost port** that §7.1's allowlist names explicitly (`VISUAL_REVIEW_FIXTURE_ORIGIN`). It needs its own entry because `file://` is refused (§7.1) and the HTTP-server recipe is deleted (§7.1.2) — without a named origin, §9.2 would be uncapturable by the very rules this design sets |
+| **Its origin** | `VISUAL_REVIEW_FIXTURE_ORIGIN`, a dedicated localhost port served by a **static file server rooted literally at `frontend/e2e/fixtures/`** — **not** `vite preview`, which serves the built app root and would put the whole SPA behind that port, making the allowlist describe less than what is reachable. Invariant, stated not assumed: **no request may leave that directory.** It needs its own entry because `file://` is refused (§7.1) and the HTTP-server recipe is deleted (§7.1.2) |
 | **N = 5 injected defects**, one per criterion | C8 a 17px type size outside the four house sizes; C3 two row gaps of 12px and 16px in one list; C4 a border and a background duplicating a grouping spacing already makes; C10 a `transition: 150ms` on a button; C9 an undesigned empty region |
 | **K = 4 clean elements** | a conforming button, pill, two-line row, form field |
 | **States, authored not driven** | Because §7.1.1 forbids scripting and interaction, the fixture is the **only** place focused, hover, selected and disabled states are ever reviewed. It therefore ships those states as **static markup with the house classes already applied** (`.is-focus`, `.is-hover`, `.is-pressed`, `.is-active`, `[disabled]`) — the same convention `seal.css` already provides — its `:94` comment says `.is-hover` and `.is-pressed` exist precisely to "only draw a state on a static screen", and `:39` defines `.is-focus` alongside `:focus-visible`. A capture of the fixture at rest must show all of them |
