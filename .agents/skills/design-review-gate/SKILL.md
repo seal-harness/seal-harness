@@ -80,6 +80,21 @@ Report the triage as a table before revising:
 | 4 | Add a --json flag | Designer | NEW REQUIREMENT | declined (not requested) |
 ```
 
+### Visual findings land in the same four buckets
+
+A visual finding is triaged exactly like any other. One example per bucket, so
+the orchestrator sees where each kind goes:
+
+| # | Finding | Reviewer | Bucket | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Row subtitle and age use different leading | Designer | IN SCOPE | fix the design |
+| 2 | Reviewer called the token set undefined; the requirements fix the token set | Designer | CONSTRAINT CORRECTION | add the house table to the prompt |
+| 3 | Existing files view has a 3px row misalignment, unrelated to this feature | Designer | PRE-EXISTING | file an issue |
+| 4 | Redesign the settings screen while we are here | Designer | NEW REQUIREMENT | declined (not requested) |
+
+A **visual** finding may never add scope: a redesign of an unrelated shipped
+screen is bucket 4, default declined.
+
 Counts go in the gate summary. A round where most findings are NOT "IN SCOPE"
 means the prompt was wrong, not the design.
 
@@ -317,12 +332,50 @@ Return JSON:
 You are the DESIGNER AGENT reviewing a design document.
 
 ## Your Task
-Review this design for UX, API design, and developer experience.
+Review this design for **visual design**, UX, API design, and developer
+experience. You own the visual review; no other reviewer does.
 
 ## Design Document
 <path>: {designDocPath}
 
+## Before you begin
+
+0. **The orchestrator captures first.** If the surface can be rendered, the
+   orchestrator invokes `visual-review` for the routes under review, subject to
+   that skill's capture allowlist (path-free app routes only; no `/files`, no
+   `/settings/secrets`, no `/settings/repositories`), with **no interaction and
+   no scripting**, writing to a per-session temp directory. It passes you image
+   paths. If no allowlisted route covers the surface, you are given prose only.
+1. Load `.agents/skills/start/rubrics/visual-design-rubric.md` — it carries the
+   criteria C0–C10, the severity rules, the evidence format and the silence rule.
+2. Run the eight passes from `.agents/agents/designer-agent/agent.md`. Each pass
+   produces an output line; a pass that finds nothing records
+   `PASS: <what was checked>`. Permitted outputs are `PASS`, `FINDING`, and
+   `not-checkable (basis: prose)`.
+3. Record a **`Basis:`** line — `prose` or `rendering`. It is mandatory.
+
 ## Review Criteria
+
+### 0. Visual Design (run first when a person looks at it)
+
+Ask: **does a person look at this?** If not, record `visual: does-not-apply` and
+review only the sections below.
+
+If yes, every visual finding must carry the rubric's four fields — Criterion,
+Element, Evidence (with a `file:line` citation), Problem — plus a Fix. A finding
+without an element and a citation is invalid.
+
+- [ ] C0–C10 met, or each failure filed under **exactly one** criterion
+- [ ] A surface described only behaviourally is reported as **silence**, not as
+      a wrong choice
+- [ ] All eleven C9 states enumerated: empty, loading, error, partial, disabled,
+      long-content, narrow-width, light, dark, focused, selected
+- [ ] House drift diffed against the Designer agent's house-language table
+- [ ] No more than 6 BLOCKING findings — past six, say "stop and redesign"
+
+**A visual violation is BLOCKING and returns NEEDS_REVISION on its own.** Do not
+defer appearance to a later "style pass": state whether the C0–C10 criteria are
+met at the point the work is called done.
 
 ### 1. API/Interface Design
 - [ ] APIs are intuitive and consistent with existing patterns
