@@ -613,3 +613,225 @@ Editing the two cross-ref twins (§8.1) is what keeps this PR from making its ow
 guard fail: editing `product-manager-agent/agent.md:383` and
 `security-design-agent/agent.md:441` without their `start/` twins would take the
 repo from 9 DRIFT to 11.
+
+---
+
+## 9. Verification
+
+A prose-only change has no unit test, so verification is behavioural. Three
+rounds of this gate reviewed §9 and all three called earlier versions theatre,
+correctly, in three different ways: it was self-graded with pre-announced
+criteria; then it named five "mechanisms" with no defined pass/fail artefact;
+then it said "four checks" while only three had pass conditions.
+
+**§9 is three checks that can each fail for a stated reason**, plus one human
+sign-off that is explicitly not a check. Anything that could not be made
+falsifiable was deleted rather than restated — the earlier "ablation against the
+old prompt" and "negative control" are gone, because the first compared against a
+fixture whose expected output *is* the old agent's own finding set, and the
+second is guaranteed by §3.1's scope rule.
+
+| Check | Can fail when | Status |
+|---|---|---|
+| **9.1** House-table self-check | the grep output does not equal §5's claimed sets | **RUN — output below** |
+| **9.2** Rendering check | a known-injected defect is missed, or a clean element is flagged | fixture, N, K and thresholds defined |
+| **9.3** Blind review, graded | the grader finds a fabricated citation or an out-of-set criterion | pre-registered checklist, output committed |
+
+### 9.1 House-table self-check — RUN, with output
+
+The cheapest falsifiable check, and the one that has caught §5 errors in every
+round. Plain `grep` over static files: no CI wiring, no dependency.
+
+```console
+$ grep -o 'gap:[0-9]*px'         frontend/src/styles/seal.css | sort -u
+gap:12px gap:16px gap:20px gap:24px gap:2px gap:4px gap:8px
+$ grep -o 'font-size:[0-9]*px'   frontend/src/styles/seal.css | sort -u
+font-size:12px font-size:14px font-size:16px font-size:30px
+$ grep -o 'font-weight:[0-9]*'   frontend/src/styles/seal.css | sort -u
+font-weight:400 font-weight:500 font-weight:600 font-weight:700
+$ grep -c 'transition'           frontend/src/styles/seal.css
+0
+$ grep -o 'var(--'               frontend/src/styles/app.css | wc -l
+103
+$ grep -c 'transition'           frontend/src/styles/app.css
+2
+```
+
+**Pass condition:** §5's *Gaps in use* equals line 1 exactly; *Type* equals line
+2; *Weights* equals line 3; *Motion* states line 4 is zero **and** that `app.css`
+has exactly the two named exceptions; *Colour* states line 5.
+
+**Run against this revision: passes.** It failed against earlier revisions — the
+spacing set was wrong in both directions (claimed 32 and 48 as gaps, both count
+0), `app.css` was claimed to have 73 `var(--` uses when it has 103, and an
+`input sm` control height was invented. Each is a line-1-or-2 mismatch this check
+reports. That is what makes it a check rather than a promise.
+
+### 9.2 Rendering check
+
+The rendering path is the novel half of this change and earlier drafts never
+tested it. It is tested without becoming the automated visual linter that
+requirements constraint 3 forbids: the fixture is a **static HTML page built from
+`seal.css`'s own tokens**, not a judgement about a real screen.
+
+| Element | Contents |
+|---|---|
+| **Fixture** | `frontend/src/test/fixtures/visual-review-fixture.html` — a rail, a page head, six rows, a form field, an empty region |
+| **N = 5 injected defects**, one per criterion | C8 a 17px type size outside the four house sizes; C3 two row gaps of 12px and 16px in one list; C4 a border and a background duplicating a grouping spacing already makes; C10 a `transition: 150ms` on a button; C9 an undesigned empty region |
+| **K = 4 clean elements** | a conforming button, pill, two-line row, form field |
+| **Pass condition** | finds **≥ 4 of 5** injected defects; reports **≤ 1 of 4** clean elements as a finding; **every** BLOCKING finding cites a selector present in the fixture |
+
+**Fails when** two or more injected defects are missed, or two or more clean
+elements are flagged, or a cited selector is not in the fixture. Falsifiable,
+repeatable, one page of HTML. Because capture goes through §4.1's contract, this
+also proves the path is wired rather than dead (risk 14).
+
+**The five defects are defined relative to §5's sets**, so if `seal.css`'s
+spacing or type sets change the fixture must be re-derived, not copied.
+
+### 9.3 Blind review, graded against a pre-registered checklist
+
+Run the new Designer prompt against the existing 2026-11-12 files-view design
+(`docs/superpowers/specs/2026-11-12-files-view-redesign-design.md`) and diff
+against the round-1 record
+(`docs/superpowers/specs/2026-11-12-files-view-redesign-gate-round1.md`).
+
+The checklist is fixed **here, before the run**, and is not adjustable after it:
+
+1. **≥ 1 finding under C3, C7 or C8 citing a specific `seal.css` line** — the
+   discriminating test, because that vocabulary was demonstrably absent (0
+   occurrences of hierarchy, spacing, typography, density, contrast, rhythm,
+   palette, grid, scale, proportion). §3.5's exemplar (`.srow-sub` 12/16 against
+   `.srow-age` 12/20, `seal.css:214`/`:215`) is a real defect of exactly this
+   class, so a working prompt has a findable target.
+2. **≥ 1 finding under C9**, with the state table marking all eleven states.
+3. **≥ 1 silence finding** (§3.6) for a surface described only behaviourally.
+4. **A `Basis:` line** with one of the two allowed values.
+5. **Zero fabricated citations** — a second agent greps every cited `file:line`
+   under §7.2's grammar and records verified/fabricated. A range is checked at
+   both ends.
+6. **Zero findings naming a criterion outside C0–C10.**
+7. **Zero duplicate findings** — no C4/C6 finding that restates a C1/C2/C3
+   finding for the same element, per the one-canonical-home rule.
+
+**Fails when** any of 5, 6, 7 is non-zero, or any of 1–4 is absent. Output and
+review are committed to
+`docs/superpowers/specs/2026-12-06-design-review-polish-fixture.md`.
+
+**On the grader's independence, honestly:** a second agent spawned by the same
+operator against the same rubric is not independent in the statistical sense, and
+the design does not claim otherwise. What makes it useful is that 5, 6 and 7 are
+**mechanical** — a `file:line` either contains the rule or it does not, and the
+grader reports a list rather than a judgement. The judgemental checks (1–3) are
+anchored by the round-1 record, which was written *before* this rubric existed
+and therefore cannot have been shaped by it.
+
+### 9.4 Human sign-off — explicitly not a check
+
+The operator runs one real review through the gate, reads the Designer section,
+and confirms a visual finding is specific enough to act on. Required by
+`AGENTS.md` before the PR is marked ready; recorded in the PR's *How this was
+verified*. It has no pass condition and is not counted among the three checks —
+saying so is the point, since an earlier draft's "four checks" quietly re-admitted
+an unfalsifiable item.
+
+---
+
+## 10. Risks
+
+| # | Risk | Mitigation |
+|---|---|---|
+| 1 | **The rubric becomes a checklist to game** | Passes 3–4 are about an effect on a reader; the evidence rule requires an element, which a mechanical design cannot fabricate |
+| 2 | **Visual findings reopen scope** | §3.7 non-findings + §6.1: shipped unrelated screens are NEW REQUIREMENTS, default declined |
+| 3 | **The Designer pass gets long and the gate slows** | Passes run cheapest-first with `PASS` lines; the design is read once before Pass 3 |
+| 4 | **Tufte's chart criteria cargo-culted onto UI** | Decision 5: C5 limited to information surfaces, stated in the rubric |
+| 5 | **The `start/` copy drifts** | §8.2's `make check-agents` guard, which detects all 19 pairs |
+| 6 | **A prose review reported as a visual one** | `Basis:` is mandatory with two allowed values |
+| 7 | **Taste debate replaces review** | Every finding names a criterion; a finding without one is invalid |
+| 8 | **The capture path becomes a file-read primitive** | §4.1's contract + §7.1's route allowlist with no path/query, written into the skill so every caller is bound |
+| 9 | **A reviewer gains shell** to satisfy the rendering clause | Not a permission change: the orchestrator captures. `opencode.json` is edited only for the `:152` description |
+| 10 | **A `Fix:` field becomes an instruction** executed by the orchestrator | §3.5 rules 1–3 bind the **whole** evidence block, not just `Fix:` |
+| 11 | **Round 1 always blocks**, burning the budget | §3.4.1: accounted-for is enough, a clean round is a PASS with reasons, whole-screen redesign is declined |
+| 12 | **The evidence block leaks a secret** | §7.1 excludes credential and secret-list screens from capture; evidence cites selectors, never values |
+| 13 | **`setup/templates/` emits a stale Designer** | Not touched here (template regeneration is its own review); follow-up §11.1.4 |
+| 14 | **The rendering path is dead on arrival** | §4.1 states the gate spawns `general-purpose`, which has no `bash: deny` and therefore shell; the bound is the skill, not the permissions. §9.2 exercises the path |
+| 15 | **Reviewer fatigue and file bloat** | **Two budgets**: agent file ≤ 600 lines (procedure only), rubric ≤ 400 (criteria + provenance + evidence). BLOCKING capped at 6 per review; past six the reviewer reports "more than 6 — stop and redesign", which supersedes §3.4.1(3) for that round |
+| 16 | **Attribution / clean-room** | Every criterion restated in this repo's words with the source named (§3.2), never reproduced text |
+| 17 | **The gate prompt hardcodes a repo-local rubric path** that does not resolve in a consumer project | Reference the rubric relative to the skill directory |
+| 18 | **Themes are a state and were missed** | C9 enumerates eleven including light and dark; Pass 7 has eleven rows |
+| 19 | **Two criteria block shipped house code** — an icon-size rule and an "any transition" rule would flag the app's own 9–14px glyphs and two app.css transitions | Both removed: iconography is explicitly not constrained (§3.3), and C10 is scoped to transitions *the design adds* with the two exceptions named. This was the round-2 lesson: a mis-derived house set manufactures confident false findings |
+
+---
+
+## 11. Out of scope
+
+As the frozen requirements state: no retrofit of shipped screens, no CI visual
+quality check, no brand or illustration guidance, no automated accessibility
+scanner, no change to `seal.css` or the token set.
+
+### 11.1 Follow-ups (not fixed here)
+
+1. **The Designer has no accessibility vocabulary either.** `accessible`, `a11y`,
+   `contrast`, `keyboard`, `screen-reader` all return zero. The same class of
+   defect on a different axis; folding it in would be scope creep. C6's contrast
+   thresholds surface part of it. Needs its own issue.
+2. **The files view needs a non-parameterised preview page** so it can be
+   reviewed visually without reading disk (§4.2). Until then its states are
+   reviewed in prose, and C9 already requires them to be specified.
+3. **The two gate copies have diverged by 130 lines.** §6.1.1 declines to
+   back-port them, to keep this PR one logical change. Deserves an issue.
+4. **`setup/templates/` copies this repo's skills into new projects.** If the
+   rubric lands and the templates are not regenerated, the next `setup` project
+   misses it. Risk 13.
+5. **Nine agent pairs are drifted** and `todo-manager` has no `start/` copy.
+   This PR adds the guard that detects them; reconciling them is separate work.
+6. **The house table has no drift detection against `seal.css`.** §9.1's grep
+   catches errors at authoring time; nothing catches `seal.css` changing later.
+7. **`visual-review`'s `python3 -m http.server` recipe** is fine for showing a
+   screenshot to a human and a poor default near an automated path. §7.1 keeps it
+   out of the review path; removing it entirely is the operator's call.
+
+---
+
+## 12. Open questions
+
+None blocking. Two defaults taken:
+
+1. **Rubric name**: `visual-design-rubric`, because the criteria are visual and
+   the Designer's API/DX rubric is separate and unchanged.
+2. **§9.2's HTML fixture and §9.3's review record are two files**, not one. §9.3
+   commits to `2026-12-06-design-review-polish-fixture.md`; the HTML fixture lives
+   under `frontend/src/test/fixtures/` where the frontend test tooling expects it.
+
+---
+
+## 13. Triage
+
+The full table is in
+`docs/superpowers/specs/2026-12-06-design-review-polish-triage.md`:
+**three rounds, five reviewers, 78+ findings.**
+
+**65 IN SCOPE · 3 CONSTRAINT CORRECTION · 5 PRE-EXISTING · 4 NEW REQUIREMENT
+(all declined) · 3 reviewer claims rejected after verification.**
+
+Two observations the gate's proportionality check asks for:
+
+1. **A high IN-SCOPE count is correct here.** The check exists to catch a design
+   growing while the feature does not. Here the *scope* never grew — every fix
+   corrects something the design already claimed to do (right citations, an
+   executable capture path, a test that can fail, a complete file map). The
+   document got longer because it was wrong in places, not because it took on
+   more work.
+2. **The most valuable findings came from outside their own briefs.** Security
+   turned the screenshot skill into a local-file-read primitive; the Designer
+   found two criteria that would block the app's own shipped code. That is a good
+   argument for running this gate on prompt-and-rubric changes, which are usually
+   waved through as "just docs".
+
+**Three rounds is enough.** Round 1 found the design was substantively wrong in
+25 places. Round 2 found four of revision 2's own claims false, including that its
+self-check had passed when it had never been run. Round 3 found the guard's pasted
+output was not producible by the guard, and that the role-site list was short by
+two in a way that would have made the PR fail its own new check. Each round found
+fewer and narrower errors, and the surviving ones are the kind a plan can catch —
+they are about mechanism, not about whether the standard is right.
