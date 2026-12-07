@@ -72,7 +72,7 @@ export default mergeConfig(
       coverage: {
         provider: 'v8',
         include: ['src/core/**/*.{ts,tsx}', 'src/ui/**/*.{ts,tsx}'],
-        exclude: ['**/*.test.{ts,tsx}', '**/*.browser.test.tsx', 'src/core/connection/fakePorts.ts', 'src/ui/**/testing.ts'],
+        exclude: ['**/*.test.{ts,tsx}', '**/*.browser.test.tsx', 'src/core/connection/fakePorts.ts', 'src/core/recording/testing.ts', 'src/ui/**/testing.ts'],
         reporter: ['text-summary', 'json-summary', 'html'],
         reportsDirectory: 'coverage',
         thresholds: {
