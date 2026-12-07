@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { FAKE_MODEL } from './fake-ollama'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 import { REPO_AGENT_TEXT, serveGitRepo } from './gitRepo'
 
 /** What a person chooses for a session is what it keeps: its agent, its agent file, its machine. */
@@ -129,6 +129,9 @@ test('a session started on the default machine stays there when the default chan
     expect((await listed(page, id))?.machine).toBe('local')
 
     await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
     const replies = page.getByRole('region', { name: 'Messages' }).getByRole('article')
     await expect(replies).toHaveCount(2)
     await replies.nth(1).getByRole('link', { name: 'Branch session from here' }).click()

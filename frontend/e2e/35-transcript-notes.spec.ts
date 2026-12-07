@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { FAKE_MODEL } from './fake-ollama'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 
 /**
  * What the transcript shows besides the conversation: a model change as a
@@ -23,6 +23,9 @@ async function sessionWithTurn(page: Page, message: string, model?: string): Pro
 test('a model change is a small note after the failed turn, not an empty reply, and offers no fork', async ({ page }) => {
   const id = await sessionWithTurn(page, `fail: model note ${Date.now()}`, 'other-model')
   await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const t = transcript(page)
   await expect(t.getByRole('button', { name: 'Send again' })).toBeVisible()
   await page.locator('.composer').getByRole('combobox', { name: 'Model' }).selectOption(FAKE_MODEL)
@@ -46,6 +49,9 @@ test('a provider set up elsewhere is offered by the model picker of an open sess
   if (!openai) throw new Error('SEAL_E2E_OPENAI_URL is not set; run through playwright test')
   const id = await sessionWithTurn(page, `Picker ${Date.now()}`)
   await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const picker = page.locator('.composer').getByRole('combobox', { name: 'Model' })
   await expect(picker.locator('option', { hasText: FAKE_MODEL })).toHaveCount(1)
   const name = `picker-${Date.now().toString(36)}`
@@ -60,6 +66,9 @@ test('a provider set up elsewhere is offered by the model picker of an open sess
 test('a stop with nothing running is a small note, kept after a reload, and changes no reply', async ({ page }) => {
   const id = await sessionWithTurn(page, `Stop note ${Date.now()}`)
   await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const t = transcript(page)
   // Your message and the reply.
   await expect(t.getByRole('link', { name: 'Branch session from here' })).toHaveCount(2)
@@ -79,14 +88,24 @@ test('a loaded skill is its own row, named, and opens to the skill', async ({ pa
   expect((await page.request.post('/api/skills', { data: { id: skill, group: null, description: 'Notes for the test', body: '# Notes\n\nWrite tidy notes.' } })).ok()).toBe(true)
   const id = await sessionWithTurn(page, 'hello')
   await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   await box(page).fill(`/skill load ${skill}`)
   await page.getByRole('button', { name: 'Send', exact: true }).click()
 
   const row = transcript(page).getByRole('group', { name: `Skill ${skill}` })
   await expect(row).toBeVisible()
   await expect(row).toContainText('Notes for the test')
-  await expect(row).not.toContainText('Write tidy notes.')
-  await row.getByRole('button', { name: new RegExp(`Skill ${skill}`) }).click()
+  // At position 3 a loaded skill's body is already open, so the toggle is exercised the other
+  // way: close it, assert the body is really gone, then reopen — which still proves it works.
+  const skillToggle = row.getByRole('button', { name: new RegExp(`Skill ${skill}`) })
+  await expect(skillToggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(row.locator('pre')).toContainText('Write tidy notes.')
+  await skillToggle.click()
+  await expect(skillToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(row.locator('pre')).toHaveCount(0)
+  await skillToggle.click()
   await expect(row.locator('pre')).toContainText('Write tidy notes.')
 })
 
@@ -95,6 +114,9 @@ test('an answer to a question can run over several lines: Shift+Enter starts a l
   const id = created.session_id as string
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'ask: Which steps?' } })).ok()).toBe(true)
   await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const field = page.getByRole('textbox', { name: 'Your answer' })
   await field.click()
   await page.keyboard.type('first step')
@@ -112,6 +134,9 @@ test('messages from an earlier day show their date, not only the time', async ({
   // Open the page two days later.
   await page.clock.setFixedTime(new Date(Date.now() + 2 * 24 * 3600 * 1000))
   await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const first = transcript(page).getByRole('article').first()
   await expect(first.locator('.msg-meta time')).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/)
 })

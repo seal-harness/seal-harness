@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { chooseModel, test, expect } from './fixtures'
+import { chooseDetail, chooseModel, test, expect } from './fixtures'
 import { closedAddress, GOOD_KEY, RAW_ERROR_MARKER, STREAM_OPTIONS_KEY, type SeenRequest } from './fake-openai'
 
 /**
@@ -374,6 +374,9 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     const name = await provider(page, STREAM_OPTIONS_KEY)
     const id = await failedSession(page, name, `Draft the release notes ${Date.now()}`)
     await page.goto(`/sessions/${id}?ui=new`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
     await expectFailedTurn(page, 'the provider returned an error')
     await expect(page.getByRole('main', { name: 'Session' })).not.toContainText('stream_options')
     const transcript = await (await page.request.get(`/api/sessions/${id}/transcript`)).text()

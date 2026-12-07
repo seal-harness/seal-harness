@@ -288,3 +288,13 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .step-summary:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 /* The list is part of the box, not a card of its own: no frame, no rounding. */
 .seal .step[data-steps-box] ul[aria-label="Steps"] { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; overflow: visible; }
+
+/* A turn's work line: the one control standing in for everything the turn did.
+   `qrow-text` (seal.css) already gives it the faint, borderless, ellipsised one-line
+   treatment and its hover/press states; these are the properties it does not set.
+   `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
+   stretched item in the transcript's column flex, so without them the hover fill
+   would become a full-width band. One rule, and no font, colour, padding or margin. */
+.seal .turn-work { display: flex; align-items: center; gap: 6px; align-self: flex-start; width: fit-content;
+  max-width: 100%; min-height: 20px; margin-left: 8px; font-size: 12px; line-height: 16px;
+  color: var(--faint); border-radius: 4px; }

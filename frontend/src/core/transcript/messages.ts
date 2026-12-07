@@ -64,6 +64,18 @@ export type MessageRow = {
    * the reply being written, an entry that does not say).
    */
   forkAt?: number
+  /**
+   * A day's first row wears the date it belongs to, so a change of day is marked
+   * wherever it falls — including inside one turn that crossed midnight. Stamped
+   * after grouping, from the previous emitted row's date.
+   */
+  dayChange?: string
+  /**
+   * What a Seal row is where the kind alone cannot say: setting up the session's
+   * repository is its own row and is never folded away. Set from the branch the
+   * row was built in, never echoed from transcript data.
+   */
+  purpose?: 'repo'
   streaming: boolean
 }
 
@@ -87,10 +99,36 @@ export type PreambleRow = {
   mono: boolean
   /** On a loaded skill: how many conversation lines a fork made here copies. */
   forkAt?: number
+  /**
+   * What this preamble is, where the kind alone cannot say: a loaded skill is a
+   * preamble too, but unlike the system prompt and the tools it is never folded
+   * away. Set where the row is built, from the branch it came from — never echoed
+   * from transcript data.
+   */
+  what?: 'system' | 'tools' | 'skill'
+}
+
+/**
+ * The one line standing in for a turn's work at the first position: how long,
+ * how many steps, and what ran. It is the turn's own control, so it carries a
+ * stable key and a time, and is never streaming.
+ */
+export type TurnWorkRow = {
+  kind: 'turnwork'
+  key: string
+  /** Synthesized from rows, not from an entry: null, like the reply being written. */
+  entry: null
+  /** The turn this line stands for. */
+  turnId: string
+  /** When the turn's first row happened; empty when unknown. */
+  at: string
+  streaming: false
+  /** The whole summary: `seal-coder worked 44 s · 6 steps · read 2 files, ran make check`. */
+  text: string
 }
 
 /** Any row of the transcript. */
-export type TranscriptRow = MessageRow | DecisionRow | StepsRow | PreambleRow
+export type TranscriptRow = MessageRow | DecisionRow | StepsRow | PreambleRow | TurnWorkRow
 
 /** What one entry adds, in order: rows, tool uses and tool results. */
 type Piece = { row: MessageRow | DecisionRow | PreambleRow } | { call: Call } | { result: Result }
@@ -148,9 +186,9 @@ function preambleRow(m: Message, e: WireEntry): PreambleRow | null {
   for (const b of m.blocks) {
     if (b.collapsedText !== undefined) {
       const first = b.collapsedText.split('\n').find((l) => l.trim()) ?? ''
-      return { ...base, title: 'System prompt', summary: oneLine(first), body: b.collapsedText, mono: false }
+      return { ...base, title: 'System prompt', summary: oneLine(first), body: b.collapsedText, mono: false, what: 'system' }
     }
-    if (b.toolDefs) return { ...base, title: 'Tools', summary: toolsSummary(b.toolDefs.names), body: b.toolDefs.json, mono: true }
+    if (b.toolDefs) return { ...base, title: 'Tools', summary: toolsSummary(b.toolDefs.names), body: b.toolDefs.json, mono: true, what: 'tools' }
   }
   return null
 }
@@ -164,7 +202,7 @@ function skillRow(m: Message, e: WireEntry, call: { input: unknown; result?: str
   const body = call.result ?? ''
   const description = typeof result.description === 'string' ? result.description.trim() : ''
   const summary = description || oneLine(body.split('\n').find((l) => l.trim()) ?? '')
-  return { kind: 'preamble', key: m.id, entry: e.id, at: e.timestamp, streaming: false, title: id ? `Skill ${id}` : 'Skill', summary, body, mono: false, ...forkOf(e) }
+  return { kind: 'preamble', key: m.id, entry: e.id, at: e.timestamp, streaming: false, title: id ? `Skill ${id}` : 'Skill', summary, body, mono: false, what: 'skill', ...forkOf(e) }
 }
 
 /** Where a fork at an entry starts: after it, when the entry says. */
@@ -187,7 +225,7 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
   if (m.kind === 'note') return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: 'Seal', at, model: null, tokens: null, text, note: true, streaming: false }
   // A repository set up from the new-session page (or by Seal) is its own row, before the first message.
   const repo = m.id === `${e.id}-setuprepo` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined
-  if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), streaming: false, ...forkOf(e) }
+  if (repo) return { kind: 'message', key: m.id, entry: e.id, from: 'seal', sender: m.agentName, at, model: null, tokens: null, text: repoText(repo), purpose: 'repo' as const, streaming: false, ...forkOf(e) }
   const thinking = m.blocks.flatMap((b) => (b.thinkingText ? [b.thinkingText] : []))
   if (!text && thinking.length === 0) return null
   if (m.id === e.id || m.id === `${e.id}-asst`) {

@@ -33,3 +33,26 @@ describe('new messages below', () => {
     expect([newBelowText(1), newBelowText(3)]).toEqual(['1 new message below', '3 new messages below'])
   })
 })
+
+describe('the rows this feature synthesizes', () => {
+  const work = (key: string) => ({ kind: 'turnwork', key, streaming: false }) as unknown as MessageRow
+
+  it('never counts a turn\'s work line as a new message', () => {
+    const mark = markSeen([row('a')])
+    // A work line arriving below is not something the reader received.
+    expect(countNew([row('a'), work('turn-1-work')], mark)).toBe(0)
+    expect(firstNew([row('a'), work('turn-1-work')], mark)).toBeNull()
+    // A real message after one is still counted, and named.
+    expect(countNew([row('a'), work('turn-1-work'), row('b')], mark)).toBe(1)
+    expect(firstNew([row('a'), work('turn-1-work'), row('b')], mark)).toBe('b')
+  })
+
+  it('counts the reply being written and Seal\'s notices exactly as it does today', () => {
+    // The regression this guards: `entry: null` is on all three shapes, so skipping by that
+    // field would silently stop counting the live row and the notices.
+    const mark = markSeen([row('a')])
+    expect(countNew([row('a'), row('live-1', true)], mark)).toBe(1)
+    const notice = { kind: 'message', key: 'notice-1', entry: null, from: 'seal', sender: 'Seal', at: '', model: null, tokens: null, text: 'n', streaming: false } as MessageRow
+    expect(countNew([row('a'), notice], mark)).toBe(1)
+  })
+})
