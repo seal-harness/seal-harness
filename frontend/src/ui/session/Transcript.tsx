@@ -717,6 +717,8 @@ export function Transcript({
         break
       }
       case 'mine':
+        // The operator's own last message. A message another session sent
+        // (from: 'session') is deliberately not "mine".
         go([...rows].reverse().find((r) => r.kind === 'message' && r.from === 'you')?.key)
         break
     }

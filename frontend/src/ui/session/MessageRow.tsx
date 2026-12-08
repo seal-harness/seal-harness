@@ -113,12 +113,21 @@ function DayBreak({ day }: { day: string }) {
   )
 }
 
-const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
+/**
+ * How each sender's name reads. Accent is this session's own agent and `bad` is
+ * Seal (a failure, a note), so another session's agent gets neither: it is
+ * neither this session's work nor an alarm, just a different party speaking.
+ */
+const SENDER_CLASS = { you: 'strong', session: 'strong muted', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 
-/** The row's classes: a note from Seal is its own small line, and your own message sits on the right. */
+/**
+ * The row's classes: a note from Seal is its own small line, and your own
+ * message sits on the right. A message another session sent sits on the LEFT:
+ * the right edge is the operator's, and nothing else may wear it.
+ */
 function rowClass(row: Row, targeted: boolean): string {
-  const kind = row.note ? ' msg-note' : row.from === 'you' ? ' is-you' : ''
+  const kind = row.note ? ' msg-note' : row.from === 'you' ? ' is-you' : row.from === 'session' ? ' is-session' : ''
   return `msg${kind}${targeted ? ' is-target' : ''}`
 }
 
@@ -160,8 +169,10 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
       </article>
     )
   }
+  const fromLabel =
+    row.from === 'you' ? `Message from ${sender}` : row.from === 'session' ? `Message from another session, ${sender}` : `Message from ${sender}`
   return (
-    <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
+    <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={fromLabel}>
       {row.dayChange ? <DayBreak day={row.dayChange} /> : null}
       <div className="msg-meta">
         <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
@@ -174,7 +185,7 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
         {detail >= 3 && row.model ? <span className="mono">{row.model}</span> : null}
         {detail >= 3 && row.tokens !== null ? <span>{tokensSplitText(row.tokens, row.split)}</span> : null}
         <span className="push" />
-        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} forkAt={row.forkAt} /> : null}
+        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={fromLabel} forkAt={row.forkAt} /> : null}
       </div>
       {row.thinking?.map((t, i) => (
         thought === undefined

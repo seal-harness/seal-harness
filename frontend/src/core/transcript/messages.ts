@@ -37,7 +37,14 @@ export type MessageRow = {
   key: string
   /** The entry it was made from; null for the reply being written. */
   entry: string | null
-  from: 'you' | 'agent' | 'seal'
+  /**
+   * Who wrote it. `'session'` is another session of Seal's own — a message an
+   * agent sent with SESSION_SEND. It is deliberately not `'you'` with a badge:
+   * right alignment and the `You` label are the operator's own signature, so a
+   * second thing wearing them makes the transcript lie about who spoke. It
+   * opens a turn like your own message does, because the send started one.
+   */
+  from: 'you' | 'session' | 'agent' | 'seal'
   /** Who wrote it; null on a reply from the session's agent. */
   sender: string | null
   /** ISO time; empty when unknown. */
@@ -215,6 +222,13 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
   if (m.id === `${e.id}-user`) {
     const attachments = attachmentsOf(m, sessionId)
     if (!text && attachments.length === 0) return null
+    // A message another session sent with SESSION_SEND is not the operator's:
+    // it is named by the session that wrote it, which is the handle one would
+    // act on (open its tab, send back to it).
+    if (e.channel === 'agent') {
+      const sender = e.userId ? `Session ${e.userId}` : 'Another session'
+      return { kind: 'message', key: m.id, entry: e.id, from: 'session', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}), ...forkOf(e) }
+    }
     const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
     return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}), ...forkOf(e) }
   }

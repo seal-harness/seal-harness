@@ -81,6 +81,21 @@ it('your message is marked as yours, so the transcript can put it on the right',
   expect(screen.getByRole('article')).toHaveClass('msg', 'is-you')
 })
 
+// A message another session sent with SESSION_SEND: it must not wear the
+// operator's right edge, and it must say which session wrote it.
+it('another session\u2019s message sits at the left, not on the operator\u2019s right edge', () => {
+  render(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hello from A' }} agent="seal-coder" />)
+  const row = screen.getByRole('article')
+  expect(row).toHaveClass('msg', 'is-session')
+  expect(row).not.toHaveClass('is-you')
+  expect(row).toHaveTextContent('Session 20261208-145743-609-86ff')
+})
+
+it('says a message came from another session, and which one, to a screen reader', () => {
+  render(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hi' }} agent="seal-coder" />)
+  expect(screen.getByRole('article')).toHaveAccessibleName('Message from another session, Session 20261208-145743-609-86ff')
+})
+
 it.each([
   ['a reply', reply],
   ['a note from Seal', { kind: 'message' as const, key: 'm-model', entry: 'm', from: 'seal' as const, sender: 'Seal', at, model: null, tokens: null, text: 'Model changed', note: true as const, streaming: false }],

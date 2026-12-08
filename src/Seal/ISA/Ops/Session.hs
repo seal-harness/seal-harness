@@ -51,7 +51,7 @@ import Seal.Core.Paging
   ( Page (..), PageParams (..), clamp, paginate, paginateDesc, windowSize )
 import Seal.Core.Types
   ( OpName (..), SessionId, TrustLevel (..), mkSessionId, sessionIdText
-  , SendMode (..), SendPlainOutcome (..) )
+  , SendMode (..), SendPlainOutcome (..), PlainSendRequest (..) )
 import Seal.Handles.Transcript (redactMessages)
 import Seal.ISA.Opcode
 import Seal.ISA.Registry (secretOpcodes)
@@ -1087,7 +1087,7 @@ renderAroundPageFooter displayOffset count total
 -- to the target session, starts (or queues) a turn, ensures a tab, and
 -- returns the outcome. 'Nothing' in test wirings without send plumbing.
 newtype SessionSendDeps = SessionSendDeps
-  { ssdSend :: Maybe (SessionId -> Text -> SendMode -> IO SendPlainOutcome)
+  { ssdSend :: Maybe (PlainSendRequest -> IO SendPlainOutcome)
   }
 
 -- | Refusal message for a session attempting to send to itself. Sending to
@@ -1111,6 +1111,18 @@ ancestorSendRefusal sid =
     , " is in this session's lineage): sending to an ancestor can create a "
     , "feedback loop. Use SESSION_MANAGE action=list or search for unrelated "
     , "sessions."
+    ]
+
+-- | Refusal message for a wiring that gives @SESSION_SEND@ no lineage. The
+-- lineage head is the sender, so without it the message could only be
+-- delivered unattributed — and for a message no person wrote, unattributed
+-- means the receiving transcript presents it as the operator's own. Refusing
+-- is the honest answer; every production wiring supplies a lineage.
+noSenderRefusal :: Text
+noSenderRefusal =
+  T.concat
+    [ "cannot send a message: this wiring gives SESSION_SEND no session "
+    , "lineage, so the message could not be attributed to a sending session."
     ]
 
 -- | The maximum message size accepted by @SESSION_SEND@, in UTF-8 bytes.
@@ -1213,17 +1225,31 @@ sessionSendOp lineage sendDeps = TrustedOpcode
                          Nothing -> pure (OpResult
                            [TrpText "SESSION_SEND is not available in this wiring."] True
                            (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
-                         Just sendFn -> do
-                           result <- liftIO (sendFn sid msg mode)
-                           let (errFlag, bodyText, outcomeTag :: Text) = case result of
-                                 SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
-                                 SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
-                                 SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
-                                 SPOError e    -> (True, e, "error")
-                           pure (OpResult
-                             [TrpText bodyText]
-                             errFlag
-                             (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
+                         Just sendFn -> case lineage of
+                           -- The session this opcode runs in is the sender:
+                           -- the lineage head is always the current session
+                           -- (the guards above already use it as @self@), and
+                           -- it rides to the gateway so the receiving turn can
+                           -- record who wrote the message. A wiring with an
+                           -- empty lineage knows of no sender, and refuses
+                           -- rather than delivering a message it cannot
+                           -- attribute.
+                           [] -> pure (OpResult
+                             [TrpText noSenderRefusal] True
+                             (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
+                           from : _ -> do
+                             result <- liftIO (sendFn PlainSendRequest
+                               { psrFrom = from, psrTo = sid
+                               , psrMessage = msg, psrMode = mode })
+                             let (errFlag, bodyText, outcomeTag :: Text) = case result of
+                                   SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
+                                   SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
+                                   SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
+                                   SPOError e    -> (True, e, "error")
+                             pure (OpResult
+                               [TrpText bodyText]
+                               errFlag
+                               (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
   }
   where
     sendModeText :: SendMode -> Text
