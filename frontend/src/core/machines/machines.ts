@@ -8,18 +8,6 @@ import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
 
 /**
- * Ask Seal to make a keypair for this machine. Sent as an explicit empty `key`,
- * so that "generate" is always a deliberate act rather than the meaning of an
- * untouched field.
- */
-export const GENERATE_KEY = ''
-
-/** The change that asks Seal to generate a keypair, replacing any stored key. */
-export function generateKeyPatch(): MachinePatch {
-  return { key: GENERATE_KEY }
-}
-
-/**
  * The machine form as typed. The port is text so it can be left empty (22).
  *
  * `key` is the raw field: an absolute path, or `''` for "generate one". The
@@ -29,6 +17,13 @@ export function generateKeyPatch(): MachinePatch {
  */
 export type MachineForm = {
   name: string; host: string; user: string; port: string; workspace: string; key: string
+  /**
+   * The operator asked Seal to make a keypair. This is deliberately its own
+   * field rather than "the key box is empty": an empty box means "no key", and
+   * conflating the two loses the request the moment anyone routes the form
+   * through a body builder that omits empty values.
+   */
+  generateKey?: boolean
   /**
    * Set only for the single save that answers a passphrase prompt. It is never
    * persisted into the form state by the editor, and it is stripped before the
@@ -74,34 +69,42 @@ export function newMachineProblem(f: MachineForm, taken: readonly string[]): str
 
 export function newMachineBody(f: MachineForm): NewMachineBody {
   const port = f.port.trim()
-  const key = f.key.trim()
   return {
     name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    // An empty key field means "no key" on create, so it is omitted. To ask for
-    // a generated key the operator types nothing but must say so explicitly;
-    // the editor sends `key: ''` through `machinePatch` instead.
-    ...(key ? { key } : {}),
+    ...keyField(f),
   }
+}
+
+/**
+ * The `key` field to send, or nothing when the machine has no key. An explicit
+ * empty string is how Seal is asked to generate one, so it must survive a body
+ * builder that otherwise omits empty values — which is exactly the bug this
+ * function exists to prevent.
+ */
+function keyField(f: MachineForm): { key?: string } {
+  if (f.generateKey) return { key: '' }
+  const key = f.key.trim()
+  return key ? { key } : {}
 }
 
 /** The change to send. An empty port is left out, so Seal keeps the stored one, as today's app does. */
 export function machinePatch(f: MachineForm): MachinePatch {
   const port = f.port.trim()
-  const key = f.key.trim()
   return {
     host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    // An empty key field means "no key configured", so it is left out and the
-    // stored value stays. Generating a key is an explicit act: the operator
-    // presses the button, which sends `key: ''` deliberately.
-    ...(key ? { key } : {}),
+    ...keyField(f),
   }
 }
 
 /** Whether the form says something other than the stored machine. An empty port keeps the stored one, so it is no change. */
 export function machineChanged(d: MachineDetail, f: MachineForm): boolean {
   const b = machinePatch(f)
+  // Asking Seal to make a key is a change even when no key is stored and the box
+  // is empty: "no key" and "make one" both look like an empty path, so the flag
+  // has to be consulted directly or the Save button never enables.
+  if (f.generateKey) return true
   return d.host !== b.host || d.user !== b.user || (b.port !== undefined && b.port !== d.port)
     || d.workspace !== b.workspace || (d.key ?? '') !== (b.key ?? '')
 }

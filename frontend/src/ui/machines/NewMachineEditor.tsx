@@ -35,7 +35,10 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
               onChange={(e) => edit({ ...form, name: e.target.value })} aria-describedby="mNameHint" />
             <span className="hint" id="mNameHint">Letters, digits, dots, dashes and underscores; not “local”. Sessions are started on it by this name, and it can’t be changed later.</span>
           </div>
-          <MachineFields form={form} onChange={edit} />
+          <MachineFields
+            form={form} onChange={edit}
+            onGenerate={() => edit({ ...form, key: '', generateKey: true })}
+          />
           <p className="t-meta">The first time a session uses the machine, Seal asks you to trust its host key.</p>
         </div>
       </div>

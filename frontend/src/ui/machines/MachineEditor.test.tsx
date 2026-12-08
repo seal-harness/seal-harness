@@ -1,10 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Machine } from '../../core/api/machines'
 import { createMachinesPage } from '../../core/machines/machines'
 import type { HttpRequest } from '../../core/ports'
 import { PortsProvider } from '../bind/core'
 import { portsAnswering } from '../setup/testing'
 import { LocalMachine, MachineEditor } from './MachineEditor'
+import { NewMachineEditor } from './NewMachineEditor'
 
 const broken: Machine = {
   name: 'builder', host: null, user: null, port: null, workspace: null, isDefault: false, isLocal: false, selectable: false, reason: 'user is required', summary: null,
@@ -62,4 +63,46 @@ it('deleting the default says where new sessions run afterwards', async () => {
     expect(await screen.findByText((_, el) => el?.tagName === 'LI' && text.test(el.textContent ?? ''))).toBeInTheDocument()
     unmount()
   }
+})
+
+it('Make a key in the Add machine form asks Seal to make one, and saving sends it', async () => {
+  // The regression: the button did nothing because the Add form never received
+  // an onGenerate handler, and because "generate" was carried as an empty key
+  // string that the body builder dropped. Both failures were silent.
+  const s = portsAnswering((req: HttpRequest) => {
+    if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
+    if (req.method === 'POST') {
+      return { status: 201, body: { name: 'nv', host: 'h.example.test', user: 'seal', port: 22, workspace: '/srv', is_default: false, is_local: false, key: '/home/me/.seal/keys/machines/nv', key_public: 'ssh-ed25519 AAAAnv' } }
+    }
+    return null
+  })
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'nv' } })
+  fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
+  fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
+
+  // The Key box is now locked, and the form says what will happen.
+  fireEvent.click(screen.getByRole('button', { name: 'Make a key' }))
+  expect(screen.getByLabelText('Key')).toBeDisabled()
+  expect(screen.getByText(/Seal will make a key when you save/)).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add machine' }))
+  // The form closes on success (onTyped(false)); what matters here is the body.
+  await waitFor(() => expect(s.seen.some((r) => r.method === 'POST')).toBe(true))
+  expect(s.seen.find((r) => r.method === 'POST')).toMatchObject({
+    path: '/api/machines',
+    body: { name: 'nv', host: 'h.example.test', user: 'seal', workspace: '/srv', key: '' },
+  })
+})
+
+it('Make a key can be taken back before saving', () => {
+  const s = portsAnswering(() => ({ status: 200, body: { machines: [], default: null } }))
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+  fireEvent.click(screen.getByRole('button', { name: 'Make a key' }))
+  expect(screen.getByLabelText('Key')).toBeDisabled()
+  // The field's own Cancel, not the page's: both are labelled Cancel.
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel make a key' }))
+  expect(screen.getByLabelText('Key')).toBeEnabled()
 })

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { ApiError } from '../../core/api/client'
 import type { Machine, MachineDetail } from '../../core/api/machines'
-import { GENERATE_KEY, formOfMachine, machineChanged, machineFieldsProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
+import { formOfMachine, machineChanged, machineFieldsProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Warn } from '../settings/icons'
@@ -201,12 +201,15 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             form={form} onChange={edit} disabled={stored === null}
             portHint="The SSH port. Left empty, the stored port stays."
             onGenerate={() => {
-              // Generating replaces whatever is stored, so it goes through the
-              // same save path as any other change; Seal mints the keypair and
-              // returns the public half.
+              // Marks the form, it does not save: generating replaces whatever
+              // key is stored, so it goes through the ordinary Save changes
+              // path where the operator can still back out with Revert.
               edited.current = true
-              setPassphraseAsked(false)
-              void save.start({ ...form, key: GENERATE_KEY })
+              const f = { ...form, key: '', generateKey: true }
+              setForm(f)
+              // The form is disabled until the stored machine is read, so the
+              // button cannot be pressed before this exists.
+              if (stored) onTyped(machineChanged(stored, f))
             }}
           />
           {stored?.keyPublic ? <PublicKey pub={stored.keyPublic} /> : null}

@@ -5,14 +5,17 @@ import type { Machine } from '../../core/api/machines'
 import type { MachineForm } from '../../core/machines/machines'
 import { useStore } from '../bind/core'
 
+/** The form's text-valued fields. 'key' is excluded: it has its own control. */
+type StringField = 'host' | 'user' | 'port' | 'workspace'
+
 /** Host, user, port and workspace: the fields every machine reached over SSH has. */
 export function MachineFields({ form, onChange, disabled, onGenerate, portHint = 'The SSH port. Empty means 22.' }: {
   form: MachineForm; onChange: (f: MachineForm) => void; disabled?: boolean
-  /** Ask Seal to generate a keypair. Absent where generating makes no sense. */
-  onGenerate?: () => void
+  /** Record that Seal should make a keypair. Always supplied by both editors. */
+  onGenerate: () => void
   portHint?: string
 }) {
-  const text = (id: string, label: string, key: keyof MachineForm, placeholder: string, hint: string, mono = true) => (
+  const text = (id: string, label: string, key: StringField, placeholder: string, hint: string, mono = true) => (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <input
@@ -33,17 +36,24 @@ export function MachineFields({ form, onChange, disabled, onGenerate, portHint =
         <label htmlFor="mKey">Key</label>
         <input
           id="mKey" className="input mono" type="text" autoComplete="off" spellCheck={false}
-          placeholder="An existing key file, or make one" value={form.key} disabled={disabled}
+          placeholder="An existing key file, or leave blank to have Seal make one"
+          value={form.key} disabled={disabled || form.generateKey}
           aria-describedby="mKeyHint" onChange={(e) => onChange({ ...form, key: e.target.value })}
         />
         <span className="hint" id="mKeyHint">
-          Name an existing key file to use it, or press Make a key to have Seal create one and show you
-          its public half to paste into <span className="mono">authorized_keys</span>. A key with a
-          passphrase is asked for its passphrase when you save.
+          {form.generateKey
+            ? 'Seal will make a key when you save, and show you its public half to paste into authorized_keys.'
+            : <>Name an existing key file to use it, or press Make a key to have Seal create one. A key with a
+              passphrase is asked for its passphrase when you save.</>}
         </span>
-        {onGenerate && !disabled
-          ? <button type="button" className="btn btn-sm" onClick={onGenerate}>Make a key</button>
-          : null}
+        <div className="row-12">
+          <button type="button" className="btn btn-sm" disabled={disabled} onClick={onGenerate}>Make a key</button>
+          {form.generateKey
+            ? <button type="button" className="btn btn-sm" disabled={disabled}
+                aria-label="Cancel make a key"
+                onClick={() => onChange({ ...form, generateKey: false })}>Cancel</button>
+            : null}
+        </div>
       </div>
     </>
   )

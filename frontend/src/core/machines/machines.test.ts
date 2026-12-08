@@ -45,6 +45,35 @@ it('an empty port is left out: 22 for a new machine, the stored port for a chang
   expect(machinePatch({ ...f, port: '2222' })).toEqual({ host: 'h', user: 'u', port: 2222, workspace: '/w' })
 })
 
+it('asking Seal to make a key survives the body builders, for a new machine and a change', () => {
+  // The regression this guards: "generate" used to be expressed as an empty `key`
+  // string, which both body builders drop as "nothing set". Pressing Make a key
+  // therefore sent no key field at all and Seal made nothing — silently.
+  const f = { name: 'b', host: 'h', user: 'u', port: '', workspace: '/w', key: '' }
+  expect(newMachineBody(f)).not.toHaveProperty('key')
+  expect(machinePatch(f)).not.toHaveProperty('key')
+
+  const asking = { ...f, generateKey: true }
+  expect(newMachineBody(asking)).toHaveProperty('key', '')
+  expect(machinePatch(asking)).toHaveProperty('key', '')
+  // And the port is still omitted, so the two behaviours stay independent.
+  expect(newMachineBody(asking)).not.toHaveProperty('port')
+})
+
+it('a named key file is sent as given, and clears any generate request', () => {
+  const f = { name: 'b', host: 'h', user: 'u', port: '', workspace: '/w', key: '  /home/me/.ssh/id  ' }
+  expect(machinePatch(f)).toHaveProperty('key', '/home/me/.ssh/id')
+  expect(newMachineBody(f)).toHaveProperty('key', '/home/me/.ssh/id')
+  // Typing a path wins over a stale generate flag.
+  expect(machinePatch({ ...f, generateKey: false })).toHaveProperty('key', '/home/me/.ssh/id')
+})
+
+it('asking for a key counts as a change, and reverting is not', () => {
+  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null }
+  expect(machineChanged(d, { ...formOfMachine(d), generateKey: true })).toBe(true)
+  expect(machineChanged(d, formOfMachine(d))).toBe(false)
+})
+
 it('a form is changed only when it says something other than what is stored', () => {
   const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null }
   expect(formOfMachine(d)).toEqual({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w', key: '' })
