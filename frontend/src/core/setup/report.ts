@@ -42,7 +42,9 @@ export type SetupFacts = {
   at: number
 }
 
-const STEPS = { vault: 'Create your vault', connect: 'Connect it' } as const
+// The step names the wizard shows. `connect` is the same page as the
+// provider step, so the key stays and only the wording follows the merge.
+const STEPS = { vault: 'Create your vault', connect: 'Choose a provider' } as const
 const PROVIDERS = ['anthropic', 'ollama', 'ollama-cloud', 'openrouter', 'openai', 'openai-compatible']
 
 /** The setup codes this app words itself, with their sentence. */

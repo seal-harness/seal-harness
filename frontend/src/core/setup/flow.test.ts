@@ -1,7 +1,7 @@
 import type { ProviderCard, SetupState } from '../api/setup'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
-import { createSetupFlow, unknownSteps, vaultFieldError } from './flow'
+import { createSetupFlow, unknownSteps, vaultClosed, vaultClosedIn, vaultFieldError } from './flow'
 
 const card = (p: Partial<ProviderCard>): ProviderCard => ({
   id: 'anthropic', label: 'anthropic', configured: false, isDefault: false, default_model: null,
@@ -80,11 +80,9 @@ it('a local Ollama that is not running cannot be chosen', async () => {
   const t = setup(() => ({ status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true, readiness: 'not-running' }), card({})]) }))
   await t.flow.reload()
   t.flow.selectProvider('ollama')
-  t.flow.toConnect()
   expect(t.flow.get().page).toBe('provider')
   t.flow.selectProvider('anthropic')
-  t.flow.toConnect()
-  expect(t.flow.get().page).toBe('connect')
+  expect(t.flow.get().page).toBe('provider')
 })
 
 it('saves the key, makes the provider the default, then tests; a failed test is not shown as connected', async () => {
@@ -96,7 +94,6 @@ it('saves the key, makes the provider the default, then tests; a failed test is 
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ apiKey: 'sk-secret' })
   expect(t.seen.filter((s) => s !== 'GET /api/setup')).toEqual([
     'POST /api/providers', 'PUT /api/providers/default', 'POST /api/providers/anthropic/test',
@@ -110,7 +107,6 @@ it('a refused save stops before the test and says the key was not saved', async 
   const t = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('ready', 'pending') }
     : { status: 500, body: { error: 'vault not configured' } })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ apiKey: 'sk' })
   expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', saved: false })
   expect(t.seen).not.toContain('POST /api/providers/anthropic/test')
@@ -125,11 +121,10 @@ it('a key refused because the vault is closed can reopen the vault, then the key
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ apiKey: 'sk' })
   expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', error: { code: 'vault_not_open' } })
   await t.flow.reopenForKey()
-  expect(t.flow.get()).toMatchObject({ page: 'connect', connect: { phase: 'idle' }, vaultFailure: null })
+  expect(t.flow.get()).toMatchObject({ page: 'provider', connect: { phase: 'idle' }, vaultFailure: null })
 })
 
 it('checking again on the last page tests the provider again', async () => {
@@ -140,10 +135,12 @@ it('checking again on the last page tests the provider again', async () => {
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({})
   await t.flow.finish()
   expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
+  // Finish setup now lands on the optional repository step; leaving it without
+  // a repository is what reaches the completion page.
+  t.flow.skipRepo()
   answer = { ok: false, cause: 'provider-unreachable' }
   await t.flow.recheck()
   expect(t.flow.get()).toMatchObject({ page: 'done', connect: { phase: 'test-failed', cause: 'provider-unreachable' } })
@@ -158,7 +155,6 @@ it('a passed test says whether the provider was really asked, with its time', as
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({})
   expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212, modelNames: ['gpt-oss:120b', 'qwen3-coder:480b'] })
   answer = { ok: true, models: 1, modelNames: ['not-asked'] }
@@ -179,7 +175,6 @@ it('a model the provider listed can be made the default, and the step then shows
   })
   await t.flow.reload()
   t.flow.selectProvider('ollama-cloud')
-  t.flow.toConnect()
   await t.flow.connect({})
   const r = await t.flow.chooseModel('b')
   expect(r.ok).toBe(true)
@@ -197,8 +192,6 @@ it('Ollama at another address: the connect step can be opened anyway, and a type
   })
   await t.flow.reload()
   t.flow.selectProvider('ollama')
-  t.flow.toConnect(true)
-  expect(t.flow.get().page).toBe('connect')
   await t.flow.connect({ baseUrl: ' http://gpu-box:11434 ' })
   expect(bodies[0]).toEqual({ path: 'POST /api/providers', body: { name: 'ollama', base_url: 'http://gpu-box:11434' } })
   expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
@@ -211,7 +204,6 @@ it('a configured provider with no new key or address is not saved again', async 
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ baseUrl: '  ' })
   expect(t.seen).not.toContain('POST /api/providers')
 })
@@ -231,4 +223,313 @@ it('a refused own key names the field it belongs to', () => {
   expect(vaultFieldError(f('identity_path: must be absolute'))).toEqual({ field: 'identity_path', message: 'must be absolute' })
   expect(vaultFieldError(f('another vault setup is already running'))).toBeNull()
   expect(vaultFieldError(null)).toBeNull()
+})
+
+// ── The optional repository step ───────────────────────────────────────────
+
+const repoWire = (id: string, vaultKey = 'github-pat') => ({
+  id, url: `https://github.com/acme/${id}.git`, vcs_kind: 'github',
+  credential: { kind: 'pat', vault_key: vaultKey, username: null },
+  deploy_key_public: null, keyfile_path: null,
+})
+
+/** A flow already on the repository step, with the app's own answers. */
+function atRepository(extra: (req: HttpRequest) => HttpResponse | null = () => null) {
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }
+    return extra(req)
+  })
+  return t
+}
+
+const wizardForm = {
+  host: 'github.com', owner: 'acme', name: 'e2e-readable', signIn: 'pat' as const,
+  username: '', token: 'ghp_e2e-readable', id: null, secret: 'github-pat',
+}
+
+it('F1: adding a repository sends the wizard body, then checks that repository', async () => {
+  const posted: unknown[] = []
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') {
+      posted.push(req.body)
+      return { status: 201, body: repoWire('e2e-readable') }
+    }
+    if (req.path === '/api/repos/e2e-readable/check') return { status: 200, body: { ok: true, how: 'https', latencyMs: 212 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('e2e-readable')] }
+    return null
+  })
+  await t.flow.reload()
+  await t.flow.addRepo(wizardForm)
+  // One request both stored the token and registered the repository.
+  expect(posted[0]).toMatchObject({ credential: { kind: 'pat', vault_key: 'github-pat' }, token: 'ghp_e2e-readable' })
+  expect(t.seen).toContain('POST /api/repos/e2e-readable/check')
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added', check: { phase: 'done', result: { ok: true } } })
+})
+
+it('F2: a failed check leaves the repository registered — a failed check is not a failed add', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('hidden') }
+    if (req.path === '/api/repos/hidden/check') return { status: 200, body: { ok: false, cause: 'token-rejected' } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('hidden')] }
+    return null
+  })
+  await t.flow.reload()
+  await t.flow.addRepo({ ...wizardForm, name: 'hidden' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added', check: { phase: 'done', result: { ok: false, cause: 'token-rejected' } } })
+})
+
+it('F3: replacing the token re-sends the SAME vault key, so every repository on it follows', async () => {
+  const puts: unknown[] = []
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }
+    if (req.path === '/api/repos/e2e-readable/check') return { status: 200, body: { ok: false, cause: 'token-rejected' } }
+    if (req.method === 'PUT' && req.path === '/api/repos/e2e-readable') {
+      puts.push(req.body)
+      return { status: 200, body: repoWire('e2e-readable') }
+    }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('e2e-readable')] }
+    return null
+  })
+  await t.flow.reload()
+  await t.flow.addRepo(wizardForm)
+  await t.flow.replaceToken('ghp_fixed')
+  expect(puts[0]).toMatchObject({ credential: { kind: 'pat', vault_key: 'github-pat' }, token: 'ghp_fixed' })
+})
+
+it('F4: Finish setup lands on the repository step; Not now reaches the completion page', async () => {
+  const t = atRepository(() => ({ status: 200, body: {} }))
+  await t.flow.reload()
+  await t.flow.connect({})
+  await t.flow.finish()
+  expect(t.flow.get().page).toBe('repository')
+  t.flow.skipRepo()
+  expect(t.flow.get().page).toBe('done')
+})
+
+it('F7: a flow may end with none, one or several repositories', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') {
+      const name = (req.body as { id?: string }).id ?? 'one'
+      return { status: 201, body: repoWire(name) }
+    }
+    if (req.path.endsWith('/check')) return { status: 200, body: { ok: true, how: 'https', latencyMs: 1 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('one')] }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+
+  // None: leaving the step without adding one is a finished setup.
+  t.flow.skipRepo()
+  expect(t.flow.get().page).toBe('done')
+
+  // Several: after one is added, the form is reachable again for another.
+  t.flow.toRepository()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'one' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+  t.flow.addAnother()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'two' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+})
+
+it('F7: a flow may end with none, one or several repositories', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') {
+      const name = (req.body as { id?: string }).id ?? 'one'
+      return { status: 201, body: repoWire(name) }
+    }
+    if (req.path.endsWith('/check')) return { status: 200, body: { ok: true, how: 'https', latencyMs: 1 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('one')] }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+
+  // None: leaving the step without adding one is a finished setup.
+  t.flow.skipRepo()
+  expect(t.flow.get().page).toBe('done')
+
+  // Several: after one is added, the form is reachable again for another.
+  t.flow.toRepository()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'one' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+  t.flow.addAnother()
+  expect(t.flow.get().repo).toEqual({ phase: 'idle' })
+  await t.flow.addRepo({ ...wizardForm, name: 'two' })
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+})
+
+it('F4b: Continue from the repository step reaches the completion page, not the step again', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }
+    if (req.path === '/api/repos/e2e-readable/check') return { status: 200, body: { ok: true, how: 'https', latencyMs: 6 } }
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('e2e-readable')] }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.connect({})
+  await t.flow.finish()
+  expect(t.flow.get().page).toBe('repository')
+  await t.flow.addRepo(wizardForm)
+  expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
+  // The page's Continue. `finish()` would send it back to this same page: that
+  // was the bug the browser test caught and the unit tests did not.
+  t.flow.toDone()
+  expect(t.flow.get().page).toBe('done')
+})
+
+it('F5: Check again does not start a second check while one is running', async () => {
+  let checks = 0
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }
+    if (req.path === '/api/repos/e2e-readable/check') { checks += 1; return null }  // never answers
+    if (req.path === '/api/repos') return { status: 200, body: [repoWire('e2e-readable')] }
+    return null
+  })
+  await t.flow.reload()
+  void t.flow.addRepo(wizardForm)
+  await Promise.resolve()
+  void t.flow.checkRepo()
+  void t.flow.checkRepo()
+  await Promise.resolve()
+  // Each check spends the operator's GitHub rate budget.
+  expect(checks).toBeLessThanOrEqual(1)
+})
+
+it('F6: a vault-closed answer is told apart, and the connect step keeps its own case', async () => {
+  const t = atRepository((req) => {
+    if (req.method === 'POST' && req.path === '/api/repos') {
+      return { status: 500, body: { error: 'the vault is locked', code: 'vault_locked' } }
+    }
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'ready') }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.addRepo(wizardForm)
+  const repoState = t.flow.get().repo
+  expect(repoState.phase).toBe('failed')
+  if (repoState.phase === 'failed') expect(vaultClosedIn(repoState.error)).toBe('locked')
+  // The connect step's own helper is unchanged.
+  expect(vaultClosed({ phase: 'failed', saved: false, stage: 'test', error: { kind: 'refused', message: 'x', code: 'vault_locked' }, at: 0 })).toBeNull()
+})
+
+// ---------- choosing a provider no longer navigates, and must reset ----------
+
+it('choosing a provider stays on the page and clears the previous provider’s connect state', async () => {
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'anthropic' }), card({ id: 'openrouter' }), card({ id: 'openai' })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: false, cause: 'provider-key-rejected' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('anthropic')
+  expect(t.flow.get().page).toBe('provider')
+  await t.flow.connect({ apiKey: 'sk-anthropic' })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'test-failed', cause: 'provider-key-rejected' })
+  // A different provider: the old provider's failure must not stand next to it.
+  t.flow.selectProvider('openrouter')
+  expect(t.flow.get().page).toBe('provider')
+  expect(t.flow.get().connect).toEqual({ phase: 'idle' })
+  expect(t.flow.get().provider).toBe('openrouter')
+})
+
+it('a later test goes to the provider chosen last, not the one saved before', async () => {
+  const asked: string[] = []
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'anthropic' }), card({ id: 'openrouter', configured: true, isDefault: true })]) }
+    if (req.path.endsWith('/test')) { asked.push(req.path); return { status: 200, body: { ok: true, models: 1 } } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('anthropic')
+  await t.flow.connect({ apiKey: 'sk' })
+  t.flow.selectProvider('openrouter')
+  await t.flow.test()
+  expect(asked).toEqual(['/api/providers/anthropic/test', '/api/providers/openrouter/test'])
+})
+
+it('toProvider is the completion page’s way back to a failing provider', async () => {
+  const t = setup(() => ({ status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }))
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('provider')
+  t.flow.toVault()
+  expect(t.flow.get().page).toBe('vault')
+  t.flow.toProvider()
+  expect(t.flow.get().page).toBe('provider')
+})
+
+it('Back from the provider page lands on the vault, which offers a way on', async () => {
+  const t = setup(() => ({ status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }))
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('provider')
+  t.flow.backToVault()
+  expect(t.flow.get()).toMatchObject({ page: 'vault', vaultFailure: null })
+})
+
+it('reopening the vault from the repository step returns there, not to the provider page', async () => {
+  const t = atRepository((req) => {
+    if (req.path === '/api/setup/vault/reopen') return { status: 200, body: { opened: true } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+  expect(t.flow.get().page).toBe('repository')
+  await t.flow.reopenForKey()
+  expect(t.flow.get().page).toBe('repository')
+})
+
+it('a reopen that fails goes to the vault card, wherever it was called from', async () => {
+  const t = atRepository((req) => {
+    if (req.path === '/api/setup/vault/reopen') return { status: 500, body: { error: 'cannot open', code: 'vault_unreadable' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+  await t.flow.reopenForKey()
+  expect(t.flow.get()).toMatchObject({ page: 'vault', vaultFailure: { kind: 'cannot-open' } })
+})
+
+// ---------- recovery from a vault Seal cannot open ----------
+
+it('records a key the operator already has, and the next read decides where to go', async () => {
+  let made = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state(made ? 'ready' : 'pending', 'pending') }
+    if (req.path === '/api/setup/vault/use-key') { made = true; return { status: 200, body: {} } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('vault')
+  await t.flow.useKey({ identity_path: '/home/me/keys/seal.txt' })
+  expect(t.seen).toContain('POST /api/setup/vault/use-key')
+  expect(t.flow.get()).toMatchObject({ page: 'provider', vaultFailure: null })
+})
+
+it('a refused key keeps its fixed words and the page that can fix it', async () => {
+  const t = setup((req) => req.path === '/api/setup'
+    ? { status: 200, body: state('pending', 'pending') }
+    : { status: 422, body: { error: 'identity_path: that key does not open the vault on this machine', code: 'key_check_failed' } })
+  await t.flow.reload()
+  await t.flow.useKey({ identity_path: '/home/me/keys/other.txt' })
+  expect(t.flow.get().vaultFailure).toMatchObject({ code: 'key_check_failed' })
+  expect(t.flow.get().vaultFailure?.message).toMatch(/identity_path:/)
+})
+
+it('starting over moves the old file aside and makes a new vault', async () => {
+  let made = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state(made ? 'ready' : 'pending', 'pending') }
+    if (req.path === '/api/setup/vault/start-over') {
+      made = true
+      return { status: 201, body: { recipient: 'age1x', key_type: 'x25519', moved_to: 'vault.age.aside-20261208-101500' } }
+    }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.startOver({ backend: 'local' })
+  expect(t.seen).toContain('POST /api/setup/vault/start-over')
+  expect(t.flow.get()).toMatchObject({ vaultFailure: null })
 })
