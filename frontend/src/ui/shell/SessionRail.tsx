@@ -268,7 +268,11 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
     choose: (id, mark) => {
       setNotice(null)
       // The row moves as soon as the store is pending (createMark.shown), so
-      // remember where focus should land before the control unmounts.
+      // remember where focus should land before the control unmounts. This is
+      // DOM focus, not the page: a mark never navigates (see `appLink`), so the
+      // session someone was reading stays open and only the keyboard position
+      // moves. It must move somewhere — the control unmounts with the row, and
+      // focus left unpinned falls to `document.body` (design §6.2).
       setFocusIntent({ id, to: mark })
       void marks.set(id, mark).then((state) => {
         if (state.phase === 'refused' || state.phase === 'failed' || state.phase === 'unknown') {
