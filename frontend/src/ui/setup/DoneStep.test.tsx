@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import type { Repo } from '../../core/api/repos'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
+import type { Resource } from '../../core/resources/resource'
 import type { ConnectState } from '../../core/setup/flow'
 import { DoneStep } from './DoneStep'
 import { stubMatchMedia, withPorts } from './testing'
@@ -24,9 +26,10 @@ const data: SetupState = {
 
 const noop = () => {}
 
-function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212, modelNames: [] }, more: { onFixProvider?: () => void } = {}) {
-  render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} onSend={async () => null} onOpen={noop}
-    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} />, { wrapper: withPorts })
+function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212, modelNames: [] }, more: { onFixProvider?: () => void; onFixRepo?: () => void; repos?: Resource<Repo[]> } = {}) {
+  render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} repos={more.repos ?? { phase: 'ready', data: [] }}
+    onSend={async () => null} onOpen={noop}
+    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} onFixRepo={more.onFixRepo ?? noop} />, { wrapper: withPorts })
   return within(screen.getByRole('list', { name: 'Setup check' }))
 }
 
@@ -48,7 +51,9 @@ it('a provider that did not answer fails its check, says so, and offers to fix i
   const fixed: string[] = []
   const check = show(ollama('fake:latest'), { phase: 'test-failed', saved: true, cause: 'provider-unreachable', at: 0 }, { onFixProvider: () => fixed.push('provider') })
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is almost ready')
-  expect(screen.getByText('3 of 4 checks passed')).toBeVisible()
+  // Five rows now: Access, Vault, Provider, Model and the optional Repository.
+  // The denominator is the row count, as the requirement words it.
+  expect(screen.getByText('3 of 5 checks passed')).toBeVisible()
   const row = check.getByText('Provider').closest('li')!
   expect(row).toHaveTextContent('Ollama (local) did not answer')
   expect(row).toHaveTextContent('Needs attention')
@@ -75,4 +80,49 @@ it('a provider Seal never asked is saved, not checked, and never shown as tested
 it('a provider Seal asked shows how long it took to answer', () => {
   const check = show(ollama('fake:latest'))
   expect(check.getByText('Provider').closest('li')!).toHaveTextContent('answered in 212 ms with 1 model')
+})
+
+// ── The optional repository row ────────────────────────────────────────────
+
+const connected: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 1, modelNames: [] }
+
+it('D2: a registered repository says Set up', () => {
+  const check = show(ollama('fake:latest'), connected,
+    { repos: { phase: 'ready', data: [{ id: 'tools', url: 'https://github.com/acme/tools.git', vcsKind: 'github', signIn: 'pat', vaultKey: 'github-pat', username: null, publicKey: null }] } })
+  expect(check.getByText('Repository').closest('li')).toHaveTextContent('Set up.')
+})
+
+it('D3: a skipped repository renders no marker, no pill, and never "Needs a look"', () => {
+  const check = show(ollama('fake:latest'), connected, { repos: { phase: 'ready', data: [] } })
+  const row = check.getByText('Repository').closest('li')!
+  expect(row).toHaveTextContent('None yet')
+  expect(row).not.toHaveTextContent('Needs a look')
+  expect(row.querySelector('.pill')).toBeNull()
+  expect(row.querySelector('[role="img"]')).toBeNull()
+})
+
+it('D4: a failed repository read is not "None yet"', () => {
+  const check = show(ollama('fake:latest'), { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 1, modelNames: [] },
+    { repos: { phase: 'failed', error: { kind: 'failed', message: '500' } } })
+  const row = check.getByText('Repository').closest('li')!
+  expect(row).toHaveTextContent('could not be read')
+  expect(row).not.toHaveTextContent('None yet')
+})
+
+it('D5a: a skipped optional step does not block "All steps passed"', () => {
+  show(ollama('fake:latest'), connected, { repos: { phase: 'ready', data: [] } })
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is ready')
+})
+
+it('D5b: a failed repository read does not read as finished', () => {
+  const check = show(ollama('fake:latest'), connected, { repos: { phase: 'failed', error: { kind: 'failed', message: '500' } } })
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is almost ready')
+  expect(check.getByText('Repository').closest('li')).toHaveTextContent('Needs attention')
+})
+
+it('D6: the heading no longer says four, so a sixth step needs no copy edit', () => {
+  show(ollama('fake:latest'), connected, { repos: { phase: 'ready', data: [] } })
+  const eyebrow = screen.getByRole('heading', { level: 1 }).previousElementSibling!
+  expect(eyebrow).toHaveTextContent('All steps passed')
+  expect(eyebrow).not.toHaveTextContent('four')
 })

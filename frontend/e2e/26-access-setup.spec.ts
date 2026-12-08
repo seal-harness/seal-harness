@@ -31,13 +31,13 @@ test('a stopped Ollama can be skipped, or given another address; finished steps 
   await page.getByRole('radio', { name: /local key/i }).check()
   await page.getByRole('button', { name: 'Create vault' }).click()
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
-  await expect(page.getByRole('button', { name: 'Continue with Ollama (local)' })).toBeDisabled()
+  // One page now: choosing and connecting are the same step, so the blocked
+  // provider is shown by a disabled test action rather than a disabled "Continue".
+  await expect(page.getByRole('button', { name: 'Use Ollama (local) and test' })).toBeDisabled()
 
+  // "Use Ollama on another machine" reaches the address field, which is on this page.
   await page.getByRole('button', { name: 'Use Ollama on another machine' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Connect Ollama (local)' })).toBeVisible()
-  await expect(page.getByLabel('Address (optional)')).toBeVisible()
-  await page.getByRole('button', { name: 'Go back to Choose a provider' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Choose a provider' })).toBeVisible()
+  await expect(page.getByLabel('Address (optional)')).toBeFocused()
 
   await page.getByRole('button', { name: 'Continue without a working provider' }).click()
   await page.getByRole('button', { name: 'Open Seal' }).click()

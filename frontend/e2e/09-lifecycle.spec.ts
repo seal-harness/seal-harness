@@ -45,10 +45,10 @@ async function setUp(page: Page, gw: OwnGateway): Promise<void> {
   await page.getByRole('button', { name: 'Create vault' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Choose a provider' })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check()
-  await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Finish setup' }).click()
+  await page.getByRole('button', { name: 'Not now' }).click()
   await page.getByRole('button', { name: 'Open Seal without sending' }).click()
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
 }

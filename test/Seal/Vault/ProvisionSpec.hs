@@ -14,12 +14,12 @@ import Control.Concurrent.Async (concurrently)
 import Data.Aeson (object, (.=))
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
-import Data.IORef (newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesFileExist, renameFile)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (setFileMode, setFileTimes)
@@ -35,6 +35,8 @@ import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig
   , loadSecurityConfig, saveSecurityConfig, updateVaultKeySection
   , WriteMode (..) )
+import Seal.Security.Vault
+  ( UnlockMode (UnlockOnDemand), VaultConfig (..), VaultHandle (..), openVault )
 import Seal.Security.Vault.Age
   ( AgeRecipient (..), VaultEncryptor (..), VaultError (..), mkAgeRecipient
   , mkMockEncryptor )
@@ -43,8 +45,9 @@ import Seal.Vault.IdentityPath
   ( mkVaultIdentityPath, vaultIdentityPathDisplay, vaultIdentityPathText )
 import Seal.Vault.Provision
   ( ProvisionDeps (..), ProvisionError (..), ProvisionOutcome (..)
-  , SetupEncryptor (..), SetupKeygen (..), VaultSpec (..), parseVaultSpec
-  , provisionVault, renderProvisionError )
+  , RecoveryKey (..), SetupEncryptor (..), SetupKeygen (..), VaultSpec (..)
+  , parseVaultSpec, provisionExistingKey, provisionVault, renderProvisionError
+  , startOverVault )
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -112,6 +115,9 @@ depsFor keygen encryptor lockPath = ProvisionDeps
   , pdEncryptor = encryptor
   , pdWriteConfig = \_ -> pure (Left "pdWriteConfig must not be called")
   , pdLockPath  = lockPath
+  , pdSaveIdentityText = \_ -> pure (Left "pdSaveIdentityText must not be called")
+  , pdRecipientFromIdentity = \_ -> pure (Left "pdRecipientFromIdentity must not be called")
+  , pdMoveAside = \_ -> pure (Left "pdMoveAside must not be called")
   }
 
 -- | The deps the happy path uses, with the config write pointed at the real
@@ -285,6 +291,9 @@ spec = describe "Seal.Vault.Provision" $ do
               , pdEncryptor   = mockEncryptorDeps
               , pdWriteConfig = forbiddenWriter
               , pdLockPath    = secPath <> ".lock"
+              , pdSaveIdentityText = \_ -> pure (Left "unused")
+              , pdRecipientFromIdentity = \_ -> pure (Left "unused")
+              , pdMoveAside = \_ -> pure (Left "unused")
               }
         outcome <- provisionVault paths ref deps VaultSpecResume
         outcome `shouldBe` Right (ProvisionOutcome testRecipient "x25519")
@@ -451,3 +460,105 @@ spec = describe "Seal.Vault.Provision" $ do
       mHint `shouldSatisfy` maybe False (T.isInfixOf "~/.seal/keys")
       mHint `shouldSatisfy` maybe False (T.isInfixOf "--touch-policy always")
       mHint `shouldSatisfy` maybe False (T.isInfixOf "--pin-policy once")
+
+    -- Recovery from a vault Seal cannot open (issue #431 and the reported
+    -- dead end). The mock encryptor is stateless, so a "wrong key" is modelled
+    -- by an encryptor that refuses to decrypt; the call counter separates the
+    -- probe of the recorded key from the supplied one.
+    it "recovery: a supplied key that opens the vault replaces an unusable recorded key" $
+      withInstall $ \paths secPath -> do
+        let vaultPath = vaultFilePath paths
+            failing = VaultEncryptor
+              { veEncrypt = \_ -> pure (Left (VaultBackendError "wrong key"))
+              , veDecrypt = \_ -> pure (Left (VaultBackendError "wrong key"))
+              }
+        h0 <- openVault (VaultConfig vaultPath "x25519" UnlockOnDemand) mkMockEncryptor
+        _ <- vhInit h0
+        saveSecurityConfig secPath
+          (defaultSecurityConfig
+             { scVaultRecipient = Just testRecipient
+             , scVaultIdentity  = Just "/home/user/.seal/keys/missing.identity"
+             , scVaultKeyType   = Just "x25519" })
+          PreserveCredentials `shouldReturn` Right ()
+        calls <- newIORef (0 :: Int)
+        let deps = (happyDeps secPath (secPath <> ".lock"))
+              { pdEncryptor = SetupEncryptor
+                  { seMk = \_ _ -> do
+                      n <- atomicModifyIORef' calls (\n -> (n + 1, n))
+                      pure (Right (if n == 0 then failing else mkMockEncryptor))
+                  , seVerify = \_ -> pure (Right ()) }
+              , pdRecipientFromIdentity = \_ -> pure (Right testRecipient)
+              , pdSaveIdentityText = \_ -> pure (Right "/home/user/.seal/keys/supplied.identity")
+              }
+        ref <- newIORef Nothing
+        outcome <- provisionExistingKey paths ref deps (RecoveryKeyText "AGE-SECRET-KEY-1X")
+        outcome `shouldBe` Right (ProvisionOutcome testRecipient "user")
+        fmap scVaultIdentity <$> loadSecurityConfig secPath
+          `shouldReturn` Right (Just "/home/user/.seal/keys/supplied.identity")
+        (isJust <$> readIORef ref) `shouldReturn` True
+
+    it "recovery: a key that does not open the vault is refused and the config is unchanged" $
+      withInstall $ \paths secPath -> do
+        let vaultPath = vaultFilePath paths
+            failing = VaultEncryptor
+              { veEncrypt = \_ -> pure (Left (VaultBackendError "wrong key"))
+              , veDecrypt = \_ -> pure (Left (VaultBackendError "wrong key"))
+              }
+            recorded = "/home/user/.seal/keys/missing.identity"
+        h0 <- openVault (VaultConfig vaultPath "x25519" UnlockOnDemand) mkMockEncryptor
+        _ <- vhInit h0
+        saveSecurityConfig secPath
+          (defaultSecurityConfig
+             { scVaultRecipient = Just testRecipient
+             , scVaultIdentity  = Just recorded
+             , scVaultKeyType   = Just "x25519" })
+          PreserveCredentials `shouldReturn` Right ()
+        let deps = (happyDeps secPath (secPath <> ".lock"))
+              { pdEncryptor = SetupEncryptor
+                  { seMk = \_ _ -> pure (Right failing)
+                  , seVerify = \_ -> pure (Right ()) }
+              , pdRecipientFromIdentity = \_ -> pure (Right testRecipient)
+              , pdSaveIdentityText = \_ -> pure (Right "/home/user/.seal/keys/supplied.identity")
+              }
+        ref <- newIORef Nothing
+        outcome <- provisionExistingKey paths ref deps (RecoveryKeyText "AGE-SECRET-KEY-1X")
+        outcome `shouldBe` Left ProvisionKeyMismatch
+        fmap scVaultIdentity <$> loadSecurityConfig secPath
+          `shouldReturn` Right (Just recorded)
+        (isNothing <$> readIORef ref) `shouldReturn` True
+
+    it "start over moves the old vault aside, records a new key, and makes a fresh one" $
+      withInstall $ \paths secPath -> do
+        let vaultPath = vaultFilePath paths
+            asidePath = vaultPath <> ".aside-test"
+            failing = VaultEncryptor
+              { veEncrypt = \_ -> pure (Left (VaultBackendError "wrong key"))
+              , veDecrypt = \_ -> pure (Left (VaultBackendError "wrong key"))
+              }
+        h0 <- openVault (VaultConfig vaultPath "x25519" UnlockOnDemand) mkMockEncryptor
+        _ <- vhInit h0
+        saveSecurityConfig secPath
+          (defaultSecurityConfig
+             { scVaultRecipient = Just testRecipient
+             , scVaultIdentity  = Just "/home/user/.seal/keys/missing.identity"
+             , scVaultKeyType   = Just "x25519" })
+          PreserveCredentials `shouldReturn` Right ()
+        calls <- newIORef (0 :: Int)
+        let deps = (happyDeps secPath (secPath <> ".lock"))
+              { pdEncryptor = SetupEncryptor
+                  { seMk = \_ _ -> do
+                      n <- atomicModifyIORef' calls (\n -> (n + 1, n))
+                      pure (Right (if n == 0 then failing else mkMockEncryptor))
+                  , seVerify = \_ -> pure (Right ()) }
+              , pdMoveAside = \p -> renameFile p asidePath >> pure (Right asidePath)
+              }
+        ref <- newIORef Nothing
+        outcome <- startOverVault paths ref deps VaultSpecLocal
+        case outcome of
+          Left err -> expectationFailure ("start over failed: " <> show err)
+          Right (done, aside) -> do
+            poRecipient done `shouldBe` testRecipient
+            aside `shouldBe` Just asidePath
+        doesFileExist asidePath `shouldReturn` True
+        doesFileExist vaultPath `shouldReturn` True
+        (isJust <$> readIORef ref) `shouldReturn` True

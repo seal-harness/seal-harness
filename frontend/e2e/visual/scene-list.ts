@@ -104,7 +104,8 @@ export const scenes: Scene[] = [
 const createVault = async (page: Page) => { await page.getByRole('button', { name: 'Create vault' }).click() }
 const KEY = 'example-key-not-real'
 const saveKey = async (page: Page) => {
-  await page.getByRole('button', { name: 'Continue with Ollama Cloud' }).click()
+  // Choosing a provider and connecting it are one page: pick the row, then save.
+  await page.getByRole('radio', { name: /Ollama Cloud/ }).check()
   await page.getByLabel('API key').fill(KEY)
   await page.getByRole('button', { name: 'Save and test' }).click()
 }

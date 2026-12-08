@@ -1,10 +1,14 @@
 import type { ApiError, Result } from '../api/client'
 import { saveProvider, setDefaultProvider, testProvider, updateProvider, type NewProvider } from '../api/providers'
-import { createVault, getSetup, reopenVault, type ProviderCard, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
+import { checkRepo, createRepo, listRepos, updateRepo, type Repo } from '../api/repos'
+import { createVault, getSetup, reopenVault, startOverVault, useExistingKey, type ProviderCard, type RecoveryKeyInput, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
 import type { Ports } from '../ports'
+import { createResource, type Resource } from '../resources/resource'
+import { repoChangeBody, splitAddress, wizardRepoBody, type NewRepoForm } from '../settings/repos'
+import type { RepoCheckState } from '../settings/repos'
 import { createStore, type Store } from '../store'
 
-export type SetupPage = 'vault' | 'provider' | 'connect' | 'done'
+export type SetupPage = 'vault' | 'provider' | 'repository' | 'done'
 
 /**
  * Why the vault wasn't made or opened. A cause with its own screen is told
@@ -36,6 +40,20 @@ export type ConnectState =
   /** A request failed; `stage` says which, so nothing is claimed beyond it. */
   | { phase: 'failed'; saved: boolean; stage: 'save' | 'default' | 'test'; error: ApiError; at: number }
 
+/**
+ * The optional repository step. `added` carries the `Repo` the server returned,
+ * because `checkFailureSentence`'s `not-found` and `secret-missing` sentences
+ * name the owner and repository. `failed` carries `stage` for the same reason
+ * `ConnectState` does: without it "Try again" cannot know what to repeat, and a
+ * failed replace would wrongly claim nothing was stored when the old token is
+ * still in place.
+ */
+export type RepoStepState =
+  | { phase: 'idle' }
+  | { phase: 'adding' }
+  | { phase: 'added'; repo: Repo; check: RepoCheckState }
+  | { phase: 'failed'; stage: 'add' | 'replace' | 'check'; error: ApiError; at: number }
+
 export type SetupFlowState = {
   load: 'loading' | 'ready' | 'failed'
   data: SetupState | null
@@ -50,9 +68,25 @@ export type SetupFlowState = {
   connect: ConnectState
   /** Why going on without a working provider did not work: the chosen one could not be made the default. */
   skipFailure: ApiError | null
+  /** The optional repository step. */
+  repo: RepoStepState
+  /** The registered repositories, read on entering the step and after a write. */
+  repos: Resource<Repo[]>
 }
 
+
+/** The address parts of a stored repository, for a token replacement. */
+function addressParts(r: Repo): { owner: string; name: string } {
+  const a = splitAddress(r.url)
+  return { owner: a?.owner ?? '', name: a?.name ?? '' }
+}
+
+/** The repository list before the step opens: nothing loaded, nothing claimed. */
+const EMPTY_REPOS: Resource<Repo[]> = { phase: 'loading' }
+
 export const REOPEN_REQUEST = 'POST /api/setup/vault/reopen'
+export const USE_KEY_REQUEST = 'POST /api/setup/vault/use-key'
+export const START_OVER_REQUEST = 'POST /api/setup/vault/start-over'
 
 export function vaultFailure(error: ApiError, request: string, at: number): VaultFailure {
   const base = {
@@ -75,21 +109,26 @@ export function vaultFailure(error: ApiError, request: string, at: number): Vaul
  * When Seal refused one field of "My own key", which one and why: its
  * message then starts with the field's name (`recipient:`, `identity_path:`).
  */
-export function vaultFieldError(f: VaultFailure | null): { field: 'recipient' | 'identity_path'; message: string } | null {
-  const m = f?.message.match(/^(recipient|identity_path):\s*(.*)$/s)
+export function vaultFieldError(f: VaultFailure | null): { field: 'recipient' | 'identity_path' | 'identity_text'; message: string } | null {
+  const m = f?.message.match(/^(recipient|identity_path|identity_text):\s*(.*)$/s)
   if (!m) return null
-  return { field: m[1] as 'recipient' | 'identity_path', message: m[2] || 'This value was refused.' }
+  return { field: m[1] as 'recipient' | 'identity_path' | 'identity_text', message: m[2] || 'This value was refused.' }
 }
 
-/** A key save refused because no vault is open: the vault is `locked` (reopening helps) or `missing`. */
+/** The vault-closed answer of a failed request, if it is one: the vault is
+ *  `locked` (reopening helps) or `missing`. Shared by both steps. */
+export function vaultClosedIn(error: ApiError): 'locked' | 'missing' | null {
+  if (error.code === 'vault_locked') return 'locked'
+  if (error.code !== 'vault_not_open') return null
+  return error.state === 'missing' ? 'missing' : 'locked'
+}
+
+/** A key save refused because no vault is open. The connect step's own case. */
 export function vaultClosed(state: ConnectState): 'locked' | 'missing' | null {
-  if (state.phase !== 'failed' || state.stage !== 'save') return null
-  if (state.error.code === 'vault_locked') return 'locked'
-  if (state.error.code !== 'vault_not_open') return null
-  return state.error.state === 'missing' ? 'missing' : 'locked'
+  return state.phase === 'failed' && state.stage === 'save' ? vaultClosedIn(state.error) : null
 }
 
-const KNOWN_STEPS = ['vault', 'provider']
+const KNOWN_STEPS = ['vault', 'provider', 'repository']
 
 /**
  * Required steps a newer server reports that this app has no page for and
@@ -114,10 +153,15 @@ export type SetupFlow = Store<SetupFlowState> & {
   reload(): Promise<void>
   createVault(spec: VaultSpec): Promise<void>
   reopenVault(): Promise<void>
+  /** Record a key the operator already has; the server tests it first. */
+  useKey(input: RecoveryKeyInput): Promise<void>
+  /** Move the broken vault file aside and create a fresh one. */
+  startOver(spec: VaultSpec): Promise<void>
+  /** Choose a provider. The page stays: choosing and connecting are one task,
+   *  so this also resets the connect state the previous provider left behind. */
   selectProvider(id: string): void
-  /** Go on to connect. A provider that isn't ready blocks this unless `anyway` (to give Ollama another address). */
-  toConnect(anyway?: boolean): void
-  back(): void
+  /** The completion page's "Fix this" on the Provider row. */
+  toProvider(): void
   /** Save (when needed), make it the default, then test. The key is only passed through. */
   connect(input: ConnectInput): Promise<void>
   test(): Promise<void>
@@ -126,9 +170,26 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Reopen the vault after a key save it refused; the key is typed again. */
   reopenForKey(): Promise<void>
   toVault(): void
-  /** Back to the key from the last page. */
-  toKey(): void
+  /** The provider page's Back: the vault is the step before it. */
+  backToVault(): void
+  /** Finish Connect: go on to the optional repository step. */
   finish(): Promise<void>
+  /** Register the repository and store its token, then check access. */
+  addRepo(form: NewRepoForm): Promise<void>
+  /** Re-read the access check for the repository the step added. */
+  checkRepo(): Promise<void>
+  /** Replace the token under the same vault key, then check again. Every
+   *  repository using that name follows the new token. */
+  replaceToken(token: string): Promise<void>
+  /** Leave the optional step without a repository: to the completion page. */
+  skipRepo(): void
+  /** Leave the optional step with a repository registered: to the completion
+   *  page. Not `finish()`, which is Connect's route *to* this step. */
+  toDone(): void
+  /** From the completion page: open the step ready to register another. */
+  toRepository(): void
+  /** After a successful add: back to an empty form for another repository. */
+  addAnother(): void
   /** The last page's Check again: read setup and test the provider again. */
   recheck(): Promise<void>
   enter(): void
@@ -152,8 +213,36 @@ export function createSetupFlow(ports: Ports): SetupFlow {
   const store = createStore<SetupFlowState>({
     load: 'loading', data: null, error: null, page: null, open: false,
     vaultBusy: false, vaultFailure: null, provider: null, connect: { phase: 'idle' }, skipFailure: null,
+    // Built when the step opens, NOT here: `createResource` reloads at
+    // construction, and this flow is built before the gate's `open` early
+    // return — so a resource here would GET /api/repos on every app load,
+    // including for a returning operator. See `loadRepos`.
+    repos: EMPTY_REPOS, repo: { phase: 'idle' },
   })
   const patch = (p: Partial<SetupFlowState>) => store.update((s) => ({ ...s, ...p }))
+  /**
+   * The repository list, read on entering the step and after each write. It
+   * follows `repos-changed` from the page, not from here: `SetupGate` renders
+   * outside the live connection, so `useLive()` would throw.
+   */
+  const loadRepos = () => {
+    const r = createResource(() => listRepos(ports))
+    store.update((s) => ({ ...s, repos: r.get() }))
+    const off = r.subscribe(() => store.update((s) => ({ ...s, repos: r.get() })))
+    void r.reload()
+    return off
+  }
+  /**
+   * One access check, then the state it leaves. A *failed check* keeps the
+   * step in `added` — the repository really was registered, and it is fixed in
+   * place. Only a check that never answered becomes `check: { phase: 'failed' }`,
+   * which is a different sentence on the page.
+   */
+  const runCheck = async (repo: Repo) => {
+    const r = await checkRepo(ports, repo.id)
+    const check: RepoCheckState = r.ok ? { phase: 'done', result: r.value } : { phase: 'failed', error: r.error }
+    store.update((s) => (s.repo.phase === 'added' ? { ...s, repo: { ...s.repo, check } } : s))
+  }
   let latest = 0
   /** The name the selected provider is saved under (an OpenAI-compatible one is named by the person). */
   let savedName: string | null = null
@@ -207,19 +296,29 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     reload,
     createVault: (spec) => runVault('POST /api/setup/vault', () => createVault(ports, spec)),
     reopenVault: () => runVault(REOPEN_REQUEST, () => reopenVault(ports)),
+    useKey: (input) => runVault(USE_KEY_REQUEST, () => useExistingKey(ports, input)),
+    startOver: (spec) => runVault(START_OVER_REQUEST, () => startOverVault(ports, spec)),
     async reopenForKey() {
+      // Called from the provider page and from the repository step. It returns
+      // to wherever the person was; a failed reopen goes to the vault card,
+      // which is the only place that can fix it.
+      const from = store.get().page
       await runVault(REOPEN_REQUEST, () => reopenVault(ports))
-      patch(store.get().vaultFailure ? { page: 'vault' } : { page: 'connect', connect: { phase: 'idle' } })
+      patch(store.get().vaultFailure
+        ? { page: 'vault' }
+        : { page: from === 'repository' ? 'repository' : 'provider', connect: { phase: 'idle' } })
     },
     toVault: () => patch({ page: 'vault', vaultFailure: null }),
-    toKey: () => patch({ page: 'connect' }),
-    selectProvider: (id) => patch({ provider: id, skipFailure: null }),
-    toConnect(anyway = false) {
-      if (!anyway && providerBlocked(card())) return
+    backToVault: () => patch({ page: 'vault', vaultFailure: null }),
+    toProvider: () => patch({ page: 'provider', connect: { phase: 'idle' } }),
+    // Choosing a provider no longer navigates: the page it was on is the page
+    // that connects. It must still clear what the previous provider left, or a
+    // change renders the new provider's name over the old one's failure card
+    // and `savedName` sends the next test to the wrong provider.
+    selectProvider: (id) => {
       savedName = null
-      patch({ page: 'connect', connect: { phase: 'idle' } })
+      patch({ provider: id, skipFailure: null, connect: { phase: 'idle' } })
     },
-    back: () => patch({ page: 'provider', connect: { phase: 'idle' } }),
     async connect(input) {
       const c = card()
       const phase = store.get().connect.phase
@@ -257,9 +356,56 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       return r
     },
     async finish() {
-      patch({ page: 'done' })
+      // The optional repository step follows Connect. It never gates the
+      // completion page, so this is a route, not a requirement.
+      patch({ page: 'repository' })
       await reload()
+      void loadRepos()
     },
+    async addRepo(form) {
+      if (store.get().repo.phase === 'adding') return
+      patch({ repo: { phase: 'adding' } })
+      const r = await createRepo(ports, wizardRepoBody(form))
+      if (!r.ok) {
+        patch({ repo: { phase: 'failed', stage: 'add', error: r.error, at: ports.clock.now() } })
+        void loadRepos()
+        return
+      }
+      patch({ repo: { phase: 'added', repo: r.value, check: { phase: 'checking' } } })
+      void loadRepos()
+      await runCheck(r.value)
+    },
+    checkRepo: async () => {
+      const cur = store.get().repo
+      if (cur.phase !== 'added') return
+      // One check at a time: each spends the operator's GitHub rate budget.
+      if (cur.check.phase === 'checking') return
+      patch({ repo: { ...cur, check: { phase: 'checking' } } })
+      await runCheck(cur.repo)
+    },
+    async replaceToken(token) {
+      const cur = store.get().repo
+      if (cur.phase !== 'added' || store.get().repo.phase === 'adding') return
+      patch({ repo: { phase: 'adding' } })
+      const a = addressParts(cur.repo)
+      const r = await updateRepo(ports, cur.repo.id, repoChangeBody(cur.repo, { ...a, token }))
+      if (!r.ok) {
+        // The one stored before is still in place; the page says so.
+        patch({ repo: { phase: 'failed', stage: 'replace', error: r.error, at: ports.clock.now() } })
+        return
+      }
+      patch({ repo: { phase: 'added', repo: r.value, check: { phase: 'checking' } } })
+      void loadRepos()
+      await runCheck(r.value)
+    },
+    skipRepo: () => patch({ page: 'done' }),
+    toDone: () => patch({ page: 'done' }),
+    addAnother: () => patch({ repo: { phase: 'idle' } }),
+    // From the completion page: open the step ready to register another. Reset
+    // to `idle` so the form is reachable — the wizard may end with none, one or
+    // several repositories, and a page stuck on its `added` card could not add
+    // a second.
+    toRepository: () => patch({ page: 'repository', repo: { phase: 'idle' } }),
     async recheck() {
       if (store.get().connect.phase === 'testing') return
       await reload()

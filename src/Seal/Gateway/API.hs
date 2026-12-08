@@ -148,7 +148,7 @@ import Seal.Gateway.Attachments
   , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
-  , handleVaultCreate, handleVaultReopen )
+  , handleVaultCreate, handleVaultReopen, handleVaultStartOver, handleVaultUseKey )
 import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
@@ -330,6 +330,7 @@ setupEnv deps = SetupEnv
   , seProviders    = adProviders deps
   , seOllamaReadiness = adOllamaReadiness deps
   , seDeps         = adSetup deps
+  , seRepoRegistry = adRepoRegistry deps
   }
 
 -- | The route table.
@@ -352,7 +353,7 @@ dispatchApi deps req respond =
           , "bootId" .= fmap sbBootId (adBroker deps)
           , "features" .= gatewayFeatures
           ]))
-    -- The first-run setup wizard (issue #303). These four live ahead of every
+    -- The first-run setup wizard (issue #303). These live ahead of every
     -- capture arm; the literal "setup" segment cannot be confused with a
     -- capture, and the passkey middleware has already authorised the request
     -- (see Seal.Gateway.Setup's module header for the trust boundary).
@@ -364,6 +365,14 @@ dispatchApi deps req respond =
       respond r
     (m', ["api", "setup", "vault", "reopen"]) | m' == methodPost -> do
       r <- handleVaultReopen (setupEnv deps)
+      for_ (adHealth deps) _healthDeps_changed
+      respond r
+    (m', ["api", "setup", "vault", "use-key"]) | m' == methodPost -> do
+      r <- handleVaultUseKey (setupEnv deps) req
+      for_ (adHealth deps) _healthDeps_changed
+      respond r
+    (m', ["api", "setup", "vault", "start-over"]) | m' == methodPost -> do
+      r <- handleVaultStartOver (setupEnv deps) req
       for_ (adHealth deps) _healthDeps_changed
       respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
