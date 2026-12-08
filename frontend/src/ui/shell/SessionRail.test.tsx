@@ -327,3 +327,145 @@ it('marking the session whose page is open navigates nowhere', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Done' }))
   expect(window.location.pathname).toBe('/sessions/a')
 })
+
+// --- the reported bug: marking another session must not move the page -------
+
+/**
+ * Looking at one session's page while marking ANOTHER Done used to jump the
+ * page to the marked session. Choosing a mark changes the row, never which
+ * session the person is looking at.
+ */
+it('marking a session that is not the open one leaves the page where it was', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(window.location.pathname).toBe('/sessions/b')
+})
+
+/** Abandoned moves a row out of Active tabs too, so it gets the same assertion. */
+it('marking another session Abandoned leaves the page where it was', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Abandoned' }))
+  expect(window.location.pathname).toBe('/sessions/b')
+})
+
+/** Opening the status menu is not visiting the session: a click on the chevron
+ * of ANOTHER row must not navigate either. */
+it('opening the status menu of another session leaves the page where it was', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  fireEvent.click(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  expect(window.location.pathname).toBe('/sessions/b')
+  expect(screen.getByRole('group', { name: 'Set session status' })).toBeInTheDocument()
+})
+
+/** The panel's own padding is inside the row's anchor too, so a click there must
+ * not navigate either (it is 4 px of visible panel, not a dead zone). */
+it('a click inside the open menu panel does not navigate', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  fireEvent.focus(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  fireEvent.click(screen.getByRole('group', { name: 'Set session status' }))
+  expect(window.location.pathname).toBe('/sessions/b')
+})
+
+/**
+ * Marking another session leaves the page alone, and focus still has somewhere
+ * to go. The control unmounts with the row, so focus MUST be placed or it falls
+ * to `document.body` (design §6.2) — that is why it lands on the moved row, and
+ * landing there is not the reported distraction: the page is still the one the
+ * person was reading.
+ */
+it('marking another session keeps the page, and focus still lands somewhere', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  // The page the person was reading is untouched.
+  expect(window.location.pathname).toBe('/sessions/b')
+  // Focus is on the moved row rather than dropped on the document.
+  expect(document.activeElement).toBe(document.querySelector('[data-session-id="a"] .srow-main'))
+  expect(document.activeElement).not.toBe(document.body)
+})
+
+/** Marks on the session whose page is open still move focus to its row: that
+ * session's control unmounted, and the row is the feedback (design §6.2). */
+it('marking the open session still moves focus to its row', () => {
+  window.history.replaceState(null, '', '/sessions/a')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="a"
+        lists={withMarks([m('a', 'active')], { tabSessions: [m('a', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  fireEvent.focus(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(document.activeElement).toBe(document.querySelector('[data-session-id="a"] .srow-main'))
+})
