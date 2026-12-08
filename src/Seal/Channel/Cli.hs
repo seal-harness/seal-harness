@@ -63,6 +63,7 @@ import Seal.Config.Machines (MachineName, machineNameText)
 import Seal.Config.Paths (SealPaths (..), securityFilePath)
 import Seal.Core.Backends (Backends (..), newBackends)
 import Seal.Core.TurnEngine (TurnDeps (..), TurnAdapter (..), TurnOutcome (..), runSessionTurn)
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.Types (SessionId, OpName (..))
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
@@ -308,6 +309,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdOnTurnEnd = Nothing
               , tdOnTurnFailure = Nothing
               , tdOnProviderAnswered = Nothing
+              , tdSessionSend = SessionSendDeps { ssdSend = Nothing }
               }
             bgAdapter = TurnAdapter
               { taCaps          = bgCaps
@@ -370,6 +372,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdOnTurnEnd = Nothing
               , tdOnTurnFailure = Nothing
               , tdOnProviderAnswered = Nothing
+              , tdSessionSend = SessionSendDeps { ssdSend = Nothing }
               }
         TurnEngine.callDispatcher td caps sid "cli" callOpName val
       plainHandler t = do
@@ -405,6 +408,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
               , tdOnTurnEnd = Nothing
               , tdOnTurnFailure = Nothing
               , tdOnProviderAnswered = Nothing
+              , tdSessionSend = SessionSendDeps { ssdSend = Nothing }
               }
             adapter = TurnAdapter
               { taCaps          = caps

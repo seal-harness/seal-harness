@@ -91,6 +91,7 @@ import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.Core.ChannelKind (channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
@@ -351,6 +352,11 @@ mkWebTurnDeps deps = TurnDeps
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
   , tdOnTurnFailure = sdOnTurnFailure deps
   , tdOnProviderAnswered = sdOnProviderAnswered deps
+  , tdSessionSend = SessionSendDeps
+      { ssdSend = Just $ \sid msg mode -> do
+          tid <- newTurnId
+          handleSendPlain deps tid mode sid Nothing msg
+      }
   }
 
 -- | Like 'mkWebTurnDeps' but resolves the per-session adoption handle. Tests
