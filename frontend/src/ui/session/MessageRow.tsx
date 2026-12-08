@@ -160,22 +160,42 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
       </article>
     )
   }
+  /**
+   * The reader's own message says only "You", which is plain from where it stands: a line
+   * above it repeating it cost a whole row of the transcript, so the line goes and what it
+   * carried — the time, and the row's tools — ends the message instead. A name from a chat
+   * channel is not repeating anything; it says which person wrote, so that keeps its line.
+   *
+   * Read from the row's own fact, never by comparing the display name to the string "You":
+   * a person on a chat channel can be called that, and their message would then lose their
+   * name and be shown as the reader's own.
+   */
+  const mine = row.genericSender === true
+  /**
+   * When it was written. A message of the reader's own always opens a turn, so the time is
+   * always its own — that is what "timestamps at each turn's start" means, at every position,
+   * and it is also what keeps the row the same height when the level moves: model and token
+   * detail never attach to this row, so the line below the text carries the same two things
+   * whatever the position.
+   */
+  const when = (mine || detail >= 3 || header) && time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null
+  const tools = row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} forkAt={row.forkAt} /> : null
   return (
     <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
       {row.dayChange ? <DayBreak day={row.dayChange} /> : null}
-      <div className="msg-meta">
-        <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
-          {row.sender ?? agent}
-        </span>
-        {/* The time belongs to the turn's start at the first two positions, and to every row at
-            the last one — never to every row at every position. */}
-        {(detail >= 3 || header) && time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
-        {/* Model and tokens are the detail the last position adds; `RowTools` below is not. */}
-        {detail >= 3 && row.model ? <span className="mono">{row.model}</span> : null}
-        {detail >= 3 && row.tokens !== null ? <span>{tokensSplitText(row.tokens, row.split)}</span> : null}
-        <span className="push" />
-        {row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} forkAt={row.forkAt} /> : null}
-      </div>
+      {mine ? null : (
+        <div className="msg-meta">
+          <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
+            {row.sender ?? agent}
+          </span>
+          {when}
+          {/* Model and tokens are the detail the last position adds; `RowTools` below is not. */}
+          {detail >= 3 && row.model ? <span className="mono">{row.model}</span> : null}
+          {detail >= 3 && row.tokens !== null ? <span>{tokensSplitText(row.tokens, row.split)}</span> : null}
+          <span className="push" />
+          {tools}
+        </div>
+      )}
       {row.thinking?.map((t, i) => (
         thought === undefined
           // Nothing above resolves these blocks (the fork page, and callers that pass no level):
@@ -186,6 +206,12 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
       {row.text ? <Markdown text={row.text} streaming={row.streaming} /> : null}
       {row.attachments ? <Attached files={row.attachments} /> : null}
       {row.stopped ? <Stopped at={row.at} /> : null}
+      {mine && (when !== null || tools !== null) ? (
+        <div className="msg-foot">
+          {when}
+          {tools}
+        </div>
+      ) : null}
     </article>
   )
 })

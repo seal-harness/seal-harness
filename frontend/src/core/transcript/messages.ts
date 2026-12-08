@@ -40,6 +40,13 @@ export type MessageRow = {
   from: 'you' | 'agent' | 'seal'
   /** Who wrote it; null on a reply from the session's agent. */
   sender: string | null
+  /**
+   * The sender is the generic "You" that stands for the reader themselves, rather than a name.
+   * A person on a chat channel may genuinely be called "You", so the decision "this row is the
+   * reader's own" is carried as a fact from where the channel is known, never inferred later
+   * by comparing the display name to a string.
+   */
+  genericSender?: boolean
   /** ISO time; empty when unknown. */
   at: string
   model: string | null
@@ -215,8 +222,11 @@ function toRow(m: Message, e: WireEntry, sessionId: string): MessageRow | Preamb
   if (m.id === `${e.id}-user`) {
     const attachments = attachmentsOf(m, sessionId)
     if (!text && attachments.length === 0) return null
-    const sender = e.channel === null || e.channel === 'web' ? 'You' : m.agentName
-    return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(attachments.length ? { attachments } : {}), ...forkOf(e) }
+    // The generic name is ours, minted here for a message with no channel identity; a name from
+    // a channel is a person's, even if that person is called "You".
+    const generic = e.channel === null || e.channel === 'web'
+    const sender = generic ? 'You' : m.agentName
+    return { kind: 'message', key: m.id, entry: e.id, from: 'you', sender, at, model: null, tokens: null, text, streaming: false, ...(generic ? { genericSender: true as const } : {}), ...(attachments.length ? { attachments } : {}), ...forkOf(e) }
   }
   // A loaded skill is its own row: its name, and the skill itself in a part that opens.
   const skill = m.id === `${e.id}-skillload` ? m.blocks.find((b) => b.toolCall)?.toolCall : undefined

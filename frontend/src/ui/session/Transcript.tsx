@@ -798,7 +798,7 @@ export function Transcript({
                         }}
                       />
                     ) : row.kind === 'decision' ? (
-                      <DecisionRow row={row} tabIndex={tab} targeted={targeted} />
+                      <DecisionRow row={row} tabIndex={tab} targeted={targeted} detail={bundle.level} />
                     ) : row.kind === 'preamble' ? (
                       <PreambleRow
                         row={row}

@@ -99,9 +99,16 @@ test('a session shows its messages: who wrote them, when, and the formatted repl
   const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
   await expect(messages).toHaveCount(2)
   const mine = messages.nth(0)
-  await expect(mine.locator('.msg-meta')).toContainText('You')
-  await expect(mine.locator('.msg-meta time')).toHaveText(/^\d\d:\d\d$/)
+  // Your message is not labelled: it stands at the right edge instead, and what it used to
+  // wear above it — the time, and the tools — ends it, right-justified after the text.
+  await expect(mine).toHaveAttribute('aria-label', 'Message from You')
+  await expect(mine.locator('.msg-meta')).toHaveCount(0)
+  await expect(mine.locator('.msg-foot time')).toHaveText(/^\d\d:\d\d$/)
   await expect(mine).toContainText('List the open pull requests')
+  // The time and the tools share that one line, the tools at the far right.
+  const foot = await mine.locator('.msg-foot').boundingBox()
+  const tools = await mine.locator('.msg-foot .row-tools').boundingBox()
+  expect(tools!.x + tools!.width).toBeGreaterThan(foot!.x + foot!.width - 2)
   const reply = messages.nth(1)
   await expect(reply.locator('strong', { hasText: 'Received:' })).toBeVisible()
   await expect(reply.getByRole('listitem')).toHaveCount(2)
@@ -1329,7 +1336,7 @@ test('message times are the same live and after a reload', async ({ page }) => {
   const messages = page.getByRole('region', { name: 'Messages' }).getByRole('article')
   await expect(messages).toHaveCount(4)
   await expect(messages.nth(3).locator('[aria-busy="true"]')).toHaveCount(0)
-  const times = () => messages.locator('.msg-meta time').evaluateAll((els) => els.map((e) => e.getAttribute('datetime')))
+  const times = () => messages.locator('.msg-meta time, .msg-foot time').evaluateAll((els) => els.map((e) => e.getAttribute('datetime')))
   const live = await times()
   expect(live).toHaveLength(4)
   await page.reload()

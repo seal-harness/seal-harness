@@ -138,5 +138,6 @@ test('messages from an earlier day show their date, not only the time', async ({
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
   const first = transcript(page).getByRole('article').first()
-  await expect(first.locator('.msg-meta time')).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/)
+  // The first row is a message of the reader's own, so its time is on the line at its end.
+  await expect(first.locator('.msg-foot time')).toHaveText(/^\d{4}-\d\d-\d\d \d\d:\d\d$/)
 })
