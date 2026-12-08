@@ -219,6 +219,13 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
    right edge is the operator's own. A quiet rule marks where it starts, so the
    reader sees a different party speaking without the row shouting. */
 .seal .msg.is-session { align-self: flex-start; border-left: 2px solid var(--line); padding-left: 10px; }
+/* A session's message heads with the sender's name, which links to that session; the
+   session id is a tooltip on that link and one small button away, never the heading. */
+.seal .msg-sender { color: var(--muted); text-decoration: none; }
+.seal .msg-sender:hover { color: var(--text); text-decoration: underline; }
+.seal .msg-copy { padding: 0 4px; height: 16px; font-size: 10px; line-height: 16px;
+  color: var(--faint); opacity: .65; }
+.seal .msg:hover .msg-copy, .seal .msg-copy:focus-visible { opacity: 1; }
 .seal .card-row.is-target { background: var(--acc-soft); }
 .seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
 .seal .row-tools .btn { color: var(--faint); }

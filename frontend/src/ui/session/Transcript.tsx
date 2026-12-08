@@ -13,6 +13,7 @@ import { MOST, type Detail } from '../../core/transcript/detail'
 import { liveOverrides, type FoldBundle } from '../../core/transcript/overrides'
 import { renderRows, thinkingId, inputId, resultId, turnItemId } from '../../core/transcript/render'
 import { groupTurns } from '../../core/transcript/turns'
+import type { MessageOrigin } from '../../core/transcript/origin'
 import { around, endRange, fix, indexAt, nextRange, place, spanOf, WHOLE, type RowRange } from '../../core/transcript/window'
 import { useStore } from '../bind/core'
 import { jumpIsSmooth, keepScroll, measureEdges, pinnedKeys, rowAtTop, rowHeights, rowTop, scrollerOf, scrollEvents, viewInContent, type ScrollKeeper } from '../platform/scrollDom'
@@ -195,9 +196,16 @@ export function Transcript({
   empty,
   detail,
   handle,
+  origin,
 }: {
   transcript: TranscriptStore
   agent: string
+  /**
+   * Resolves the session that sent a message from another session. The lists
+   * arrive on their own schedule and a name can change at any time, so this is
+   * called while rendering, never baked into a row.
+   */
+  origin?: (id: string) => MessageOrigin | undefined
   place?: PlaceKeeper
   seen?: SeenRecord
   /** Lets a failed turn's card put its message back in the box. */
@@ -787,7 +795,7 @@ export function Transcript({
                       <FailureRow row={row} message={sendAgain && failedMessage(rows, row.key)} sendAgain={sendAgain} cont={cont} tabIndex={tab} targeted={targeted} />
                     ) : row.kind === 'message' ? (
                       <MessageRow
-                        row={row}
+                        row={row.origin ? { ...row, origin: origin?.(row.origin.id) ?? row.origin } : row}
                         agent={agent}
                         tabIndex={tab}
                         targeted={targeted}

@@ -1,4 +1,13 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { vi } from 'vitest'
+import { PortsProvider } from '../bind/core'
+import { portsAnswering } from '../setup/testing'
+
+/** The row inside the ports a real page gives it (the copy button needs a clock). */
+const withPorts = (ui: React.ReactNode) => {
+  const s = portsAnswering(() => null)
+  return render(<PortsProvider ports={s.ports}>{ui}</PortsProvider>)
+}
 import type { MessageRow as Row } from '../../core/transcript/messages'
 import { MessageRow } from './MessageRow'
 import { ForkContext } from './RowTools'
@@ -84,15 +93,39 @@ it('your message is marked as yours, so the transcript can put it on the right',
 // A message another session sent with SESSION_SEND: it must not wear the
 // operator's right edge, and it must say which session wrote it.
 it('another session\u2019s message sits at the left, not on the operator\u2019s right edge', () => {
-  render(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hello from A' }} agent="seal-coder" />)
+  withPorts(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hello from A', origin: { id: '20261208-145743-609-86ff', title: null, agent: null } }} agent="seal-coder" />)
   const row = screen.getByRole('article')
   expect(row).toHaveClass('msg', 'is-session')
   expect(row).not.toHaveClass('is-you')
   expect(row).toHaveTextContent('Session 20261208-145743-609-86ff')
 })
 
+it('heads a message from another session with a name a person can use, not the id', () => {
+  // `sender` carries the id (the lists may arrive after the row was built); the heading
+  // is derived from the resolved origin, so the name wins.
+  withPorts(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hi', origin: { id: '20261208-145743-609-86ff', title: 'Migrating the parser', agent: 'seal-coder' } }} agent="seal-coder" />)
+  const row = screen.getByRole('article')
+  // The name is the heading and a link to the sending session.
+  const link = screen.getByRole('link', { name: 'Migrating the parser' })
+  expect(row).toHaveAccessibleName('Message from another session, Migrating the parser')
+  expect(link).toHaveAttribute('href', '/sessions/20261208-145743-609-86ff')
+  // The id is a tooltip, not the heading, and one click away to copy.
+  expect(link).toHaveAttribute('title', 'Migrating the parser (session 20261208-145743-609-86ff)')
+  expect(row).not.toHaveTextContent('20261208-145743-609-86ff')
+  expect(screen.getByRole('button', { name: 'Copy the sending session id, 20261208-145743-609-86ff' })).toBeInTheDocument()
+})
+
+it('copies the sending session id from the small button', async () => {
+  const writeText = vi.fn(() => Promise.resolve())
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  withPorts(<MessageRow row={{ ...reply, from: 'session', sender: 'seal-coder', text: 'hi', origin: { id: '20261208-145743-609-86ff', title: null, agent: 'seal-coder' } }} agent="seal-coder" />)
+  fireEvent.click(screen.getByRole('button', { name: /Copy the sending session id/ }))
+  expect(writeText).toHaveBeenCalledWith('20261208-145743-609-86ff')
+  expect(await screen.findByRole('button', { name: 'Session id copied' })).toBeInTheDocument()
+})
+
 it('says a message came from another session, and which one, to a screen reader', () => {
-  render(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hi' }} agent="seal-coder" />)
+  withPorts(<MessageRow row={{ ...reply, from: 'session', sender: 'Session 20261208-145743-609-86ff', text: 'hi', origin: { id: '20261208-145743-609-86ff', title: null, agent: null } }} agent="seal-coder" />)
   expect(screen.getByRole('article')).toHaveAccessibleName('Message from another session, Session 20261208-145743-609-86ff')
 })
 

@@ -1,11 +1,15 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { formatSize } from '../../core/files/format'
 import { clockTime, messageTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
+import { senderLabel, senderTitle } from '../../core/transcript/origin'
 import { firstLine } from '../../core/transcript/tools'
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
 import { RowTools } from './RowTools'
+import { AppLink } from '../kit/AppLink'
+import { copyText } from '../platform/clipboard'
+import { usePorts } from '../bind/core'
 import { Disclosure } from './Disclosure'
 
 /** Images as thumbnails that open large in a dialog; other files as a row with a download link. */
@@ -118,6 +122,35 @@ function DayBreak({ day }: { day: string }) {
  * Seal (a failure, a note), so another session's agent gets neither: it is
  * neither this session's work nor an alarm, just a different party speaking.
  */
+/**
+ * A message another session sent: its sender, as a link to that session, and a
+ * copy button for the session id.
+ *
+ * The heading carries the name a reader recognises — the name someone gave the
+ * session, else the agent that sent it — because the id is the least useful
+ * thing to lead with. The id is still how you act on the message, so it is one
+ * click away: the copy button's tooltip shows it, and the link opens the session.
+ */
+function SenderOrigin({ origin, label }: { origin: NonNullable<Row['origin']>; label: string }) {
+  const ports = usePorts()
+  const [copied, setCopied] = useState<boolean | null>(null)
+  useEffect(() => (copied === null ? undefined : ports.clock.setTimer(2000, () => setCopied(null))), [copied, ports])
+  return (
+    <>
+      <AppLink className="msg-sender strong" to={{ page: 'session', id: origin.id }} title={senderTitle(origin)}>{label}</AppLink>
+      <button
+        type="button"
+        className="btn btn-xs msg-copy"
+        aria-label={copied === true ? 'Session id copied' : `Copy the sending session id, ${origin.id}`}
+        title={copied === true ? 'Copied' : `Copy session id: ${origin.id}`}
+        onClick={() => void copyText(origin.id).then(setCopied)}
+      >
+        {copied === true ? 'Copied' : copied === false ? "Couldn't copy" : 'ID'}
+      </button>
+    </>
+  )
+}
+
 const SENDER_CLASS = { you: 'strong', session: 'strong muted', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 
@@ -169,15 +202,25 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
       </article>
     )
   }
+  // A message from another session is named by that session, from the origin the
+  // page resolved (its name, else its agent, else its id) — `row.sender` holds the
+  // id alone, because the lists can arrive after the row was built.
+  const shownSender = row.from === 'session' ? senderLabel(row.origin) : (row.sender ?? agent)
   const fromLabel =
-    row.from === 'you' ? `Message from ${sender}` : row.from === 'session' ? `Message from another session, ${sender}` : `Message from ${sender}`
+    row.from === 'you' ? `Message from ${sender}`
+      : row.from === 'session' ? `Message from another session, ${shownSender}`
+      : `Message from ${sender}`
   return (
     <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={fromLabel}>
       {row.dayChange ? <DayBreak day={row.dayChange} /> : null}
       <div className="msg-meta">
-        <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
-          {row.sender ?? agent}
-        </span>
+        {row.from === 'session' && row.origin
+          ? <SenderOrigin origin={row.origin} label={shownSender} />
+          : (
+            <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
+              {shownSender}
+            </span>
+          )}
         {/* The time belongs to the turn's start at the first two positions, and to every row at
             the last one — never to every row at every position. */}
         {(detail >= 3 || header) && time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null}
