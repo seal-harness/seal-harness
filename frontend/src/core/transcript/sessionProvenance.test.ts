@@ -6,7 +6,7 @@ import { groupTurns } from './turns'
 import { renderRows, type RenderedRow } from './render'
 import type { FoldBundle } from './overrides'
 import { failedMessage } from '../drafts/sendAgain'
-import { isChosenAgentName, originOf, senderLabel, senderTitle } from './origin'
+import { isChosenAgentName, labelFor, originOf, senderLabel, senderTitle } from './origin'
 
 /**
  * A message another session sent with SESSION_SEND arrives as a user-role
@@ -56,6 +56,31 @@ const shape = (rows: readonly RenderedRow[]) => rows.map((r) => r.row.key)
 it('an agent-sent message is not shown as the operator\u2019s own', () => {
   const [row] = messageRows('s1', [fromSession('0', 'hello from A', sender)])
   expect(row).toMatchObject({ kind: 'message', from: 'session', text: 'hello from A' })
+})
+
+// The transcript renderer labels a user-role message from its channel and
+// user id. For a message no person wrote, "You · agent:<sid>" is wrong on both
+// counts: not the operator, and the channel is not something to show.
+it.each([
+  ['a chosen agent name', 'seal-coder'],
+  ['the session id alone', null],
+])('an agent-sent message is labelled by its sender, never as You (%s)', (_, agent) => {
+  const msg = { id: '0-user', agentName: labelFor({ channel: 'agent', userId: sender, agent, title: null }) }
+  expect(msg.agentName).not.toContain('You')
+  expect(msg.agentName).not.toContain('agent:')
+})
+
+it('names the session and its agent when the sender has both', () => {
+  expect(labelFor({ channel: 'agent', userId: sender, agent: 'seal-coder', title: 'Refactor the transcript renderer' }))
+    .toBe('Refactor the transcript renderer · seal-coder')
+})
+
+it('names what it can when the sender has only an agent', () => {
+  expect(labelFor({ channel: 'agent', userId: sender, agent: 'seal-coder', title: null })).toBe('seal-coder')
+})
+
+it('leaves an ordinary chat-channel message labelled as before', () => {
+  expect(labelFor({ channel: 'telegram', userId: '12345', agent: null, title: null })).toBe('Telegram · 12345')
 })
 
 it('carries the sending session\u2019s id, so it can still be acted on', () => {

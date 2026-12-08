@@ -74,6 +74,40 @@ export function senderLabel(o: MessageOrigin | undefined): string {
 }
 
 /**
+ * How a user-role message's sender is named in the transcript renderer, from
+ * the entry's channel and user id.
+ *
+ * A message another session sent is not the operator's, so it is never called
+ * *You* and its channel is not shown — `agent:<id>` is an internal key, not
+ * something a person reads. It is named by what identifies the sender: the
+ * session's name and the agent that sent it, whichever are known.
+ *
+ * Every other channel keeps its existing form: a person's own message is
+ * *You*, and a chat-channel message is channel and sender.
+ *
+ * `agent` and `title` are the sender's resolved name and the session name,
+ * when the caller has them; without them the session id is used.
+ */
+export function labelFor(body: {
+  channel: string | null
+  userId: string | null
+  agent?: string | null
+  title?: string | null
+}): string {
+  if (body.channel === 'agent') {
+    const named = body.title ?? null
+    const who = body.agent ?? null
+    if (named !== null && who !== null) return `${named} · ${who}`
+    if (named !== null) return named
+    if (who !== null) return who
+    return body.userId !== null ? `Session ${body.userId}` : 'Another session'
+  }
+  if (body.channel === null || body.channel === 'web') return 'You'
+  const kind = body.channel[0]!.toUpperCase() + body.channel.slice(1)
+  return body.userId !== null ? `${kind} · ${body.userId}` : kind
+}
+
+/**
  * The whole tooltip for a sender: what it is called, and which session it is.
  * The id belongs here rather than in the heading — it is the handle you act
  * on, not a name anyone reads.
