@@ -2,6 +2,22 @@
 
 ## 0.1.0.0 — unreleased
 
+* **Restarting `seal serve` no longer loses the enrollment code.** With no
+  passkey registered, every start now mints and prints a fresh code, so the
+  code is on the console at each startup instead of only on the first one.
+
+  Before, a restart kept the grant the previous start had minted (10-minute
+  lifetime) and printed only "an enrollment grant … is still valid for 42s". The
+  plaintext code is never stored — only its digest — so a code that had scrolled
+  past was unrecoverable, and with nothing enrolled there was no passkey whose
+  assertion could authorize a new one. Changing the bind host or origin and
+  restarting, the case in issue #417, left the gateway with no way in. The old
+  grant is now replaced: the code you were holding stops working when you
+  restart.
+
+  Once any passkey is registered the old behaviour stands — a live grant is
+  preserved, because there a restart must not invalidate a token you minted.
+
 * **Untrusted tool calls can now run on several named machines.** A new
   `~/.seal/machines.toml` declares execution machines by name, and a session
   picks one. Every untrusted opcode (`SHELL_EXEC`, `BIN_EXEC`, `FILE_READ`,

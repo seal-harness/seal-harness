@@ -3,6 +3,7 @@
 module Seal.ISA.Ops.SessionSpec (spec) where
 
 import Control.Concurrent (threadDelay)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Control.Monad (forM_)
 import Data.Aeson (encode, object, (.=))
 import Data.ByteString qualified as BS
@@ -20,9 +21,10 @@ import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionConversationPath
   , sessionConversationIndexPath, sessionDir )
 import Seal.Core.Types
-  ( OpName (..), SessionId, ToolCallId (..), mkSessionId, sessionIdText )
+  ( OpName (..), SessionId, ToolCallId (..), mkSessionId, sessionIdText
+  , SendMode (..), SendPlainOutcome (..) )
 import Seal.ISA.Opcode
-import Seal.ISA.Ops.Session
+import Seal.ISA.Ops.Session (sessionManageOp, sessionNewOp, sessionListOp, sessionSearchOp, sessionGetOp, sessionSendOp, SessionSendDeps (..))
 import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..), ToolResultPart (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (newSession, saveSessionMeta)
@@ -1769,3 +1771,166 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf "\"offset\":3" recorded `shouldBe` True
         T.isInfixOf "\"around_index\":4" recorded `shouldBe` True
+
+  -- ---------------------------------------------------------------------------
+  -- SESSION_SEND
+  -- ---------------------------------------------------------------------------
+
+  describe "SESSION_SEND" $ do
+    -- Test infrastructure: a fake SessionSendDeps that records the call
+    -- and returns a configurable outcome.
+    let testTarget = fixedSessionId "20260101-130000-abc"  -- distinct from callerSessionId
+        testAncestor = fixedSessionId "20260101-110000-800"
+
+    it "returns 'Turn started' when the session is idle" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \sid msg mode -> do
+                writeIORef callRef (Just (sid, msg, mode))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello world" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Turn started" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Just (testTarget, "hello world", SendQueued)
+
+    it "returns 'Queued' when the session is running" $ do
+      outcomeRef <- newIORef SPOQueued
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \_ _ _ -> readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello again" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Queued behind a running turn" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+
+    it "refuses to send to the current session" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \sid msg mode -> do
+                writeIORef callRef (Just (sid, msg, mode))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText callerSessionId, "message" .= ("loop" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "cannot send a message to the current session" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Nothing
+
+    it "refuses to send to an ancestor session" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \sid msg mode -> do
+                writeIORef callRef (Just (sid, msg, mode))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId, testAncestor] deps
+          input = object ["session_id" .= sessionIdText testAncestor, "message" .= ("feedback" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "ancestor session" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Nothing
+
+    it "returns the error when the session does not exist" $ do
+      outcomeRef <- newIORef (SPOError "session not found")
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \_ _ _ -> readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= ("s_nonexistent" :: Text), "message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "session not found" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+
+    it "rejects an empty message at authorization" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \sid msg mode -> do
+                writeIORef callRef (Just (sid, msg, mode))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      readIORef callRef `shouldReturn` Nothing
+
+    it "rejects a missing session_id at authorization" $ do
+      let deps = SessionSendDeps { ssdSend = Just (\_ _ _ -> pure SPOStarted) }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+
+    it "passes SendAnswersQuestion to the callback when mode=answer" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef (SPOAnswered "yes")
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \sid msg mode -> do
+                writeIORef callRef (Just (sid, msg, mode))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("yes" :: Text), "mode" .= ("answer" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Consumed as answer" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Just (testTarget, "yes", SendAnswersQuestion)
+
+    it "starts a turn when mode=answer but no question is pending" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \sid msg mode -> do
+                writeIORef callRef (Just (sid, msg, mode))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello" :: Text), "mode" .= ("answer" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Turn started" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Just (testTarget, "hello", SendAnswersQuestion)
+
+    it "returns a graceful error when send wiring is absent" $ do
+      let deps = SessionSendDeps { ssdSend = Nothing }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "not available" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+
+    it "rejects a message exceeding the 100 KiB cap" $ do
+      let deps = SessionSendDeps { ssdSend = Just (\_ _ _ -> pure SPOStarted) }
+          op = sessionSendOp [callerSessionId] deps
+          bigMsg = T.replicate 102401 "x"
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= bigMsg]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "100 KiB limit" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"

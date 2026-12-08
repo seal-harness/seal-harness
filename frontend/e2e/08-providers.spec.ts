@@ -441,7 +441,7 @@ test.describe('sessions on an OpenAI-compatible provider', () => {
     const name = await provider(page)
     const title = `error: List failing jobs ${Date.now()}`
     await failedSession(page, name, title)
-    const row = page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: new RegExp(title) })
+    const row = page.getByRole('navigation', { name: 'Sessions' }).getByRole('link').filter({ hasText: title })
     await expect(row.getByRole('img', { name: 'Failed' })).toBeVisible()
   })
 

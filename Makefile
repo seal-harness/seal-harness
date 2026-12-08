@@ -37,7 +37,7 @@ check-agents: ## Verify start/agents copies match their canonical agent.md (igno
 	for f in .agents/agents/*/agent.md; do \
 	  n=$$(basename $$(dirname $$f)); \
 	  t=$$(mktemp); \
-	  sed '1{/^---$$/!q};1,/^---$$/d' $$f | sed '/./,$$!d' > $$t; \
+	  sed -e '1{/^---$$/!b' -e '}' -e '1,/^---$$/d' $$f | sed -e '/./,$$!d' > $$t; \
 	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then \
 	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
 	      echo "known missing: $$n"; \

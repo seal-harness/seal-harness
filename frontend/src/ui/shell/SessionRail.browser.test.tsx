@@ -310,3 +310,56 @@ describe('the rail reads as one list', () => {
     expect(parseFloat(a.borderTopWidth)).toBe(parseFloat(b.borderTopWidth))
   })
 })
+
+// --- choosing a mark is not visiting the session ----------------------------
+
+/**
+ * jsdom calls `navigate()` itself, so it cannot tell whether the BROWSER also
+ * followed the anchor: a click inside an `<a href>` navigates the document
+ * unless something cancels the default action, and only a real browser does
+ * that. These assert the ADDRESS, which is the behaviour the person sees.
+ *
+ * A regression here does not merely fail the assertion — it leaves the page, and
+ * the test iframe reports that it cannot reconnect. That failure is loud and
+ * unmistakable, which is the point: the click must not be the link's.
+ */
+describe('marking a session does not visit it', () => {
+  it('opening the status menu on a row leaves the page where it was', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const before = window.location.pathname
+    const btn = document.querySelector<HTMLElement>('[data-session-id="tab1"] .srow-mark-btn')!
+    await userEvent.click(btn)
+    await frame()
+    expect(window.location.pathname).toBe(before)
+    expect(document.querySelector('[data-session-id="tab1"] .srow-mark-panel')).not.toBeNull()
+  })
+
+  it('choosing Done leaves the page where it was', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const before = window.location.pathname
+    const btn = document.querySelector<HTMLElement>('[data-session-id="tab1"] .srow-mark-btn')!
+    await userEvent.click(btn)
+    await frame()
+    const item = [...document.querySelectorAll<HTMLElement>('.srow-mark-item')]
+      .find((b) => b.textContent === 'Done')!
+    await userEvent.click(item)
+    await frame()
+    expect(window.location.pathname).toBe(before)
+  })
+
+  /** The exception is the CONTROL, not the whole row: clicking the title is still
+   * the link's own click, and it still goes to the session. */
+  it('clicking the row title still goes to the session', async () => {
+    await page.viewport(1280, 720)
+    mount()
+    await frame()
+    const title = document.querySelector<HTMLElement>('[data-session-id="tab1"] a.srow-main')!
+    await userEvent.click(title)
+    await frame()
+    expect(window.location.pathname).toBe('/sessions/tab1')
+  })
+})

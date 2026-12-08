@@ -113,6 +113,7 @@ export function SessionMarkMenu({ title, pending, onChoose }: {
         aria-expanded={open}
         aria-disabled={pending !== null || undefined}
         aria-label={pending ? `Moving to ${MARK_LABELS[pending]}…` : `Session status: ${title}`}
+        data-owns-clicks
         onClick={() => {
           // Open when closed; never close an already-open panel.
           if (pending !== null) return
@@ -128,6 +129,7 @@ export function SessionMarkMenu({ title, pending, onChoose }: {
           role="group"
           aria-label="Set session status"
           data-open-up={openUp || undefined}
+          data-owns-clicks
         >
           {CHOSEN_MARKS.map((mark) => (
             <button key={mark} type="button" className="srow-mark-item" onClick={() => choose(mark)}>

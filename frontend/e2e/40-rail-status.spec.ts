@@ -15,7 +15,7 @@ test('a turn that goes on after a question shows as Working in the session list,
   // The page, and so its session list, loads while the turn waits for the answer.
   await page.goto(`/sessions/${id}`)
   const rail = page.getByRole('navigation', { name: 'Sessions' })
-  const row = rail.getByRole('link', { name: new RegExp(word) })
+  const row = rail.getByRole('link').filter({ hasText: word })
   await expect(row.locator('[aria-label="Needs you"]')).toBeVisible()
   await page.getByRole('region', { name: 'Question' }).getByRole('button', { name: 'Yes' }).click()
   // The turn goes on with a long reply.
