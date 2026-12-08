@@ -87,7 +87,7 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
+  ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
   , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath) )
@@ -102,7 +102,8 @@ import Seal.Config.Machines
   , generatedKeyPath, isBlankKey, machinePassphraseVaultKey, normalizeKeyPath )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir
-  ( mkSessionExecFor, remoteSessionWorkdirPath, SessionExec (..) )
+  ( mkSessionExecFor, remoteSessionWorkdirPath, withMachineKeyRunner
+  , SessionExec (..) )
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..))
 import Seal.SourceControl.Clone (CloneDeps (..))
@@ -113,7 +114,11 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, setSessionAbort)
 import Seal.Tools.Exec.Machine (resolveRegistryTarget)
-import Seal.Tools.Exec.Types (SshConfig (..), getSshHost, getSshUser, getRemotePath)
+import Seal.Tools.Exec.Types
+  ( MachineKey (..), SshConfig (..), getSshHost, getSshUser, getRemotePath
+  , mkRemotePath, mkSshHost, mkSshUser )
+import Seal.Tools.Exec.MachineProbe
+  ( MachineOs, ctFailure, ctOk, ctOs, osText, probeMachineConnection )
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
@@ -414,6 +419,14 @@ dispatchApi deps req respond =
     -- DELETE /api/machines/:name -> delete. 204 idempotent. 400 for "local".
     (m', ["api", "machines", name]) | m' == methodDelete ->
       respond =<< handleMachineDelete deps name
+    -- POST /api/machines/:name/test -> reach the machine, learn its OS, and
+    -- (with a passphrase) store the one for a supplied encrypted key. 404 for
+    -- unknown, 400 for "local". The machine must already be saved: a test is
+    -- about the stored configuration, not about a form that has not been
+    -- committed yet.
+    (m', ["api", "machines", name, "test"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMachineTest deps name body
     (m', ["api", "tabs"]) | m' == methodGet -> do
       tl <- snapshotTabs (adTabsHandle deps)
       let tabsJson = map tabToJson (tlTabs tl)
@@ -2112,6 +2125,8 @@ machineDetailJson name mfc isDef isLocal mPub = object
   -- private half. Never the passphrase (which lives in the vault) and never
   -- the private key. Mirrors the @deploy_key_public@ precedent on SourceRepo.
   , "key_public" .= mPub
+  -- Recorded by Test connection, never typed by the operator. Advisory.
+  , "os" .= mfcOs mfc
   ]
 
 -- | Pure validation of machine input fields (the create path). Returns
@@ -2173,6 +2188,7 @@ validateMachineInput name host user mPort workspace mKey = do
                         , mfcPort = Just port
                         , mfcIdentity = Nothing
                         , mfcKey = mKey
+                        , mfcOs = Nothing
                         , mfcWorkspace = Just trimmedWs
                         }
 
@@ -2229,10 +2245,10 @@ handleMachineCreate deps body =
                   -- asked, classify an existing file, refuse a non-key. This is
                   -- the only place a keypair is created.
                   eKey <- case mkMachineName name of
-                    Left why -> pure (Left why)
+                    Left why -> pure (Left (KeyRefused why))
                     Right mn -> resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase
                   case eKey of
-                    Left msg -> pure (errJson status400 msg)
+                    Left kr -> keyRefusalResponse kr
                     Right mKeyStored -> do
                       let mfc = mfc0 { mfcKey = mKeyStored }
                           cfg1 = cfg0 { mcMachines = Map.insert name mfc (mcMachines cfg0) }
@@ -2282,13 +2298,22 @@ handleMachineUpdate deps name body
                     Right () -> do
                       -- Only re-resolve the key when the field was actually
                       -- sent, so an unrelated edit never mints a keypair.
-                      eKey <- case mKey of
+                      -- A supplied passphrase is itself a reason to resolve the
+                      -- key, even when the `key` field is absent from the patch.
+                      -- Without this, the answer to a passphrase prompt was
+                      -- dropped on the floor whenever the operator had not also
+                      -- edited the key field — so the prompt reappeared forever.
+                      let mKeyToResolve = case (mKey, mKeyPassphrase) of
+                            (Nothing, Nothing) -> Nothing
+                            (Nothing, Just _)  -> mfcKey existing
+                            (Just k, _)        -> Just k
+                      eKey <- case mKeyToResolve of
                         Nothing -> pure (Right (mfcKey existing))
-                        Just _ -> case mkMachineName name of
-                          Left why -> pure (Left why)
-                          Right mn -> resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase
+                        Just k -> case mkMachineName name of
+                          Left why -> pure (Left (KeyRefused why))
+                          Right mn -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase
                       case eKey of
-                        Left msg -> pure (errJson status400 msg)
+                        Left kr -> keyRefusalResponse kr
                         Right mKeyStored -> do
                           let merged = MachineFileConfig
                                 { mfcHost = mHost <|> mfcHost existing
@@ -2296,6 +2321,9 @@ handleMachineUpdate deps name body
                                 , mfcPort = mPort <|> mfcPort existing
                                 , mfcIdentity = mfcIdentity existing
                                 , mfcKey = mKeyStored
+                                -- The OS is an observation, not a setting:
+                                -- an ordinary edit must never clear it.
+                                , mfcOs = mfcOs existing
                                 , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
                                 }
                               cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
@@ -2361,6 +2389,141 @@ handleMachineDelete deps name
             case eRes of
               Left e -> pure (errJson status500 e)
               Right () -> broadcastMachinesChanged (adBroker deps) >> pure noContent
+
+-- | Handle @POST \/api\/machines\/:name\/test@ — Test connection.
+--
+-- Three things happen, in the order a person would do them:
+--
+--   1. __The key is settled first.__ A machine whose key Seal cannot use cannot
+--      be tested, and this is where the operator finds that out — at the field,
+--      not mid-session. A supplied encrypted key gets its passphrase stored here
+--      (the human typed it into this request), which is the same rule as save
+--      time: ask once, while someone is present.
+--   2. __The machine is reached__ ('probeMachineConnection'), which reports
+--      unreachable versus unpinned-host-key versus command-ran distinctly.
+--   3. __The discovered OS is recorded on the machine__, so anything that later
+--      wants the platform does not have to ask again.
+--
+-- Test connection never trusts a new host key. Pinning is a trust decision with a
+-- human comparing a fingerprint, and it stays in the session path that asks. A
+-- button labelled "test" that silently pinned a key would be a footgun.
+handleMachineTest :: ApiDeps -> Text -> BL.ByteString -> IO Response
+handleMachineTest deps name body
+  | name == "local" =
+      pure (errJson status400 "the \"local\" machine is implicit; it runs here, so there is nothing to test")
+  | otherwise =
+      case A.decode body :: Maybe A.Value of
+        Nothing -> pure (errJson status400 "invalid JSON body")
+        Just v -> do
+          let paths = srPaths (adSessionRuntime deps)
+              mKeyPass = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase")) v)
+              -- Fields for testing a machine that has not been saved yet (the
+              -- Add machine form). When a field is present it wins over what is
+              -- stored, so the operator tests what they are about to add rather
+              -- than what happens to be on disk.
+              mHost = flattenMaybe (parseMaybe (withObject "test" (.:? "host")) v)
+              mUser = flattenMaybe (parseMaybe (withObject "test" (.:? "user")) v)
+              mPort = flattenMaybe (parseMaybe (withObject "test" (.:? "port")) v)
+              mWs   = flattenMaybe (parseMaybe (withObject "test" (.:? "workspace")) v)
+          eCfg <- loadMachinesConfig paths
+          case eCfg of
+            Left e -> pure (errJson status500 e)
+            Right cfg -> case mkMachineName name of
+              Left why -> pure (errJson status400 why)
+              Right mn -> do
+                -- What to test: the unsaved fields when given, else the stored row.
+                let mStored = Map.lookup name (mcMachines cfg)
+                case (mHost, mStored) of
+                  (Nothing, Nothing) -> pure (errJson status404 "machine not found")
+                  _ -> do
+                    let base = fromMaybe emptyMachineFile mStored
+                        mfc = base { mfcHost = mHost <|> mfcHost base
+                                   , mfcUser = mUser <|> mfcUser base
+                                   , mfcPort = mPort <|> mfcPort base
+                                   , mfcWorkspace = mWs <|> mfcWorkspace base
+                                   }
+                        unsaved = isNothing mStored
+                    -- Resolve the key only when the field is set. An unsaved
+                    -- machine with a generate request has no keyfile yet, so it
+                    -- is tested with no key: Seal cannot mint one before the
+                    -- machine exists, because the keyfile is named after it.
+                    eKeyPath <- case mfcKey mfc of
+                      Nothing  -> pure (Right Nothing)
+                      Just ""  -> if unsaved
+                                    then pure (Right Nothing)
+                                    else resolveMachineKeyOnSave deps paths mn (Just "") mKeyPass
+                      Just raw -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPass
+                    case eKeyPath of
+                      Left kr -> keyRefusalResponse kr
+                      Right mKeyPath -> do
+                        let storedKey = case mKeyPath of
+                              Nothing -> MkNone
+                              Just p
+                                | Just p == Just (generatedKeyPath paths mn) ->
+                                    MkGenerated p (machinePassphraseVaultKey mn)
+                                | otherwise ->
+                                    MkSupplied p (Just (machinePassphraseVaultKey mn))
+                        case buildTestSshConfig paths mfc storedKey of
+                          Left msg     -> pure (errJson status400 msg)
+                          Right sshCfg -> do
+                            mVault <- readIORef (vrHandleRef (adVault deps))
+                            runner <- withMachineKeyRunner paths mVault sshCfg mkRealRemoteRunner
+                            test   <- probeMachineConnection runner sshCfg
+                            -- Only a saved machine can have its OS recorded;
+                            -- an unsaved one will get it on the next test after
+                            -- it is added.
+                            unless unsaved (recordDiscoveredOs paths deps name (ctOs test))
+                            pure (jsonOk (object
+                              [ "ok" .= ctOk test
+                              , "os" .= fmap osText (ctOs test)
+                              , "error" .= ctFailure test
+                              ]))
+
+-- | An empty machine row, for testing fields that are not stored yet.
+emptyMachineFile :: MachineFileConfig
+emptyMachineFile = MachineFileConfig
+  { mfcHost = Nothing, mfcUser = Nothing, mfcPort = Nothing
+  , mfcIdentity = Nothing, mfcKey = Nothing, mfcOs = Nothing, mfcWorkspace = Nothing }
+
+-- | Record an OS discovered by a connection test. Best effort: a failure to
+-- write the config must not turn a working connection into an error.
+recordDiscoveredOs :: SealPaths -> ApiDeps -> Text -> Maybe MachineOs -> IO ()
+recordDiscoveredOs paths deps name mOs = case mOs of
+  Nothing -> pure ()
+  Just o  -> do
+    eCfg <- loadMachinesConfig paths
+    case eCfg of
+      Left _ -> pure ()
+      Right cfg -> do
+        let cfg' = cfg { mcMachines = Map.adjust (\m -> m { mfcOs = Just (osText o) })
+                                            name (mcMachines cfg) }
+        eRes <- saveMachinesConfig paths cfg'
+        when (isRight eRes) (broadcastMachinesChanged (adBroker deps))
+
+-- | Build the 'SshConfig' for a stored machine row, for a connection test.
+--
+-- The same smart constructors and the same known-hosts file as resolution, so a
+-- test reaches the machine exactly the way a session would. 'Left' is a
+-- configuration problem the operator has to fix, phrased for a human.
+buildTestSshConfig :: SealPaths -> MachineFileConfig -> MachineKey -> Either Text SshConfig
+buildTestSshConfig paths mfc key = do
+  host <- maybe (Left "host is not configured") Right (mfcHost mfc)
+  user <- maybe (Left "user is not configured") Right (mfcUser mfc)
+  ws   <- maybe (Left "workspace is not configured") Right (mfcWorkspace mfc)
+  sshHost <- either (Left . ("host is not usable: " <>)) Right (mkSshHost host)
+  sshUser <- either (Left . ("user is not usable: " <>)) Right (mkSshUser user)
+  wsPath  <- either (Left . ("workspace is not usable: " <>)) Right (mkRemotePath ws)
+  let port = fromMaybe 22 (mfcPort mfc)
+  if port < 1 || port > 65535
+    then Left "port must be between 1 and 65535"
+    else Right SshConfig
+      { scHost       = sshHost
+      , scUser       = sshUser
+      , scPort       = port
+      , scKey        = key
+      , scKnownHosts = execKnownHostsPath paths
+      , scWorkspace  = wsPath
+      }
 
 -- | Handle @PUT \/api\/machines\/default@ — set or clear the default machine.
 -- Body: @{"name": "linux-builder"}@ or @{"name": null}@. Validates the name
@@ -5614,6 +5777,28 @@ handleSecretDelete deps name = do
 data KeyKind = KeyUnencrypted | KeyEncrypted
   deriving stock (Eq, Show)
 
+-- | Why a key could not be settled. 'NeedsPassphrase' is the one case the
+-- client must react to by asking the human something, so it is distinguished
+-- rather than being folded into the message text.
+data KeyRefusal = NeedsPassphrase Text | KeyRefused Text
+  deriving stock (Eq, Show)
+
+keyRefusalMessage :: KeyRefusal -> Text
+keyRefusalMessage = \case
+  NeedsPassphrase msg -> msg
+  KeyRefused msg      -> msg
+
+keyRefusalCode :: KeyRefusal -> ApiErrorCode
+keyRefusalCode = \case
+  NeedsPassphrase _ -> ErrKeyPassphraseRequired
+  KeyRefused _      -> ErrBadRequest
+
+-- | The HTTP reply for a key that could not be settled. 400 either way; the
+-- code is what tells the client whether to ask the human for a passphrase.
+keyRefusalResponse :: KeyRefusal -> IO Response
+keyRefusalResponse kr = pure (jsonLBS status400 (A.encode
+  (apiErrorJson (keyRefusalCode kr) (keyRefusalMessage kr))))
+
 classifyKeyFile :: FilePath -> IO (Either Text KeyKind)
 classifyKeyFile path = do
   isFile <- doesFileExist path
@@ -5658,7 +5843,7 @@ resolveMachineKeyOnSave
   -> MachineName               -- ^ already validated by 'validateMachineInput'
   -> Maybe FilePath            -- ^ the @key@ field as sent
   -> Maybe Text                -- ^ a passphrase supplied by the human, if any
-  -> IO (Either Text (Maybe FilePath))
+  -> IO (Either KeyRefusal (Maybe FilePath))
 resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
   case mRaw of
     -- Absent: no key. Today's behaviour, exactly.
@@ -5667,11 +5852,11 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
       | isBlankKey raw -> generate
       | otherwise ->
           case normalizeKeyPath raw of
-            Left why -> pure (Left ("key is not usable: " <> why))
+            Left why -> pure (Left (KeyRefused ("key is not usable: " <> why)))
             Right path -> do
               kind <- classifyKeyFile path
               case kind of
-                Left why -> pure (Left ("key \"" <> T.pack path <> "\" is " <> why))
+                Left why -> pure (Left (KeyRefused ("key \"" <> T.pack path <> "\" is " <> why)))
                 Right KeyUnencrypted -> pure (Right (Just path))
                 Right KeyEncrypted -> storeSuppliedPass path
   where
@@ -5682,7 +5867,7 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
     withVault act = do
       stored <- readIORef (vrHandleRef (adVault deps))
       case stored of
-        Nothing -> pure (Left vaultClosedMsg)
+        Nothing -> pure (Left (KeyRefused vaultClosedMsg))
         Just vh -> act vh
 
     -- A supplied encrypted key: the human typed its passphrase at save time.
@@ -5692,13 +5877,15 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
         withVault $ \vh -> do
           ePut <- vhPut vh (machinePassphraseVaultKey name) (TE.encodeUtf8 pass)
           pure $ case ePut of
-            Left _   -> Left vaultClosedMsg
+            Left _   -> Left (KeyRefused vaultClosedMsg)
             Right () -> Right (Just path)
       -- An encrypted key with no passphrase cannot be used by Seal, ever.
       -- Refusing here, rather than saving and failing at connect time, is the
-      -- whole point of prompting at save time.
-      _ -> pure (Left ("key \"" <> T.pack path
-                    <> "\" is encrypted; its passphrase is required"))
+      -- whole point of prompting at save time. The refusal is tagged so the
+      -- client can tell "ask the human for a passphrase" apart from any other
+      -- 400 without matching on this sentence.
+      _ -> pure (Left (NeedsPassphrase
+                        ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
 
     -- Generate. This is a port of 'generateDeployKey' — same random passphrase,
     -- same @vhPut@, same @ssh-keygen -N@, same @.pub@ read-back. Only the
@@ -5708,7 +5895,7 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
       eGen <- generateDeployKey vh (machinePassphraseVaultKey name) keyfile
                                 (machineNameText name)
       pure $ case eGen of
-        Left why   -> Left ("could not generate a key: " <> why)
+        Left why   -> Left (KeyRefused ("could not generate a key: " <> why))
         Right _pub -> Right (Just keyfile)
 
 -- | The public half of a machine's key, for display. 'Nothing' when the machine

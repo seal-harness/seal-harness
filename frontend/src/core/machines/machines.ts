@@ -1,7 +1,7 @@
 import type { Result } from '../api/client'
 import {
-  createMachine, deleteMachine, getMachine, listMachines, setDefaultMachine, updateMachine,
-  type Machine, type MachineDetail, type MachinePatch, type NewMachineBody,
+  createMachine, deleteMachine, getMachine, listMachines, setDefaultMachine, testMachine as apiTestMachine, updateMachine,
+  type ConnectionTest, type Machine, type MachineDetail, type MachinePatch, type NewMachineBody, type TestMachineBody,
 } from '../api/machines'
 import type { Ports } from '../ports'
 import { createItemList } from '../settings/list'
@@ -166,6 +166,18 @@ export function createMachinesPage(ports: Ports) {
       return r
     },
     makeDefault: async (name: string): Promise<Result<null>> => after(await setDefaultMachine(ports, name)),
+    /**
+     * Reach the machine and learn what it is running. The result is reported to
+     * the caller rather than stored: a test is evidence for a decision the
+     * person is making right now, not a durable fact about the page. The
+     * discovered OS *is* stored, by the gateway, on the machine.
+     */
+    async test(name: string, keyPassphrase?: string, body?: TestMachineBody): Promise<Result<ConnectionTest>> {
+      const r = await apiTestMachine(ports, name, keyPassphrase, body)
+      // A test can change the recorded OS, so re-read the list either way.
+      await list.reload()
+      return r
+    },
   }
 }
 

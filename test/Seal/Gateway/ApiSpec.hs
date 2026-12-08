@@ -9009,6 +9009,73 @@ spec = describe "Seal.Gateway.API" $ do
         (A.decode body :: Maybe A.Value) `shouldSatisfy` maybe False (\v ->
           "not a usable" `T.isInfixOf` T.pack (show v))
 
+    it "refuses an encrypted key with no passphrase, using a code the client can act on" $
+      withMachineEnv Nothing $ \app -> do
+        -- An encrypted key we can make on the spot, so the test does not depend
+        -- on one being present in the environment.
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        withSystemTempDirectory "seal-enc-key" $ \tmp -> do
+          let enc = tmp </> "seal-test-enc-key"
+          _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+          req <- testPost ["api", "machines"] (A.encode (A.object
+            [ "name" .= ("enckey" :: T.Text)
+            , "host" .= ("b.example.com" :: T.Text)
+            , "user" .= ("seal" :: T.Text)
+            , "workspace" .= ("/srv/w" :: T.Text)
+            , "key" .= T.pack enc
+            ]))
+          (status, body) <- runAppBody app req
+          status `shouldBe` 400
+          -- The code, not the sentence: the client asks for a passphrase on this.
+          case A.decode body :: Maybe A.Value of
+            Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "key_passphrase_required")
+            other -> expectationFailure ("expected object, got " <> show other)
+
+    it "a passphrase retry with an unchanged key field actually stores the passphrase" $
+      withSystemTempDirectory "seal-machine-pass" $ \tmp -> do
+        -- The loop this guards: the operator answers the passphrase prompt
+        -- without editing the key field, so the patch carries key_passphrase but
+        -- no key. The update path used to short-circuit on the absent key field
+        -- and drop the answer, and the prompt came back forever.
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime []
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        -- Store the machine with a non-encrypted key first (so the key field is
+        -- not the thing being edited on the retry), then retry with only the
+        -- passphrase for the encrypted path.
+        TIO.writeFile (homeDir </> "machines.toml") (T.unlines
+          [ "[machines.pass]"
+          , "host = \"b.example.com\""
+          , "user = \"seal\""
+          , "workspace = \"/srv/w\""
+          , "key = \"" <> T.pack enc <> "\""
+          ])
+        req <- testPut ["api", "machines", "pass"] (A.encode (A.object
+          [ "key_passphrase" .= ("hunter2" :: T.Text) ]))
+        status <- runAppStatus (apiApp deps) req
+        status `shouldBe` 200
+        mh <- readIORef (vrHandleRef vaultRuntime)
+        case mh of
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+          Just vh -> do
+            ePass <- vhGet vh "machine-key-passphrase:pass"
+            ePass `shouldBe` Right "hunter2"
+
     it "creates a machine with no key field at all (today's behaviour)" $
       withMachineEnv Nothing $ \app -> do
         req <- testPost ["api", "machines"] (A.encode (A.object

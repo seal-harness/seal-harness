@@ -1,9 +1,58 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
-import type { Machine } from '../../core/api/machines'
-import type { MachineForm } from '../../core/machines/machines'
+import type { ConnectionTest, Machine, TestMachineBody } from '../../core/api/machines'
+import type { MachineForm, MachinesPage } from '../../core/machines/machines'
 import { useStore } from '../bind/core'
+
+/**
+ * Test connection: reach the machine and report what was found. Its own action
+ * with its own result, never part of Save — a test changes nothing about the
+ * machine's settings (the gateway does record the OS it discovers, and the list
+ * is re-read afterwards).
+ */
+export function TestConnection({ page, name, disabled, onTested, body }: {
+  page: MachinesPage; name: string; disabled?: boolean
+  /**
+   * The fields to reach, when they are not saved yet. The Add machine form
+   * tests what is about to be added, not what happens to be on disk.
+   */
+  body?: TestMachineBody
+  /** Called with the result so a caller can gate something on success. */
+  onTested?: (r: Result<ConnectionTest>) => void
+}) {
+  // The action is created once, so it must not capture the first render's props:
+  // `onTested` closes over the form as it was typed at mount, and a caller that
+  // gates on the result would compare against a stale value. Keep the latest in
+  // a ref and call through it.
+  const latest = useRef({ page, name, body, onTested })
+  latest.current = { page, name, body, onTested }
+  const [test] = useState(() => createAction(async (_arg: undefined) => {
+    const { page, name, body, onTested } = latest.current
+    const r = await page.test(name, undefined, body)
+    onTested?.(r)
+    return r.ok && r.value.ok ? r : { ok: false as const, error: { kind: 'refused' as const, message: r.ok ? (r.value.error ?? 'The machine did not answer.') : r.error.message } }
+  }))
+  const state = useStore(test)
+  const busy = state.phase === 'pending'
+  return (
+    <div className="col-4">
+      <div className="row-12">
+        <button type="button" className="btn" disabled={disabled || busy} onClick={() => void test.start(undefined)}>
+          {busy ? 'Testing…' : 'Test connection'}
+        </button>
+        <span className="hint" role="status" id={`mTest${name}`}>
+          {busy ? 'Reaching the machine. This can take a few seconds.'
+            : state.phase === 'done' ? 'The machine answered.'
+            : state.phase === 'refused' || state.phase === 'failed' ? `Not connected: ${state.error.message}`
+            : state.phase === 'unknown' ? 'No answer in time, so whether it connected is not known.'
+            : ''}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 
 /** The form's text-valued fields. 'key' is excluded: it has its own control. */
 type StringField = 'host' | 'user' | 'port' | 'workspace'

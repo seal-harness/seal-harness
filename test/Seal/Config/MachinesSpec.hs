@@ -78,7 +78,7 @@ machinesSpec = do
           { mfcHost = Just "builder.example.com"
           , mfcUser = Just "seal"
           , mfcPort = Just 22
-          , mfcIdentity = Nothing, mfcKey = Nothing
+          , mfcIdentity = Nothing, mfcKey = Nothing, mfcOs = Nothing
           , mfcWorkspace = Just "/srv/seal/workspace"
           }
 
@@ -260,7 +260,7 @@ machinesSpec = do
     it "every resolved MtSsh has a non-loopback host" $
       property $ \(Positive (n :: Int)) ->
         let host = "host" <> T.pack (show (n `mod` 1000)) <> ".example.com"
-            m = MachineFileConfig (Just host) (Just "u") (Just 22) Nothing Nothing (Just "/w")
+            m = MachineFileConfig (Just host) (Just "u") (Just 22) Nothing Nothing Nothing (Just "/w")
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in case Map.lookup (machineName "m") (regMachines reg) of
@@ -275,7 +275,7 @@ machinesSpec = do
     it "a rejected machine never appears in regMachines" $
       property $ \(bad :: String) ->
         let h = T.pack (take 40 bad)
-            m = MachineFileConfig (Just h) (Just "u") (Just 22) Nothing Nothing Nothing
+            m = MachineFileConfig (Just h) (Just "u") (Just 22) Nothing Nothing Nothing Nothing
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in Map.member (machineName "m") (regMachines reg) === not (Map.member (machineName "m") (regRejected reg))
@@ -405,7 +405,7 @@ machineFixture = MachineFileConfig
   , mfcUser = Just "seal"
   , mfcPort = Just 22
   , mfcIdentity = Nothing
-  , mfcKey = Nothing
+  , mfcKey = Nothing, mfcOs = Nothing
   , mfcWorkspace = Just "/srv/seal/workspace"
   }
 
@@ -495,7 +495,7 @@ specIO = describe "Seal.Config.Machines (file IO)" $ do
                     { mcDefault = Just "builder"
                     , mcMachines = Map.fromList
                         [ ("builder", MachineFileConfig (Just "b.example.com")
-                                        (Just "seal") (Just 22) Nothing Nothing (Just "/srv/w")) ]
+                                        (Just "seal") (Just 22) Nothing Nothing Nothing (Just "/srv/w")) ]
                     }
         saved <- saveMachinesConfig paths cfg
         saved `shouldBe` Right ()

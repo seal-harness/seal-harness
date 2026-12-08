@@ -1,6 +1,6 @@
 import { arr, bool, nullable, num, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
-import { request, type Result } from './client'
+import { request, TEST_DEADLINE_MS, type Result } from './client'
 
 /**
  * One machine as Seal lists it. `local` is this machine; it has no host,
@@ -33,6 +33,8 @@ export type MachineDetail = {
   key: string | null
   /** The PUBLIC half of a Seal-generated key, for pasting into authorized_keys. Never the private key. */
   keyPublic: string | null
+  /** The operating system Test connection discovered, such as `linux`. Null until a test has run. */
+  os: string | null
 }
 
 const machine: Decoder<Machine> = (v, at) => {
@@ -54,11 +56,11 @@ const list: Decoder<MachineList> = (v, at) => {
 const detail: Decoder<MachineDetail> = (v, at) => {
   const w = obj({
     name: str, host: str, user: str, port: num, workspace: str, is_default: bool, is_local: bool,
-    key: nullable(str), key_public: nullable(str),
+    key: nullable(str), key_public: nullable(str), os: nullable(str),
   })(v, at)
   return {
     name: w.name, host: w.host, user: w.user, port: w.port, workspace: w.workspace,
-    isDefault: w.is_default, isLocal: w.is_local, key: w.key, keyPublic: w.key_public,
+    isDefault: w.is_default, isLocal: w.is_local, key: w.key, keyPublic: w.key_public, os: w.os,
   }
 }
 
@@ -94,6 +96,27 @@ export const updateMachine = (ports: Ports, name: string, patch: MachinePatch): 
 
 export const deleteMachine = (ports: Ports, name: string): Promise<Result<null>> =>
   request(ports, { method: 'DELETE', path: path(name) }, () => null)
+
+/** What a connection test found. `ok` means a command actually ran on the machine. */
+export type ConnectionTest = { ok: boolean; os: string | null; error: string | null }
+
+/**
+ * Reach the machine and find out what it is running. Can take a while — the
+ * gateway waits on ssh — so this gets a longer deadline than an ordinary call.
+ */
+/** What to reach, for a machine that has not been saved yet. */
+export type TestMachineBody = Omit<NewMachineBody, 'name'>
+
+export const testMachine = (ports: Ports, name: string, keyPassphrase?: string, body?: TestMachineBody): Promise<Result<ConnectionTest>> =>
+  request(
+    ports,
+    { method: 'POST', path: `${path(name)}/test`, body: { ...body, ...(keyPassphrase ? { key_passphrase: keyPassphrase } : {}) } },
+    (v, at) => {
+      const w = obj({ ok: bool, os: nullable(str), error: nullable(str) })(v, at)
+      return { ok: w.ok, os: w.os, error: w.error }
+    },
+    TEST_DEADLINE_MS,
+  )
 
 /** New sessions run on `name` when none is chosen. */
 export const setDefaultMachine = (ports: Ports, name: string): Promise<Result<null>> =>

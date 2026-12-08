@@ -8,7 +8,7 @@ import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Warn } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineDefault, MachineFields } from './MachineFields'
+import { MachineDefault, MachineFields, TestConnection } from './MachineFields'
 
 /** The form as far as the list knows it, until the stored machine is read. */
 const formOfSummary = (m: Machine): MachineForm => ({
@@ -161,8 +161,10 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
     setAt(ports.clock.now())
     if (r.ok) { reset(r.value); return r }
     // Seal refuses an encrypted key with no passphrase. That is a question for
-    // the human, not an error: ask once, then retry with the answer.
-    if (/passphrase is required/i.test(r.error.message)) setPassphraseAsked(true)
+    // the human, not an error: ask, then retry with the answer. The test is on
+    // the error CODE, not on an English sentence — a message-based match would
+    // silently stop working the first time anyone reworded the refusal.
+    if (r.error.code === 'key_passphrase_required') setPassphraseAsked(true)
     return r
   }))
   const [remove] = useState(() => createAction(async () => {
@@ -186,6 +188,13 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
       <div className="editor-body">
         <div className="editor-form">
           {m.selectable ? null : <Unusable reason={m.reason} />}
+          {stored?.os
+            ? <div className="field">
+                <span className="t-label">Operating system</span>
+                <span className="muted mono">{stored.os}</span>
+                <span className="hint">Found by Test connection. Seal records it so it can be used without asking the machine again.</span>
+              </div>
+            : null}
           {readError ? (
             <div className="row-12" role="alert">
               <span className="bad">Its settings could not be read: {readError.message}</span>
@@ -213,10 +222,12 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             }}
           />
           {stored?.keyPublic ? <PublicKey pub={stored.keyPublic} /> : null}
+          <TestConnection page={page} name={m.name} disabled={stored === null} />
           <MachineDefault machine={m} onMake={() => page.makeDefault(m.name)} />
         </div>
       </div>
       {passphraseAsked ? (
+        <div className="editor-notice">
         <PassphrasePrompt
           busy={saving.phase === 'pending'}
           onCancel={() => setPassphraseAsked(false)}
@@ -225,6 +236,7 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             void save.start({ ...form, keyPassphrase: pass } as MachineForm)
           }}
         />
+        </div>
       ) : null}
       <SaveFailed state={saving} at={at} />
       <SaveFailed state={removing} at={at} title="The machine was not deleted" revert={false} />

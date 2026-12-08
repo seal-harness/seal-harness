@@ -166,6 +166,11 @@ data MachineFileConfig = MachineFileConfig
   , mfcKey       :: Maybe FilePath
     -- ^ @Just ""@ means "generate"; @Just "/path"@ means "use this, or generate
     -- if it is absent"; 'Nothing' means "no key configured".
+  , mfcOs        :: Maybe Text
+    -- ^ The operating system, as discovered by Test connection. Never asked of
+    -- the operator and never hand-written: it is a recorded observation, so a
+    -- stale value means a machine was reinstalled, not that someone typed it
+    -- wrong. Advisory only — nothing refuses to run because of it.
   , mfcWorkspace :: Maybe Text
   } deriving stock (Eq, Show)
 
@@ -233,6 +238,7 @@ machineFileCodec = MachineFileConfig
   <*> Toml.dioptional (Toml.int "port")        .= mfcPort
   <*> Toml.dioptional (Toml.string "identity") .= mfcIdentity
   <*> Toml.dioptional (Toml.string "key")      .= mfcKey
+  <*> Toml.dioptional (Toml.text "os")         .= mfcOs
   <*> Toml.dioptional (Toml.text "workspace")  .= mfcWorkspace
 
 -- ---------------------------------------------------------------------------

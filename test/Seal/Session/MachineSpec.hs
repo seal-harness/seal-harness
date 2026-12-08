@@ -172,7 +172,7 @@ goodFile = MachineFileConfig
   , mfcUser = Just "seal"
   , mfcPort = Just 22
   , mfcIdentity = Nothing
-  , mfcKey = Nothing
+  , mfcKey = Nothing, mfcOs = Nothing
   , mfcWorkspace = Just "/srv/seal/workspace"
   }
 

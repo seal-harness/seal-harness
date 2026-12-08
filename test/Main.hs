@@ -66,6 +66,7 @@ import qualified Seal.Tools.Exec.HardenedBuildSpec
 import qualified Seal.Tools.Exec.ExecErrorMappingSpec
 import qualified Seal.Tools.Exec.SelfKeyGuardSpec
 import qualified Seal.Tools.Exec.LogRedactionSpec
+import qualified Seal.Tools.Exec.MachineProbeSpec
 import qualified Seal.Tools.Exec.RemoteSpec
 import qualified Seal.Tools.Exec.FileExplorerSpec
 import qualified Seal.Tools.ArgsSpec
@@ -349,6 +350,7 @@ specs = do
   Seal.Tools.Exec.ExecErrorMappingSpec.spec
   Seal.Tools.Exec.SelfKeyGuardSpec.spec
   Seal.Tools.Exec.LogRedactionSpec.spec
+  Seal.Tools.Exec.MachineProbeSpec.spec
   Seal.Tools.Exec.RemoteSpec.spec
   Seal.Tools.ArgsSpec.spec
   Seal.Tools.Ssh.AgentSpec.spec

@@ -71,8 +71,12 @@ it('Make a key in the Add machine form asks Seal to make one, and saving sends i
   // string that the body builder dropped. Both failures were silent.
   const s = portsAnswering((req: HttpRequest) => {
     if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
-    if (req.method === 'POST') {
-      return { status: 201, body: { name: 'nv', host: 'h.example.test', user: 'seal', port: 22, workspace: '/srv', is_default: false, is_local: false, key: '/home/me/.seal/keys/machines/nv', key_public: 'ssh-ed25519 AAAAnv' } }
+    if (req.method === 'POST' && req.path === '/api/machines/nv/test') {
+      // The test carries the fields that are not saved yet.
+      return { status: 200, body: { ok: true, os: 'linux', error: null } }
+    }
+    if (req.method === 'POST' && req.path === '/api/machines') {
+      return { status: 201, body: { name: 'nv', host: 'h.example.test', user: 'seal', port: 22, workspace: '/srv', is_default: false, is_local: false, key: '/home/me/.seal/keys/machines/nv', key_public: 'ssh-ed25519 AAAAnv', os: 'linux' } }
     }
     return null
   })
@@ -88,10 +92,20 @@ it('Make a key in the Add machine form asks Seal to make one, and saving sends i
   expect(screen.getByLabelText('Key')).toBeDisabled()
   expect(screen.getByText(/Seal will make a key when you save/)).toBeInTheDocument()
 
+  // A machine Seal has not reached cannot be added.
+  expect(screen.getByRole('button', { name: 'Add machine' })).toBeDisabled()
+  expect(screen.getByText(/Test the connection first/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add machine' })).toBeEnabled())
+  // The test reached the machine Seal is about to add, with the unsaved fields.
+  expect(s.seen.find((r) => r.path === '/api/machines/nv/test')).toMatchObject({
+    body: { host: 'h.example.test', user: 'seal', workspace: '/srv', key: '' },
+  })
+
   fireEvent.click(screen.getByRole('button', { name: 'Add machine' }))
   // The form closes on success (onTyped(false)); what matters here is the body.
-  await waitFor(() => expect(s.seen.some((r) => r.method === 'POST')).toBe(true))
-  expect(s.seen.find((r) => r.method === 'POST')).toMatchObject({
+  await waitFor(() => expect(s.seen.some((r) => r.path === '/api/machines' && r.method === 'POST')).toBe(true))
+  expect(s.seen.find((r) => r.path === '/api/machines' && r.method === 'POST')).toMatchObject({
     path: '/api/machines',
     body: { name: 'nv', host: 'h.example.test', user: 'seal', workspace: '/srv', key: '' },
   })

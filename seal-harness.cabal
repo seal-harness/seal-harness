@@ -221,6 +221,7 @@ library
         Seal.Config.Migrate
         Seal.Config.Machines
         Seal.Tools.Exec.Machine
+        Seal.Tools.Exec.MachineProbe
         Seal.ISA.Ops.Machine
         Seal.Config.Paths
         Seal.Config.Security
@@ -740,6 +741,7 @@ test-suite tests
          Seal.ISA.Ops.MachineSchemaSpec
          Seal.ISA.Ops.MachinePromptSpec
          Seal.Gateway.MachineDisplaySpec
+         Seal.Tools.Exec.MachineProbeSpec
          Seal.Tools.Exec.RemoteSpec
           Seal.Tools.ArgsSpec
           Seal.Tools.Exec.CapabilityScopingFailSpec

@@ -69,13 +69,13 @@ it('a named key file is sent as given, and clears any generate request', () => {
 })
 
 it('asking for a key counts as a change, and reverting is not', () => {
-  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null }
+  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null, os: null }
   expect(machineChanged(d, { ...formOfMachine(d), generateKey: true })).toBe(true)
   expect(machineChanged(d, formOfMachine(d))).toBe(false)
 })
 
 it('a form is changed only when it says something other than what is stored', () => {
-  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null }
+  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null, os: null }
   expect(formOfMachine(d)).toEqual({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w', key: '' })
   expect(machineChanged(d, formOfMachine(d))).toBe(false)
   expect(machineChanged(d, { ...formOfMachine(d), port: '' })).toBe(false)
