@@ -12,7 +12,7 @@ test('a session in the list and a top-bar area open on their own in a new tab', 
   expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: word } })).ok()).toBe(true)
   await page.goto('/')
 
-  const row = page.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: new RegExp(word) })
+  const row = page.getByRole('navigation', { name: 'Sessions' }).getByRole('link').filter({ hasText: word })
   const rowHref = await row.getAttribute('href')
   expect(rowHref).toBe(`/sessions/${encodeURIComponent(id)}`)
   const settings = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' })
@@ -21,7 +21,7 @@ test('a session in the list and a top-bar area open on their own in a new tab', 
   // The address alone, in a fresh tab, brings up the session.
   const tab = await context.newPage()
   await tab.goto(rowHref!)
-  await expect(tab.getByRole('navigation', { name: 'Sessions' }).getByRole('link', { name: new RegExp(word) })).toHaveAttribute('aria-current', 'page')
+  await expect(tab.getByRole('navigation', { name: 'Sessions' }).locator('.srow[aria-current=page]')).toContainText(word)
   await expect(tab.getByRole('region', { name: 'Messages' })).toContainText(word)
   await tab.close()
 

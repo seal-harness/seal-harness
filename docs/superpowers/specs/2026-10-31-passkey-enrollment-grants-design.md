@@ -376,10 +376,17 @@ Minted --options--> Bound(c) --verify success--> Consumed
   restart. The handle caches only *session* grants.
 - **Reaping** happens on enrollment paths, on minting, at boot, and on
   `--cancel`. Never on `GET /api/auth/status`, which is public and polled.
-- **Boot never clobbers.** `serve` mints only when no unexpired grant is
-  outstanding; otherwise it preserves it and the banner prints `minted_via` +
-  remaining TTL + "paste the token you were given, or run `seal access-control
-  enroll --force`".
+- **Boot never clobbers … while a credential is enrolled.** `serve` mints only
+  when no unexpired grant is outstanding; otherwise it preserves it and the
+  banner prints `minted_via` + remaining TTL + "paste the token you were given,
+  or run `seal access-control enroll --force`".
+  *Amended 2026-12-07 (issue #417):* with **nothing enrolled** a live grant is
+  replaced instead. Only the digest is stored, so a code that scrolled past is
+  unrecoverable, and there is no credential whose assertion could authorize a
+  new one — preserving left the operator a gateway they could not enroll into,
+  which is what a restart mid-setup produced. With any credential present the
+  rule above is unchanged: preserving is what stops a restart invalidating a
+  token the operator holds.
 - A failed verify leaves a CLI grant live and unbound and an assertion grant
   consumed.
 
@@ -821,8 +828,11 @@ Stale line numbers from rev 3/4 corrected: `X-Seal-Setup-Token` at
 8. **Cross-process freshness:** a grant written by a separate process is honoured
    by a live handle with no restart (this is the test that would have caught the
    cached-grant failure mode).
-9. **Boot does not clobber:** an unexpired grant present at startup is preserved,
-   and the banner prints its `minted_via` and remaining TTL instead of a new token.
+9. **Boot does not clobber a grant it can afford to keep:** an unexpired grant
+   present at startup is preserved *when a credential is enrolled*, and the
+   banner prints its `minted_via` and remaining TTL instead of a new token. With
+   nothing enrolled a fresh grant is minted and printed on every boot (issue
+   #417, §7.3 amendment).
 10. A cancelled ceremony leaves a CLI grant live and an assertion grant consumed.
 11. **`test/Seal/Gateway/AccessControlSpec.hs` is the harness** (not
     `ApiTestHarness`, which wraps `apiApp`; auth routes are applied outside it at
