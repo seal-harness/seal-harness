@@ -19,9 +19,12 @@ module Seal.ISA.Ops.Session
   , sessionListOp
   , sessionSearchOp
   , sessionGetOp
+    -- * Session send
+  , SessionSendDeps (..)
+  , sessionSendOp
   ) where
 
-import Control.Monad (join)
+import Control.Monad (join, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson
   ( Value (..), object, withObject, (.:), (.:?), (.=) )
@@ -47,7 +50,8 @@ import Seal.Config.Paths
 import Seal.Core.Paging
   ( Page (..), PageParams (..), clamp, paginate, paginateDesc, windowSize )
 import Seal.Core.Types
-  ( OpName (..), SessionId, TrustLevel (..), mkSessionId, sessionIdText )
+  ( OpName (..), SessionId, TrustLevel (..), mkSessionId, sessionIdText
+  , SendMode (..), SendPlainOutcome (..) )
 import Seal.Handles.Transcript (redactMessages)
 import Seal.ISA.Opcode
 import Seal.ISA.Registry (secretOpcodes)
@@ -1074,3 +1078,149 @@ renderAroundPageFooter displayOffset count total
           <> " for an earlier window" | before > 0 ]
         <> [ "around_index=" <> T.pack (show windowEnd)
                <> " for a later window" | after > 0 ]
+
+-- ---------------------------------------------------------------------------
+-- SESSION_SEND
+-- ---------------------------------------------------------------------------
+
+-- | Dependencies for @SESSION_SEND@. The callback writes a user message
+-- to the target session, starts (or queues) a turn, ensures a tab, and
+-- returns the outcome. 'Nothing' in test wirings without send plumbing.
+newtype SessionSendDeps = SessionSendDeps
+  { ssdSend :: Maybe (SessionId -> Text -> SendMode -> IO SendPlainOutcome)
+  }
+
+-- | Refusal message for a session attempting to send to itself. Sending to
+-- yourself creates a re-entrancy hazard — the message would be processed
+-- while the send is still in flight.
+selfSendRefusal :: Text
+selfSendRefusal =
+  T.concat
+    [ "cannot send a message to the current session: a session sending to "
+    , "itself creates a re-entrancy hazard. Use SESSION_MANAGE action=list "
+    , "or search to find other sessions."
+    ]
+
+-- | Refusal message for a session attempting to send to an ancestor.
+-- Sending to an ancestor can create a feedback loop.
+ancestorSendRefusal :: SessionId -> Text
+ancestorSendRefusal sid =
+  T.concat
+    [ "cannot send a message to an ancestor session ("
+    , sessionIdText sid
+    , " is in this session's lineage): sending to an ancestor can create a "
+    , "feedback loop. Use SESSION_MANAGE action=list or search for unrelated "
+    , "sessions."
+    ]
+
+-- | The maximum message size accepted by @SESSION_SEND@, in UTF-8 bytes.
+-- Prevents an agent from sending arbitrarily large messages that could
+-- exhaust the target session's context window.
+sendMessageByteLimit :: Int
+sendMessageByteLimit = 102400  -- 100 KiB
+
+-- | Parse and validate the @mode@ field. @\"answer\"@ maps to
+-- 'SendAnswersQuestion'; anything else (i.e. @\"queue\"@, already
+-- validated by authorization) maps to 'SendQueued'.
+parseSendModeField :: Value -> SendMode
+parseSendModeField v =
+  case textField v "mode" of
+    Just "answer" -> SendAnswersQuestion
+    _              -> SendQueued
+
+-- | Authorize @SESSION_SEND@: validate @session_id@, @message@, and @mode@.
+-- Pure — no side effects, no callback invocation.
+authorizeSend :: Value -> Either Text ()
+authorizeSend v = do
+  -- session_id must be present and parseable
+  sidText <- maybe (Left "SESSION_SEND requires {session_id:string}") Right
+               (textField v "session_id")
+  case mkSessionId (T.strip sidText) of
+    Left e  -> Left ("SESSION_SEND: invalid session_id: " <> e)
+    Right _ -> Right ()
+  -- message must be present and non-empty after trim
+  msg <- maybe (Left "SESSION_SEND requires {message:string}") Right
+          (textField v "message")
+  when (T.null (T.strip msg)) $
+    Left "SESSION_SEND: message must be non-empty."
+  -- message must not exceed the byte limit
+  let msgBytes = BS.length (TE.encodeUtf8 msg)
+  when (msgBytes > sendMessageByteLimit) $
+    Left "SESSION_SEND: message exceeds the 100 KiB limit."
+  -- mode must be valid if present
+  case textField v "mode" of
+    Nothing -> Right ()
+    Just m | m `elem` ["queue", "answer"] -> Right ()
+           | otherwise -> Left "SESSION_SEND: mode must be \"queue\" or \"answer\"."
+
+-- | SESSION_SEND: send a plain text message to an existing session by id.
+-- The target session's harness loop wakes (if stopped) or queues the
+-- message (if running). A frontend tab is created unless the session is
+-- archived. Returns immediately — does not block on turn completion.
+sessionSendOp :: [SessionId] -> SessionSendDeps -> Opcode
+sessionSendOp lineage sendDeps = TrustedOpcode
+  { toName = OpName "SESSION_SEND"
+  , toTrust = Trusted
+  , toDesc = T.unlines
+      [ "Send a plain text message to an existing session by id. The target session's"
+      , "harness loop wakes (if stopped) or queues the message (if running), exactly as"
+      , "if the operator typed it in the web UI. A frontend tab is created for the"
+      , "target session unless it is archived. Returns immediately — does not block on"
+      , "turn completion. Cannot send to the current session or any ancestor (lineage"
+      , "guard). No slash commands — the message is always treated as plain text."
+      ]
+  , toInSchema = object
+      [ "type" .= ("object" :: Text)
+      , "properties" .= object
+          [ fromText "session_id" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("The session to send to. Cannot be the current session or an ancestor." :: Text)
+              ]
+          , fromText "message" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("The plain text message to send. Must be non-empty, max 100 KiB (UTF-8 bytes)." :: Text)
+              ]
+          , fromText "mode" .= object
+              [ "type" .= ("string" :: Text)
+              , "enum" .= (["queue", "answer"] :: [Text])
+              , "description" .= ("How to deliver the message. \"queue\" (default) starts a turn (or queues behind a running one); \"answer\" first offers the text as the answer to a pending ASK_HUMAN question, starting a turn only if there is none." :: Text)
+              ]
+          ]
+      , "required" .= (["session_id", "message"] :: [Text])
+      ]
+  , toOutSchema = object []
+  , toAuthorize = authorizeSend
+  , toBlocking = False
+  , toRun = \_ v -> do
+      let mSidText = textField v "session_id"
+          msg = fromMaybe "" (textField v "message")
+          mode = parseSendModeField v
+      case mSidText >>= either (const Nothing) Just . mkSessionId . T.strip of
+        Nothing -> pure (OpResult [TrpText "invalid session id"] True (object []))
+        Just sid
+          | case lineage of self : _ -> sid == self; _ -> False -> pure (OpResult
+              [TrpText selfSendRefusal] True
+              (object ["session_id" .= sessionIdText sid, "self_send" .= True, "outcome" .= ("refused" :: Text)]))
+          | sid `elem` lineage -> pure (OpResult
+              [TrpText (ancestorSendRefusal sid)] True
+              (object ["session_id" .= sessionIdText sid, "ancestor_send" .= True, "outcome" .= ("refused" :: Text)]))
+          | otherwise -> case ssdSend sendDeps of
+              Nothing -> pure (OpResult
+                [TrpText "SESSION_SEND is not available in this wiring."] True
+                (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
+              Just sendFn -> do
+                result <- liftIO (sendFn sid msg mode)
+                let (errFlag, bodyText, outcomeTag :: Text) = case result of
+                      SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
+                      SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
+                      SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
+                      SPOError e    -> (True, e, "error")
+                pure (OpResult
+                  [TrpText bodyText]
+                  errFlag
+                  (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
+  }
+  where
+    sendModeText :: SendMode -> Text
+    sendModeText SendAnswersQuestion = "answer"
+    sendModeText SendQueued          = "queue"
