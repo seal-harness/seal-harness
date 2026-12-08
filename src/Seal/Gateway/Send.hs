@@ -92,7 +92,7 @@ import Seal.Core.TurnEngine
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.ChannelKind (channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
+import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText, SendMode (..))
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
   ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..), QuestionOption (..)
@@ -748,14 +748,6 @@ parseSendAttachments body = case A.decode body :: Maybe Value of
   where
     asId (A.String t) = Right t
     asId _ = Left "attachments must be a list of attachment ids"
-
--- | Whether a plain message may answer the session's open question.
-data SendMode
-  = SendAnswersQuestion
-    -- ^ An open ordinary question takes the text first (the default).
-  | SendQueued
-    -- ^ The text is never offered to a question; it always starts a turn.
-  deriving stock (Eq, Show)
 
 -- | Read the optional @mode@ of a POST /send body: @"queue"@ is
 -- 'SendQueued'; anything else, or none, is the default.

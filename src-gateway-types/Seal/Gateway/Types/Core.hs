@@ -21,6 +21,8 @@ module Seal.Gateway.Types.Core
   , mkSystemSessionId
   , sessionIdText
   , isValidSessionId
+  , SendMode (..)
+  , SendPlainOutcome (..)
   ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -79,3 +81,23 @@ mkSystemSessionId t
 
 sessionIdText :: SessionId -> Text
 sessionIdText (SessionId t) = t
+
+-- | Whether a plain message may answer the session's open question.
+-- @SendAnswersQuestion@ (the web default) offers the text as the answer
+-- to a pending 'ASK_HUMAN' first; @SendQueued@ always starts a turn.
+data SendMode
+  = SendAnswersQuestion
+  | SendQueued
+  deriving stock (Eq, Show)
+
+-- | The outcome of a plain-text send (no slash commands, no attachments).
+-- Used by the @SESSION_SEND@ opcode's callback. The full web-path
+-- 'SendOutcome' (in 'Seal.Gateway.Send') is a superset that also covers
+-- slash-command output and attachment errors; this slim type avoids
+-- pulling gateway types into the ISA layer.
+data SendPlainOutcome
+  = SPOStarted        -- ^ turn started immediately (session was idle)
+  | SPOQueued         -- ^ message queued behind a running turn
+  | SPOAnswered Text  -- ^ consumed as answer to a pending question
+  | SPOError Text     -- ^ send failed (e.g. session not found)
+  deriving stock (Eq, Show)
