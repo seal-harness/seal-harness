@@ -1195,30 +1195,35 @@ sessionSendOp lineage sendDeps = TrustedOpcode
       let mSidText = textField v "session_id"
           msg = fromMaybe "" (textField v "message")
           mode = parseSendModeField v
-      case mSidText >>= either (const Nothing) Just . mkSessionId . T.strip of
-        Nothing -> pure (OpResult [TrpText "invalid session id"] True (object []))
-        Just sid
-          | case lineage of self : _ -> sid == self; _ -> False -> pure (OpResult
-              [TrpText selfSendRefusal] True
-              (object ["session_id" .= sessionIdText sid, "self_send" .= True, "outcome" .= ("refused" :: Text)]))
-          | sid `elem` lineage -> pure (OpResult
-              [TrpText (ancestorSendRefusal sid)] True
-              (object ["session_id" .= sessionIdText sid, "ancestor_send" .= True, "outcome" .= ("refused" :: Text)]))
-          | otherwise -> case ssdSend sendDeps of
-              Nothing -> pure (OpResult
-                [TrpText "SESSION_SEND is not available in this wiring."] True
-                (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
-              Just sendFn -> do
-                result <- liftIO (sendFn sid msg mode)
-                let (errFlag, bodyText, outcomeTag :: Text) = case result of
-                      SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
-                      SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
-                      SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
-                      SPOError e    -> (True, e, "error")
-                pure (OpResult
-                  [TrpText bodyText]
-                  errFlag
-                  (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
+      if T.null (T.strip msg)
+        then pure (OpResult [TrpText "SESSION_SEND: message must be non-empty."] True (object []))
+        else if BS.length (TE.encodeUtf8 msg) > sendMessageByteLimit
+               then pure (OpResult [TrpText "SESSION_SEND: message exceeds the 100 KiB limit."] True (object []))
+               else do
+                 case mSidText >>= either (const Nothing) Just . mkSessionId . T.strip of
+                   Nothing -> pure (OpResult [TrpText "invalid session id"] True (object []))
+                   Just sid
+                     | case lineage of self : _ -> sid == self; _ -> False -> pure (OpResult
+                         [TrpText selfSendRefusal] True
+                         (object ["session_id" .= sessionIdText sid, "self_send" .= True, "outcome" .= ("refused" :: Text)]))
+                     | sid `elem` lineage -> pure (OpResult
+                         [TrpText (ancestorSendRefusal sid)] True
+                         (object ["session_id" .= sessionIdText sid, "ancestor_send" .= True, "outcome" .= ("refused" :: Text)]))
+                     | otherwise -> case ssdSend sendDeps of
+                         Nothing -> pure (OpResult
+                           [TrpText "SESSION_SEND is not available in this wiring."] True
+                           (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
+                         Just sendFn -> do
+                           result <- liftIO (sendFn sid msg mode)
+                           let (errFlag, bodyText, outcomeTag :: Text) = case result of
+                                 SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
+                                 SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
+                                 SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
+                                 SPOError e    -> (True, e, "error")
+                           pure (OpResult
+                             [TrpText bodyText]
+                             errFlag
+                             (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
   }
   where
     sendModeText :: SendMode -> Text
