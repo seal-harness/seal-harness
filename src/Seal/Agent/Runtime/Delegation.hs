@@ -346,6 +346,13 @@ data ChildTask = ChildTask
     -- the run. Only read for a **top-level / handoff** spawn
     -- (@AGENT_MANAGE action=handoff@, which also sets 'ctIsolateWorkdir').
     -- Plain @AGENT_START@ children always pass 'Nothing'.
+  , ctDescription :: !(Maybe Text)
+    -- ^ What this session is working on, in 3–5 words — the name the caller
+    -- gives the session it spawns. Only read for a **top-level / handoff**
+    -- spawn: it becomes the new session's 'smDescription', which the sidebar,
+    -- the chat header and @\/tab list@ show as the title (ahead of the
+    -- agent's name). 'Nothing' keeps the previous behaviour — the session is
+    -- named after its agent. Plain @AGENT_START@ children pass 'Nothing'.
   } deriving stock (Eq, Show)
 
 -- | Why a child stopped.
