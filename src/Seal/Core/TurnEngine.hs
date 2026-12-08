@@ -127,7 +127,7 @@ import Seal.ISA.Ops.Repo (parseSetupRepoInput, setupRepoOp)
 import Seal.ISA.Ops.Search (searchFilesOp)
 import Seal.ISA.Ops.Secret (secretManageOp)
 import Seal.ISA.Ops.Shell (shellExecOp)
-import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp)
+import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp, sessionSendOp, SessionSendDeps (..))
 import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
@@ -279,7 +279,7 @@ sessionToolNames = map OpName
   , "CRON_MANAGE", "AGENT_DEF_MANAGE", "AGENT_MANAGE", "SEARCH_FILES", "FILE_READ"
   , "FILE_WRITE", "FILE_PATCH", "SHELL_EXEC", "SETUP_REPO", "BIN_EXEC"
   , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH", "HARNESS_LIST"
-  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "OPCODE_DESCRIBE", "OPCODE_LIST"
+  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
   ]
 
 -- | Build the ISA registry for a session turn. This is the **single**
@@ -299,6 +299,7 @@ buildSessionRegistry
   -> Maybe WebConfig
   -> AgentStartWiring
   -> AgentHandoffDeps
+  -> SessionSendDeps
   -> HarnessRegistry
   -> TmuxRunner
   -> Maybe Manager
@@ -306,7 +307,7 @@ buildSessionRegistry
   -> Bool
   -> ISA.Registry
 buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorCeiling autonomy webCfg
-                     startWiring handoffDeps harnessReg tmuxRunner httpManager caps onDemand =
+                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand =
   reg
   where
     baseOps =
@@ -355,6 +356,7 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , sessionSearchOp paths (bSessionSearch backends) [sid]
       , sessionGetOp paths [sid]
       , sessionManageOp paths (bSessionSearch backends) [sid]
+     , sessionSendOp [sid] sessionSendDeps
       ]
     introspectionOps = [ opcodeDescribeOp reg, opcodeListOp reg ]
     reg = ISA.hideOpcodes legacyHidden
@@ -507,6 +509,9 @@ data TurnDeps = TurnDeps
     -- ^ Told each time the model's answer was recorded complete, inside a
     -- turn as well as at its end. The gateway marks the provider healthy
     -- from it; 'Nothing' on surfaces without one (the CLI).
+  , tdSessionSend :: SessionSendDeps
+    -- ^ The callback for @SESSION_SEND@. 'Just' in the web wiring (closes
+    -- over 'handleSendPlain'); 'Nothing' in test/CLI wirings.
   }
 
 -- | Tell @onAnswer@ after each completed model answer the turn records.
@@ -878,7 +883,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
-                 (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps
+                 (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                  (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
@@ -1390,7 +1395,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
           , ahdEnsureTab = Just (ensureTabAndAnnounce (tdBroker td) (tdPaths td) (tdTabsHandle td) KindAi)
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
-                   (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps
+                   (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                    (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
@@ -1778,6 +1783,7 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
        , sessionListOp (tdPaths td)
         , sessionSearchOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionGetOp (tdPaths td) lineage
+       , sessionSendOp lineage (tdSessionSend td)
         , nestedAgentStartOp
         ]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
