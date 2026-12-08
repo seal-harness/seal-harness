@@ -135,12 +135,12 @@ it('the vault step keeps the rule in every state', () => {
   for (const [label, step, kind] of states) {
     check(`vault/${label}`, (
       <VaultStep rail={[]} step={step} busy={false} failure={failure(kind)}
-        onCreate={noop} onReopen={noop} onReload={noop} />
+        onCreate={noop} onReopen={noop} onReload={noop} onUseKey={noop} onStartOver={noop} />
     ))
   }
   check('vault/busy', (
     <VaultStep rail={[]} step={vaultStep('pending', ['create'])} busy failure={null}
-      onCreate={noop} onReopen={noop} onReload={noop} />
+      onCreate={noop} onReopen={noop} onReload={noop} onUseKey={noop} onStartOver={noop} />
   ))
 })
 

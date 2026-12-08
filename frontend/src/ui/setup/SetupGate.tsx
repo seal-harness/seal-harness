@@ -74,6 +74,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
     case 'vault':
       return <VaultStep rail={setupRail('vault', done, s.vaultFailure ? VAULT_FAILED[s.vaultFailure.kind] : false)} step={stepOf(s.data, 'vault')} busy={s.vaultBusy} failure={s.vaultFailure}
         onCreate={(spec) => void flow.createVault(spec)} onReopen={() => void flow.reopenVault()} onReload={() => void flow.reload()}
+        onUseKey={(input) => void flow.useKey(input)} onStartOver={(spec) => void flow.startOver(spec)}
         onNext={flow.toProvider} />
     case 'provider':
       // Keyed by the chosen provider: a different provider is a different page,

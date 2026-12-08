@@ -748,6 +748,9 @@ provisionDepsFor config paths
             then \_ -> pure (Left "security.toml is unreadable")
             else updateVaultKeySection (securityFilePath paths)
       , pdLockPath = securityFilePath paths <> ".lock"
+      , pdSaveIdentityText = \_ -> pure (Left "not used in this test")
+      , pdRecipientFromIdentity = \_ -> pure (Left "not used in this test")
+      , pdMoveAside = \_ -> pure (Left "not used in this test")
       }
 
 -- | Publish a live handle so the provider-test handler finds an open vault.

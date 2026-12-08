@@ -1,7 +1,7 @@
 import type { ApiError, Result } from '../api/client'
 import { saveProvider, setDefaultProvider, testProvider, updateProvider, type NewProvider } from '../api/providers'
 import { checkRepo, createRepo, listRepos, updateRepo, type Repo } from '../api/repos'
-import { createVault, getSetup, reopenVault, type ProviderCard, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
+import { createVault, getSetup, reopenVault, startOverVault, useExistingKey, type ProviderCard, type RecoveryKeyInput, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
 import type { Ports } from '../ports'
 import { createResource, type Resource } from '../resources/resource'
 import { repoChangeBody, splitAddress, wizardRepoBody, type NewRepoForm } from '../settings/repos'
@@ -85,6 +85,8 @@ function addressParts(r: Repo): { owner: string; name: string } {
 const EMPTY_REPOS: Resource<Repo[]> = { phase: 'loading' }
 
 export const REOPEN_REQUEST = 'POST /api/setup/vault/reopen'
+export const USE_KEY_REQUEST = 'POST /api/setup/vault/use-key'
+export const START_OVER_REQUEST = 'POST /api/setup/vault/start-over'
 
 export function vaultFailure(error: ApiError, request: string, at: number): VaultFailure {
   const base = {
@@ -107,10 +109,10 @@ export function vaultFailure(error: ApiError, request: string, at: number): Vaul
  * When Seal refused one field of "My own key", which one and why: its
  * message then starts with the field's name (`recipient:`, `identity_path:`).
  */
-export function vaultFieldError(f: VaultFailure | null): { field: 'recipient' | 'identity_path'; message: string } | null {
-  const m = f?.message.match(/^(recipient|identity_path):\s*(.*)$/s)
+export function vaultFieldError(f: VaultFailure | null): { field: 'recipient' | 'identity_path' | 'identity_text'; message: string } | null {
+  const m = f?.message.match(/^(recipient|identity_path|identity_text):\s*(.*)$/s)
   if (!m) return null
-  return { field: m[1] as 'recipient' | 'identity_path', message: m[2] || 'This value was refused.' }
+  return { field: m[1] as 'recipient' | 'identity_path' | 'identity_text', message: m[2] || 'This value was refused.' }
 }
 
 /** The vault-closed answer of a failed request, if it is one: the vault is
@@ -151,6 +153,10 @@ export type SetupFlow = Store<SetupFlowState> & {
   reload(): Promise<void>
   createVault(spec: VaultSpec): Promise<void>
   reopenVault(): Promise<void>
+  /** Record a key the operator already has; the server tests it first. */
+  useKey(input: RecoveryKeyInput): Promise<void>
+  /** Move the broken vault file aside and create a fresh one. */
+  startOver(spec: VaultSpec): Promise<void>
   /** Choose a provider. The page stays: choosing and connecting are one task,
    *  so this also resets the connect state the previous provider left behind. */
   selectProvider(id: string): void
@@ -290,6 +296,8 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     reload,
     createVault: (spec) => runVault('POST /api/setup/vault', () => createVault(ports, spec)),
     reopenVault: () => runVault(REOPEN_REQUEST, () => reopenVault(ports)),
+    useKey: (input) => runVault(USE_KEY_REQUEST, () => useExistingKey(ports, input)),
+    startOver: (spec) => runVault(START_OVER_REQUEST, () => startOverVault(ports, spec)),
     async reopenForKey() {
       // Called from the provider page and from the repository step. It returns
       // to wherever the person was; a failed reopen goes to the vault card,

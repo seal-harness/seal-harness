@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { SetupStep, VaultSpec } from '../../core/api/setup'
+import type { RecoveryKeyInput, SetupStep, VaultSpec } from '../../core/api/setup'
 import { vaultFieldError, type VaultFailure } from '../../core/setup/flow'
 import { BusyLabel, CopyCommand, Details, FailCard, Frame, Heading, Notice, Tries, type RailStep } from './parts'
 import { progress } from './rail'
@@ -90,7 +90,80 @@ function Failure({ f, onCheckAgain }: { f: VaultFailure; onCheckAgain: () => voi
   }
 }
 
-export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onReload, onNext }: {
+/**
+ * A vault Seal cannot use, with the two ways out of it: supply a key that opens
+ * this vault file, or start over (the old file is moved aside, never deleted).
+ * "Check again" is kept, but it is no longer the only action — it cannot change
+ * a missing or mismatched key.
+ */
+function Recovery({ step, busy, failure, onUseKey, onStartOver, onReload }: {
+  step: SetupStep
+  busy: boolean
+  failure: VaultFailure | null
+  onUseKey: (input: RecoveryKeyInput) => void
+  onStartOver: (spec: VaultSpec) => void
+  onReload: () => void
+}) {
+  const [path, setPath] = useState('')
+  const [text, setText] = useState('')
+  const [confirming, setConfirming] = useState(false)
+  const fieldError = busy ? null : vaultFieldError(failure)
+  const canUse = !busy && (path.trim() !== '' || text.trim() !== '')
+  const canStartOver = step.actions.includes('start-over')
+  const title = step.code === 'key_no_match'
+    ? 'The key and the vault do not match'
+    : step.code === 'key_file_unreadable'
+      ? 'The key this vault was made with cannot be found'
+      : 'The vault needs attention'
+  const use = () => onUseKey(text.trim() ? { identity_text: text.trim() } : { identity_path: path.trim() })
+  return (
+    <Notice title={title}>
+      <div className="muted">{step.detail ?? 'Seal cannot use the vault yet.'}</div>
+      <div className="field">
+        <label htmlFor="vault-recovery-path">Key file</label>
+        <input id="vault-recovery-path" className={`input${fieldError?.field === 'identity_path' ? ' is-bad' : ''}`}
+          value={path} placeholder="/home/you/keys/seal.txt" disabled={busy}
+          aria-invalid={fieldError?.field === 'identity_path' ? true : undefined}
+          onChange={(e) => setPath(e.target.value)} />
+        {fieldError?.field === 'identity_path'
+          ? <span className="field-error">Seal refused this key: {fieldError.message}</span>
+          : <span className="hint">The full path to the age identity file that belongs to this vault.</span>}
+      </div>
+      <div className="field">
+        <label htmlFor="vault-recovery-text">Or paste its contents</label>
+        <textarea id="vault-recovery-text" className={`input${fieldError?.field === 'identity_text' ? ' is-bad' : ''}`}
+          rows={3} value={text} disabled={busy} placeholder="AGE-SECRET-KEY-…"
+          aria-invalid={fieldError?.field === 'identity_text' ? true : undefined}
+          onChange={(e) => setText(e.target.value)} />
+        {fieldError?.field === 'identity_text'
+          ? <span className="field-error">Seal refused this key: {fieldError.message}</span>
+          : <span className="hint">Saved with owner-only permissions. Seal never shows it again.</span>}
+      </div>
+      <div className="row-12 wrap">
+        <button type="button" className="btn btn-primary" disabled={!canUse} onClick={use}>
+          <BusyLabel busy={busy} idle="Use this key" working="Testing the key…" />
+        </button>
+        {canStartOver
+          ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirming(true)}>Start this vault over</button>
+          : null}
+        <button type="button" className="btn" disabled={busy} onClick={onReload}>
+          <BusyLabel busy={busy} idle="Check again" working="Checking…" />
+        </button>
+      </div>
+      {confirming ? (
+        <div className="card card-pad col" role="group" aria-label="Start this vault over">
+          <span className="muted">This moves the current vault file beside itself, then makes a new vault with a new local key. Nothing is deleted, but the old vault cannot be read with the new key.</span>
+          <div className="row-12">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onStartOver({ backend: 'local' })}>Start this vault over</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setConfirming(false)}>Go back</button>
+          </div>
+        </div>
+      ) : null}
+    </Notice>
+  )
+}
+
+export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onReload, onUseKey, onStartOver, onNext }: {
   rail: RailStep[]
   step: SetupStep | undefined
   busy: boolean
@@ -98,6 +171,8 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   onCreate: (spec: VaultSpec) => void
   onReopen: () => void
   onReload: () => void
+  onUseKey: (input: RecoveryKeyInput) => void
+  onStartOver: (spec: VaultSpec) => void
   /** On from a vault that is already open: the provider step. */
   onNext?: () => void
 }) {
@@ -117,6 +192,10 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   const ownKeyMissing = choice === 'user' && (!recipient.trim() || !identity.trim())
   // A refusal of one own-key field is shown next to that field instead of in the general card.
   const fieldError = choice === 'user' && !busy ? vaultFieldError(failure) : null
+  // The recovery card owns the failure when the step offered it a recovery
+  // action, so a refused key is marked under its field, not repeated in a card.
+  const showingRecovery = step !== undefined && (actions.includes('use-key') || actions.includes('start-over'))
+  const recoveryField = showingRecovery && !busy ? vaultFieldError(failure) : null
   return (
     <Frame subtitle="First-run setup" steps={rail} foot={<span className="hint push">Nothing leaves this machine in this step.</span>}>
       <Heading eyebrow="Step 2 of 4" progress={progress(2, failure !== null)} title="Create your vault">
@@ -190,6 +269,9 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
               <BusyLabel busy={busy} idle="Reopen the vault" working="Opening…" />
             </button></div>
           </Notice>
+        ) : step && (actions.includes('use-key') || actions.includes('start-over')) ? (
+          <Recovery step={step} busy={busy} failure={failure} onUseKey={onUseKey}
+            onStartOver={onStartOver} onReload={onReload} />
         ) : step ? (
           <Notice title="The vault needs attention">
             <p>{step.detail ?? 'Seal cannot use the vault yet.'}</p>
@@ -202,7 +284,7 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
             <div className="hint" style={{ marginLeft: 28 }}>{choice === 'yubikey' ? 'Touch your YubiKey if it blinks.' : 'Usually done in a second or two.'}</div>
           </div>
         ) : null}
-        {failure && !busy && !fieldError ? <Failure f={failure} onCheckAgain={checkAgain} /> : null}
+        {failure && !busy && !fieldError && !recoveryField ? <Failure f={failure} onCheckAgain={checkAgain} /> : null}
         {failure ? null : <Details summary="Where the key and vault are stored, and the encryption tool" lines={WHERE} />}
       </div>
     </Frame>

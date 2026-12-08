@@ -64,9 +64,9 @@ data SetupStep = SetupStep
   , stDetail   :: Maybe Text
     -- ^ Path-free: tilde form at most. Never a secret or a credential value.
   , stActions  :: [Text]
-    -- ^ @create@ | @resume@ | @reopen@ | @recheck@ | @configure@.
-    -- @configure@ renders no action-bar button (the provider step has its own
-    -- inline form); the rest map to buttons.
+    -- ^ @create@ | @resume@ | @reopen@ | @recheck@ | @configure@ |
+    -- @use-key@ | @start-over@. @configure@ renders no action-bar button (the
+    -- provider step has its own inline form); the rest map to buttons.
   } deriving stock (Eq, Show)
 
 -- | One row of the provider step's list. Carried on 'SetupState' so the
@@ -124,6 +124,11 @@ data SetupInputs = SetupInputs
   , siIdentityReadable   :: Maybe Bool
     -- ^ 'Nothing' = no identity recorded; @Just False@ = recorded but not a
     -- readable regular file.
+  , siKeyOpensVault      :: Maybe Bool
+    -- ^ Does the recorded identity decrypt the vault file? 'Nothing' = not
+    -- determined (no key, no vault file, or a YubiKey whose probe would need a
+    -- touch); @Just False@ = readable key that does not open this file. This is
+    -- the fact #431 was missing: the other three vault inputs are proxies.
   , siHome               :: FilePath
     -- ^ The user's home directory, the base for the tilde form a detail may
     -- show. 'emptySetupInputs' guesses it as the seal home's parent, which is
@@ -159,6 +164,7 @@ emptySetupInputs paths = SetupInputs
   , siHandle = Nothing
   , siVaultFileExists = False
   , siIdentityReadable = Nothing
+  , siKeyOpensVault = Nothing
   , siRepoCount = 0
   , siRepoProblem = False
   , siConfiguredProviders = pure []
@@ -202,10 +208,20 @@ classifyVault inputs
   -- both are wrong the operator must attach a key first, and the reverse order
   -- would give advice that cannot fix the blocker.
   | siVaultFileExists inputs, isNothing recipient =
-      pure (blockedVault "vault_file_without_key" (orphanDetail inputs) ["recheck"])
-  -- V2: the recorded identity cannot be read.
+      pure (blockedVault "vault_file_without_key" (orphanDetail inputs)
+        ["use-key", "start-over", "recheck"])
+  -- V2a: the recorded identity cannot be read. The old card offered only
+  -- "Check again", which cannot change anything; every blocked vault state now
+  -- offers at least one action that can.
   | isJust recipient, Just False <- siIdentityReadable inputs =
-      pure (blockedVault "key_file_unreadable" (identityDetail inputs) ["recheck"])
+      pure (blockedVault "key_file_unreadable" (identityDetail inputs)
+        (["use-key"] <> ["start-over" | siVaultFileExists inputs] <> ["recheck"]))
+  -- V2b: the identity is readable but does not open the vault file. Reporting
+  -- this as "ready" was #431: every proxy passed while the one fact that
+  -- matters failed.
+  | isJust recipient, Just False <- siKeyOpensVault inputs =
+      pure (blockedVault "key_no_match" (keyMismatchDetail inputs)
+        ["use-key", "start-over"])
   | otherwise = do
       locked <- handleLocked (siHandle inputs)
       pure (classifyWith locked)
@@ -253,6 +269,12 @@ identityDetail inputs =
   "security.toml names `" <> identityBasename inputs <> "`, which cannot be \
   \read. Fix ~/.seal/security.toml or re-run `/vault setup` in `seal tui`, \
   \then Re-check."
+
+keyMismatchDetail :: SetupInputs -> Text
+keyMismatchDetail _inputs =
+  "The key recorded in ~/.seal/security.toml is readable, but it does not open \
+  \the vault file on this machine. Use the key this vault was made with, or \
+  \start this vault over."
 
 identityBasename :: SetupInputs -> Text
 identityBasename inputs = case scVaultIdentity (siSecurity inputs) of

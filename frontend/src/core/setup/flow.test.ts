@@ -491,3 +491,45 @@ it('a reopen that fails goes to the vault card, wherever it was called from', as
   await t.flow.reopenForKey()
   expect(t.flow.get()).toMatchObject({ page: 'vault', vaultFailure: { kind: 'cannot-open' } })
 })
+
+// ---------- recovery from a vault Seal cannot open ----------
+
+it('records a key the operator already has, and the next read decides where to go', async () => {
+  let made = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state(made ? 'ready' : 'pending', 'pending') }
+    if (req.path === '/api/setup/vault/use-key') { made = true; return { status: 200, body: {} } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('vault')
+  await t.flow.useKey({ identity_path: '/home/me/keys/seal.txt' })
+  expect(t.seen).toContain('POST /api/setup/vault/use-key')
+  expect(t.flow.get()).toMatchObject({ page: 'provider', vaultFailure: null })
+})
+
+it('a refused key keeps its fixed words and the page that can fix it', async () => {
+  const t = setup((req) => req.path === '/api/setup'
+    ? { status: 200, body: state('pending', 'pending') }
+    : { status: 422, body: { error: 'identity_path: that key does not open the vault on this machine', code: 'key_check_failed' } })
+  await t.flow.reload()
+  await t.flow.useKey({ identity_path: '/home/me/keys/other.txt' })
+  expect(t.flow.get().vaultFailure).toMatchObject({ code: 'key_check_failed' })
+  expect(t.flow.get().vaultFailure?.message).toMatch(/identity_path:/)
+})
+
+it('starting over moves the old file aside and makes a new vault', async () => {
+  let made = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state(made ? 'ready' : 'pending', 'pending') }
+    if (req.path === '/api/setup/vault/start-over') {
+      made = true
+      return { status: 201, body: { recipient: 'age1x', key_type: 'x25519', moved_to: 'vault.age.aside-20261208-101500' } }
+    }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.startOver({ backend: 'local' })
+  expect(t.seen).toContain('POST /api/setup/vault/start-over')
+  expect(t.flow.get()).toMatchObject({ vaultFailure: null })
+})

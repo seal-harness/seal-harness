@@ -57,7 +57,8 @@ spec = describe "Seal.Setup.State" $ do
       let inputs = (emptySetupInputs fakePaths) { siVaultFileExists = True }
       state <- deriveSetupState inputs
       stStatus (vaultStep state) `shouldBe` StepBlocked
-      stActions (vaultStep state) `shouldBe` ["recheck"]
+      -- Never only "recheck": that cannot change an orphan's outcome.
+      stActions (vaultStep state) `shouldBe` ["use-key", "start-over", "recheck"]
       let detail = fromMaybe "" (stDetail (vaultStep state))
       detail `shouldSatisfy` T.isInfixOf "~/.seal/config/vault/vault.age"
       -- Path-free: the absolute home never appears in a detail.
@@ -70,9 +71,39 @@ spec = describe "Seal.Setup.State" $ do
       let inputs = (workingVault handle) { siIdentityReadable = Just False }
       state <- deriveSetupState inputs
       stStatus (vaultStep state) `shouldBe` StepBlocked
-      stActions (vaultStep state) `shouldBe` ["recheck"]
+      stActions (vaultStep state) `shouldBe` ["use-key", "start-over", "recheck"]
       fromMaybe "" (stDetail (vaultStep state))
         `shouldSatisfy` T.isInfixOf "default.identity"
+
+    -- #431: three passing proxies used to be enough. A readable key that does
+    -- not decrypt the file must block, with a way out.
+    it "a readable key that does not open the vault file is blocked, never ready" $ do
+      handle <- makeFakeVault []
+      let inputs = (workingVault handle) { siKeyOpensVault = Just False }
+      state <- deriveSetupState inputs
+      stStatus (vaultStep state) `shouldBe` StepBlocked
+      stCode (vaultStep state) `shouldBe` "key_no_match"
+      stActions (vaultStep state) `shouldBe` ["use-key", "start-over"]
+      fromMaybe "" (stDetail (vaultStep state))
+        `shouldSatisfy` T.isInfixOf "does not open"
+
+    it "a key that opens the vault file is ready" $ do
+      handle <- makeFakeVault []
+      state <- deriveSetupState (workingVault handle) { siKeyOpensVault = Just True }
+      stStatus (vaultStep state) `shouldBe` StepReady
+
+    it "no blocked vault state offers only Check again" $ do
+      handle <- makeFakeVault []
+      let variants =
+            [ (emptySetupInputs fakePaths) { siVaultFileExists = True }
+            , (workingVault handle) { siIdentityReadable = Just False }
+            , (workingVault handle) { siKeyOpensVault = Just False }
+            , configuredOnDisk { siHandle = Nothing }
+            ]
+      forM_ variants $ \inputs -> do
+        state <- deriveSetupState inputs
+        stStatus (vaultStep state) `shouldBe` StepBlocked
+        stActions (vaultStep state) `shouldSatisfy` (/= ["recheck"])
 
     it "startup-mode locked is blocked" $ do
       handle <- makeLockedVault
@@ -493,6 +524,7 @@ inputsFor scenario = do
     , siHandle = mhandle
     , siVaultFileExists = scVaultFile scenario
     , siIdentityReadable = scIdentity scenario
+    , siKeyOpensVault = Nothing
     , siConfiguredProviders = configured
     , siOllamaReadiness = scReadiness scenario
     -- The optional repository step: 0 with no repositories, and a reachable
