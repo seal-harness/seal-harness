@@ -40,12 +40,16 @@ module Seal.Gateway.Setup
   , handleSetupState
   , handleVaultCreate
   , handleVaultReopen
+  , handleVaultUseKey
+  , handleVaultStartOver
   , handleProviderTest
   ) where
 
 import Control.Monad (void, when)
-import Data.Aeson (Value, object, (.=))
+import Control.Exception (SomeException, try)
+import Data.Aeson (Value, object, withObject, (.:?), (.=))
 import Data.Aeson qualified as A
+import Data.Aeson.Types (Parser, parseMaybe)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
@@ -64,7 +68,7 @@ import Network.HTTP.Types
   , status409, status413, status415, status422, status500 )
 import Network.Wai (Request, Response, getRequestBodyChunk, requestHeaders, responseLBS)
 import System.Directory (doesFileExist)
-import System.FilePath (takeDirectory)
+import System.FilePath (takeDirectory, takeFileName)
 
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
@@ -81,19 +85,23 @@ import Seal.Providers.Registry
   , resolveDefaultModelForName )
 import Seal.Providers.ListedModels (ListedModels (..), capListed, noListedModels)
 import Seal.Security.Vault
-  ( UnlockMode (UnlockStartup), VaultConfig (..), VaultHandle (..), openVault )
+  ( UnlockMode (UnlockStartup, UnlockOnDemand), VaultConfig (..), VaultHandle (..)
+  , openVault )
 import Seal.Security.Vault.Age
   ( AgeIdentity (..), AgeRecipient (..), VaultError (..) )
 import Seal.SourceControl.AccessCheck (AccessResult, BranchesResult)
+import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
   ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
   , StepStatus (..), deriveSetupState )
 import Seal.Vault.Backend (parseUnlockMode)
+import Seal.Vault.IdentityPath (mkVaultIdentityPath)
 import Seal.Vault.Provision
   ( ProvisionDeps (..), ProvisionError (..), ProvisionOutcome (..)
-  , SetupEncryptor (..), SetupKeygen (..), VaultSpec (..), parseVaultSpec, provisionVault
-  , renderProvisionError, withSetupLock )
+  , RecoveryKey (..), SetupEncryptor (..), SetupKeygen (..), VaultSpec (..)
+  , parseVaultSpec, provisionExistingKey, provisionVault
+  , renderProvisionError, startOverVault, withSetupLock )
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), causeWire, classifyProviderError, headlineFor )
 
@@ -138,6 +146,9 @@ data SetupEnv = SetupEnv
     -- card and the provider step's detail agree, and so the handler never
     -- probes inline (design D2.4). @pure RdPending@ in tests.
   , seDeps         :: SetupDeps
+  , seRepoRegistry :: RepoRegistryHandle
+    -- ^ The same handle @/api/repos@ uses, so there is one reader of
+    -- @repos.toml@. Read only for the optional repository step's count.
   }
 
 -- | Inert dependencies for the 'ApiDeps' literals in tests that do not
@@ -158,6 +169,9 @@ stubSetupDeps = SetupDeps
       , pdWriteConfig = \_ -> pure (Left "stub setup deps")
       -- A path that cannot exist: a stub must never take a real setup lock.
       , pdLockPath = "/nonexistent/seal-stub-setup.lock"
+      , pdSaveIdentityText = \_ -> pure (Left "stub setup deps")
+      , pdRecipientFromIdentity = \_ -> pure (Left "stub setup deps")
+      , pdMoveAside = \_ -> pure (Left "stub setup deps")
       }
   , sdResolveProvider = \_ _ -> pure (Left "stub setup deps")
   , sdListedModels = noListedModels
@@ -186,6 +200,16 @@ handleSetupState env = do
   identityReadable <- case scVaultIdentity sec of
     Nothing -> pure Nothing
     Just raw -> Just <$> doesFileExist (T.unpack raw)
+  keyOpensVault <- probeKeyFit env sec vaultPath vaultExists identityReadable
+  -- rrhList can THROW, not only answer Left: loadRepoRegistry's readFile raises
+  -- on a permission error or a directory, while only parse/decode failures
+  -- become Left (Registry.hs:44-54). This handler documents itself as
+  -- "Never fails" and it is the gate's own state probe, so the read is wrapped
+  -- rather than trusted. Both outcomes mean the same thing to the wizard.
+  repos <- try @SomeException (rrhList (seRepoRegistry env))
+  let (repoCount, repoProblem) = case repos of
+        Right (Right rs) -> (length rs, False)
+        _                -> (0, True)
   state <- deriveSetupState SetupInputs
     { siPaths = sePaths env
     , siRuntime = rt
@@ -194,13 +218,61 @@ handleSetupState env = do
     , siHandle = mhandle
     , siVaultFileExists = vaultExists
     , siIdentityReadable = identityReadable
+    , siKeyOpensVault = keyOpensVault
     , siConfiguredProviders = seProviders env
     , siOllamaReadiness = readiness
+    , siRepoCount = repoCount
+    , siRepoProblem = repoProblem
     -- The seal home's parent is the user's home for the default ~/.seal
     -- layout, which is what the tilde form in a detail is measured from.
     , siHome = takeDirectory (spHome (sePaths env))
     }
   pure (setupJsonNoStore status200 (setupStateJson state))
+
+-- | Does the recorded identity actually decrypt the vault file?
+--
+-- The three facts the classifier used before were proxies (a handle exists,
+-- the file exists, the identity is readable); a readable key belonging to a
+-- different vault passed all three and was reported ready (#431). This is the
+-- one fact that answers it, and it is deliberately 'Nothing' when it cannot be
+-- known cheaply:
+--
+-- * no vault file, or no readable identity — nothing to test;
+-- * a YubiKey vault — listing it would block on a physical touch, and the
+--   wizard must never make a token blink merely to paint a page.
+--
+-- The probe always reads with 'UnlockOnDemand' from a fresh handle, so a
+-- @startup@-mode vault is not reported as a key mismatch just because its
+-- cache has not been unlocked.
+probeKeyFit
+  :: SetupEnv
+  -> SecurityConfig
+  -> FilePath
+  -> Bool
+  -> Maybe Bool
+  -> IO (Maybe Bool)
+probeKeyFit env sec vaultPath vaultExists identityReadable
+  | not vaultExists = pure Nothing
+  | identityReadable /= Just True = pure Nothing
+  | scVaultKeyType sec == Just "yubikey" = pure Nothing
+  | otherwise = case (scVaultRecipient sec, scVaultIdentity sec) of
+      (Just recipient, Just identity) -> do
+        built <- seMk (pdEncryptor (sdProvision (seDeps env)))
+          (AgeRecipient recipient) (AgeIdentity identity)
+        case built of
+          Left _ -> pure Nothing
+          Right enc -> do
+            let vaultCfg = VaultConfig
+                  { vcPath = vaultPath
+                  , vcKeyType = fromMaybe "unknown" (scVaultKeyType sec)
+                  , vcUnlock = UnlockOnDemand
+                  }
+            h <- openVault vaultCfg enc
+            result <- try @SomeException (vhList h)
+            pure (Just (case result of
+              Right (Right _) -> True
+              _               -> False))
+      _ -> pure Nothing
 
 setupStateJson :: SetupState -> Value
 setupStateJson state = object
@@ -287,6 +359,92 @@ handleVaultCreate env req
                     , "key_type" .= poKeyType done
                     ])
 
+-- ---------------------------------------------------------------------------
+-- POST /api/setup/vault/use-key
+-- ---------------------------------------------------------------------------
+
+-- | Record a key the operator already has, testing it against the real vault
+-- file first. This is the way out of a missing or unreadable identity, and of
+-- a readable key that does not fit the file (#431).
+handleVaultUseKey :: SetupEnv -> Request -> IO Response
+handleVaultUseKey env req
+  | not (isJsonRequest req) =
+      pure (setupErr status415 "content type must be application/json" Nothing)
+  | otherwise = do
+      body <- collectBodyLimited maxSetupBodyBytes req
+      case body of
+        Left () -> pure (setupErr status413 "request body exceeds 8 KiB" Nothing)
+        Right raw -> case A.eitherDecodeStrict' raw of
+          Left _ -> pure (setupErr status400 "request body is not valid JSON" Nothing)
+          Right value -> do
+            parsed <- parseRecoveryKey value
+            case parsed of
+              Left err -> pure (provisionErrorResponse Nothing err)
+              Right key -> do
+                outcome <- provisionExistingKey
+                  (sePaths env) (seHandleRef env) (sdProvision (seDeps env)) key
+                pure $ case outcome of
+                  Left err -> provisionErrorResponse Nothing err
+                  Right done -> setupJsonNoStore status200 (object
+                    [ "recipient" .= poRecipient done
+                    , "key_type" .= poKeyType done
+                    ])
+
+data RecoveryBody = RecoveryBodyPath Text | RecoveryBodyText Text
+
+parseRecoveryKey :: Value -> IO (Either ProvisionError RecoveryKey)
+parseRecoveryKey value = case parseMaybe parseRecoveryBody value of
+  Nothing -> pure (Left (ProvisionInvalidInput
+    "send exactly one of identity_path or identity_text"))
+  Just (RecoveryBodyPath raw) -> do
+    path <- mkVaultIdentityPath (T.unpack raw)
+    pure $ case path of
+      Left err -> Left (ProvisionInvalidInput ("identity_path: " <> err))
+      Right valid -> Right (RecoveryKeyPath valid)
+  Just (RecoveryBodyText raw)
+    | T.null (T.strip raw) ->
+        pure (Left (ProvisionInvalidInput "identity_text: the pasted key is empty"))
+    | otherwise -> pure (Right (RecoveryKeyText raw))
+
+parseRecoveryBody :: Value -> Parser RecoveryBody
+parseRecoveryBody = withObject "vault key" $ \o -> do
+  mPath <- o .:? "identity_path"
+  mText <- o .:? "identity_text"
+  case (mPath, mText) of
+    (Just path, Nothing) -> pure (RecoveryBodyPath path)
+    (Nothing, Just text) -> pure (RecoveryBodyText text)
+    _ -> fail "send exactly one of identity_path or identity_text"
+
+-- ---------------------------------------------------------------------------
+-- POST /api/setup/vault/start-over
+-- ---------------------------------------------------------------------------
+
+-- | Move the current vault file beside itself and create a fresh vault under a
+-- new key. The response names the moved file; nothing is deleted.
+handleVaultStartOver :: SetupEnv -> Request -> IO Response
+handleVaultStartOver env req
+  | not (isJsonRequest req) =
+      pure (setupErr status415 "content type must be application/json" Nothing)
+  | otherwise = do
+      body <- collectBodyLimited maxSetupBodyBytes req
+      case body of
+        Left () -> pure (setupErr status413 "request body exceeds 8 KiB" Nothing)
+        Right raw -> case A.eitherDecodeStrict' raw of
+          Left _ -> pure (setupErr status400 "request body is not valid JSON" Nothing)
+          Right value -> do
+            parsed <- parseVaultSpec value
+            case parsed of
+              Left err -> pure (provisionErrorResponse Nothing err)
+              Right spec -> do
+                outcome <- startOverVault
+                  (sePaths env) (seHandleRef env) (sdProvision (seDeps env)) spec
+                pure $ case outcome of
+                  Left err -> provisionErrorResponse (Just spec) err
+                  Right (done, aside) -> setupJsonNoStore status201 (object (
+                    [ "recipient" .= poRecipient done
+                    , "key_type" .= poKeyType done
+                    ] <> maybe [] (\p -> ["moved_to" .= T.pack (takeFileName p)]) aside))
+
 -- | The status mapping the design fixes (§9.2). 409 for "someone else already
 -- holds this state", 422 for "your environment cannot do this", 500 for "we
 -- could not write it". The code names the cause, so the page can word it.
@@ -312,6 +470,7 @@ provisionErrorCode spec err st = case err of
     | hardwareKey              -> ErrKeyNoAnswer
     | otherwise                -> ErrKeyCheckFailed
   ProvisionVaultUnreadable     -> ErrVaultUnreadable
+  ProvisionKeyMismatch         -> ErrKeyCheckFailed
   ProvisionConfigWriteFailed _ -> ErrConfigWriteFailed
   ProvisionInvalidInput _      -> codeForStatus st
   ProvisionKeygenFailed _      -> codeForStatus st
@@ -332,6 +491,7 @@ statusForProvisionError err = case err of
   ProvisionKeygenFailed _      -> status422
   ProvisionVaultInitFailed     -> status500
   ProvisionVaultUnreadable     -> status500
+  ProvisionKeyMismatch         -> status422
   ProvisionConfigWriteFailed _ -> status500
 
 -- ---------------------------------------------------------------------------
