@@ -226,6 +226,9 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .msg-copy { padding: 0 4px; height: 16px; font-size: 10px; line-height: 16px;
   color: var(--faint); opacity: .65; }
 .seal .msg:hover .msg-copy, .seal .msg-copy:focus-visible { opacity: 1; }
+/* One part of a row that stands on the reader's own side without being a message:
+   the answer given to a question asked in the transcript. */
+.seal .msg.is-mine { align-self: flex-end; }
 .seal .card-row.is-target { background: var(--acc-soft); }
 .seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
 .seal .row-tools .btn { color: var(--faint); }
@@ -239,6 +242,24 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal.is-narrow .tostart { top: 16px; right: 16px; }
 .seal.is-slim .tostart { position: sticky; top: 8px; align-self: flex-end; height: 0; overflow: visible; }
 .seal .rawjson-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The detail control: three digits on one scale, in one hairline box. The smallest thing
+   that still reads as a scale, because it shares the page head with the session's own
+   controls. The words that said which way is more detail are not drawn — the group's
+   description and each position's hint carry them — so this is a control, not a sentence.
+   Three 18 px digits on one 22 px line: 24 x 56 px in all — the house's `btn-xs` height, not a
+   height of its own, and the house's 4 px radius, which is what `btn-xs` and `tag` wear. */
+.seal .detail-scale { display: inline-flex; flex-shrink: 0; align-items: stretch; overflow: hidden;
+  height: 24px; border: 1px solid var(--control); border-radius: 4px; background: transparent; }
+.seal .detail-scale-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px;
+  padding: 0; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted);
+  font: inherit; font-size: 12px; line-height: 22px; cursor: pointer; }
+/* The first digit wears no seam: the box's own left edge is the seam. */
+.seal .detail-scale-btn:first-of-type { border-left: 0; }
+.seal .detail-scale-btn:not([disabled]):is(:hover, .is-hover) { background: var(--raised); color: var(--text); }
+.seal .detail-scale-btn[aria-pressed='true'] { background: var(--acc-soft); color: var(--acc-text); font-weight: 600; }
+.seal .detail-scale-btn:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.seal .detail-scale-btn[disabled] { color: var(--faint); cursor: default; }
 
 /* session head and composer */
 .seal .title-pencil { all: unset; cursor: pointer; display: inline-flex; flex-shrink: 0; margin-left: 6px; padding: 2px; border-radius: 4px; color: var(--muted); }
@@ -306,6 +327,25 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
    `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
    stretched item in the transcript's column flex, so without them the hover fill
    would become a full-width band. One rule, and no font, colour, padding or margin. */
-.seal .turn-work { display: flex; align-items: center; gap: 6px; align-self: flex-start; width: fit-content;
-  max-width: 100%; min-height: 20px; margin-left: 8px; font-size: 12px; line-height: 16px;
-  color: var(--faint); border-radius: 4px; }
+/* It wears the transcript's own box (`step`, seal.css: bordered, rounded, on the surface)
+   so its chevron sits in the same column as a thinking box's, which is what the bare
+   one-line control it replaced did not do: that one sat at the column edge, a little
+   faint, reading as a stray label rather than as a row. Everything below is only what
+   `step` does not set — never a border, radius or background of its own, and the same 12 px
+   padding, so the chevron sits in the thinking boxes' own column.
+   `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
+   stretched item in the transcript's column flex, so without them the box would run the
+   full width of the reading column. */
+/* No `min-height` here: `step` sets 32 and this box must be that box. An earlier version set
+   28, so the row wore the frame but not the height — chevrons aligned, edges did not. */
+.seal .turn-work { align-self: flex-start; width: fit-content; max-width: 100%;
+  padding: 0 12px; color: var(--faint); font-size: 12px; line-height: 16px; text-align: left; cursor: pointer; }
+.seal .turn-work:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+
+/* Your own message: the label line it used to wear is gone, so what that line carried ends
+   the message instead — the time, then the row's tools, right-justified after the text.
+   The first child takes the free width, which is what sends them to the far edge; without
+   it the tools would sit against the words. */
+.seal .msg-foot { display: flex; align-items: baseline; gap: 8px; min-height: 16px;
+  font-size: 12px; line-height: 16px; color: var(--faint); }
+.seal .msg-foot > :first-child { margin-left: auto; }
