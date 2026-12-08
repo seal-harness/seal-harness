@@ -16,7 +16,7 @@ import Seal.Core.Types (SessionId, mkSystemSessionId)
 import Seal.Tools.Exec.HostKeyAdoption
 import Seal.Tools.Exec.HostKeyAdoption.Internal
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
+  (MachineKey (..),  SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
 
 spec :: Spec
 spec = describe "Seal.Tools.Exec.HostKeyAdoption" $ do
@@ -343,7 +343,7 @@ sshCfg knownHosts = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "192.168.0.104")
   , scUser       = either (error "fixture") id (mkSshUser "zoe")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = knownHosts
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/Users/zoe/sandbox")
   }

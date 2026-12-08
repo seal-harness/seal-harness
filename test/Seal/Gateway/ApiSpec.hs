@@ -101,6 +101,9 @@ import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Exec.WorkdirFs (StubEntry (..), mkInMemWorkdirFs)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Security.Vault.Age (VaultError (..))
+import System.Exit (ExitCode (..))
+import System.Process (readProcessWithExitCode)
+
 import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store
@@ -158,6 +161,10 @@ fakeAgentRegH :: AgentRegistryHandle
 fakeAgentRegH = unsafePerformIO (mkAgentRegistryHandle (sshAgentsDir fakePaths))
 {-# NOINLINE fakeAgentRegH #-}
 
+-- | Empty paths, overridden per test. Every override that touches key material
+-- must set 'spKeys' as well as 'spHome': the two are independent fields, so a
+-- test that sets only 'spHome' writes its keyfiles relative to the process cwd —
+-- which is how a generated test keypair once landed inside the repository tree.
 fakePaths :: SealPaths
 fakePaths = SealPaths
   { spHome = "", spState = "", spConfig = "", spKeys = "" , spCache = ""}
@@ -8929,6 +8936,156 @@ spec = describe "Seal.Gateway.API" $ do
               Just (A.Number n) -> n `shouldBe` 2222
               other -> expectationFailure ("expected port, got " <> show other)
           other -> expectationFailure ("expected object, got " <> show other)
+
+  -- ── B15: the machine key field ────────────────────────────────────────
+  describe "machine key (B15)" $ do
+
+    -- Generating a key needs somewhere to put its passphrase. With the vault
+    -- closed the ONLY acceptable outcome is a refusal: writing an unencrypted
+    -- private key to disk instead would be the worst available downgrade in a
+    -- security product.
+    it "refuses to generate a key when the vault is closed" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          , "key" .= ("" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 400
+        -- The message must say why, and must not claim success.
+        (A.decode body :: Maybe A.Value) `shouldSatisfy` maybe False (\v ->
+          "vault" `T.isInfixOf` T.pack (show v))
+
+    it "refuses to generate a key when the vault is closed, and leaves no keyfile behind" $
+      withSystemTempDirectory "seal-machine-key" $ \tmp -> do
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        deps <- mkDepsFor paths
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("nokeyvault" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= ("" :: T.Text)
+          ]))
+        status <- runAppStatus (apiApp deps) req
+        status `shouldBe` 400
+        -- Nothing was created under the machine key directory.
+        let keyDir = homeDir </> "keys" </> "machines"
+        exists <- doesDirectoryExist keyDir
+        when exists (listDirectory keyDir >>= (`shouldBe` []))
+
+    it "refuses a key path that is a relative path" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("relkey" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= ("id_ed25519" :: T.Text)
+          ]))
+        (status, _) <- runAppBody app req
+        status `shouldBe` 400
+
+    it "refuses a key path whose file is not a key" $
+      withMachineEnv Nothing $ \app -> do
+        -- /etc/hosts exists, is readable, and is certainly not a private key.
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("notakey" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= ("/etc/hosts" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 400
+        (A.decode body :: Maybe A.Value) `shouldSatisfy` maybe False (\v ->
+          "not a usable" `T.isInfixOf` T.pack (show v))
+
+    it "creates a machine with no key field at all (today's behaviour)" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("nokey" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 201
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "key" o `shouldBe` Just A.Null
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    -- The positive path, end to end: a real ssh-keygen run, the passphrase
+    -- landing in the vault, ciphertext on disk, and the PUBLIC half returned
+    -- for display. This is the test that proves the port of generateDeployKey
+    -- actually works rather than merely compiling.
+    it "generates an encrypted keypair when the vault is open" $
+      withSystemTempDirectory "seal-machine-generate" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime []
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("genkey" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= ("" :: T.Text)
+          ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 201
+        -- The public half is returned so the operator can paste it.
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> case lookupK "key_public" o of
+            Just (A.String pub) -> T.take 12 pub `shouldBe` "ssh-ed25519 "
+            other -> expectationFailure ("expected an ssh-ed25519 public key, got " <> show other)
+          other -> expectationFailure ("expected object, got " <> show other)
+        -- A ciphertext keyfile exists, at Seal's own path for the machine.
+        let keyfile = homeDir </> "keys" </> "machines" </> "genkey"
+        doesFileExist keyfile `shouldReturn` True
+        -- And it really is encrypted: the classification probe must report a
+        -- passphrase, not a usable bare key.
+        (ec, _, _) <- readProcessWithExitCode "ssh-keygen" ["-y", "-P", "", "-f", keyfile] ""
+        ec `shouldSatisfy` (/= ExitSuccess)
+        -- The passphrase went into the vault under the machine's key.
+        mh <- readIORef (vrHandleRef vaultRuntime)
+        case mh of
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+          Just vh -> do
+            ePass <- vhGet vh "machine-key-passphrase:genkey"
+            ePass `shouldSatisfy` either (const False) (not . BS.null)
+
+    it "never echoes a passphrase in the detail JSON" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("secretive" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= ("/etc/hosts" :: T.Text)
+          , "key_passphrase" .= ("hunter2" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        -- Refused (not a key), but whatever comes back must not carry the secret.
+        status `shouldSatisfy` (>= 400)
+        T.pack (show body) `shouldSatisfy` (not . T.isInfixOf "hunter2")
 
   -- ── PUT /api/machines/:name ──────────────────────────────────────────
   describe "PUT /api/machines/:name (WU-3)" $ do

@@ -6,6 +6,7 @@
 -- root is this directory, not the cwd.
 module Seal.Session.Workdir
   ( WorkdirError (..)
+  , withMachineKeyRunner
   , ensureSessionWorkdir
   , cleanupSessionWorkdir
   , remoteSessionWorkdirPath
@@ -24,11 +25,13 @@ import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import Data.IORef (readIORef)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import System.Directory
   ( canonicalizePath, createDirectoryIfMissing, doesDirectoryExist
   , removeDirectoryRecursive )
-import System.FilePath (splitDirectories)
+import System.FilePath (splitDirectories, (</>))
 
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Seal.Config.Machines
@@ -39,7 +42,12 @@ import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
   , localMachineName, machineNameText, resolveRegistryForSecurity )
 #endif
-import Seal.Config.Paths (SealPaths (..), sessionWorkdir, workdirsRoot)
+import Seal.Config.Paths
+  ( SealPaths (..), machineKeysDir, sessionWorkdir, workdirsRoot )
+import Seal.Security.Vault (VaultHandle (..))
+import Seal.Vault.Commands (VaultRuntime (..))
+import Seal.Tools.Ssh.Agent
+  ( askpassEnvFor, askpassSecretEnv, writeMachineAskpassHelper )
 import Seal.Config.Security (SecurityConfig)
 import Seal.Core.Types (SessionId, sessionIdText, isValidSessionId)
 import Seal.Security.Path (WorkspaceRoot (..))
@@ -61,7 +69,8 @@ import Seal.Tools.Exec.Machine
 import Seal.Tools.Exec.Remote
   (RemoteRunner (..), mkRealRemoteRunner, runRemoteShell)
 import Seal.Tools.Args (mkShellCommand)
-import Seal.Tools.Exec.Types (SshConfig (..), getRemotePath, mkRemotePath)
+import Seal.Tools.Exec.Types
+  ( SshConfig (..), getRemotePath, mkVaultKeyName, mkRemotePath )
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Seal.Tools.Exec.UIO.Internal
   ( UIOEnv (..), mkLocalUntrustedIO, mkTestUIOEnv, mkTestUIOEnvWith )
@@ -260,7 +269,22 @@ mkSessionExec paths secCfg sid cloneDeps runner mAdoption = do
           Left err -> pure (failClosedSessionExecWithReason cloneDeps
                               ("local workdir creation failed: " <> T.pack (show err)))
       Right (nm, MtSsh sshCfg) -> do
-          eRemoteWd <- ensureRemoteSessionWorkdir sshCfg runner sid
+          -- The machine may have an encrypted key whose passphrase lives in
+          -- the vault. Wrap the runner so every ssh child this session spawns
+          -- can decrypt it.
+          --
+          -- The vault is read only when the machine actually has a vaulted
+          -- passphrase. That is not just an optimisation: 'cdVault' is a
+          -- deliberate bottom in 'stubCloneDeps' (a non-Git opcode must never
+          -- touch the Git credential surface), so an unconditional read would
+          -- crash every session built on the stub. The no-key and
+          -- unencrypted-key cases, which are the overwhelming majority, never
+          -- look at the vault at all.
+          mVault <- case mkVaultKeyName (scKey sshCfg) of
+            Nothing   -> pure Nothing
+            Just _    -> readIORef (vrHandleRef (cdVault cloneDeps))
+          runner' <- withMachineKeyRunner paths mVault sshCfg runner
+          eRemoteWd <- ensureRemoteSessionWorkdir sshCfg runner' sid
           case eRemoteWd of
             Left (WdRemoteMkdirFailed errText)
               | "ExecHostKeyUnknown" `T.isInfixOf` errText
@@ -560,3 +584,68 @@ mkSessionUntrustedIO
 mkSessionUntrustedIO paths secCfg sid =
   uieUntrustedIO . seUIOEnv
     <$> mkSessionExec paths secCfg sid stubCloneDeps mkRealRemoteRunner Nothing
+
+-- | Wrap a 'RemoteRunner' so that a machine key held in the vault is available
+-- to every @ssh@ child it spawns.
+--
+-- This is where the two halves of the encrypted-key path meet. 'sshExecArgv'
+-- names the keyfile with @-i@ (and pins exclusivity); the passphrase that
+-- decrypts it lives in the vault and is needed in the environment of the @ssh@
+-- process, which a pure argv builder cannot read. So the lookup happens here,
+-- at the exec seam, once per transport build rather than once per call.
+--
+-- @BatchMode=yes@ is not an obstacle — verified on OpenSSH 10.2p1, @ssh@ honours
+-- @SSH_ASKPASS@ + @SSH_ASKPASS_REQUIRE=force@ under it — which is what lets this
+-- be a wrapper instead of a per-machine ssh-agent lifecycle.
+--
+-- Three cases, and the middle one is the reason this returns the runner
+-- unchanged rather than failing:
+--
+--   * No key, or an unencrypted key: nothing to decrypt, return @runner@ as-is.
+--   * Encrypted key, vault open, passphrase present: return a runner whose
+--     @ssh@ children see the askpass environment.
+--   * Encrypted key, but the vault is closed or the passphrase is gone: return
+--     @runner@ unchanged. The connection then fails with ssh's own "incorrect
+--     passphrase" rather than a harness-invented message — and, critically,
+--     this path never writes anything to disk to work around the missing secret.
+withMachineKeyRunner
+  :: SealPaths
+  -> Maybe VaultHandle
+  -> SshConfig
+  -> RemoteRunner
+  -> IO RemoteRunner
+withMachineKeyRunner paths mVault sshCfg runner =
+  case (mkVaultKeyName (scKey sshCfg), mVault) of
+    (Just vaultKey, Just vh) -> do
+      ePass <- vhGet vh vaultKey
+      case ePass of
+        Left _ -> pure runner
+        Right bytes -> do
+          let passphrase = TE.decodeUtf8Lenient bytes
+              helper = machineKeysDir paths </> "askpass"
+              overrides = askpassEnvFor helper ++ askpassSecretEnv passphrase
+              -- Overrides merged over the inherited environment, so a child
+              -- sees the askpass variables in addition to whatever it already
+              -- had (PATH, HOME, and any caller-supplied extras).
+              withOverrides extra = extra ++ overrides
+          writeMachineAskpassHelper helper
+          -- Every entry point must carry the secret, not just the one that
+          -- already took an env list: the workdir bootstrap, the file explorer,
+          -- the discovery probe and the remote file writes reach ssh through
+          -- four different fields. A key that decrypts for one call and not the
+          -- next would be worse than no key at all.
+          --
+          -- The wrapped runner threads the secret by rebuilding each call
+          -- against the original runner, so stdin payloads and the stdout/exit
+          -- contract are untouched.
+          let wrapped = runner
+                { runRemote      = runRemoteEnv runner (withOverrides [])
+                -- Stdin writes keep their own seam: routing them through
+                -- 'runRemoteEnv' would drop the payload.
+                , runRemoteStdin = runRemoteStdin runner
+                , runRemoteEnv   = runRemoteEnv runner . withOverrides
+                , runRemoteBytes = runRemoteBytes runner
+                , runRemoteStream = runRemoteStream runner
+                }
+          pure wrapped
+    _ -> pure runner

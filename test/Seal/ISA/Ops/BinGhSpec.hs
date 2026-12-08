@@ -57,7 +57,7 @@ import Seal.TestHelpers.FakeVault
   ( makeFakeVaultRuntime, makeLockedVaultRuntime )
 import Seal.Tools.Args (textBinArg, textBinName)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), SshConfig (..), getRemotePath, mkRemotePath, mkSshHost
+  (MachineKey (..),  ExecError (..), SshConfig (..), getRemotePath, mkRemotePath, mkSshHost
   , mkSshUser )
 import Seal.Tools.Exec.UIO (runUIOWithEnv)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
@@ -388,7 +388,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = case mkRemotePath "/srv/agent-workspace" of
       Right rp -> rp

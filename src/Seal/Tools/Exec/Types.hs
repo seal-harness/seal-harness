@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The @TerminalBackend@ family — the typed selector for *where* a tool
@@ -27,6 +28,10 @@ module Seal.Tools.Exec.Types
   ( TerminalBackend (..)
   , TmuxConfig (..)
   , SshConfig (..)
+  , MachineKey (..)
+  , keyFilePath
+  , mkVaultKeyName
+  , keyIsSealOwned
   , ContainerSpec (..)
   , ContainerTarget
   , mkContainerTarget
@@ -84,11 +89,63 @@ data SshConfig = SshConfig
   { scHost       :: SshHost
   , scUser       :: SshUser
   , scPort       :: Int            -- ^ 1..65535 (validated by the caller)
-  , scIdentity   :: Maybe FilePath -- ^ SSH key file (or ssh-agent)
+  , scKey        :: MachineKey     -- ^ generated, supplied, or none
   , scKnownHosts :: FilePath       -- ^ pinned; StrictHostKeyChecking=yes
   , scWorkspace  :: RemotePath     -- ^ remote workspace root (validated)
   }
   deriving stock (Eq, Show)
+
+-- | Which identity a machine authenticates with.
+--
+-- Three states, and the distinction between the first two is load-bearing: an
+-- instal that has no @key@ at all must keep behaving exactly as it did before
+-- this feature existed, while an explicitly blank @key@ asks Seal to mint one.
+-- Collapsing them would make every existing @machines.toml@ generate a fresh
+-- keypair on first boot (constraint: no silent change).
+--
+-- 'MkGenerated' carries no passphrase and 'MkSupplied' carries no passphrase
+-- either — both live in the vault. This type is constructed by resolution, may
+-- appear in a log, and derives 'Show' for that reason; it therefore holds only
+-- non-secret data (a path, and a vault /key name/, which is not a secret).
+data MachineKey
+  = MkNone
+    -- ^ No key field: ssh's defaults, or the legacy @identity@ path. Today's
+    -- behaviour, unchanged.
+  | MkGenerated FilePath Text
+    -- ^ Seal generated (and owns) this keypair.
+    --   Field 1 is the ciphertext ed25519 private key Seal created; field 2 is
+    --   the vault key holding the passphrase Seal generated.
+  | MkSupplied FilePath (Maybe Text)
+    -- ^ The operator named an existing key file. Seal will not delete it.
+    --   Field 1 is that path; field 2 is the vault key holding its passphrase,
+    --   or 'Nothing' when the key is unencrypted and needs no secret.
+  deriving stock (Eq, Show)
+
+-- | The vault key holding this machine's key passphrase, when there is one. An
+-- unencrypted supplied key needs no secret, so this is 'Nothing' for it — and
+-- 'Nothing' for 'MkNone', which has no key at all.
+mkVaultKeyName :: MachineKey -> Maybe Text
+mkVaultKeyName = \case
+  MkNone                  -> Nothing
+  MkGenerated _ vk        -> Just vk
+  MkSupplied  _ Nothing   -> Nothing
+  MkSupplied  _ (Just vk) -> Just vk
+
+-- | The key file to pass to @-i@, when there is one. 'Nothing' means "do not
+-- name a key" — ssh then uses its defaults, which is the pre-existing
+-- behaviour and must stay reachable.
+keyFilePath :: MachineKey -> Maybe FilePath
+keyFilePath = \case
+  MkNone              -> Nothing
+  MkGenerated p _     -> Just p
+  MkSupplied  p _     -> Just p
+
+-- | Whether Seal created this key (and may therefore delete it).
+keyIsSealOwned :: MachineKey -> Bool
+keyIsSealOwned = \case
+  MkNone          -> False
+  MkGenerated _ _ -> True
+  MkSupplied  _ _ -> False
 
 data ContainerSpec = ContainerSpec
   { csTarget :: ContainerTarget

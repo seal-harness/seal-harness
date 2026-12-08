@@ -66,6 +66,33 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
         (prog : _) -> prog `shouldBe` "ssh"
         [] -> expectationFailure "ssh argv is empty"
 
+    -- B15: naming a key must make it the ONLY identity offered (#424). Without
+    -- these options the named key competes against the agent and all five
+    -- default identity files inside MaxAuthTries=6.
+    it "pins exclusivity when a key is configured" $ do
+      let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
+          argv = sshExecArgv cfg "echo hi"
+      argv `shouldContain` ["-i", "/k/id"]
+      checkAdjacentPair argv "IdentitiesOnly" "yes"
+      checkAdjacentPair argv "IdentityAgent" "none"
+
+    -- The other half of the rule, and the one that is a real trap: with NO key
+    -- named, IdentitiesOnly=yes suppresses the agent keys you want on macOS's
+    -- bundled ssh (SourceControl/Clone.hs:479). Exclusivity must be conditional.
+    it "does NOT pin exclusivity when no key is configured" $ do
+      let cfg = sshCfg { scKey = MkNone }
+          argv = sshExecArgv cfg "echo hi"
+      argv `shouldNotContain` ["IdentityAgent", "none"]
+      argv `shouldNotContain` ["IdentitiesOnly", "yes"]
+      argv `shouldNotContain` ["-i"]
+
+    it "pins exclusivity on the agent-forwarding variant too" $ do
+      let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
+          argv = sshExecArgvForwarding cfg "echo hi"
+      argv `shouldContain` ["-i", "/k/gen"]
+      checkAdjacentPair argv "IdentitiesOnly" "yes"
+      checkAdjacentPair argv "IdentityAgent" "none"
+
     -- The assertion is about the OPTION region, not the whole argv: the
     -- command is passed as the final argv element verbatim, so a command
     -- that happens to be the two characters "-c" (or "-A", or anything
@@ -327,7 +354,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/agent-workspace")
   }

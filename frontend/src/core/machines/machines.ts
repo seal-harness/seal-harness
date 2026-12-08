@@ -7,13 +7,43 @@ import type { Ports } from '../ports'
 import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
 
-/** The machine form as typed. The port is text so it can be left empty (22). */
-export type MachineForm = { name: string; host: string; user: string; port: string; workspace: string }
+/**
+ * Ask Seal to make a keypair for this machine. Sent as an explicit empty `key`,
+ * so that "generate" is always a deliberate act rather than the meaning of an
+ * untouched field.
+ */
+export const GENERATE_KEY = ''
 
-export const emptyMachineForm = (): MachineForm => ({ name: '', host: '', user: '', port: '', workspace: '' })
+/** The change that asks Seal to generate a keypair, replacing any stored key. */
+export function generateKeyPatch(): MachinePatch {
+  return { key: GENERATE_KEY }
+}
+
+/**
+ * The machine form as typed. The port is text so it can be left empty (22).
+ *
+ * `key` is the raw field: an absolute path, or `''` for "generate one". The
+ * passphrase is never part of the form — it is asked for at the moment of
+ * saving an encrypted key and sent once, so it does not linger in component
+ * state or in a re-render.
+ */
+export type MachineForm = {
+  name: string; host: string; user: string; port: string; workspace: string; key: string
+  /**
+   * Set only for the single save that answers a passphrase prompt. It is never
+   * persisted into the form state by the editor, and it is stripped before the
+   * comparison that decides whether anything changed.
+   */
+  keyPassphrase?: string
+}
+
+export const emptyMachineForm = (): MachineForm => ({ name: '', host: '', user: '', port: '', workspace: '', key: '' })
 
 export function formOfMachine(d: MachineDetail): MachineForm {
-  return { name: d.name, host: d.host, user: d.user, port: d.port ? String(d.port) : '', workspace: d.workspace }
+  return {
+    name: d.name, host: d.host, user: d.user, port: d.port ? String(d.port) : '', workspace: d.workspace,
+    key: d.key ?? '',
+  }
 }
 
 /** The names Seal keeps for itself: `local` is this machine, `default` names the default. */
@@ -44,19 +74,36 @@ export function newMachineProblem(f: MachineForm, taken: readonly string[]): str
 
 export function newMachineBody(f: MachineForm): NewMachineBody {
   const port = f.port.trim()
-  return { name: f.name.trim(), host: f.host.trim(), user: f.user.trim(), ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim() }
+  const key = f.key.trim()
+  return {
+    name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
+    ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
+    // An empty key field means "no key" on create, so it is omitted. To ask for
+    // a generated key the operator types nothing but must say so explicitly;
+    // the editor sends `key: ''` through `machinePatch` instead.
+    ...(key ? { key } : {}),
+  }
 }
 
 /** The change to send. An empty port is left out, so Seal keeps the stored one, as today's app does. */
 export function machinePatch(f: MachineForm): MachinePatch {
   const port = f.port.trim()
-  return { host: f.host.trim(), user: f.user.trim(), ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim() }
+  const key = f.key.trim()
+  return {
+    host: f.host.trim(), user: f.user.trim(),
+    ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
+    // An empty key field means "no key configured", so it is left out and the
+    // stored value stays. Generating a key is an explicit act: the operator
+    // presses the button, which sends `key: ''` deliberately.
+    ...(key ? { key } : {}),
+  }
 }
 
 /** Whether the form says something other than the stored machine. An empty port keeps the stored one, so it is no change. */
 export function machineChanged(d: MachineDetail, f: MachineForm): boolean {
   const b = machinePatch(f)
-  return d.host !== b.host || d.user !== b.user || (b.port !== undefined && b.port !== d.port) || d.workspace !== b.workspace
+  return d.host !== b.host || d.user !== b.user || (b.port !== undefined && b.port !== d.port)
+    || d.workspace !== b.workspace || (d.key ?? '') !== (b.key ?? '')
 }
 
 /** Machines by name, as today's app lists them. */
@@ -102,10 +149,13 @@ export function createMachinesPage(ports: Ports) {
       if (r.ok) selection.choose({ kind: 'item', id: r.value.name })
       return r
     },
-    async save(name: string, f: MachineForm): Promise<Result<MachineDetail>> {
+    async save(name: string, f: MachineForm, keyPassphrase?: string): Promise<Result<MachineDetail>> {
       const problem = machineFieldsProblem(f)
       if (problem) return refused(problem)
-      return after(await updateMachine(ports, name, machinePatch(f)))
+      const patch = machinePatch(f)
+      // Sent only when the operator supplied one, which happens when Seal
+      // refused the save because an encrypted key needs it.
+      return after(await updateMachine(ports, name, keyPassphrase ? { ...patch, key_passphrase: keyPassphrase } : patch))
     },
     async remove(name: string): Promise<Result<null>> {
       const r = await after(await deleteMachine(ports, name))

@@ -26,7 +26,7 @@ import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Seal.Tools.Args (mkBinArg, mkBinName)
 import Seal.Tools.Exec.Remote (mkFakeRemoteRunner)
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
+  (MachineKey (..),  SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), logExecDebug, mkRemoteUntrustedIO)
 
@@ -122,7 +122,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = case mkRemotePath "/srv/agent-workspace" of
       Right rp -> rp

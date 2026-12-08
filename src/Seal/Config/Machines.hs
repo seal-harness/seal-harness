@@ -49,10 +49,14 @@ module Seal.Config.Machines
   , resolveMachines
   , isLoopbackHost
   , localMachineName
+  , normalizeKeyPath
+  , generatedKeyPath
+  , machinePassphraseVaultKey
+  , isBlankKey
   ) where
 
 import Control.Exception (IOException, try)
-import Data.Char (isAscii, isAlphaNum, isControl, isDigit)
+import Data.Char (isAscii, isAlphaNum, isControl, isDigit, isSpace)
 import Data.HashMap.Strict qualified as HashMap
 import Toml.Type.Key (pattern (:||))
 import Data.Maybe (fromMaybe)
@@ -63,14 +67,15 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import System.Directory (doesFileExist)
+import System.FilePath ((</>), isAbsolute)
 import Toml (TomlCodec, (.=))
 import Toml qualified
 
-import Seal.Config.Paths (SealPaths, execKnownHostsPath, machinesFilePath)
+import Seal.Config.Paths (SealPaths, execKnownHostsPath, machineKeysDir, machinesFilePath)
 import Seal.Config.Security
   ( SecurityConfig, allowLocalhostFromSecurity, writeSecretFile )
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), mkSshHost, mkSshUser, mkRemotePath )
+  ( SshConfig (..), MachineKey (..), mkSshHost, mkSshUser, mkRemotePath )
 
 -- ---------------------------------------------------------------------------
 -- MachineName
@@ -156,6 +161,11 @@ data MachineFileConfig = MachineFileConfig
   , mfcUser      :: Maybe Text
   , mfcPort      :: Maybe Int
   , mfcIdentity  :: Maybe FilePath
+    -- ^ Deprecated. Kept with today's semantics: when only this is set, ssh is
+    -- given no @-i@ and keeps its defaults. Resolution warns once at boot.
+  , mfcKey       :: Maybe FilePath
+    -- ^ @Just ""@ means "generate"; @Just "/path"@ means "use this, or generate
+    -- if it is absent"; 'Nothing' means "no key configured".
   , mfcWorkspace :: Maybe Text
   } deriving stock (Eq, Show)
 
@@ -222,6 +232,7 @@ machineFileCodec = MachineFileConfig
   <*> Toml.dioptional (Toml.text "user")       .= mfcUser
   <*> Toml.dioptional (Toml.int "port")        .= mfcPort
   <*> Toml.dioptional (Toml.string "identity") .= mfcIdentity
+  <*> Toml.dioptional (Toml.string "key")      .= mfcKey
   <*> Toml.dioptional (Toml.text "workspace")  .= mfcWorkspace
 
 -- ---------------------------------------------------------------------------
@@ -280,6 +291,15 @@ data RejectReason
   | RrInvalidPort
   | RrReservedName
   | RrInvalidName !Text
+  | RrKeyUnusable !Text !Text
+    -- ^ Field name is always @key@; the second field is the reason. Typed so the
+    -- operator sees "key \"/p\" may not start with '-'" while the model sees
+    -- only "key is not usable".
+  | RrKeyMissing !Text
+    -- ^ The named key file does not exist. Carries the path for the operator.
+  | RrKeyNotAFile !Text
+  | RrKeyNotAKey !Text
+  | RrKeyUnreadable !Text
   deriving stock (Eq, Show)
 
 data MachineRegistry = MachineRegistry
@@ -337,6 +357,24 @@ resolveMachines allowLocalhost paths cfg =
 
       (mDef, defWarnings) = resolveDefault (mcDefault cfg) machinesWithLocal rejected
 
+      -- The deprecated @identity@ field, when it is what is actually in force.
+      -- One line at boot, so the behaviour change is visible rather than
+      -- silent: under @identity@ a key is additive (ssh still tries the agent
+      -- and its defaults), whereas @key@ is exclusive. Naming machines rather
+      -- than counting them, because the operator's next action is to edit a
+      -- specific table.
+      identityWarnings = concatMap legacyWarning (Map.toList (mcMachines cfg))
+
+      legacyWarning (rawName, mfc) =
+        case (mfcKey mfc, mfcIdentity mfc, mkMachineName rawName) of
+          (Nothing, Just _, Right name) ->
+            [ "machines.toml: machine \"" <> machineNameText name
+                <> "\" uses the deprecated \"identity\" field. It still behaves "
+                <> "as before (the key is offered in addition to ssh's "
+                <> "defaults). Set \"key\" instead to make the key exclusive "
+                <> "and to have Seal manage it." ]
+          _ -> []
+
       step (ok, bad) (rawName, mfc) =
         case mkMachineName rawName of
           Left why -> (ok, Map.insert (MachineName rawName) (RrInvalidName why) bad)
@@ -348,7 +386,7 @@ resolveMachines allowLocalhost paths cfg =
        { regMachines = machinesWithLocal
        , regRejected = rejected
        , regDefault  = mDef
-       , regWarnings = localWarnings <> defWarnings
+       , regWarnings = localWarnings <> defWarnings <> identityWarnings
        }
 
 -- | Resolve one machine's fields. 'Left' is a rejection reason, not a failure.
@@ -373,14 +411,118 @@ resolveMachine paths _name mfc =
                      (_, Left why, _) -> Left (RrInvalidHost why)
                      (_, _, Left why) -> Left (RrInvalidWorkspace why)
                      (Right host, Right user, Right ws) ->
-                       Right (MtSsh SshConfig
-                         { scHost       = host
-                         , scUser       = user
-                         , scPort       = port
-                         , scIdentity   = mfcIdentity mfc
-                         , scKnownHosts = execKnownHostsPath paths
-                         , scWorkspace  = ws
-                         })
+                       case resolveKey paths _name mfc of
+                         Left reason -> Left reason
+                         Right key ->
+                           Right (MtSsh SshConfig
+                             { scHost       = host
+                             , scUser       = user
+                             , scPort       = port
+                             , scKey        = key
+                             , scKnownHosts = execKnownHostsPath paths
+                             , scWorkspace  = ws
+                             })
+
+-- | Resolve the @key@ field against the deprecated @identity@ field.
+--
+-- @key@ wins when both are set. This is pure: it validates the SHAPE of the
+-- path and decides which case the machine is in, but it cannot stat the file —
+-- 'resolveMachines' deliberately performs no IO so every refusal is assertable
+-- without a boot. Existence and the unencrypted/encrypted/not-a-key
+-- classification happen once, at save time, in the CRUD handler
+-- ('Seal.Gateway.API.resolveMachineKey'). A path that was valid when saved and
+-- has since vanished therefore surfaces as a connect-time failure, not a boot
+-- rejection — which is the same guarantee the old @identity@ field gave.
+--
+-- Cases, in order:
+--
+--   1. @key@ absent  → 'MkNone'. Today's behaviour exactly. When the deprecated
+--      @identity@ is set, it is used as a plain @-i@ path (no exclusivity, no
+--      generation), which is what it meant before this feature existed.
+--   2. @key = ""@ (present, blank) → 'MkGenerated'. Seal mints a keypair.
+--   3. @key = "/path"@ → 'MkSupplied' at Seal's own generated location for this
+--      machine (so Seal may delete it later), with the passphrase vault key
+--      filled in by the save-time classifier.
+--
+-- The generated path is derived from the machine name, which 'mkMachineName'
+-- has already restricted to @[A-Za-z0-9._-]@ — no separators, no leading dot or
+-- dash — so the path cannot escape 'machineKeysDir'.
+resolveKey :: SealPaths -> MachineName -> MachineFileConfig -> Either RejectReason MachineKey
+resolveKey paths name mfc =
+  case (mfcKey mfc, mfcIdentity mfc) of
+    (Nothing, Nothing) -> Right MkNone
+    -- The deprecated field, with pre-existing semantics: a bare path, or
+    -- nothing at all when it does not parse as one. Deliberately NOT
+    -- generate-on-missing.
+    (Nothing, Just legacy) ->
+      case normalizeKeyPath legacy of
+        Left why       -> Left (RrKeyUnusable "identity" why)
+        Right absolute -> Right (MkSupplied absolute Nothing)
+    -- Present and blank: generate. This is the only spelling that asks for
+    -- generation, so no existing file can trigger it by accident.
+    (Just raw, _)
+      | isBlankKey raw ->
+          Right (MkGenerated (generatedKeyPath paths name) (machinePassphraseVaultKey name))
+      | otherwise ->
+          case normalizeKeyPath raw of
+            Left why       -> Left (RrKeyUnusable "key" why)
+            Right absolute -> Right (MkSupplied absolute Nothing)
+
+-- | The path of the key Seal generates for a machine. Derived from the
+-- validated name, so it is always inside 'machineKeysDir'.
+generatedKeyPath :: SealPaths -> MachineName -> FilePath
+generatedKeyPath paths name =
+  machineKeysDir paths </> T.unpack (machineNameText name)
+
+-- | The vault key holding a machine's generated-key passphrase. Namespaced by
+-- prefix so it can never collide with a provider key or a repo deploy key, and
+-- suffixed with the machine name so per-machine rotation is a rename rather
+-- than a schema change.
+machinePassphraseVaultKey :: MachineName -> Text
+machinePassphraseVaultKey name = "machine-key-passphrase:" <> machineNameText name
+
+-- | Is this configured value the explicit "generate" spelling? Present and
+-- blank, or whitespace only. 'Nothing' (absent) is /not/ generate — see
+-- 'resolveKey'.
+isBlankKey :: FilePath -> Bool
+isBlankKey = T.null . T.strip . T.pack
+
+-- | Validate a configured key path and normalise it to an absolute one.
+--
+-- Three separate hazards, all verified on OpenSSH 10.2p1 with @ssh -G@:
+--
+--   * __A relative path is passed through verbatim.__ @-i zz_probe@ yields
+--     @identityfile zz_probe@, resolved against whatever the child's cwd
+--     happens to be. That is a validation hole as well as a correctness bug, so
+--     a relative path is refused outright rather than guessed at.
+--   * __@~@ is expanded by ssh, but only where ssh does the expanding, and only
+--     when the file exists.__ @-i \'~\/x\'@ expands to the home directory when
+--     the file is there, and silently drops out of @ssh -G@ when it is not.
+--     Inside @rsync -e@ the value is single-quoted for the local shell, so @~@
+--     would reach the remote shell as a literal and never expand at all.
+--   * __A leading @-@ is option injection.__ argv is a list, so @-i@ takes the
+--     next token verbatim and cannot be split, but a value beginning with @-@
+--     is still a flag in every other argument position and there is no reason
+--     to accept one.
+--
+-- A @~@ form is refused rather than expanded, with its own message: this
+-- function is pure (so that 'resolveMachines' stays assertable without a boot
+-- and without touching the filesystem) and the home directory is not available
+-- here. Expanding it against the wrong base would be worse than refusing, and
+-- the absolute path is what the field asks for anyway.
+normalizeKeyPath :: FilePath -> Either Text FilePath
+normalizeKeyPath raw0
+  | null raw = Left "key path is empty"
+  | any isControl raw = Left "key path contains control characters"
+  | isAbsolute raw = Right raw
+  | otherwise = case raw of
+      ('~' : _) -> Left "key path must be absolute; write ~/... out in full"
+      ('-' : _) -> Left "key path must not start with '-'"
+      _          -> Left "key path must be absolute"
+  where
+    raw = trim raw0
+
+    trim = dropWhile isSpace . reverse . dropWhile isSpace . reverse
 
 -- | Resolve @default@. Only a name that is actually selectable survives;
 -- anything else is dropped with a warning, because a broken default must not

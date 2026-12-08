@@ -83,7 +83,7 @@ import Seal.Tools.Exec.Proc (readBounded, withManagedProcess)
 import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
 import Seal.Tools.Exec.Types
   ( ExecError (..), RemotePath, SshConfig (..), getRemotePath, getSshHost
-  , getSshUser, mkRemotePath
+  , getSshUser, keyFilePath, mkRemotePath
   )
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), WorkdirFsErr (..), mkLocalWorkdirFs
@@ -202,9 +202,19 @@ rsyncRshString cfg =
     portArgs = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArgs = case scIdentity cfg of
+    -- Same exclusivity as 'sshExecArgv' (see the note there), plus one hazard
+    -- unique to this builder: every value here is single-quoted because rsync
+    -- runs the rsh program through the LOCAL shell, so a @~@ in the key path
+    -- would NOT be expanded by ssh — it would reach the remote shell as a
+    -- literal and fail. Resolution guarantees an absolute, expanded path
+    -- ('normalizeKeyPath'); quoting it is still correct and still needed for
+    -- spaces and quotes.
+    identityArgs = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", shq f]
+      Just f  -> [ "-i", shq f
+                 , "-o", shq "IdentitiesOnly=yes"
+                 , "-o", shq "IdentityAgent=none"
+                 ]
 
 -- | The fixed rsync argv pulling a remote directory tree into one local
 -- dir. Element 0 is the PROGRAM NAME — 'rsyncTransferIO' splits it off

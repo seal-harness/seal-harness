@@ -36,6 +36,9 @@ module Seal.Tools.Ssh.Agent
   , agentCreateProcessCloseFds
   , addKeyCreateProcessCloseFds
   , killCreateProcessCloseFds
+  , writeMachineAskpassHelper
+  , askpassEnvFor
+  , askpassSecretEnv
   ) where
 
 import Control.Exception (try)
@@ -47,10 +50,11 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (removeFile)
+import System.Directory (createDirectoryIfMissing, removeFile)
 import System.Exit (ExitCode (..))
 import System.IO (Handle, hClose, hFlush)
 import System.IO.Temp (openBinaryTempFile)
+import System.FilePath (takeDirectory)
 import System.Posix.Files (setFileMode)
 import System.Process
   ( CreateProcess (..), StdStream (..), proc, readCreateProcessWithExitCode
@@ -314,3 +318,43 @@ mkFakeSshAgentHandle ref cannedEnv = SshAgentHandle
       pure ()
   , sahGetAuthEnv = saeGetAuthEnv
   }
+----------------------------------------------------------------------------
+-- Askpass for machine keys (B15)
+----------------------------------------------------------------------------
+
+-- | The persistent @SSH_ASKPASS@ helper for machine keys, and an idempotent
+-- writer for it.
+--
+-- Unlike the per-use helper in 'sahAddKey', this one has to outlive a single
+-- spawn: an encrypted @-i@ keyfile needs the askpass mechanism on EVERY @ssh@
+-- child that uses it, not once when an agent is loaded. Leaving it on disk is
+-- safe precisely because of what it does not contain — the script reads the
+-- passphrase out of @SEAL_ASKPASS_SECRET@ at run time, so the file is a
+-- two-line shell script with no secret in it. The passphrase itself is supplied
+-- per spawn from the vault.
+writeMachineAskpassHelper :: FilePath -> IO ()
+writeMachineAskpassHelper path = do
+  createDirectoryIfMissing True (takeDirectory path)
+  BS.writeFile path (TE.encodeUtf8 (T.pack "#!/bin/sh\necho $SEAL_ASKPASS_SECRET\n"))
+  setFileMode path 0o700
+
+-- | The environment entries that make @ssh@ consult the helper for an encrypted
+-- keyfile. Pure: the helper path is stable and the passphrase is supplied
+-- separately, so this can be computed where the subprocess is built.
+--
+-- @SSH_ASKPASS_REQUIRE=force@ is the load-bearing part. Without it ssh consults
+-- @SSH_ASKPASS@ only when it has no terminal, and under @BatchMode=yes@ a daemon
+-- has no terminal — but relying on that coincidence would break the moment a
+-- human runs the same argv. @force@ states the intent.
+askpassEnvFor :: FilePath -> [(String, String)]
+askpassEnvFor helper =
+  [ ("SSH_ASKPASS", helper)
+  , ("SSH_ASKPASS_REQUIRE", "force")
+  ]
+
+-- | The secret half of the askpass environment: the passphrase, which the
+-- helper echoes. Kept separate from 'askpassEnvFor' so that the non-secret
+-- entries can be built in a pure function while the secret is only ever
+-- materialised at the moment of a spawn.
+askpassSecretEnv :: Text -> [(String, String)]
+askpassSecretEnv passphrase = [("SEAL_ASKPASS_SECRET", T.unpack passphrase)]

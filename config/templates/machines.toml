@@ -34,5 +34,23 @@
 # host      = "builder.example.com"
 # user      = "seal"
 # port      = 22                                     # optional, default 22
-# identity  = "/home/you/.ssh/id_ed25519"             # optional; agent if absent
 # workspace = "/srv/seal/workspace"                  # required
+#
+# key is the machine's SSH key, and Seal manages it when you let it:
+#
+#   key = ""                     # Seal makes a keypair, keeps the passphrase in
+#                                # the vault, and shows you the public half to
+#                                # paste into this machine's authorized_keys.
+#   key = "/home/you/.ssh/id_x"  # use this existing key. If it has a passphrase
+#                                # Seal asks for it once, when you save.
+#
+# Leaving the line out entirely means "no key": ssh uses its defaults, exactly
+# as before this setting existed. Naming a key makes it the ONLY one offered, so
+# it no longer competes with your agent and default identity files.
+#
+# key = ""
+#
+# identity is the old name for the same idea and still works unchanged (the key
+# is offered in addition to ssh's defaults). Prefer `key`: it is exclusive and
+# Seal can manage it.
+# identity  = "/home/you/.ssh/id_ed25519"            # deprecated; use key

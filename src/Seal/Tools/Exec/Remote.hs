@@ -110,9 +110,19 @@ sshExecArgv cfg cmd =
     portArg = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArg = case scIdentity cfg of
+    -- Naming a key must make it the ONLY identity offered. Without these two
+    -- options ssh keeps the agent and all five default identity files in play,
+    -- and the named key competes inside MaxAuthTries=6 — the most likely cause
+    -- of #424. Verified via @ssh -G@: @-i <p> -o IdentitiesOnly=yes -o
+    -- IdentityAgent=none@ yields exactly one @identityfile@ and @identityagent
+    -- none@.
+    --
+    -- Conditional on the key being configured, never unconditional:
+    -- @IdentitiesOnly=yes@ with NO @-i@ suppresses the agent keys you want on
+    -- macOS's bundled ssh (the trap documented at SourceControl/Clone.hs:479).
+    identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", f]
+      Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
 
 -- | Variant of 'sshExecArgv' that adds @-A@ (forward the agent). Used by
 -- git-credential ops (clone/fetch/pull/push with a deploy key) so the
@@ -147,9 +157,10 @@ sshExecArgvForwarding cfg cmd =
     portArg = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArg = case scIdentity cfg of
+    -- Same exclusivity as 'sshExecArgv'; see the note there.
+    identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", f]
+      Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
 
 -- | The multiplexing options for one master pool. @pool@ is @\"m\"@ (plain)
 -- or @\"a\"@ (agent-forwarding); the ControlPath suffix keeps the pools

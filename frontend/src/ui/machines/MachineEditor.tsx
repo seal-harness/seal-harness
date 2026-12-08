@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { ApiError } from '../../core/api/client'
 import type { Machine, MachineDetail } from '../../core/api/machines'
-import { formOfMachine, machineChanged, machineFieldsProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
+import { GENERATE_KEY, formOfMachine, machineChanged, machineFieldsProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Warn } from '../settings/icons'
@@ -12,8 +12,83 @@ import { MachineDefault, MachineFields } from './MachineFields'
 
 /** The form as far as the list knows it, until the stored machine is read. */
 const formOfSummary = (m: Machine): MachineForm => ({
-  name: m.name, host: m.host ?? '', user: m.user ?? '', port: m.port ? String(m.port) : '', workspace: m.workspace ?? '',
+  name: m.name, host: m.host ?? '', user: m.user ?? '', port: m.port ? String(m.port) : '', workspace: m.workspace ?? '', key: '',
 })
+
+/**
+ * The public half of the key Seal made for this machine. Public data — it is
+ * what goes into the machine's `authorized_keys` — so showing it is safe. The
+ * private half never leaves the harness, and the passphrase lives in the vault.
+ */
+/**
+ * Asked once, at save time, for the passphrase of an existing encrypted key.
+ *
+ * The alternative — saving the machine and letting it fail at connect — is
+ * exactly the failure #424 was filed about: a machine that silently cannot
+ * connect until someone tries to use it. Asking here means the passphrase goes
+ * into the vault once and the machine is usable from the moment it is saved.
+ *
+ * The value is held in local state and handed straight to the save action; it is
+ * not part of the machine form, so it is not re-rendered into the page or kept
+ * around after the save.
+ */
+function PassphrasePrompt({ busy, onSubmit, onCancel }: {
+  busy: boolean; onSubmit: (pass: string) => void; onCancel: () => void
+}) {
+  const [pass, setPass] = useState('')
+  return (
+    <div className="notice" role="dialog" aria-labelledby="mPassTitle">
+      <div className="col-4">
+        <span className="t-label" id="mPassTitle">This key has a passphrase</span>
+        <span className="muted">
+          Seal needs it once, to store it in the vault. It is never shown again and never written to disk
+          in the clear.
+        </span>
+        <div className="field">
+          <label htmlFor="mPass">Passphrase</label>
+          <input
+            id="mPass" className="input" type="password" autoComplete="off" value={pass}
+            disabled={busy} onChange={(e) => setPass(e.target.value)}
+          />
+        </div>
+        <div className="row-12">
+          <button type="button" className="btn btn-primary" disabled={busy || pass === ''} onClick={() => onSubmit(pass)}>
+            Save with this passphrase
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function PublicKey({ pub }: { pub: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="field">
+      <label htmlFor="mKeyPub">Public key</label>
+      <textarea id="mKeyPub" className="input mono" readOnly rows={3} value={pub} aria-describedby="mKeyPubHint" />
+      <div className="row-12">
+        <button
+          type="button" className="btn btn-sm"
+          onClick={() => {
+            void navigator.clipboard?.writeText(pub).then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 2000)
+            })
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+        <span className="hint" id="mKeyPubHint" role="status">
+          {copied
+            ? 'Copied. Paste it into this machine’s ~/.ssh/authorized_keys.'
+            : 'Add this line to the machine’s ~/.ssh/authorized_keys. Seal keeps the private half.'}
+        </span>
+      </div>
+    </div>
+  )
+}
 
 function Unusable({ reason }: { reason: string | null }) {
   return (
@@ -78,11 +153,16 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
     onTyped(false)
   }
   const [at, setAt] = useState(0)
+  // Set when Seal refuses the save because an encrypted key needs a passphrase.
+  const [passphraseAsked, setPassphraseAsked] = useState(false)
   const [asking, setAsking] = useState(false)
   const [save] = useState(() => createAction(async (f: MachineForm) => {
-    const r = await page.save(m.name, f)
+    const r = await page.save(m.name, f, f.keyPassphrase)
     setAt(ports.clock.now())
-    if (r.ok) reset(r.value)
+    if (r.ok) { reset(r.value); return r }
+    // Seal refuses an encrypted key with no passphrase. That is a question for
+    // the human, not an error: ask once, then retry with the answer.
+    if (/passphrase is required/i.test(r.error.message)) setPassphraseAsked(true)
     return r
   }))
   const [remove] = useState(() => createAction(async () => {
@@ -117,10 +197,32 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             <input id="mName" className="input mono" type="text" value={m.name} readOnly aria-describedby="mNameHint" />
             <span className="hint" id="mNameHint">Names can’t be changed. To rename, add a new machine and delete this one.</span>
           </div>
-          <MachineFields form={form} onChange={edit} disabled={stored === null} portHint="The SSH port. Left empty, the stored port stays." />
+          <MachineFields
+            form={form} onChange={edit} disabled={stored === null}
+            portHint="The SSH port. Left empty, the stored port stays."
+            onGenerate={() => {
+              // Generating replaces whatever is stored, so it goes through the
+              // same save path as any other change; Seal mints the keypair and
+              // returns the public half.
+              edited.current = true
+              setPassphraseAsked(false)
+              void save.start({ ...form, key: GENERATE_KEY })
+            }}
+          />
+          {stored?.keyPublic ? <PublicKey pub={stored.keyPublic} /> : null}
           <MachineDefault machine={m} onMake={() => page.makeDefault(m.name)} />
         </div>
       </div>
+      {passphraseAsked ? (
+        <PassphrasePrompt
+          busy={saving.phase === 'pending'}
+          onCancel={() => setPassphraseAsked(false)}
+          onSubmit={(pass) => {
+            setPassphraseAsked(false)
+            void save.start({ ...form, keyPassphrase: pass } as MachineForm)
+          }}
+        />
+      ) : null}
       <SaveFailed state={saving} at={at} />
       <SaveFailed state={removing} at={at} title="The machine was not deleted" revert={false} />
       <div className="editor-actions">

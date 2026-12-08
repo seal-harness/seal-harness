@@ -27,7 +27,13 @@ export type Machine = {
 export type MachineList = { machines: Machine[]; defaultName: string | null }
 
 /** A machine as stored, read one at a time: also for a machine Seal can't use, so it can be fixed. */
-export type MachineDetail = { name: string; host: string; user: string; port: number; workspace: string; isDefault: boolean; isLocal: boolean }
+export type MachineDetail = {
+  name: string; host: string; user: string; port: number; workspace: string; isDefault: boolean; isLocal: boolean
+  /** The configured key path. `null`: none set. `''`: Seal generates one. */
+  key: string | null
+  /** The PUBLIC half of a Seal-generated key, for pasting into authorized_keys. Never the private key. */
+  keyPublic: string | null
+}
 
 const machine: Decoder<Machine> = (v, at) => {
   const w = obj({
@@ -46,15 +52,31 @@ const list: Decoder<MachineList> = (v, at) => {
 }
 
 const detail: Decoder<MachineDetail> = (v, at) => {
-  const w = obj({ name: str, host: str, user: str, port: num, workspace: str, is_default: bool, is_local: bool })(v, at)
-  return { name: w.name, host: w.host, user: w.user, port: w.port, workspace: w.workspace, isDefault: w.is_default, isLocal: w.is_local }
+  const w = obj({
+    name: str, host: str, user: str, port: num, workspace: str, is_default: bool, is_local: bool,
+    key: nullable(str), key_public: nullable(str),
+  })(v, at)
+  return {
+    name: w.name, host: w.host, user: w.user, port: w.port, workspace: w.workspace,
+    isDefault: w.is_default, isLocal: w.is_local, key: w.key, keyPublic: w.key_public,
+  }
 }
 
 /** What Seal takes to add a machine. Without a port it uses 22. */
-export type NewMachineBody = { name: string; host: string; user: string; port?: number; workspace: string }
+export type NewMachineBody = {
+  name: string; host: string; user: string; port?: number; workspace: string
+  /** `''` asks Seal to generate a keypair. Omit for no key. */
+  key?: string
+  /** The passphrase for an encrypted `key`, asked for once at save time. */
+  key_passphrase?: string
+}
 
 /** A change to a machine; a field left out keeps its stored value. */
-export type MachinePatch = { host?: string; user?: string; port?: number; workspace?: string }
+export type MachinePatch = {
+  host?: string; user?: string; port?: number; workspace?: string
+  key?: string
+  key_passphrase?: string
+}
 
 const path = (name: string) => `/api/machines/${encodeURIComponent(name)}`
 

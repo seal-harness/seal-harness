@@ -116,6 +116,15 @@ machineForSession reg meta = case smMachine meta of
       RrInvalidPort                   -> UrrInvalidPort
       RrReservedName                  -> UrrReservedName
       RrInvalidName _                 -> UrrInvalidName
+      -- The four key rejections collapse to one model-facing reason. The model
+      -- must not learn a filesystem path from an error message, and it has no
+      -- action available for "not a key" versus "unreadable" — both are the
+      -- operator's to fix, so the operator-facing renderer keeps that detail.
+      RrKeyUnusable _ _               -> UrrInvalidKey
+      RrKeyMissing _                  -> UrrInvalidKey
+      RrKeyNotAFile _                 -> UrrInvalidKey
+      RrKeyNotAKey _                  -> UrrInvalidKey
+      RrKeyUnreadable _               -> UrrInvalidKey
 
 -- | Render a rejection for a human, with the @machines.toml:@ prefix.
 --
@@ -143,3 +152,12 @@ renderMachineConfigError name reason =
         "\"local\" is reserved for the harness machine; it is implicit and "
           <> "cannot be declared."
       RrInvalidName why -> "the name is not usable: " <> why
+      -- Operator-facing: name the field and, where it helps, the path. This is
+      -- the whole reason 'RejectReason' is typed rather than 'Text' — the model
+      -- sees 'UrrInvalidKey' ("its SSH key is not usable"), the operator sees
+      -- which key and why.
+      RrKeyUnusable field why -> "\"" <> field <> "\" is not usable: " <> why
+      RrKeyMissing path       -> "key \"" <> path <> "\" does not exist."
+      RrKeyNotAFile path      -> "key \"" <> path <> "\" is not a file."
+      RrKeyNotAKey path       -> "key \"" <> path <> "\" is not an SSH private key."
+      RrKeyUnreadable path    -> "key \"" <> path <> "\" could not be read."

@@ -37,7 +37,7 @@ it('host, user and workspace are needed; the port is empty or 1 to 65535', () =>
 })
 
 it('an empty port is left out: 22 for a new machine, the stored port for a change', () => {
-  const f = { name: ' b ', host: ' h ', user: 'u', port: '', workspace: '/w' }
+  const f = { name: ' b ', host: ' h ', user: 'u', port: '', workspace: '/w', key: '' }
   expect(newMachineBody(f)).toEqual({ name: 'b', host: 'h', user: 'u', workspace: '/w' })
   expect(newMachineBody({ ...f, port: '2222' })).toEqual({ name: 'b', host: 'h', user: 'u', port: 2222, workspace: '/w' })
   expect(machinePatch(f)).toEqual({ host: 'h', user: 'u', workspace: '/w' })
@@ -46,8 +46,8 @@ it('an empty port is left out: 22 for a new machine, the stored port for a chang
 })
 
 it('a form is changed only when it says something other than what is stored', () => {
-  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false }
-  expect(formOfMachine(d)).toEqual({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w' })
+  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null }
+  expect(formOfMachine(d)).toEqual({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w', key: '' })
   expect(machineChanged(d, formOfMachine(d))).toBe(false)
   expect(machineChanged(d, { ...formOfMachine(d), port: '' })).toBe(false)
   expect(machineChanged({ ...d, port: 2222 }, { ...formOfMachine(d), port: '' })).toBe(false)
@@ -85,7 +85,7 @@ it('adds a machine, opens it, and loads the list again; a bad name is never sent
   const g = gateway()
   const page = createMachinesPage(g.fake.ports)
   await tick()
-  const f = { name: 'zeta', host: 'h', user: 'u', port: '', workspace: '/w' }
+  const f = { name: 'zeta', host: 'h', user: 'u', port: '', workspace: '/w', key: '' }
   expect(await page.create(f)).toMatchObject({ ok: false, error: { kind: 'refused', message: 'A machine called zeta already exists.' } })
   expect(g.reqs.filter((r) => r.method === 'POST')).toEqual([])
   g.answerWith((req) => {
@@ -106,7 +106,7 @@ it("shows Seal's reason when it refuses, and changes nothing", async () => {
   await tick()
   g.answerWith((req) => (req.method === 'PUT' ? { status: 400, body: { error: 'host "localhost" is this machine' } } : null))
   const before = page.list.get()
-  const r = await page.save('zeta', { name: 'zeta', host: 'localhost', user: 'u', port: '22', workspace: '/w' })
+  const r = await page.save('zeta', { name: 'zeta', host: 'localhost', user: 'u', port: '22', workspace: '/w', key: '' })
   expect(r).toMatchObject({ ok: false, error: { kind: 'refused', message: 'host "localhost" is this machine' } })
   expect(page.list.get()).toBe(before)
 })
@@ -116,7 +116,7 @@ it('saves a change, deletes, and makes a machine the default, each by its own ro
   const page = createMachinesPage(g.fake.ports)
   await tick()
   g.answerWith((req) => (req.method === 'PUT' && req.path === '/api/machines/zeta' ? { status: 200, body: detail('zeta', { user: 'v' }) } : null))
-  expect(await page.save('zeta', { name: 'zeta', host: 'zeta.example.test', user: 'v', port: '', workspace: '/srv/seal' })).toMatchObject({ ok: true, value: { user: 'v' } })
+  expect(await page.save('zeta', { name: 'zeta', host: 'zeta.example.test', user: 'v', port: '', workspace: '/srv/seal', key: '' })).toMatchObject({ ok: true, value: { user: 'v' } })
   expect(g.reqs.find((r) => r.method === 'PUT')).toMatchObject({ method: 'PUT', path: '/api/machines/zeta', body: { host: 'zeta.example.test', user: 'v', workspace: '/srv/seal' } })
   page.selection.choose({ kind: 'item', id: 'zeta' })
   g.answerWith((req) => (req.method === 'DELETE' ? { status: 204, body: null } : null))

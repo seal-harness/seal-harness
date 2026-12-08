@@ -30,7 +30,7 @@ import Test.Hspec
 import Seal.Security.Crypto ()
 import Seal.Tools.Exec.Remote (RemoteRunner (..), mkFakeRemoteRunner, mkRealRemoteRunner)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), SshConfig (..), getRemotePath, mkRemotePath
+  (MachineKey (..),  ExecError (..), SshConfig (..), getRemotePath, mkRemotePath
   , mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.WorkdirFs (WorkdirFs (..))
@@ -162,10 +162,25 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
         _ -> expectationFailure "unexpected argv shape"
 
     it "adds -p/-i only when configured" $ do
-      let cfg = sshCfg { scPort = 2222, scIdentity = Just "/keys/id" }
+      let cfg = sshCfg { scPort = 2222, scKey = MkSupplied "/keys/id" Nothing }
           rsh = rsyncRshString cfg
       ("-p 2222" `isInfixOfS` rsh) `shouldBe` True
       ("-i '/keys/id'" `isInfixOfS` rsh) `shouldBe` True
+
+    -- B15: the rsync rsh string must carry the same exclusivity as the ssh
+    -- argv, or a session could connect with the right key and transfer with a
+    -- competing one. Every value here is single-quoted because rsync runs the
+    -- rsh program through the local shell.
+    it "pins key exclusivity inside the quoted rsh string" $ do
+      let cfg = sshCfg { scKey = MkSupplied "/keys/id" Nothing }
+          rsh = rsyncRshString cfg
+      ("IdentitiesOnly=yes" `isInfixOfS` rsh) `shouldBe` True
+      ("IdentityAgent=none" `isInfixOfS` rsh) `shouldBe` True
+
+    it "adds no key arguments at all when the machine has no key" $ do
+      let rsh = rsyncRshString sshCfg
+      ("-i " `isInfixOfS` rsh) `shouldBe` False
+      ("IdentitiesOnly" `isInfixOfS` rsh) `shouldBe` False
 
     it "single-quotes rsh values containing spaces (rsync runs -e via sh)" $ do
       let cfg = sshCfg { scKnownHosts = "/home/a b/kh" }
@@ -258,7 +273,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/agent-workspace")
   }
@@ -381,7 +396,7 @@ liveSpec = describe "LIVE agent-meta probe" $
             ws   = fixture (mkRemotePath "/Users/zoe/sandbox")
             cfg = SshConfig
               { scHost = host, scUser = user, scPort = 22
-              , scIdentity = Just "/Users/doug/.ssh/id_ed25519"
+              , scKey = MkSupplied "/Users/doug/.ssh/id_ed25519" Nothing
               , scKnownHosts = "/Users/doug/.seal/exec-known-hosts"
               , scWorkspace = ws
               }
