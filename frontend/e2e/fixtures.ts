@@ -77,7 +77,7 @@ async function setUp(browser: Browser, gateway: Gateway): Promise<string> {
     await page.getByRole('button', { name: 'Register a passkey' }).click({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 20_000 })
     await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
-    await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
+    // Choosing a provider and connecting it are one page now.
     await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
     await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Finish setup' }).click()

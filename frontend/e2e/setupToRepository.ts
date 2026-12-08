@@ -22,9 +22,7 @@ export async function setUpToRepository(page: Page): Promise<void> {
 
   await expect(page.getByRole('heading', { level: 1, name: 'Choose a provider' })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check()
-  await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
-
-  await expect(page.getByRole('heading', { level: 1, name: 'Connect Ollama (local)' })).toBeVisible()
+  // One page: choose the provider, then connect it. There is no Connect step.
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Finish setup' }).click()

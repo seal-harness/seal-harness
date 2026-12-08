@@ -147,10 +147,10 @@ it('the vault step keeps the rule in every state', () => {
 // ---------- the passkey step: the branches a class sweep misses ----------
 
 it('the passkey step keeps the rule in every state, including its paste and confirm branches', () => {
-  const base = { mode: 'first' as const, status, support, address: 'https://seal.example.dev', busy: null, failure: null,
-    onRegister: noop, onWaive: noop, onCheckAgain: noop, onLeave: noop }
+  const base = { mode: 'first' as const, status, support, address: 'https://seal.example.dev', needsLink: false,
+    busy: null, failure: null, onRegister: noop, onWaive: noop, onCheckAgain: noop, onLeave: noop }
   const cases: [string, Record<string, unknown>][] = [
-    ['first run', {}],
+    ['first run', { needsLink: false }],
     ['enrolling', { needsLink: true }],
     ['needs link, field shown', { needsLink: true }],
     // The only state rendering LinkReceived's "Use a different link".
@@ -168,12 +168,12 @@ it('the passkey step keeps the rule in every state, including its paste and conf
 
 it('the sign-in page keeps the rule', () => {
   check('sign in', (
-    <SignIn status={status} busy={null} support={support} onSignIn={noop} onAddDevice={noop} failure={null} />
+    <SignIn status={status} support={support} address="https://seal.example.dev" busy={false} onSignIn={noop} onAddDevice={noop} failure={null} />
   ))
 })
 
 it('the unreachable page keeps the rule', () => {
-  check('unreachable', <Unreachable checking onRetry={noop} />)
+  check('unreachable', <Unreachable host="gpu-box" lastTried={null} checking onRetry={noop} />)
 })
 
 it('the completion page keeps the rule, with and without a failing row', () => {
@@ -198,11 +198,35 @@ it('the completion page keeps the rule, with and without a failing row', () => {
 // ---------- the provider step as it is today (WU-2 extends this list) ----------
 
 it('the provider step keeps the rule, including the blocked-Ollama branch', () => {
-  const base = { rail: [], loading: false, skipFailure: null, onSelect: noop, onContinue: noop, onCheckAgain: noop, onOtherAddress: noop, onSkip: noop }
+  const base = {
+    rail: [], loading: false, skipFailure: null, state: { phase: 'idle' } as const, vaultReady: true,
+    onSelect: noop, onConnect: noop, onTest: noop, onFinish: noop, onBack: noop, onReopen: noop, onToVault: noop,
+    onCheckAgain: noop, onOtherAddress: noop, onSkip: noop,
+  }
   check('provider/nothing chosen', <ProviderStep {...base} providers={[card()]} selected={null} />)
   check('provider/chosen', <ProviderStep {...base} providers={[card()]} selected="ollama-cloud" />)
+  check('provider/chosen, no vault to go back to', <ProviderStep {...base} providers={[card()]} selected="ollama-cloud" vaultReady={false} />)
   check('provider/blocked ollama', <ProviderStep {...base} providers={[ollama]} selected="ollama" />)
   check('provider/no providers at all', <ProviderStep {...base} providers={[]} selected={null} />)
+  // Every connect outcome on the merged page.
+  const outcomes = [
+    { phase: 'saving' }, { phase: 'testing', saved: false },
+    { phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212, modelNames: [] },
+    { phase: 'connected', saved: true, models: null, verified: false, latencyMs: null, modelNames: [] },
+    { phase: 'test-failed', saved: true, cause: 'provider-key-rejected', at: 0 },
+    { phase: 'test-failed', saved: true, cause: 'provider-timeout', at: 0 },
+    { phase: 'test-failed', saved: true, cause: 'provider-rate-limited', at: 0 },
+    { phase: 'test-failed', saved: true, cause: 'something-new', at: 0 },
+    { phase: 'failed', saved: false, stage: 'save', error: { kind: 'refused', message: 'm', code: 'vault_locked' }, at: 0 },
+    { phase: 'failed', saved: false, stage: 'save', error: { kind: 'refused', message: 'm', code: 'vault_not_open', state: 'missing' }, at: 0 },
+    { phase: 'failed', saved: true, stage: 'default', error: { kind: 'refused', message: 'm', status: 500 }, at: 0 },
+    { phase: 'failed', saved: true, stage: 'test', error: { kind: 'refused', message: 'm', status: 502 }, at: 0 },
+  ] as const
+  for (const state of outcomes) {
+    check(`provider/${state.phase}${'stage' in state ? `/${state.stage}` : ''}`, (
+      <ProviderStep {...base} state={state as never} providers={[card({ configured: true })]} selected="ollama-cloud" />
+    ))
+  }
 })
 
 // ---------- the skip itself ----------

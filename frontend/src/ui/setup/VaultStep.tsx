@@ -90,7 +90,7 @@ function Failure({ f, onCheckAgain }: { f: VaultFailure; onCheckAgain: () => voi
   }
 }
 
-export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onReload }: {
+export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onReload, onNext }: {
   rail: RailStep[]
   step: SetupStep | undefined
   busy: boolean
@@ -98,6 +98,8 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   onCreate: (spec: VaultSpec) => void
   onReopen: () => void
   onReload: () => void
+  /** On from a vault that is already open: the provider step. */
+  onNext?: () => void
 }) {
   const [choice, setChoice] = useState<Choice>('local')
   const [recipient, setRecipient] = useState('')
@@ -117,7 +119,7 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
   const fieldError = choice === 'user' && !busy ? vaultFieldError(failure) : null
   return (
     <Frame subtitle="First-run setup" steps={rail} foot={<span className="hint push">Nothing leaves this machine in this step.</span>}>
-      <Heading eyebrow="Step 2 of 5" progress={progress(2, failure !== null)} title="Create your vault">
+      <Heading eyebrow="Step 2 of 4" progress={progress(2, failure !== null)} title="Create your vault">
         {failure?.kind === 'needs-tool' ? 'The vault is an encrypted file on this machine that holds your API keys. It has not been created yet.'
           : failure?.kind === 'cannot-open' ? 'The vault is an encrypted file on this machine that holds your API keys. One already exists here from an earlier setup.'
           : `The vault is an encrypted file on this machine that holds your API keys, so they are never written to config in cleartext.${actions.includes('create') ? ' Choose what unlocks it.' : ''}`}
@@ -167,6 +169,13 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
               <span className="hint">Seal tests the new vault before using it.</span>
             </div>
           </>
+        ) : step?.status === 'ready' ? (
+          // A vault that is ready has nothing to do on this page, so without a
+          // way on it would be a dead end: the provider page's Back leads here.
+          <Notice title="The vault is open">
+            <p>{step.detail ?? 'Seal can use the keys in it.'}</p>
+            <div><button type="button" className="btn btn-primary" onClick={onNext}>Continue to providers</button></div>
+          </Notice>
         ) : actions.includes('resume') ? (
           <Notice title="The vault was not finished">
             <p>A key is already recorded, but the vault file was not made yet.</p>
@@ -181,7 +190,7 @@ export function VaultStep({ rail, step, busy, failure, onCreate, onReopen, onRel
               <BusyLabel busy={busy} idle="Reopen the vault" working="Opening…" />
             </button></div>
           </Notice>
-        ) : step && step.status !== 'ready' ? (
+        ) : step ? (
           <Notice title="The vault needs attention">
             <p>{step.detail ?? 'Seal cannot use the vault yet.'}</p>
             <div><button type="button" className="btn" onClick={onReload}>Check again</button></div>

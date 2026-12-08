@@ -83,6 +83,20 @@ function repoRow(repos: Resource<Repo[]>, onFix: () => void): Row {
   return { name: 'Repository', state: 'none', required: false, text: 'None yet. You can add one in Settings, Repositories.', fix: onFix }
 }
 
+/**
+ * Which of the four steps a check row belongs to. Access is step 1; Model
+ * belongs to the provider step, because the model is chosen there. The bar has
+ * four cells for five rows, so a row cannot simply be its own cell.
+ */
+const ROW_STEP: Record<string, 1 | 2 | 3 | 4> = { Access: 1, Vault: 2, Provider: 3, Model: 3, Repository: 4 }
+
+/** The progress bar: four cells, a failing row marking the step it belongs to. */
+function bar(bad: Row[]): ('on' | 'bad' | 'off')[] {
+  const cells: ('on' | 'bad' | 'off')[] = ['on', 'on', 'on', 'on']
+  for (const r of bad) cells[(ROW_STEP[r.name] ?? 1) - 1] = 'bad'
+  return cells
+}
+
 const MARK = { ok: 'mark-ok', warn: 'mark-warn', bad: 'mark-bad', none: '' } as const
 const PILL = { ok: 'pill-ok', warn: 'pill-warn', bad: 'pill-bad', none: '' } as const
 const PILL_TEXT = { ok: 'Ready', warn: 'Check', bad: 'Needs attention', none: '' } as const
@@ -136,11 +150,11 @@ export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend
       }
     >
       {bad.length ? (
-        <Heading eyebrow={`${passed} of ${list.length} checks passed`} progress={['on', 'on', 'on', 'on', 'bad']} title="Seal Harness is almost ready">
+        <Heading eyebrow={`${passed} of ${list.length} checks passed`} progress={bar(bad)} title="Seal Harness is almost ready">
           This is what Seal reports right now. Fix what needs attention, or finish setup and fix it later in Settings.
         </Heading>
       ) : (
-        <Heading eyebrow={allOk ? 'All steps passed' : 'Setup finished'} eyebrowTone={allOk ? 'ok' : undefined} progress={['on', 'on', 'on', 'on', 'on']} title="Seal Harness is ready">
+        <Heading eyebrow={allOk ? 'All steps passed' : 'Setup finished'} eyebrowTone={allOk ? 'ok' : undefined} progress={bar([])} title="Seal Harness is ready">
           This is what Seal reports right now.
         </Heading>
       )}

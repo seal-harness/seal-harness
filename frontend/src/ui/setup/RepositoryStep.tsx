@@ -186,7 +186,7 @@ export function RepositoryStep({ rail, step, state, onAdd, onCheck, onReplace, o
         </>
       }
     >
-      <Heading eyebrow="Step 5 of 5" progress={progress(5, failedCheck)} title="Add a repository">
+      <Heading eyebrow="Step 4 of 4" progress={progress(4, failedCheck)} title="Add a repository">
         Seal can clone a GitHub repository into a session's working directory. Optional: you can add one later in Settings.
       </Heading>
       <div className="onb-content">

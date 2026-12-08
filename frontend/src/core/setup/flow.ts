@@ -8,7 +8,7 @@ import { repoChangeBody, splitAddress, wizardRepoBody, type NewRepoForm } from '
 import type { RepoCheckState } from '../settings/repos'
 import { createStore, type Store } from '../store'
 
-export type SetupPage = 'vault' | 'provider' | 'connect' | 'repository' | 'done'
+export type SetupPage = 'vault' | 'provider' | 'repository' | 'done'
 
 /**
  * Why the vault wasn't made or opened. A cause with its own screen is told
@@ -151,10 +151,11 @@ export type SetupFlow = Store<SetupFlowState> & {
   reload(): Promise<void>
   createVault(spec: VaultSpec): Promise<void>
   reopenVault(): Promise<void>
+  /** Choose a provider. The page stays: choosing and connecting are one task,
+   *  so this also resets the connect state the previous provider left behind. */
   selectProvider(id: string): void
-  /** Go on to connect. A provider that isn't ready blocks this unless `anyway` (to give Ollama another address). */
-  toConnect(anyway?: boolean): void
-  back(): void
+  /** The completion page's "Fix this" on the Provider row. */
+  toProvider(): void
   /** Save (when needed), make it the default, then test. The key is only passed through. */
   connect(input: ConnectInput): Promise<void>
   test(): Promise<void>
@@ -163,8 +164,8 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Reopen the vault after a key save it refused; the key is typed again. */
   reopenForKey(): Promise<void>
   toVault(): void
-  /** Back to the key from the last page. */
-  toKey(): void
+  /** The provider page's Back: the vault is the step before it. */
+  backToVault(): void
   /** Finish Connect: go on to the optional repository step. */
   finish(): Promise<void>
   /** Register the repository and store its token, then check access. */
@@ -290,18 +291,26 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     createVault: (spec) => runVault('POST /api/setup/vault', () => createVault(ports, spec)),
     reopenVault: () => runVault(REOPEN_REQUEST, () => reopenVault(ports)),
     async reopenForKey() {
+      // Called from the provider page and from the repository step. It returns
+      // to wherever the person was; a failed reopen goes to the vault card,
+      // which is the only place that can fix it.
+      const from = store.get().page
       await runVault(REOPEN_REQUEST, () => reopenVault(ports))
-      patch(store.get().vaultFailure ? { page: 'vault' } : { page: 'connect', connect: { phase: 'idle' } })
+      patch(store.get().vaultFailure
+        ? { page: 'vault' }
+        : { page: from === 'repository' ? 'repository' : 'provider', connect: { phase: 'idle' } })
     },
     toVault: () => patch({ page: 'vault', vaultFailure: null }),
-    toKey: () => patch({ page: 'connect' }),
-    selectProvider: (id) => patch({ provider: id, skipFailure: null }),
-    toConnect(anyway = false) {
-      if (!anyway && providerBlocked(card())) return
+    backToVault: () => patch({ page: 'vault', vaultFailure: null }),
+    toProvider: () => patch({ page: 'provider', connect: { phase: 'idle' } }),
+    // Choosing a provider no longer navigates: the page it was on is the page
+    // that connects. It must still clear what the previous provider left, or a
+    // change renders the new provider's name over the old one's failure card
+    // and `savedName` sends the next test to the wrong provider.
+    selectProvider: (id) => {
       savedName = null
-      patch({ page: 'connect', connect: { phase: 'idle' } })
+      patch({ provider: id, skipFailure: null, connect: { phase: 'idle' } })
     },
-    back: () => patch({ page: 'provider', connect: { phase: 'idle' } }),
     async connect(input) {
       const c = card()
       const phase = store.get().connect.phase

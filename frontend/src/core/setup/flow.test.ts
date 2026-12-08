@@ -80,11 +80,9 @@ it('a local Ollama that is not running cannot be chosen', async () => {
   const t = setup(() => ({ status: 200, body: state('ready', 'pending', [card({ id: 'ollama', configured: true, readiness: 'not-running' }), card({})]) }))
   await t.flow.reload()
   t.flow.selectProvider('ollama')
-  t.flow.toConnect()
   expect(t.flow.get().page).toBe('provider')
   t.flow.selectProvider('anthropic')
-  t.flow.toConnect()
-  expect(t.flow.get().page).toBe('connect')
+  expect(t.flow.get().page).toBe('provider')
 })
 
 it('saves the key, makes the provider the default, then tests; a failed test is not shown as connected', async () => {
@@ -96,7 +94,6 @@ it('saves the key, makes the provider the default, then tests; a failed test is 
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ apiKey: 'sk-secret' })
   expect(t.seen.filter((s) => s !== 'GET /api/setup')).toEqual([
     'POST /api/providers', 'PUT /api/providers/default', 'POST /api/providers/anthropic/test',
@@ -110,7 +107,6 @@ it('a refused save stops before the test and says the key was not saved', async 
   const t = setup((req) => req.path === '/api/setup' ? { status: 200, body: state('ready', 'pending') }
     : { status: 500, body: { error: 'vault not configured' } })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ apiKey: 'sk' })
   expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', saved: false })
   expect(t.seen).not.toContain('POST /api/providers/anthropic/test')
@@ -125,11 +121,10 @@ it('a key refused because the vault is closed can reopen the vault, then the key
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ apiKey: 'sk' })
   expect(t.flow.get().connect).toMatchObject({ phase: 'failed', stage: 'save', error: { code: 'vault_not_open' } })
   await t.flow.reopenForKey()
-  expect(t.flow.get()).toMatchObject({ page: 'connect', connect: { phase: 'idle' }, vaultFailure: null })
+  expect(t.flow.get()).toMatchObject({ page: 'provider', connect: { phase: 'idle' }, vaultFailure: null })
 })
 
 it('checking again on the last page tests the provider again', async () => {
@@ -140,7 +135,6 @@ it('checking again on the last page tests the provider again', async () => {
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({})
   await t.flow.finish()
   expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
@@ -161,7 +155,6 @@ it('a passed test says whether the provider was really asked, with its time', as
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({})
   expect(t.flow.get().connect).toEqual({ phase: 'connected', saved: true, models: 38, verified: true, latencyMs: 212, modelNames: ['gpt-oss:120b', 'qwen3-coder:480b'] })
   answer = { ok: true, models: 1, modelNames: ['not-asked'] }
@@ -182,7 +175,6 @@ it('a model the provider listed can be made the default, and the step then shows
   })
   await t.flow.reload()
   t.flow.selectProvider('ollama-cloud')
-  t.flow.toConnect()
   await t.flow.connect({})
   const r = await t.flow.chooseModel('b')
   expect(r.ok).toBe(true)
@@ -200,8 +192,6 @@ it('Ollama at another address: the connect step can be opened anyway, and a type
   })
   await t.flow.reload()
   t.flow.selectProvider('ollama')
-  t.flow.toConnect(true)
-  expect(t.flow.get().page).toBe('connect')
   await t.flow.connect({ baseUrl: ' http://gpu-box:11434 ' })
   expect(bodies[0]).toEqual({ path: 'POST /api/providers', body: { name: 'ollama', base_url: 'http://gpu-box:11434' } })
   expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
@@ -214,7 +204,6 @@ it('a configured provider with no new key or address is not saved again', async 
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({ baseUrl: '  ' })
   expect(t.seen).not.toContain('POST /api/providers')
 })
@@ -310,7 +299,6 @@ it('F3: replacing the token re-sends the SAME vault key, so every repository on 
 it('F4: Finish setup lands on the repository step; Not now reaches the completion page', async () => {
   const t = atRepository(() => ({ status: 200, body: {} }))
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({})
   await t.flow.finish()
   expect(t.flow.get().page).toBe('repository')
@@ -382,7 +370,6 @@ it('F4b: Continue from the repository step reaches the completion page, not the 
     return { status: 200, body: {} }
   })
   await t.flow.reload()
-  t.flow.toConnect()
   await t.flow.connect({})
   await t.flow.finish()
   expect(t.flow.get().page).toBe('repository')
@@ -427,4 +414,80 @@ it('F6: a vault-closed answer is told apart, and the connect step keeps its own 
   if (repoState.phase === 'failed') expect(vaultClosedIn(repoState.error)).toBe('locked')
   // The connect step's own helper is unchanged.
   expect(vaultClosed({ phase: 'failed', saved: false, stage: 'test', error: { kind: 'refused', message: 'x', code: 'vault_locked' }, at: 0 })).toBeNull()
+})
+
+// ---------- choosing a provider no longer navigates, and must reset ----------
+
+it('choosing a provider stays on the page and clears the previous provider’s connect state', async () => {
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'anthropic' }), card({ id: 'openrouter' }), card({ id: 'openai' })]) }
+    if (req.path.endsWith('/test')) return { status: 200, body: { ok: false, cause: 'provider-key-rejected' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('anthropic')
+  expect(t.flow.get().page).toBe('provider')
+  await t.flow.connect({ apiKey: 'sk-anthropic' })
+  expect(t.flow.get().connect).toMatchObject({ phase: 'test-failed', cause: 'provider-key-rejected' })
+  // A different provider: the old provider's failure must not stand next to it.
+  t.flow.selectProvider('openrouter')
+  expect(t.flow.get().page).toBe('provider')
+  expect(t.flow.get().connect).toEqual({ phase: 'idle' })
+  expect(t.flow.get().provider).toBe('openrouter')
+})
+
+it('a later test goes to the provider chosen last, not the one saved before', async () => {
+  const asked: string[] = []
+  const t = setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'pending', [card({ id: 'anthropic' }), card({ id: 'openrouter', configured: true, isDefault: true })]) }
+    if (req.path.endsWith('/test')) { asked.push(req.path); return { status: 200, body: { ok: true, models: 1 } } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.selectProvider('anthropic')
+  await t.flow.connect({ apiKey: 'sk' })
+  t.flow.selectProvider('openrouter')
+  await t.flow.test()
+  expect(asked).toEqual(['/api/providers/anthropic/test', '/api/providers/openrouter/test'])
+})
+
+it('toProvider is the completion page’s way back to a failing provider', async () => {
+  const t = setup(() => ({ status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }))
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('provider')
+  t.flow.toVault()
+  expect(t.flow.get().page).toBe('vault')
+  t.flow.toProvider()
+  expect(t.flow.get().page).toBe('provider')
+})
+
+it('Back from the provider page lands on the vault, which offers a way on', async () => {
+  const t = setup(() => ({ status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }))
+  await t.flow.reload()
+  expect(t.flow.get().page).toBe('provider')
+  t.flow.backToVault()
+  expect(t.flow.get()).toMatchObject({ page: 'vault', vaultFailure: null })
+})
+
+it('reopening the vault from the repository step returns there, not to the provider page', async () => {
+  const t = atRepository((req) => {
+    if (req.path === '/api/setup/vault/reopen') return { status: 200, body: { opened: true } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+  expect(t.flow.get().page).toBe('repository')
+  await t.flow.reopenForKey()
+  expect(t.flow.get().page).toBe('repository')
+})
+
+it('a reopen that fails goes to the vault card, wherever it was called from', async () => {
+  const t = atRepository((req) => {
+    if (req.path === '/api/setup/vault/reopen') return { status: 500, body: { error: 'cannot open', code: 'vault_unreadable' } }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.finish()
+  await t.flow.reopenForKey()
+  expect(t.flow.get()).toMatchObject({ page: 'vault', vaultFailure: { kind: 'cannot-open' } })
 })
