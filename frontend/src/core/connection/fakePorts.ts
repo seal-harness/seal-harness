@@ -57,7 +57,10 @@ export function createFakePorts() {
   let answer: (req: HttpRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
   const memory = (m = new Map<string, string>()): KeyValuePort =>
     ({ get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v), remove: (k) => void m.delete(k) })
-  const tabStore = memory()
+  // The maps are named too, so a test can ask what was written without reaching
+  // into another tab of the same browser.
+  const tab = new Map<string, string>()
+  const tabStore = memory(tab)
   const shared = new Map<string, string>()
   const otherTabs = new Set<(key: string | null) => void>()
   const sharedStore: SharedKeyValuePort = {
@@ -141,5 +144,13 @@ export function createFakePorts() {
   const answerUploads = (fn: typeof answerUpload) => {
     answerUpload = fn
   }
-  return { ports, changeElsewhere, advance, flushFrames, sockets, lastSocket, requests, answerHttp, uploads, answerUploads, pendingFrames: () => frameQueue.length }
+  return {
+    ports, changeElsewhere, advance, flushFrames, sockets, lastSocket, requests, answerHttp, uploads, answerUploads,
+    pendingFrames: () => frameQueue.length,
+    // What a recorder test needs to see: timers left armed, and anything written
+    // to either store. None of these expose a value a page could read.
+    pendingTimers: () => timers.size,
+    tabEntries: () => Array.from(tab.entries()),
+    sharedEntries: () => Array.from(shared.entries()),
+  }
 }
