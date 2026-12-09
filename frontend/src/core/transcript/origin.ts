@@ -52,12 +52,15 @@ export function isChosenAgentName(name: string): boolean {
  */
 export function originOf(info: SessionInfo | undefined, id: string): MessageOrigin {
   if (!info) return { id, title: null, agent: null }
-  // Only two fields are names someone meant: the description a person typed,
-  // and the summary Seal chose on purpose. `sessionTitle` continues past those
-  // into the first message and the agent's name, which is why it is not used
-  // here — the first message is the message being attributed, and the agent
-  // name is handled separately below.
-  const title = info.description || info.autoSummary || null
+  // The same fall-through the rail names a session by (`sessionTitle`), minus
+  // its last two steps: the agent name is carried separately below (and only
+  // when it was chosen), and 'New session' would be a placeholder standing
+  // where a name should be.
+  //
+  // `firstMessageSnippet` is included deliberately. It is what the rail shows
+  // for a session nobody has named, so leaving it out made the transcript call
+  // the same session something different — and, worse, fall back to the raw id.
+  const title = info.description || info.autoSummary || info.firstMessageSnippet || null
   const chosen = info.agent !== null && isChosenAgentName(info.agent) ? info.agent : null
   return { id: info.id, title, agent: chosen }
 }

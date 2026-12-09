@@ -101,6 +101,21 @@ describe('what a message from another session is labelled', () => {
     expect(senderLabel(originOf(info({ agent: null }), sender))).toBe(`Session ${sender}`)
   })
 
+  // The rail names a session by `sessionTitle`, which falls through to the
+  // first message. A transcript that skipped that step and showed the raw id
+  // was naming the same session two different ways — and the id is precisely
+  // the thing nobody can read.
+  it('uses the first message, as the rail does, when nothing else names it', () => {
+    const o = originOf(info({ agent: null, firstMessageSnippet: 'gpu run finished' }), sender)
+    expect(senderLabel(o)).toBe('gpu run finished')
+  })
+
+  it('still prefers a name someone gave over the first message', () => {
+    const o = originOf(info({ description: 'Parser migration review', firstMessageSnippet: 'gpu run finished' }), sender)
+    expect(senderLabel(o)).toBe('Parser migration review')
+  })
+
+
   // A repo-defined agent derives its name from the agent id when its def has
   // none (`vtag--architect-agent` → `vtag/Architect Agent`), so it says nothing
   // a reader can use. Show the session instead.
