@@ -47,7 +47,7 @@ function Failure({ failure, onCheckAgain }: { failure: GateFailure; onCheckAgain
         <FailCard
           title={failure.kind === 'link-refused' ? 'Seal refused this enrolment link: it expired or was already used' : 'Seal needs an enrolment link to add a passkey'}
           details={{ summary: failure.kind === 'link-refused' ? 'The server no longer accepts the code in this link.' : 'The server asked for an enrolment link.', lines: ['POST /api/auth/register/options: refused'] }}
-          actions={<button type="button" className="btn btn-sm btn-primary" onClick={onCheckAgain}>Check again</button>}
+          actions={<button type="button" className="btn btn-primary" onClick={onCheckAgain}>Check again</button>}
         >
           <p>Each link works once and for a short time. No passkey was registered and nothing was changed.</p>
           <Tries><li>In a terminal on the machine that runs Seal, create a new link:</li></Tries>
@@ -119,7 +119,7 @@ export function PasskeyStep(p: PasskeyStepProps) {
             <p>To {first ? 'register a passkey' : 'add this device'}, Seal needs a one-time link. In a terminal on the machine that runs Seal, run:</p>
             <CopyCommand command={ENROL} />
             <p>Open the link it prints in this window, then select Check again. Or paste the link here.</p>
-            <div><button type="button" className="btn btn-sm" onClick={p.onCheckAgain}>Check again</button></div>
+            <div><button type="button" className="btn" onClick={p.onCheckAgain}>Check again</button></div>
             {p.onUseLink ? <LinkField replacing={false} onUse={p.onUseLink} /> : null}
           </Notice>
         ) : null}
@@ -129,9 +129,9 @@ export function PasskeyStep(p: PasskeyStepProps) {
             <BusyLabel busy={registering} idle="Register a passkey" working="Waiting for your passkey…" />
           </button>
           {first ? (
-            <button type="button" className="btn btn-quiet" disabled={p.busy !== null} aria-expanded={confirmSkip} onClick={() => setConfirmSkip(true)}>Continue without a passkey</button>
+            <button type="button" className="btn" disabled={p.busy !== null} aria-expanded={confirmSkip} onClick={() => setConfirmSkip(true)}>Continue without a passkey</button>
           ) : (
-            <button type="button" className="btn btn-quiet" disabled={p.busy !== null} onClick={p.onLeave}>Not now</button>
+            <button type="button" className="btn" disabled={p.busy !== null} onClick={p.onLeave}>Not now</button>
           )}
         </div>
         {first && confirmSkip ? (
@@ -139,10 +139,10 @@ export function PasskeyStep(p: PasskeyStepProps) {
             <p>Anyone who can reach this address can then use Seal and run commands through your agents. This is only safe behind a firewall or VPN.</p>
             {p.needsLink ? <p className="hint">This also needs the enrolment link.</p> : null}
             <div className="row-12">
-              <button type="button" className="btn btn-sm" disabled={p.needsLink || p.busy !== null} onClick={p.onWaive}>
+              <button type="button" className="btn" disabled={p.needsLink || p.busy !== null} onClick={p.onWaive}>
                 <BusyLabel busy={p.busy === 'waive'} idle="Continue unprotected" working="Turning protection off…" />
               </button>
-              <button type="button" className="btn btn-sm btn-quiet" onClick={() => setConfirmSkip(false)}>Go back</button>
+              <button type="button" className="btn" onClick={() => setConfirmSkip(false)}>Go back</button>
             </div>
           </Notice>
         ) : null}

@@ -36,6 +36,7 @@ import qualified Seal.Gateway.EntryCursorSpec
 import qualified Seal.Gateway.OpenApiSpec
 import qualified Seal.Gateway.PatIngestionSpec
 import qualified Seal.Gateway.SendSpec
+import qualified Seal.Gateway.SendPlainSpec
 import qualified Seal.Gateway.ServerSpec
 import qualified Seal.Gateway.StreamBrokerSpec
 import qualified Seal.Gateway.StreamSpec
@@ -50,6 +51,7 @@ import qualified Seal.Session.MachineRoutingSpec
 import qualified Seal.Session.MetaSpec
 import qualified Seal.Session.AgentMetaCacheSpec
 import qualified Seal.Session.ExecCacheSpec
+import qualified Seal.Session.MarkSpec
 import qualified Seal.Session.StoreSpec
 import qualified Seal.Session.SearchSpec
 import qualified Seal.Session.LogSpec
@@ -111,6 +113,10 @@ import qualified Seal.Command.RepoSpec
 import qualified Seal.Command.AgentSpec
 import qualified Seal.Command.BackgroundSpec
 import qualified Seal.Command.MachineSpec
+import qualified Seal.Profile.AnalyseSpec
+import qualified Seal.Command.ProfileSpec
+import qualified Seal.CapabilityScopingProfileSpec
+import qualified Seal.Profile.RenderSpec
 import qualified Seal.Command.CallSpec
 import qualified Seal.Command.ChannelSpec
 import qualified Seal.Command.SpecSpec
@@ -200,6 +206,7 @@ import qualified Seal.VersionSpec
 import qualified Seal.Skills.BackendSpec
 import qualified Seal.Skills.BackendNoDirectFsFailSpec
 import qualified Seal.Skills.PromptSpec
+import qualified Seal.Skills.BuiltinsSpec
 import qualified Seal.Agent.Def.TypesSpec
 import qualified Seal.Agent.Def.BackendSpec
 import qualified Seal.Agent.Def.BackendNoDirectFsFailSpec
@@ -223,6 +230,7 @@ import qualified Seal.SourceControl.RepoSpec
 import qualified Seal.SourceControl.RegistrySpec
 import qualified Seal.SourceControl.AgentRegistrySpec
 import qualified Seal.TestHelpers.SshAgentGuardSpec
+import qualified Seal.Scripts.InstallScriptSpec
 import qualified Seal.SourceControl.CloneSpec
 import qualified Seal.SourceControl.AccessCheckSpec
 import qualified Seal.SourceControl.RefAdvertSpec
@@ -280,6 +288,10 @@ import qualified Seal.Tools.Exec.TimeoutSpec
 main :: IO ()
 main = do
   fmt <- timingFormatter
+  -- Force the profile guards' package root before any spec body runs: several
+  -- specs move (or delete) the process CWD, after which a lazy resolution
+  -- would read the wrong place and the guards would pass vacuously.
+  Seal.CapabilityScopingProfileSpec.prime
   withNoLeakedSshAgents $ hspecWith defaultConfig { configFormat = Just fmt } specs
 
 specs :: Spec
@@ -314,6 +326,7 @@ specs = do
   Seal.Gateway.PatIngestionSpec.spec
   Seal.Gateway.SendSpec.spec
   Seal.Gateway.SendSpec.turnFailureSpec
+  Seal.Gateway.SendPlainSpec.spec
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
   Seal.Gateway.StreamSpec.spec
@@ -329,6 +342,7 @@ specs = do
   Seal.Session.MetaSpec.spec
   Seal.Session.AgentMetaCacheSpec.spec
   Seal.Session.ExecCacheSpec.spec
+  Seal.Session.MarkSpec.spec
   Seal.Session.StoreSpec.spec
   Seal.Session.SearchSpec.spec
   Seal.Session.LogSpec.spec
@@ -390,6 +404,10 @@ specs = do
   Seal.Command.AgentSpec.spec
   Seal.Command.BackgroundSpec.spec
   Seal.Command.MachineSpec.spec
+  Seal.Profile.AnalyseSpec.spec
+  Seal.Command.ProfileSpec.spec
+  Seal.CapabilityScopingProfileSpec.spec
+  Seal.Profile.RenderSpec.spec
   Seal.Command.CallSpec.spec
   Seal.Command.ChannelSpec.spec
   Seal.Command.SpecSpec.spec
@@ -478,6 +496,7 @@ specs = do
   Seal.VersionSpec.spec
   Seal.Skills.BackendSpec.spec
   Seal.Skills.PromptSpec.spec
+  Seal.Skills.BuiltinsSpec.spec
   Seal.Agent.Def.TypesSpec.spec
   Seal.Agent.Def.BackendSpec.spec
   Seal.Agent.Def.BackendNoDirectFsFailSpec.spec
@@ -502,6 +521,7 @@ specs = do
   Seal.SourceControl.RegistrySpec.spec
   Seal.SourceControl.AgentRegistrySpec.spec
   Seal.TestHelpers.SshAgentGuardSpec.spec
+  Seal.Scripts.InstallScriptSpec.spec
   Seal.SourceControl.CloneSpec.spec
   Seal.SourceControl.AccessCheckSpec.spec
   Seal.SourceControl.RefAdvertSpec.spec

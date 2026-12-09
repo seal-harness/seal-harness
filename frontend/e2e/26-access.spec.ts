@@ -16,7 +16,7 @@ function sent(page: Page, prefix: string): string[] {
 
 test.describe('signed in', () => {
   test('access: a passkey shows its id, sign-ins and how it was added; the last one that works here cannot be removed', async ({ page }) => {
-    await page.goto('/settings/access?ui=new')
+    await page.goto('/settings/access')
     const list = settings(page).getByRole('region', { name: 'Passkeys' })
     const mine = list.getByRole('button').filter({ hasText: 'Works here' })
     await expect(mine).toHaveCount(1)
@@ -44,7 +44,7 @@ test.describe('signed in', () => {
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"removed":"b0b0b0b0-other"}' })
     })
     const changes = sent(page, '/api/auth/credentials')
-    await page.goto('/settings/access?ui=new')
+    await page.goto('/settings/access')
     const list = settings(page).getByRole('region', { name: 'Passkeys' })
     await list.getByRole('button', { name: /old phone/ }).click()
     await expect(settings(page)).toContainText('Added from another device')
@@ -60,7 +60,7 @@ test.describe('signed in', () => {
   })
 
   test('schedules: provider, model and run-once are set in the form, stored, and the provider can be cleared again', async ({ page }) => {
-    await page.goto('/automation/schedules?ui=new')
+    await page.goto('/automation/schedules')
     await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: 'New schedule' }).click()
     await page.getByLabel('Name').fill('e2e-pinned')
     await page.getByLabel('Schedule', { exact: true }).fill('0 6 * * *')
@@ -94,7 +94,7 @@ test.describe('signed in', () => {
       const body = ((await res.json()) as Array<Record<string, unknown>>).map((j) => (j.id === id ? { ...j, agent_def_id: 'gone-agent' } : j))
       return route.fulfill({ response: res, body: JSON.stringify(body) })
     })
-    await page.goto('/automation/schedules?ui=new')
+    await page.goto('/automation/schedules')
     await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-stale-agent/ }).click()
     await expect(page.getByLabel('Agent', { exact: true })).toHaveValue('gone-agent')
     await expect(page.getByLabel('Agent', { exact: true }).locator('option:checked')).toHaveText('gone-agent (missing)')
@@ -102,7 +102,7 @@ test.describe('signed in', () => {
 
   test('channels: a Signal account and a sender can be given by UUID, and a new channel can set its length limit', async ({ page }) => {
     const changes = sent(page, '/api/channels')
-    await page.goto('/automation/channels?ui=new')
+    await page.goto('/automation/channels')
     await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: 'New channel' }).click()
     await automation(page).getByRole('radio', { name: 'Signal' }).check()
     await page.getByLabel('Label').fill('e2e uuid')

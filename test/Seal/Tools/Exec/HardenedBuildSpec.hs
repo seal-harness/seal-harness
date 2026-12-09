@@ -34,6 +34,7 @@
 module Seal.Tools.Exec.HardenedBuildSpec (spec) where
 
 import Control.Exception (IOException, catch)
+import Control.Monad (forM_)
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Text (Text)
@@ -139,8 +140,31 @@ spec = describe "the hardened build (-f remote-only-untrusted)" $ do
     it "CI runs the hardened gate" $ do
       ci <- readSrc ".github/workflows/ci.yml"
       gate <- readSrc ".github/workflows/gate.yml"
-      let ran = any (T.isInfixOf "remote-only-untrusted") [ci, gate]
-      ran `shouldBe` True
+      release <- readSrc ".github/workflows/release.yml"
+      -- The gate still defines the hardened step...
+      any (T.isInfixOf "remote-only-untrusted") (T.lines gate) `shouldBe` True
+      -- ...and EVERY expensive release step carries the `release-checks` guard
+      -- on the very next line. This is the assertion that keeps the cost from
+      -- silently coming back: an un-guarded step puts the musl cross-compile
+      -- and the 600 s hardened suite on every PR again. Checking that *some*
+      -- line mentions the input would pass while one step had lost its guard,
+      -- so assert per step.
+      let gatedStepNames =
+            [ "Hardened build — build and test with -f remote-only-untrusted"
+            , "Hardened build — test suite"
+            , "Build portable artifact"
+            , "Check install script — install from the portable tarball"
+            ]
+          stepIsGuarded name = any guardedAfter (zip (T.lines gate) (drop 1 (T.lines gate)))
+            where
+              guardedAfter (cur, nxt) =
+                T.isInfixOf ("- name: " <> name) cur
+                  && T.isInfixOf "if: inputs.release-checks" nxt
+      forM_ gatedStepNames $ \name ->
+        T.unpack name `shouldSatisfy` \_ -> stepIsGuarded name
+      -- Release candidates turn it on; nothing else does.
+      ("release-checks: true" `T.isInfixOf` release) `shouldBe` True
+      ("release-checks: true" `T.isInfixOf` ci) `shouldBe` False
 
 -- | Alias kept so the assertion below reads as a sentence rather than a
 -- module-qualified call.

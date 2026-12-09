@@ -66,30 +66,55 @@ export async function chooseModel(page: Page, provider: string, model: string): 
 /**
  * First-run setup through the app, as a person does it (01-setup.spec.ts
  * checks each step; this only gets through them), then the signed-in state
- * saved for the worker's tests. The tests start from today's app unless they
- * ask for the new one, so that choice is remembered in the saved state too.
+ * saved for the worker's tests.
  */
 async function setUp(browser: Browser, gateway: Gateway): Promise<string> {
   const context = await browser.newContext({ baseURL: gateway.url })
   try {
     const page = await context.newPage()
     await addVirtualPasskey(page)
-    await page.goto(`/?ui=new#enroll=${await enrollmentToken()}`)
+    await page.goto(`/#enroll=${await enrollmentToken()}`)
     await page.getByRole('button', { name: 'Register a passkey' }).click({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 20_000 })
     await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
-    await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
+    // Choosing a provider and connecting it are one page now.
     await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
     await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Finish setup' }).click()
+    // Setup now ends with an optional repository step; leaving it reaches the
+    // completion page.
+    await page.getByRole('button', { name: 'Not now' }).click({ timeout: 20_000 })
     await page.getByRole('button', { name: 'Open Seal without sending' }).click({ timeout: 20_000 })
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
-    await page.goto('/?ui=old')
-    await expect(page.getByText('Active Tabs').first()).toBeVisible({ timeout: 15_000 })
     const authFile = join(gateway.home, 'auth.json')
     await context.storageState({ path: authFile })
     return authFile
   } finally {
     await context.close()
   }
+}
+
+/**
+ * How much of the transcript to show: the numbered positions in the session's head.
+ *
+ * The app opens at position 1, where a turn reads as your message, one line for the
+ * work it took, and the turn's reply — so a spec that asserts fully-expanded shapes
+ * sets the last position first. Every spec that folds differently per position calls
+ * this rather than reaching into storage, so a change to how the setting is kept does
+ * not touch the specs.
+ */
+export async function chooseDetail(page: Page, position: number): Promise<void> {
+  const control = page.getByRole('group', { name: 'Detail, less to more' })
+  await expect(control).toBeVisible({ timeout: 15_000 })
+  await control.getByRole('button', { name: `${position} of 3` }).click()
+  await expect(control.getByRole('button', { name: `${position} of 3` })).toHaveAttribute('aria-pressed', 'true')
+}
+
+/** Which position is in force, as the control reports it. */
+export async function detailPosition(page: Page): Promise<number> {
+  const group = page.getByRole('group', { name: 'Detail, less to more' })
+  for (const n of [1, 2, 3]) {
+    if ((await group.getByRole('button', { name: `${n} of 3` }).getAttribute('aria-pressed')) === 'true') return n
+  }
+  throw new Error('no position is pressed')
 }

@@ -13,7 +13,7 @@ export function Unreachable({ host, lastTried, checking, onRetry }: { host: stri
           meta={lastTried !== null ? `Last tried ${clockTime(lastTried)}` : undefined}
           details={{ summary: 'The access check got no usable answer from the server.', lines: ['GET /api/auth/status: no answer, or the server failed'] }}
           actions={
-            <button type="button" className="btn btn-sm btn-primary" disabled={checking} onClick={onRetry}>
+            <button type="button" className="btn btn-primary" disabled={checking} onClick={onRetry}>
               {checking ? 'Trying…' : 'Try again'}
             </button>
           }

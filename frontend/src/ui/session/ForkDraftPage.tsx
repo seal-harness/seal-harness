@@ -30,14 +30,22 @@ export const forkDraftKey = (id: string, at: number) => `fork:${id}:${at}`
 /** Where the fork starts: the last copied message or step at that point, said plainly. */
 function pointText(rows: readonly TranscriptRow[], at: number, agent: string): string {
   const same = 'The original session is not changed.'
-  const row = [...rows].reverse().find((r) => (r.kind === 'steps' ? r.steps.some((s) => s.forkAt === at) : r.forkAt === at))
+  const row = [...rows].reverse().find((r) =>
+    r.kind === 'steps' ? r.steps.some((s) => s.forkAt === at)
+    // A turn's work line is synthesized, not a point in the session: nothing forks from it.
+    : r.kind === 'turnwork' ? false
+    : r.forkAt === at,
+  )
   if (!row) return same
   if (row.kind === 'steps') {
     const step = [...row.steps].reverse().find((s) => s.forkAt === at)
     return `That point is the step ${step?.name ?? ''}${timeText(row.at)}. ${same}`
   }
   if (row.kind === 'message') {
-    const what = row.from === 'you' ? 'your message' : row.from === 'agent' ? `${row.sender ?? agent}'s reply` : 'the failed turn'
+    const what = row.from === 'you' ? 'your message'
+      : row.from === 'session' ? `a message from ${row.sender ?? 'another session'}`
+      : row.from === 'agent' ? `${row.sender ?? agent}'s reply`
+      : 'the failed turn'
     return `That point is ${what}${timeText(row.at)}. ${same}`
   }
   return `That point is ${row.kind === 'preamble' ? row.title : 'the answer'}${timeText(row.at)}. ${same}`
@@ -136,7 +144,10 @@ export function ForkDraftPage({ id, at, lists, drafts }: { id: string; at: numbe
                     row.kind === 'message' ? <MessageRow key={row.key} row={row} agent={agent} />
                     : row.kind === 'decision' ? <DecisionRow key={row.key} row={row} />
                     : row.kind === 'preamble' ? <PreambleRow key={row.key} row={row} />
-                    : <StepsRow key={row.key} row={row} />,
+                    : row.kind === 'steps' ? <StepsRow key={row.key} row={row} />
+                    // The fork page copies the original's rows as they were recorded; a turn's
+                    // synthesized work line means nothing here, so it is not drawn.
+                    : null,
                   )
                 )}
                 <div className="row-12" role="separator" aria-label="The fork starts here" style={{ maxWidth: 720 }}>

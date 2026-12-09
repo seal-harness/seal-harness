@@ -28,6 +28,8 @@ module Seal.Core.TurnEngine
   , callDispatcher
   , buildStartWiring
   , buildWorker
+  , LoopLimits (..)
+  , loopLimits
   , sessionSkillBackend
   , loadChannelLabel
   , broadcastNewEntries
@@ -59,7 +61,7 @@ import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
 import Seal.Attachment (AttachmentRef)
-import Seal.Agent.PromptParts (injectAvailableAgents, injectStaticGuidance, leafAgentNote, childAutoAnnounceNote)
+import Seal.Agent.PromptParts (injectAvailableAgents, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
   ( ChildTask (..), ctContext, fromFileConfig, resolveDelegationConfig
   , ChildProviderInfo (..), endpointHostOf )
@@ -72,9 +74,7 @@ import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
   , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs, streamTimeoutConfig
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
-  , resolvedParallelToolGuidance
-  , resolvedToolUseEnforcement, resolvedTaskCompletionGuidance, toolTimeoutConfig
-  , resolvedCredentialToolGuidance
+  , toolTimeoutConfig
   , WebConfig (..), providerBaseUrl, defaultRuntimeConfig )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
@@ -94,7 +94,7 @@ import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessi
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
-   noteLastTurnOutcome, wrapCapsForAskStatus)
+   ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
 import Seal.Handles.AskReply (ApprovalCache)
@@ -131,7 +131,7 @@ import Seal.ISA.Ops.Secret (secretManageOp)
 import Seal.ISA.Ops.Shell (shellExecOp)
 import Seal.ISA.Ops.Session
   ( sessionListOp, sessionSearchOp, sessionSearchOnlyOp, sessionGetOp
-  , sessionManageOp )
+  , sessionManageOp, sessionSendOp, SessionSendDeps (..) )
 import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
@@ -184,7 +184,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
-import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessArchived)
+import Seal.Tabs (TabsHandle, ensureTabUnlessClosed)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -225,10 +225,10 @@ unwrapOptMaybe = maybe Nothing
 --    autoload skill body, the codegraph skill body, the available-skills
 --    catalog (if enabled), and the available-agents catalog (if enabled).
 --
--- The flags ('autoloadId', 'injectCatalog', 'parallel', 'toolUse',
--- 'taskCompletion') are passed as explicit args — the caller computes
--- them from the loaded 'RuntimeConfig'. This matches the web path's
--- existing convention and avoids re-reading config inside the resolver.
+-- The flags ('autoloadId', 'injectCatalog', 'injectAgents') are passed as
+-- explicit args — the caller computes them from the loaded
+-- 'RuntimeConfig'. This matches the web path's existing convention and
+-- avoids re-reading config inside the resolver.
 resolveSystemPrompt
   :: Def.AgentDefBackend
   -> Skill.SkillBackend
@@ -242,22 +242,13 @@ resolveSystemPrompt
   -> [AgentDef]
   -- ^ The agent-def catalog source (the per-turn union backend's
   -- 'adbList' — the caller fetches once; injection stays pure).
-  -> Bool
-  -- ^ Whether to inject the parallel tool-call guidance block.
-  -> Bool
-  -- ^ Whether to inject the tool-use enforcement guidance block.
-  -> Bool
-  -- ^ Whether to inject the task-completion guidance block.
-  -> Bool
-  -- ^ Whether to inject the credential-bearing-tool guidance block.
   -> Maybe Text
   -- ^ The codegraph skill body to inject ('Nothing' when no repo with
   -- @.codegraph/@ is in the workdir — skips codegraph injection).
   -> SessionMeta
   -> IO (Maybe Text)
 resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
-                    injectAgents agentDefs
-                    parallel toolUse taskCompletion credentialTool mCodegraphBody meta = do
+                    injectAgents agentDefs mCodegraphBody meta = do
   base <- case smSystemOverride meta of
     Just t | not (T.null (T.strip t)) -> pure (Just t)
     _ -> case smAgent meta of
@@ -265,14 +256,13 @@ resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
            Just aid -> maybe Nothing adSystem <$> Def.adbRead agentDefBackend aid
   -- The "Add Seal Harness front matter" toggle (the session-setup form's
   -- checkbox). When OFF, the system prompt is the selected agent's prompt
-  -- and NOTHING else: no static guidance blocks, no auto-loaded skill, no
-  -- codegraph skill, no available-skills catalog, no available-agents
-  -- catalog. The base is returned verbatim.
+  -- and NOTHING else: no auto-loaded skill, no codegraph skill, no
+  -- available-skills catalog, no available-agents catalog. The base is
+  -- returned verbatim.
   if not (smSealFrontMatter meta)
     then pure base
     else do
-      let withGuidance = injectStaticGuidance parallel toolUse taskCompletion credentialTool base
-      withAutoload <- injectAutoloadSkill skillBackend autoloadId withGuidance
+      withAutoload <- injectAutoloadSkill skillBackend autoloadId base
       let withCodegraph = injectCodegraphSkill mCodegraphBody withAutoload
       withSkills <- if injectCatalog
                       then injectAvailableSkills skillBackend withCodegraph
@@ -293,7 +283,7 @@ sessionToolNames = map OpName
   , "CRON_MANAGE", "AGENT_DEF_MANAGE", "AGENT_MANAGE", "SEARCH_FILES", "FILE_READ"
   , "FILE_WRITE", "FILE_PATCH", "SHELL_EXEC", "SETUP_REPO", "BIN_EXEC"
   , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH", "HARNESS_LIST"
-  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "OPCODE_DESCRIBE", "OPCODE_LIST"
+  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
   ]
 
 -- | Build the ISA registry for a session turn. This is the **single**
@@ -313,6 +303,7 @@ buildSessionRegistry
   -> Maybe WebConfig
   -> AgentStartWiring
   -> AgentHandoffDeps
+  -> SessionSendDeps
   -> HarnessRegistry
   -> TmuxRunner
   -> Maybe Manager
@@ -320,7 +311,7 @@ buildSessionRegistry
   -> Bool
   -> ISA.Registry
 buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorCeiling autonomy webCfg
-                     startWiring handoffDeps harnessReg tmuxRunner httpManager caps onDemand =
+                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand =
   reg
   where
     baseOps =
@@ -369,6 +360,7 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , sessionSearchOp paths (bSessionSearch backends) [sid]
       , sessionGetOp paths [sid]
       , sessionManageOp paths (bSessionSearch backends) [sid]
+     , sessionSendOp [sid] sessionSendDeps
       ]
     introspectionOps = [ opcodeDescribeOp reg, opcodeListOp reg ]
     reg = ISA.hideOpcodes legacyHidden
@@ -521,6 +513,9 @@ data TurnDeps = TurnDeps
     -- ^ Told each time the model's answer was recorded complete, inside a
     -- turn as well as at its end. The gateway marks the provider healthy
     -- from it; 'Nothing' on surfaces without one (the CLI).
+  , tdSessionSend :: SessionSendDeps
+    -- ^ The callback for @SESSION_SEND@. 'Just' in the web wiring (closes
+    -- over 'handleSendPlain'); 'Nothing' in test/CLI wirings.
   }
 
 -- | Tell @onAnswer@ after each completed model answer the turn records.
@@ -762,10 +757,11 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
-      -- An archived session gets no tab: a chat message to it still runs
-      -- and is recorded, but the session stays archived.
+      -- A closed session (archived, or marked on_hold/done/abandoned) gets no
+      -- tab: a chat message to it still runs and is recorded, but the session
+      -- stays where the operator filed it.
       when (shouldAutoTab meta) $
-        ensureTabUnlessArchived (tdPaths td) (tdTabsHandle td) KindAi sid
+        ensureTabUnlessClosed (tdPaths td) (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
       taPostTurn adapter sid meta
       pure (TurnOutcome mErr)
@@ -833,6 +829,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
   eSecCfg <- loadSecurityConfig (securityFilePath paths)
   let operatorCeiling = either (const defaultRetrievalMaxScanBytes) retrievalMaxScanBytes eCfg
+      turnLimits = loopLimits eCfg
   cloneDeps <- mkCloneDepsTurn td
   exec <- either (\_ _ _ _ _ -> pure (failClosedSessionExec cloneDeps))
                  (\sc _sid _cd runner mAdopt -> cachedSessionExec (tdExecCache td) paths sc sid cloneDeps runner mAdopt (smMachine meta))
@@ -864,10 +861,6 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       agentDefBackend = bAgentDefs sessionBackends
       autoloadId = either (const Nothing) resolvedAutoloadSkill eCfg
       injectCatalog = either (const True) resolvedAvailableSkills eCfg
-      parallel = either (const True) resolvedParallelToolGuidance eCfg
-      toolUse = either (const True) resolvedToolUseEnforcement eCfg
-      taskCompletion = either (const True) resolvedTaskCompletionGuidance eCfg
-      credentialTool = either (const True) resolvedCredentialToolGuidance eCfg
   -- [engine] Check if any cloned repo has a .codegraph/ directory; if so,
   -- inject the codegraph skill body into the system prompt.
   mCodegraphBody <- codegraphSkillBodyFor wfs sessionSkills
@@ -878,7 +871,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   -- [engine] System prompt (single resolver, honors smSystemOverride).
   mSystem <- resolveSystemPrompt agentDefBackend sessionSkills
               autoloadId injectCatalog injectAgents catalogAgentDefs
-              parallel toolUse taskCompletion credentialTool mCodegraphBody meta'
+              mCodegraphBody meta'
   turnAbortFlag <- maybe id acceptedAfterStops (taAcceptedStops adapter)
     <$> lookupOrCreateAbortFlag (tdAbortReg td) sid
   turnRepeatTrack <- lookupOrCreateRepeatTrack (tdRepeatReg td) sid
@@ -887,7 +880,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       channelLabel = taChannelLabel adapter meta'
       handoffDeps = AgentHandoffDeps
         { ahdWorker = buildWorker td sessionBackends sid [sid] appEnv eCfg operatorCeiling channelLabel 0 True
-        , ahdEnsureTab = Just (ensureTabForSession (tdTabsHandle td) KindAi)
+        , ahdEnsureTab = Just (ensureTabAndAnnounce (tdBroker td) (tdPaths td) (tdTabsHandle td) KindAi)
         }
       -- Wrap the adapter's caps so ASK_HUMAN (and the confirmation gate)
       -- broadcast idle → thinking around the blocking ccPrompt call. This
@@ -895,7 +888,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
-                 (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps
+                 (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                  (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
@@ -911,14 +904,17 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teUioEnv        = uioEnv
               , teDebugReqPath  = debugRequestsPath paths sid eCfg
               , teDebugRespPath = debugResponsesPath paths sid eCfg
-              , teMaxModelRetries = modelRetriesFromConfig eCfg
-              , teRetryBaseDelayMs = retryBaseDelayFromConfig eCfg
+              -- The same resolution the delegation worker uses ('loopLimits'),
+              -- so a delegated session and the turn that spawned it cannot
+              -- disagree about their budget (#160).
+              , teMaxModelRetries = llMaxModelRetries turnLimits
+              , teRetryBaseDelayMs = llRetryBaseDelayMs turnLimits
               , teAutonomy      = tdAutonomy td
               , teApprovals     = tdApprovals td
               , teOnEntry       = onEntry
               , teOnDemand      = onDemand
               , teLogPath       = Just (sessionLogPath paths sid)
-              , teMaxTurns      = either (const defaultMaxTurns) maxTurnsConfig eCfg
+              , teMaxTurns      = llMaxTurns turnLimits
               , teOnUserMessage = taOnUserMessage adapter meta'
               , teChannel       = taChannelLabel adapter meta'
               , teOnStop        = taOnStop adapter sid
@@ -1307,6 +1303,31 @@ debugResponsesPath paths sid eCfg =
       Just (sessionResponsesPath paths sid)
     _ -> Nothing
 
+-- | The three loop limits one resolved config implies: how many tool
+-- iterations a turn gets, how many times a failed model call is retried, and
+-- how long the first retry waits.
+--
+-- One function, two consumers — the top-level turn ('teMaxTurns' and friends)
+-- and every delegated session ('dwdMaxTurns' and friends). It exists because
+-- they had drifted: the turn read the config and the delegation worker
+-- hard-coded 90 / 3 / 1000 (#160), so a handoff session ignored @max_turns@.
+-- Keeping the resolution in one place means the next @config.toml@ limit
+-- cannot be honoured on one path and forgotten on the other.
+data LoopLimits = LoopLimits
+  { llMaxTurns        :: Int
+  , llMaxModelRetries :: Int
+  , llRetryBaseDelayMs :: Int
+  } deriving stock (Eq, Show)
+
+-- | Resolve the loop limits from a loaded config. A config that failed to load
+-- yields the compiled-in defaults, exactly as the turn engine does.
+loopLimits :: Either a RuntimeConfig -> LoopLimits
+loopLimits eCfg = LoopLimits
+  { llMaxTurns         = either (const defaultMaxTurns) maxTurnsConfig eCfg
+  , llMaxModelRetries  = modelRetriesFromConfig eCfg
+  , llRetryBaseDelayMs = retryBaseDelayFromConfig eCfg
+  }
+
 -- | Extract max_model_retries from config (default 3).
 modelRetriesFromConfig :: Either a RuntimeConfig -> Int
 modelRetriesFromConfig eCfg =
@@ -1404,10 +1425,10 @@ callDispatcher td caps sid channelLabel callOpName val = do
         startWiring = buildStartWiring td sessionBackends sid appEnv eCfg operatorCeiling channelLabel
         handoffDeps = AgentHandoffDeps
           { ahdWorker = buildWorker td sessionBackends sid [sid] appEnv eCfg operatorCeiling channelLabel 0 True
-          , ahdEnsureTab = Just (ensureTabForSession (tdTabsHandle td) KindAi)
+          , ahdEnsureTab = Just (ensureTabAndAnnounce (tdBroker td) (tdPaths td) (tdTabsHandle td) KindAi)
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
-                   (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps
+                   (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                    (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
@@ -1463,10 +1484,6 @@ callDispatcher td caps sid channelLabel callOpName val = do
                     metaFallback = fromMaybe (error "callDispatcher: SETUP_REPO without session meta") mMeta
                     autoloadId = either (const Nothing) resolvedAutoloadSkill eCfg
                     injectCatalog = either (const True) resolvedAvailableSkills eCfg
-                    parallel = either (const True) resolvedParallelToolGuidance eCfg
-                    toolUse = either (const True) resolvedToolUseEnforcement eCfg
-                    taskCompletion = either (const True) resolvedTaskCompletionGuidance eCfg
-                    credentialTool = either (const True) resolvedCredentialToolGuidance eCfg
                 freshSkills <- Skill.staticSkillBackend freshSkillsList
                 -- Rebuild sessionBackends with the FRESH agent defs (after
                 -- autoBindRepoAgent re-bound the agent to the repo's
@@ -1484,7 +1501,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
                 mSystem <- resolveSystemPrompt
                   (bAgentDefs freshBackends) freshSessionSkills
                   autoloadId injectCatalog injectAgents catalogAgentDefs'
-                  parallel toolUse taskCompletion credentialTool mCodegraphBody meta'
+                  mCodegraphBody meta'
                 let model = maybe (ModelId "") (ModelId . smModel) mMetaAfterBind
                 recordPreamble tHandle model mSystem isaReg
             broadcastAgentDefsChanged (tdBroker td)
@@ -1681,10 +1698,20 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
+    -- The child's loop limits come from the SAME resolved config the parent
+    -- turn uses — both go through 'loopLimits' — so a delegated session
+    -- behaves like a top-level one. These were literals in the worker
+    -- (90 / 3 / 1000) until now, which is why a handoff session ignored
+    -- `max_turns` entirely.
+    , dwdMaxTurns = llMaxTurns limits
+    , dwdMaxModelRetries = llMaxModelRetries limits
+    , dwdRetryBaseDelayMs = llRetryBaseDelayMs limits
     , dwdTopLevel = topLevel
     , dwdRunStarted = showRunning
     }
   where
+    limits = loopLimits eCfg
+
     -- A handoff session's run is not a turn the gateway accepted, so it says
     -- itself that it works, like the turn engine does for a turn.
     showRunning childSid = do
@@ -1805,7 +1832,8 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
         -- for SessNew. Both registries now share one search implementation
         -- (the de-drift goal) without the unrequested capability widening.
         , sessionSearchOnlyOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
-        , nestedAgentStartOp
+        , sessionSendOp lineage (tdSessionSend td)
+         , nestedAgentStartOp
         ]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
       childWebFetchCfg = WebFetchConfig
@@ -1915,10 +1943,6 @@ childSystemPrompt td eCfg unionDefBackend orchEnabled sealFrontMatter agentDef t
         (Nothing, Nothing)                -> Nothing
       autoloadId = either (const Nothing) resolvedAutoloadSkill eCfg
       injectCatalog = either (const True) resolvedAvailableSkills eCfg
-      parallel = either (const True) resolvedParallelToolGuidance eCfg
-      toolUse = either (const True) resolvedToolUseEnforcement eCfg
-      taskCompletion = either (const True) resolvedTaskCompletionGuidance eCfg
-      credentialTool = either (const True) resolvedCredentialToolGuidance eCfg
       injectAgents = either (const True) resolvedAvailableAgents eCfg
       -- W3 (§3.4): the effective role (def-authoritative, ctRole
       -- narrowed) + the kill switch + the per-def @adAllowSpawn@
@@ -1931,13 +1955,12 @@ childSystemPrompt td eCfg unionDefBackend orchEnabled sealFrontMatter agentDef t
       effRole = Worker.effectiveRole (adRole agentDef) (ctRole task)
       roleCanSpawn = effRole == Just "orchestrator" && orchEnabled
       canSpawn = fromMaybe roleCanSpawn (adAllowSpawn agentDef)
-      withGuidance = injectStaticGuidance parallel toolUse taskCompletion credentialTool basePrompt
   -- The parent opted out of the harness front matter: the child's prompt is
   -- the def's prompt (plus the task context) and nothing else.
   if not sealFrontMatter
     then pure basePrompt
     else do
-      withAutoload <- injectAutoloadSkill (bSkills (tdBaseBackends td)) autoloadId withGuidance
+      withAutoload <- injectAutoloadSkill (bSkills (tdBaseBackends td)) autoloadId basePrompt
       withSkills <- if injectCatalog
         then injectAvailableSkills (bSkills (tdBaseBackends td)) withAutoload
         else pure withAutoload

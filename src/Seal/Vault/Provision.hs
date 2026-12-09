@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 {-# OPTIONS_GHC -Wno-partial-fields #-}
 -- | The vault provisioning core: one place that turns a backend choice into a
 -- recorded key, a fresh vault file, and a live 'VaultHandle'.
@@ -46,17 +47,20 @@ module Seal.Vault.Provision
   ( VaultSpec (..)
   , ProvisionError (..)
   , ProvisionOutcome (..)
+  , RecoveryKey (..)
   , SetupKeygen (..)
   , SetupEncryptor (..)
   , ProvisionDeps (..)
   , parseVaultSpec
   , provisionVault
+  , provisionExistingKey
+  , startOverVault
   , withSetupLock
   , renderProvisionError
   , defaultProvisionDeps
   ) where
 
-import Control.Exception (IOException, finally, try)
+import Control.Exception (IOException, SomeException, finally, try)
 import Control.Monad (void)
 import Data.Aeson (Value, withObject, (.:), (.:?))
 import Data.Aeson.Types (Parser, parseMaybe, (.!=))
@@ -65,24 +69,32 @@ import Data.IORef (IORef, writeIORef)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
+import Data.Text.Encoding qualified as TE
+import Data.Text.IO qualified as TIO
+import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime, posixSecondsToUTCTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import System.Directory
-  ( createDirectoryIfMissing, doesFileExist, findExecutable, removeFile )
-import System.FilePath (takeDirectory)
-import System.Posix.Files (getFileStatus, modificationTimeHiRes)
+  ( createDirectoryIfMissing, doesFileExist, doesPathExist, findExecutable
+  , removeFile, renameFile )
+import System.Exit (ExitCode (..))
+import System.FilePath (takeDirectory, (</>))
+import System.IO (hClose, readFile')
+import System.Posix.Files (getFileStatus, modificationTimeHiRes, setFileMode)
 import System.Posix.IO
   ( OpenFileFlags (exclusive, creat), OpenMode (WriteOnly), closeFd
-  , defaultFileFlags, openFd )
-import System.IO (readFile')
+  , defaultFileFlags, fdToHandle, openFd )
 import System.Posix.Process (getProcessID)
 import System.Posix.Signals (nullSignal, signalProcess)
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
-import Seal.Config.Paths (SealPaths, securityFilePath, vaultFilePath)
+import Seal.Config.Paths
+  ( SealPaths (spKeys), securityFilePath, vaultFilePath )
 import Seal.Config.Security
   ( SecurityConfig (..), VaultKeyFields (..), loadSecurityConfig
   , updateVaultKeySection )
+import Seal.Security.Path
+  ( ensureKeysRoot, getSafeKeyPath, mkSafeKeyPath )
 import Seal.Security.Vault
   ( UnlockMode (UnlockOnDemand), VaultConfig (..)
   , VaultHandle (..), openVault )
@@ -90,10 +102,11 @@ import Seal.Security.Vault.Age
   ( AgeIdentity (..), AgeRecipient (..), VaultEncryptor (..), VaultError (..)
   , mkAgeEncryptor, mkAgeRecipient )
 import Seal.Vault.Backend
-  ( KeySetupFailure (..), ResolvedKey (..), setupLocalAgeKey
+  ( KeySetupFailure (..), ResolvedKey (..), parsePluginRecipient
+  , readProcessNoInput, setupLocalAgeKey
   , setupUserSuppliedFrom, setupYubiKeyCore )
 import Seal.Vault.IdentityPath
-  ( VaultIdentityPath, mkVaultIdentityPath )
+  ( VaultIdentityPath, mkVaultIdentityPath, vaultIdentityPathText )
 
 -- ---------------------------------------------------------------------------
 -- Types
@@ -105,6 +118,14 @@ data VaultSpec
   | VaultSpecYubiKey { vsTouch :: Bool, vsPin :: Bool }
   | VaultSpecUser { vsRecipient :: AgeRecipient, vsIdentity :: VaultIdentityPath }
   | VaultSpecResume
+  deriving stock (Eq, Show)
+
+-- | A key the operator already has, supplied for recovery. A path is validated
+-- by 'mkVaultIdentityPath'; text is saved under the keys directory (0600) by
+-- the injected seam before it is used.
+data RecoveryKey
+  = RecoveryKeyPath VaultIdentityPath
+  | RecoveryKeyText Text
   deriving stock (Eq, Show)
 
 -- | Everything that can go wrong, as a value. The handler maps these to HTTP
@@ -123,6 +144,8 @@ data ProvisionError
   | ProvisionKeygenFailed Text
   | ProvisionVaultInitFailed
   | ProvisionVaultUnreadable
+  | ProvisionKeyMismatch
+    -- ^ A supplied key is valid but does not open the vault on this machine.
   | ProvisionConfigWriteFailed Text
   deriving stock (Eq, Show)
 
@@ -160,6 +183,15 @@ data ProvisionDeps = ProvisionDeps
     -- write lock, so "no key appeared between the pre-check and now" is a real
     -- compare-and-swap, not a read-then-write race.
   , pdLockPath    :: FilePath
+  , pdSaveIdentityText :: Text -> IO (Either Text FilePath)
+    -- ^ Save pasted key text under the keys directory (0600) and return its
+    -- path. The only writer of key material added by the recovery path.
+  , pdRecipientFromIdentity :: FilePath -> IO (Either Text Text)
+    -- ^ The public recipient for an identity file, so recovery asks for one
+    -- thing (a key) rather than a path and a matching public key.
+  , pdMoveAside :: FilePath -> IO (Either Text FilePath)
+    -- ^ Rename a vault file to a timestamped @.aside-…@ sibling. The only
+    -- filesystem write the "start this vault over" action adds.
   }
 
 -- ---------------------------------------------------------------------------
@@ -248,6 +280,265 @@ provisionVault paths handleRef deps spec = do
               case written of
                 Left err -> pure (Left err)
                 Right () -> initAndPublish paths handleRef key encryptor
+
+-- | Record a key the operator already has. This is the deliberate bypass of
+-- the "a recipient is already recorded" CAS, and it is only reached from the
+-- setup wizard's broken-vault states:
+--
+-- * when a vault file exists, the key must open it ('vhList' decrypts it) — a
+--   key that does not is refused with 'ProvisionKeyMismatch' and nothing is
+--   written;
+-- * when no vault file exists, any valid key is accepted and the vault is
+--   created (the key is round-tripped first, as creation always does);
+-- * a vault that the *current* key already opens is left alone.
+--
+-- On success the recorded triple is replaced and the opened handle published.
+provisionExistingKey
+  :: SealPaths
+  -> IORef (Maybe VaultHandle)
+  -> ProvisionDeps
+  -> RecoveryKey
+  -> IO (Either ProvisionError ProvisionOutcome)
+provisionExistingKey paths handleRef deps keyInput = do
+  loaded <- loadSecurityConfig (securityFilePath paths)
+  case loaded of
+    Left err -> pure (Left (ProvisionConfigWriteFailed err))
+    Right cfg -> withSetupLock (pdLockPath deps) $ do
+      let vaultPath = vaultPathFor paths cfg
+      vaultExists <- doesFileExist vaultPath
+      alreadyWorks <- if vaultExists then currentKeyOpens deps cfg vaultPath else pure False
+      if alreadyWorks
+        then pure (Left ProvisionAlreadyExists)
+        else do
+          identityResult <- case keyInput of
+            RecoveryKeyPath path -> pure (Right (vaultIdentityPathText path))
+            RecoveryKeyText text -> pdSaveIdentityText deps text
+          case identityResult of
+            Left err -> pure (Left (ProvisionInvalidInput ("identity_text: " <> err)))
+            Right identityPath -> do
+              recipientResult <- pdRecipientFromIdentity deps identityPath
+              case recipientResult of
+                Left err -> pure (Left (ProvisionInvalidInput ("identity_path: " <> err)))
+                Right rawRecipient -> case mkAgeRecipient rawRecipient of
+                  Left err -> pure (Left (ProvisionInvalidInput ("recipient: " <> err)))
+                  Right recipient -> do
+                    built <- seMk (pdEncryptor deps) recipient
+                      (AgeIdentity (T.pack identityPath))
+                    case built of
+                      Left verr -> pure (Left (ProvisionKeygenFailed (vaultErrorText verr)))
+                      Right encryptor
+                        | vaultExists -> do
+                            h <- openVault
+                              (VaultConfig vaultPath (keyTypeFor recipient) UnlockOnDemand)
+                              encryptor
+                            listed <- try @SomeException (vhList h)
+                            case listed of
+                              Right (Right _) -> do
+                                replaced <- replaceKeyFields deps
+                                  (resolvedKey identityPath recipient)
+                                case replaced of
+                                  Left err -> pure (Left err)
+                                  Right () -> do
+                                    writeIORef handleRef (Just h)
+                                    pure (Right
+                                      (ProvisionOutcome (recipientText recipient)
+                                        (keyTypeFor recipient)))
+                              _ -> pure (Left ProvisionKeyMismatch)
+                        | otherwise -> do
+                            verified <- roundTrip (pdEncryptor deps) encryptor
+                            case verified of
+                              Left err -> pure (Left err)
+                              Right () -> do
+                                let resolved = resolvedKey identityPath recipient
+                                replaced <- replaceKeyFields deps resolved
+                                case replaced of
+                                  Left err -> pure (Left err)
+                                  Right () ->
+                                    initAndPublish paths handleRef resolved encryptor
+
+-- | The 'ResolvedKey' for a recovery-supplied pair.
+resolvedKey :: FilePath -> AgeRecipient -> ResolvedKey
+resolvedKey identityPath recipient =
+  ResolvedKey (recipientText recipient) (T.pack identityPath) (keyTypeFor recipient)
+
+recipientText :: AgeRecipient -> Text
+recipientText (AgeRecipient recipient) = recipient
+
+-- | Move the current vault file aside and make a fresh one under a new key.
+-- Nothing is deleted; the moved file keeps whatever its old key could open.
+-- A vault the current key already opens is refused: a healthy vault is left
+-- alone (design constraint).
+startOverVault
+  :: SealPaths
+  -> IORef (Maybe VaultHandle)
+  -> ProvisionDeps
+  -> VaultSpec
+  -> IO (Either ProvisionError (ProvisionOutcome, Maybe FilePath))
+startOverVault paths handleRef deps spec = do
+  loaded <- loadSecurityConfig (securityFilePath paths)
+  case loaded of
+    Left err -> pure (Left (ProvisionConfigWriteFailed err))
+    Right cfg -> withSetupLock (pdLockPath deps) $ do
+      let vaultPath = vaultPathFor paths cfg
+      vaultExists <- doesFileExist vaultPath
+      alreadyWorks <- if vaultExists then currentKeyOpens deps cfg vaultPath else pure False
+      if alreadyWorks
+        then pure (Left ProvisionAlreadyExists)
+        else do
+          asideResult <- if vaultExists
+            then fmap (fmap Just) (pdMoveAside deps vaultPath)
+            else pure (Right Nothing)
+          case asideResult of
+            Left err -> pure (Left (ProvisionConfigWriteFailed err))
+            Right aside -> do
+              keyResult <- case spec of
+                VaultSpecResume ->
+                  pure (Left (ProvisionInvalidInput "start over needs a new key"))
+                _ -> obtainKey deps cfg spec
+              case keyResult of
+                Left err -> pure (Left err)
+                Right key -> do
+                  built <- seMk (pdEncryptor deps)
+                    (AgeRecipient (rkRecipient key))
+                    (AgeIdentity (rkIdentity key))
+                  case built of
+                    Left verr -> pure (Left (ProvisionKeygenFailed (vaultErrorText verr)))
+                    Right encryptor -> do
+                      verified <- roundTrip (pdEncryptor deps) encryptor
+                      case verified of
+                        Left err -> pure (Left err)
+                        Right () -> do
+                          replaced <- replaceKeyFields deps key
+                          case replaced of
+                            Left err -> pure (Left err)
+                            Right () -> do
+                              outcome <- initAndPublish paths handleRef key encryptor
+                              pure (fmap (, aside) outcome)
+
+-- | The recovery path deliberately overwrites a recorded key; the caller has
+-- already established that the current one is unusable (or absent).
+replaceKeyFields :: ProvisionDeps -> ResolvedKey -> IO (Either ProvisionError ())
+replaceKeyFields deps key = do
+  result <- pdWriteConfig deps $ \_ -> Right VaultKeyFields
+    { vkfRecipient = rkRecipient key
+    , vkfIdentity  = T.unpack (rkIdentity key)
+    , vkfKeyType   = rkKeyType key
+    }
+  pure $ case result of
+    Left err -> Left (ProvisionConfigWriteFailed err)
+    Right (Left rejection) -> Left rejection
+    Right (Right _) -> Right ()
+
+-- | Does the key recorded in the config open the vault file? Uses the same
+-- on-demand read the wizard's key-fit probe uses.
+currentKeyOpens :: ProvisionDeps -> SecurityConfig -> FilePath -> IO Bool
+currentKeyOpens deps cfg vaultPath =
+  case (scVaultRecipient cfg, scVaultIdentity cfg) of
+    (Just recipient, Just identity) -> do
+      resolved <- seMk (pdEncryptor deps)
+        (AgeRecipient recipient) (AgeIdentity identity)
+      case resolved of
+        Left _ -> pure False
+        Right encryptor -> do
+          let vaultCfg = VaultConfig
+                { vcPath = vaultPath
+                , vcKeyType = fromMaybe "unknown" (scVaultKeyType cfg)
+                , vcUnlock = UnlockOnDemand
+                }
+          h <- openVault vaultCfg encryptor
+          result <- try @SomeException (vhList h)
+          pure $ case result of
+            Right (Right _) -> True
+            _               -> False
+    _ -> pure False
+
+-- | The display label for a recovery-supplied key. The exact backend is not
+-- recorded anywhere else, so a YubiKey recipient is named by its prefix.
+keyTypeFor :: AgeRecipient -> Text
+keyTypeFor (AgeRecipient recipient)
+  | "age1yubikey1" `T.isPrefixOf` recipient = "yubikey"
+  | otherwise = "user"
+
+-- | Derive the public recipient from an identity file. The @age-keygen@
+-- comment line is preferred (no subprocess); the tool is the fallback.
+recipientFromIdentityFile :: FilePath -> IO (Either Text Text)
+recipientFromIdentityFile path = do
+  contents <- try @IOException (readFile' path)
+  case contents of
+    Left err -> pure (Left ("identity file is not readable: " <> T.pack (show err)))
+    Right text -> case commentRecipient text of
+      Just recipient -> pure (Right recipient)
+      Nothing -> ageKeygenRecipient path
+  where
+    commentRecipient text =
+      case [ T.strip (T.drop (T.length "# public key:") line)
+           | line <- T.lines (T.pack text)
+           , "# public key:" `T.isPrefixOf` T.strip line ] of
+        (recipient:_) -> Just recipient
+        [] -> parsePluginRecipient (T.pack text)
+
+ageKeygenRecipient :: FilePath -> IO (Either Text Text)
+ageKeygenRecipient path = do
+  found <- findExecutable "age-keygen"
+  case found of
+    Nothing -> pure (Left "age-keygen is not installed, so the recipient cannot be read")
+    Just _ -> do
+      (exitCode, stdout, _) <- readProcessNoInput "age-keygen" ["-y", path]
+      let recipient = T.strip (TE.decodeUtf8Lenient stdout)
+      pure $ if exitCode == ExitSuccess && not (T.null recipient)
+        then Right recipient
+        else Left "age-keygen could not read this identity file"
+
+-- | Save pasted key text as an identity file under the keys directory. Written
+-- @O_CREAT|O_EXCL|0600@ so the secret is never briefly world-readable, and
+-- never to a name that already exists.
+saveIdentityTextUnderKeys :: SealPaths -> Text -> IO (Either Text FilePath)
+saveIdentityTextUnderKeys paths raw
+  | T.null (T.strip raw) = pure (Left "the pasted key is empty")
+  | otherwise = do
+      keysRoot <- ensureKeysRoot (spKeys paths)
+      rel <- freshRecoveredName (spKeys paths)
+      pathResult <- mkSafeKeyPath keysRoot rel
+      case pathResult of
+        Left err -> pure (Left (T.pack (show err)))
+        Right safePath -> do
+          let path = getSafeKeyPath safePath
+          written <- try @IOException $ do
+            fd <- openFd path WriteOnly defaultFileFlags
+              { exclusive = True, creat = Just 0o600 }
+            h <- fdToHandle fd
+            TIO.hPutStr h (T.stripEnd raw <> "\n")
+            hClose h
+            setFileMode path 0o600
+          pure $ case written of
+            Left err -> Left ("could not save the pasted key: " <> T.pack (show err))
+            Right () -> Right path
+  where
+    freshRecoveredName keysDir = go (0 :: Int)
+      where
+        go n = do
+          let rel = "recovered" <> (if n == 0 then "" else "-" <> show n) <> ".identity"
+          taken <- doesPathExist (keysDir </> rel)
+          if taken then go (n + 1) else pure rel
+
+-- | Move a vault file beside itself as @vault.age.aside-<date>-<time>@. A name
+-- that already exists gets a numeric suffix; nothing is overwritten.
+moveVaultAside :: FilePath -> IO (Either Text FilePath)
+moveVaultAside path = do
+  now <- getPOSIXTime
+  let stamp = formatTime defaultTimeLocale "%Y%m%d-%H%M%S"
+        (posixSecondsToUTCTime now)
+      base = path <> ".aside-" <> stamp
+  target <- freeName base (0 :: Int)
+  renamed <- try @IOException (renameFile path target)
+  pure $ case renamed of
+    Left err -> Left ("could not move the vault aside: " <> T.pack (show err))
+    Right () -> Right target
+  where
+    freeName base n = do
+      let candidate = if n == 0 then base else base <> "-" <> show n
+      taken <- doesPathExist candidate
+      if taken then freeName base (n + 1) else pure candidate
 
 -- | Steps 5–8, plus the @resume@ carve-out: @resume@ writes no config (the key
 -- is already there) but still creates and verifies the vault file.
@@ -475,6 +766,9 @@ renderProvisionError = \case
   ProvisionVaultUnreadable ->
     ( "the vault file could not be opened with the new key; it was left in place"
     , Just "remove the vault file if it is a leftover from an interrupted setup" )
+  ProvisionKeyMismatch ->
+    ( "identity_path: that key does not open the vault on this machine; nothing was changed"
+    , Just "use the key this vault was made with, or start this vault over" )
   ProvisionConfigWriteFailed _ ->
     ( "the vault key could not be recorded in security.toml"
     , Just "check permissions on the seal home directory" )
@@ -512,6 +806,9 @@ defaultProvisionDeps paths = ProvisionDeps
       }
   , pdWriteConfig = updateVaultKeySection (securityFilePath paths)
   , pdLockPath    = securityFilePath paths <> ".lock"
+  , pdSaveIdentityText = saveIdentityTextUnderKeys paths
+  , pdRecipientFromIdentity = recipientFromIdentityFile
+  , pdMoveAside = moveVaultAside
   }
   where
     mapKeygenFailure failure = case failure of

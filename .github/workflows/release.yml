@@ -6,9 +6,11 @@ name: Release
 #   v0.1.0        → stable release
 #   alpha-*, beta-*, rc-*  → pre-release (flagged as such on GitHub)
 #
-# For bleeding-edge builds from main, see the rolling "latest" release in
-# ci.yml. Use `workflow_dispatch` to release a tag pushed before this workflow
-# existed, without deleting and re-pushing it.
+# This is the ONLY channel that publishes binaries. There is no rolling
+# "latest" build from main: it was removed because it rebuilt a full musl
+# cross-compile on every push for a channel nobody could verify. Use
+# `workflow_dispatch` to release a tag pushed before this workflow existed,
+# without deleting and re-pushing it.
 
 on:
   push:
@@ -47,6 +49,12 @@ jobs:
       system: ${{ matrix.system }}
       runner: ${{ matrix.runner }}
       push-cache: true
+      # Release candidates get the full gate: the portable-artifact build and
+      # the hardened build + suite. This is the only caller that sets it, which
+      # is what keeps a tag publishing through a *stronger* check than a merge
+      # — the opposite of the invariant the old comment claimed, and the right
+      # way round: expensive release-shaped checks gate releases.
+      release-checks: true
       # Gate the tagged code, not the default branch.
       ref: ${{ inputs.tag || github.ref }}
     secrets: inherit

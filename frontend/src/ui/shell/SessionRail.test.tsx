@@ -10,7 +10,7 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
   id, agent: 'reviewer', model: 'llama3', runtime: 'session:ollama', channel: null, channelUserId: null, repoUrl: 'https://github.com/acme/widgets.git',
   description: `A rather long title for session ${id} that will not fit`, autoSummary: null, firstMessageSnippet: null,
   createdAt: '2026-11-30T10:00:00Z', lastActive: '2026-11-30T10:00:00Z', tokensUsed: null, tokensTotal: null,
-  lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', ...p,
+  lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', mark: 'active', ...p,
 })
 
 const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
@@ -27,6 +27,9 @@ function show(unreadIds: string[] = [], counts: Record<string, number> = {}) {
 }
 
 const row = (id: string) => screen.getByRole('link', { name: new RegExp(`session ${id} `) })
+/** The row wrapper: after the split the count and tab badge live in srow-end,
+ * a SIBLING of srow-main, so they are not within row(). */
+const rowBox = (id: string) => document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!
 
 it('a row shows its whole title as a tooltip', () => {
   show()
@@ -63,9 +66,9 @@ it('what each row shows can be chosen and ordered, and the choice is kept', () =
 
 it('an unread session shows how many replies came while it was out of sight', () => {
   show(['a'], { a: 3, b: 2 })
-  expect(within(row('a')).getByLabelText('3 new replies')).toHaveTextContent('3')
+  expect(within(rowBox('a')).getByLabelText('3 new replies')).toHaveTextContent('3')
   // Read sessions show no number.
-  expect(within(row('b')).queryByLabelText(/new repl/)).toBeNull()
+  expect(within(rowBox('b')).queryByLabelText(/new repl/)).toBeNull()
 })
 
 it("a row shows its tab's character; a session a harness works in is listed once, under the harness", () => {
@@ -77,8 +80,8 @@ it("a row shows its tab's character; a session a harness works in is listed once
       <SessionRail lists={withTabs} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
     </PortsProvider>,
   )
-  expect(within(row('a')).getByRole('img', { name: 'Tab a' })).toHaveAttribute('title', 'Tab a. From Telegram or Signal: /a <message>')
-  expect(within(row('c')).queryByRole('img', { name: /^Tab / })).toBeNull()
+  expect(within(rowBox('a')).getByRole('img', { name: 'Tab a' })).toHaveAttribute('title', 'Tab a. From Telegram or Signal: /a <message>')
+  expect(within(rowBox('c')).queryByRole('img', { name: /^Tab / })).toBeNull()
   const b = screen.getAllByRole('link', { name: /session b / })
   expect(b.map((x) => x.getAttribute('href'))).toEqual(['/sessions/harness/2'])
   expect(within(b[0]!).getByRole('img', { name: 'Tab 2' })).toBeInTheDocument()
@@ -103,7 +106,7 @@ it('while live updates are down the list says as of when it is shown', () => {
   expect(nav).not.toHaveTextContent('Shown as of')
 })
 
-it('Active tabs comes first: what waits for you or finished unseen above what is still working; the rest is Idle', () => {
+it('Active tabs comes first: what waits for you or finished unseen above what is still working; the rest is Recent', () => {
   const tab = (index: number, sessionId: string) =>
     ({ index, kind: 'session:ai', label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
   // The working session is the newest, so newest-first alone would put it on top.
@@ -119,26 +122,350 @@ it('Active tabs comes first: what waits for you or finished unseen above what is
   )
   const nav = screen.getByRole('navigation', { name: 'Sessions' })
   const headings = Array.from(nav.querySelectorAll('.rail-group')).map((h) => h.firstElementChild?.textContent)
-  expect(headings).toEqual(['Active tabs', 'Idle'])
+  expect(headings).toEqual(['Active tabs', 'Recent'])
   expect(headings).not.toContain('Working')
   const order = within(nav).getAllByRole('link', { name: /session \w+ / }).map((a) => /session (\w+) /.exec(a.textContent ?? '')?.[1])
   expect(order).toEqual(['n', 'u', 'r', 'w', 'old'])
   expect(within(row('n')).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
   expect(within(row('u')).getByRole('img', { name: 'Idle, unread' })).toBeInTheDocument()
   expect(within(row('w')).getByRole('img', { name: 'Working' })).toBeInTheDocument()
-  expect(within(row('w')).getByRole('img', { name: 'Tab 0' })).toBeInTheDocument()
+  expect(within(rowBox('w')).getByRole('img', { name: 'Tab 0' })).toBeInTheDocument()
 })
 
 it('a row is a link to its session; Ctrl or Cmd click opens it the browser\'s way, a plain click in the app', () => {
   window.history.replaceState(null, '', '/')
   show()
-  expect(row('a')).toHaveAttribute('href', '/sessions/a')
-  expect(fireEvent.click(row('a'), { ctrlKey: true })).toBe(true)
-  expect(fireEvent.click(row('a'), { metaKey: true })).toBe(true)
+  // The row is a wrapper with two anchors to the same place; the title anchors
+  // (srow-main) and the end (srow-end) both navigate. Only the wrapper has no
+  // href.
+  const main = screen.getAllByRole('link', { name: /session a / })[0]!
+  expect(main).toHaveClass('srow-main')
+  expect(main).toHaveAttribute('href', '/sessions/a')
+  expect(fireEvent.click(main, { ctrlKey: true })).toBe(true)
+  expect(fireEvent.click(main, { metaKey: true })).toBe(true)
   expect(window.location.pathname).toBe('/')
-  expect(fireEvent.click(row('a'))).toBe(false)
+  expect(fireEvent.click(main)).toBe(false)
   expect(window.location.pathname).toBe('/sessions/a')
+  // The end anchor navigates the same way (Done-when 8 names both ends).
+  window.history.replaceState(null, '', '/')
+  const end = rowBox('a').querySelector<HTMLAnchorElement>('a.srow-end')!
+  expect(end).toHaveAttribute('href', '/sessions/a')
+  expect(fireEvent.click(end, { metaKey: true })).toBe(true)
+  expect(window.location.pathname).toBe('/')
   const add = screen.getByRole('link', { name: 'New session' })
   expect(add).toHaveAttribute('href', '/')
   expect(fireEvent.click(add, { ctrlKey: true })).toBe(true)
+})
+
+// --- U8: the mark control, the On hold section, and what a failure says ------
+
+const withMarks = (rows: SessionInfo[], extra: Partial<Lists> = {}): Lists =>
+  ({ tabSessions: [], recentSessions: rows, archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], ...extra })
+
+const m = (id: string, mark: SessionInfo['mark']): SessionInfo => s(id, { mark })
+
+function showLists(l: Lists) {
+  const fake = createFakePorts()
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={l} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  return fake
+}
+
+it('the rail shows Active tabs, On hold, Harnesses and Recent in that order', () => {
+  const tab = (index: number, sessionId: string) =>
+    ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  const l: Lists = {
+    tabSessions: [m('a', 'active')],
+    recentSessions: [m('h', 'on_hold'), m('r', 'done')],
+    archivedSessions: [],
+    workingSessionIds: [], needsYouSessionIds: [],
+    // The harness runs a DIFFERENT session, so it does not suppress the
+    // Active-tabs row under test.
+    tabs: [tab(2, 'hz')],
+  }
+  showLists(l)
+  const nav = screen.getByRole('navigation', { name: 'Sessions' })
+  // A collapsible heading's first child is its chevron, so read the spans.
+  const headings = Array.from(nav.querySelectorAll('.rail-group')).map((h) =>
+    Array.from(h.querySelectorAll('span'))[0]?.textContent)
+  expect(headings).toEqual(['Active tabs', 'On hold', 'Harnesses', 'Recent'])
+})
+
+it('only Active tabs rows carry the control', () => {
+  showLists(withMarks([m('h', 'on_hold'), m('r', 'done')], { tabSessions: [m('a', 'active')] }))
+  expect(screen.getAllByRole('button', { name: /Session status:/ })).toHaveLength(1)
+  expect(within(rowBox('a')).getByRole('button', { name: /Session status:/ })).toBeInTheDocument()
+  expect(within(rowBox('h')).queryByRole('button', { name: /Session status:/ })).toBeNull()
+  expect(within(rowBox('r')).queryByRole('button', { name: /Session status:/ })).toBeNull()
+})
+
+it('the On hold section shows its count, starts expanded, and collapses and re-opens', () => {
+  showLists(withMarks([m('h1', 'on_hold'), m('h2', 'on_hold')]))
+  const head = Array.from(document.querySelectorAll<HTMLElement>('.rail-group'))
+    .find((h) => h.textContent?.startsWith('On hold'))!
+  expect(head.textContent).toContain('2')
+  expect(head).toHaveAttribute('aria-expanded', 'true')
+  expect(rowBox('h1')).toBeInTheDocument()
+  fireEvent.click(head)
+  expect(head).toHaveAttribute('aria-expanded', 'false')
+  // Collapsing does not lose the rows: they come back on re-open.
+  expect(document.querySelector('[data-session-id="h1"]')).toBeNull()
+  fireEvent.click(head)
+  expect(head).toHaveAttribute('aria-expanded', 'true')
+  expect(rowBox('h1')).toBeInTheDocument()
+})
+
+it('an On-hold-only rail is not "No sessions yet"', () => {
+  showLists(withMarks([m('h', 'on_hold')]))
+  expect(screen.queryByText(/No sessions yet/)).toBeNull()
+  expect(rowBox('h')).toBeInTheDocument()
+})
+
+it('the genuinely empty rail still says "No sessions yet"', () => {
+  showLists(withMarks([]))
+  expect(screen.getByText(/No sessions yet/)).toBeInTheDocument()
+})
+
+it('the mark is in the row accessible name in Recent, so a finished session is not read as merely idle', () => {
+  showLists(withMarks([m('d', 'done'), m('x', 'abandoned')]))
+  expect(within(rowBox('d')).getByText('Done')).toBeInTheDocument()
+  expect(within(rowBox('x')).getByText('Abandoned')).toBeInTheDocument()
+  const pill = within(rowBox('d')).getByText('Done')
+  // Not aria-hidden: hiding it would leave screen-reader users hearing "Idle".
+  expect(pill.closest('[aria-hidden="true"]')).toBeNull()
+})
+
+it('harness rows carry no mark pill (the operator dropped it)', () => {
+  const tab = (index: number, sessionId: string) =>
+    ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
+  const l: Lists = {
+    tabSessions: [], recentSessions: [m('d', 'done')], archivedSessions: [],
+    workingSessionIds: [], needsYouSessionIds: [], tabs: [tab(2, 'd')],
+  }
+  showLists(l)
+  // The session row is filed in Recent with its label; the harness row has none.
+  const harnessHead = Array.from(document.querySelectorAll<HTMLElement>('.rail-group'))
+    .find((h) => h.textContent?.includes('Harnesses'))!
+  // The harness row is the link right after its heading.
+  const harnessRow = harnessHead.nextElementSibling as HTMLElement
+  expect(harnessRow.className).toContain('srow')
+  expect(within(harnessRow).queryByText('Done')).toBeNull()
+})
+
+it('choosing Done calls the route once and moves the row to Recent before any answer', async () => {
+  const fake = createFakePorts()
+  const calls: string[] = []
+  fake.ports.http = async (req) => {
+    calls.push(`${req.method} ${req.path}`)
+    // Never answers: the row must move optimistically.
+    return new Promise(() => {})
+  }
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('a', 'active')], { tabSessions: [m('a', 'active')] })} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  // No answer yet, and the row has already left Active tabs.
+  expect(calls).toEqual(['PUT /api/sessions/a/mark'])
+  const head = Array.from(document.querySelectorAll<HTMLElement>('.rail-group'))
+    .find((h) => h.textContent?.startsWith('Recent'))
+  expect(head).toBeTruthy()
+  await Promise.resolve()
+})
+
+it('a refused change returns the row and says what went wrong, with no retry button', async () => {
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 404, body: { error: 'session not found' } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('a', 'active')], { tabSessions: [m('a', 'active')] })} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  // The reason appears outside the scroller; retrying is choosing again.
+  const notice = await screen.findByRole('status')
+  expect(notice).toHaveTextContent(/Could not set Done/)
+  expect(within(notice).queryByRole('button')).toBeNull()
+  // The row is back in Active tabs.
+  const head = Array.from(document.querySelectorAll<HTMLElement>('.rail-group'))
+    .find((h) => h.textContent?.startsWith('Active tabs'))!
+  expect(head).toBeTruthy()
+})
+
+it('there is no notice on success', async () => {
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('a', 'active')], { tabSessions: [m('a', 'active')] })} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  fireEvent.focus(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  await Promise.resolve()
+  expect(screen.queryByRole('status')).toBeNull()
+})
+
+it('marking the session whose page is open navigates nowhere', () => {
+  window.history.replaceState(null, '', '/sessions/a')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail activeId="a" lists={withMarks([m('a', 'active')], { tabSessions: [m('a', 'active')] })} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  fireEvent.focus(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(window.location.pathname).toBe('/sessions/a')
+})
+
+// --- the reported bug: marking another session must not move the page -------
+
+/**
+ * Looking at one session's page while marking ANOTHER Done used to jump the
+ * page to the marked session. Choosing a mark changes the row, never which
+ * session the person is looking at.
+ */
+it('marking a session that is not the open one leaves the page where it was', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(window.location.pathname).toBe('/sessions/b')
+})
+
+/** Abandoned moves a row out of Active tabs too, so it gets the same assertion. */
+it('marking another session Abandoned leaves the page where it was', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Abandoned' }))
+  expect(window.location.pathname).toBe('/sessions/b')
+})
+
+/** Opening the status menu is not visiting the session: a click on the chevron
+ * of ANOTHER row must not navigate either. */
+it('opening the status menu of another session leaves the page where it was', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  fireEvent.click(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  expect(window.location.pathname).toBe('/sessions/b')
+  expect(screen.getByRole('group', { name: 'Set session status' })).toBeInTheDocument()
+})
+
+/** The panel's own padding is inside the row's anchor too, so a click there must
+ * not navigate either (it is 4 px of visible panel, not a dead zone). */
+it('a click inside the open menu panel does not navigate', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  fireEvent.focus(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  fireEvent.click(screen.getByRole('group', { name: 'Set session status' }))
+  expect(window.location.pathname).toBe('/sessions/b')
+})
+
+/**
+ * Marking another session leaves the page alone, and focus still has somewhere
+ * to go. The control unmounts with the row, so focus MUST be placed or it falls
+ * to `document.body` (design §6.2) — that is why it lands on the moved row, and
+ * landing there is not the reported distraction: the page is still the one the
+ * person was reading.
+ */
+it('marking another session keeps the page, and focus still lands somewhere', () => {
+  window.history.replaceState(null, '', '/sessions/b')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="b"
+        lists={withMarks([m('a', 'active'), m('b', 'active')], { tabSessions: [m('a', 'active'), m('b', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('a')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  // The page the person was reading is untouched.
+  expect(window.location.pathname).toBe('/sessions/b')
+  // Focus is on the moved row rather than dropped on the document.
+  expect(document.activeElement).toBe(document.querySelector('[data-session-id="a"] .srow-main'))
+  expect(document.activeElement).not.toBe(document.body)
+})
+
+/** Marks on the session whose page is open still move focus to its row: that
+ * session's control unmounted, and the row is the feedback (design §6.2). */
+it('marking the open session still moves focus to its row', () => {
+  window.history.replaceState(null, '', '/sessions/a')
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 200, body: { ok: true } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail
+        activeId="a"
+        lists={withMarks([m('a', 'active')], { tabSessions: [m('a', 'active')] })}
+        unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }}
+        now={0}
+      />
+    </PortsProvider>,
+  )
+  fireEvent.focus(within(rowBox('a')).getByRole('button', { name: /Session status:/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(document.activeElement).toBe(document.querySelector('[data-session-id="a"] .srow-main'))
 })

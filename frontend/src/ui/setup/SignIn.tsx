@@ -75,7 +75,7 @@ export function SignIn({ status, support, address, busy, failure, onSignIn, onAd
           <button type="button" className="btn btn-primary" disabled={busy || support !== 'ok'} onClick={onSignIn}>
             <BusyLabel busy={busy} idle="Sign in with a passkey" working="Waiting for your passkey…" />
           </button>
-          <button type="button" className="btn btn-quiet" disabled={busy} onClick={onAddDevice}>Add this device with an enrolment link</button>
+          <button type="button" className="btn" disabled={busy} onClick={onAddDevice}>Add this device with an enrolment link</button>
         </div>
         {failure ? <SignInFailure failure={failure} status={status} /> : null}
         <BelongsTo status={status} />

@@ -10,7 +10,7 @@ const forget = (page: Page, name: string) => page.request.delete(`/api/machines/
 
 test('the Machines link in the top bar opens the machines page without the session list', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main' })
   await expect(nav.getByRole('link')).toHaveText(['Sessions', 'Files', 'Machines', 'Settings'])
   await nav.getByRole('link', { name: 'Machines' }).click()
@@ -23,9 +23,9 @@ test('the Machines link in the top bar opens the machines page without the sessi
 test('a machine is added, changed, made the default and deleted, and a second tab follows each change', async ({ page }) => {
   const name = `e2e-box-${Date.now()}`
   try {
-    await page.goto('/machines?ui=new')
+    await page.goto('/machines')
     const other = await page.context().newPage()
-    await other.goto('/machines?ui=new')
+    await other.goto('/machines')
     await expect(row(other, 'local')).toBeVisible()
 
     await list(page).getByRole('button', { name: 'Add machine' }).click()
@@ -93,7 +93,7 @@ test('a new session offers the machines once there is a choice, and sends the on
   const creates: Record<string, unknown>[] = []
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/sessions/new')) creates.push(r.postDataJSON() as Record<string, unknown>) })
   try {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await expect(page.getByRole('textbox', { name: 'First message to the agent' })).toBeVisible()
     await expect(page.getByRole('combobox', { name: 'Machine' })).toHaveCount(0)
 
@@ -112,7 +112,7 @@ test('a new session offers the machines once there is a choice, and sends the on
     expect(creates[0]).not.toHaveProperty('machine')
     await expect(page.locator('.page-head h1 .clip')).toHaveAttribute('title', /on local$/)
 
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await page.getByRole('combobox', { name: 'Machine' }).selectOption(name)
     await page.getByRole('textbox', { name: 'First message to the agent' }).fill(`On the other machine ${Date.now()}`)
     await page.getByRole('button', { name: 'Start session' }).click()

@@ -18,6 +18,7 @@ spec = describe "Seal.Core.ChannelKind" $ do
     it "Signal -> signal" $ channelKindToText Signal  `shouldBe` "signal"
     it "Telegram -> telegram" $ channelKindToText Telegram `shouldBe` "telegram"
     it "Background -> background" $ channelKindToText Background `shouldBe` "background"
+    it "Agent -> agent"  $ channelKindToText Agent    `shouldBe` "agent"
     it "Other -> other"  $ channelKindToText Other    `shouldBe` "other"
 
   describe "channelKindFromText" $ do
@@ -26,9 +27,9 @@ spec = describe "Seal.Core.ChannelKind" $ do
     it "rejects unknown" $ channelKindFromText "unknown" `shouldBe` Nothing
 
   describe "enumeration" $ do
-    it "[minBound..maxBound] is exactly the six" $
+    it "[minBound..maxBound] is exactly the seven" $
       [minBound .. maxBound :: ChannelKind]
-        `shouldBe` [Cli, Web, Signal, Telegram, Background, Other]
+        `shouldBe` [Cli, Web, Signal, Telegram, Background, Agent, Other]
 
   describe "properties" $ do
     prop "channelKindFromText . channelKindToText round-trips" $ \k ->

@@ -20,12 +20,12 @@ import Seal.Config.File
   , providerDefaultModel, retrievalMaxScanBytes, saveRuntimeConfig
   , updateRuntimeConfig, upsertProvider, migrateLegacyChannels, upsertChannel, deleteChannel
   , defaultAutoloadSkill, resolvedAutoloadSkill, resolvedAvailableSkills
-  , resolvedParallelToolGuidance, resolvedToolUseEnforcement, resolvedTaskCompletionGuidance
-  , resolvedCredentialToolGuidance
   , maxTurnsConfig
+  , defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs
   , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
   , streamTimeoutConfig )
 import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
+import Seal.Core.TurnEngine (LoopLimits (..), loopLimits)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -212,6 +212,43 @@ spec = describe "Seal.Config.File" $ do
         result <- loadRuntimeConfig path
         result `shouldBe` Right cfg
 
+  describe "loopLimits (the one resolution both turn and delegation use, #160)" $ do
+    -- The bug this guards: the top-level turn resolved max_turns /
+    -- max_model_retries / model_retry_base_delay_ms from config.toml, while
+    -- the delegation worker hard-coded 90 / 3 / 1000. One function now feeds
+    -- both, so these assert the resolution those two share.
+
+    it "reads all three keys from a real config.toml" $
+      withSystemTempDirectory "seal-limits" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path defaultRuntimeConfig
+          { rcMaxTurns = Just 5
+          , rcMaxModelRetries = Just 1
+          , rcRetryBaseDelayMs = Just 25
+          }
+        eCfg <- loadRuntimeConfig path
+        loopLimits eCfg `shouldBe` LoopLimits 5 1 25
+
+    it "falls back to the compiled-in defaults when the keys are absent" $
+      withSystemTempDirectory "seal-limits-absent" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path defaultRuntimeConfig
+        eCfg <- loadRuntimeConfig path
+        loopLimits eCfg `shouldBe`
+          LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
+    it "falls back to the compiled-in defaults when the file does not load" $ do
+      -- A parse error is a Left; the limits must still be usable, exactly as
+      -- the turn engine treats an unreadable config.
+      let eCfg = Left ("parse error" :: T.Text)
+      loopLimits eCfg `shouldBe`
+        LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
+    it "clamps a max_turns below 1 the way the turn does" $ do
+      -- maxTurnsConfig clamps to 1; loopLimits must not sidestep that.
+      loopLimits (Right defaultRuntimeConfig { rcMaxTurns = Just 0 })
+        `shouldBe` LoopLimits 1 defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
   describe "maxTurnsConfig" $ do
     it "defaults to 200 when max_turns is absent" $
       maxTurnsConfig defaultRuntimeConfig `shouldBe` 200
@@ -257,36 +294,22 @@ spec = describe "Seal.Config.File" $ do
         resolvedAvailableSkills (defaultRuntimeConfig { rcSkills = Just SkillsConfig { scAutoload = Nothing, scAvailableSkills = Just True } })
           `shouldBe` True
 
-    describe "resolvedParallelToolGuidance / resolvedToolUseEnforcement / resolvedTaskCompletionGuidance" $ do
-      let allNothing = AgentConfig { acParallelToolGuidance = Nothing
-                                    , acToolUseEnforcement = Nothing
-                                    , acTaskCompletionGuidance = Nothing
-                                    , acCredentialToolGuidance = Nothing
-                                    , acAvailableAgents = Nothing
-                                    }
-
-      it "default to True when [agent] is absent" $ do
-        resolvedParallelToolGuidance defaultRuntimeConfig `shouldBe` True
-        resolvedToolUseEnforcement defaultRuntimeConfig `shouldBe` True
-        resolvedTaskCompletionGuidance defaultRuntimeConfig `shouldBe` True
-        resolvedCredentialToolGuidance defaultRuntimeConfig `shouldBe` True
-
-      it "default to True when the keys are absent" $ do
-        let cfg = defaultRuntimeConfig { rcAgent = Just allNothing }
-        resolvedParallelToolGuidance cfg `shouldBe` True
-        resolvedToolUseEnforcement cfg `shouldBe` True
-        resolvedTaskCompletionGuidance cfg `shouldBe` True
-        resolvedCredentialToolGuidance cfg `shouldBe` True
-
-      it "return False when a flag is explicitly False" $ do
-        let cfg = defaultRuntimeConfig { rcAgent = Just allNothing { acParallelToolGuidance = Just False } }
-        resolvedParallelToolGuidance cfg `shouldBe` False
-        let cfg2 = defaultRuntimeConfig { rcAgent = Just allNothing { acToolUseEnforcement = Just False } }
-        resolvedToolUseEnforcement cfg2 `shouldBe` False
-        let cfg3 = defaultRuntimeConfig { rcAgent = Just allNothing { acTaskCompletionGuidance = Just False } }
-        resolvedTaskCompletionGuidance cfg3 `shouldBe` False
-        let cfg4 = defaultRuntimeConfig { rcAgent = Just allNothing { acCredentialToolGuidance = Just False } }
-        resolvedCredentialToolGuidance cfg4 `shouldBe` False
+    describe "[agent] keys that are no longer read" $ do
+      -- The guidance blocks moved into the seal-usage skill, so these keys
+      -- are inert. A config still carrying them must keep booting.
+      it "tolerates parallel_tool_guidance and friends in a saved config" $
+        withSystemTempDirectory "seal-config-test" $ \dir -> do
+          let path = dir </> "config.toml"
+          TIO.writeFile path $ T.unlines
+            [ "[agent]"
+            , "parallel_tool_guidance = false"
+            , "tool_use_enforcement = false"
+            , "task_completion_guidance = false"
+            , "credential_tool_guidance = false"
+            , "available_agents = true"
+            ]
+          result <- loadRuntimeConfig path
+          (rcAgent <$> result) `shouldBe` Right (Just AgentConfig { acAvailableAgents = Just True })
 
     it "round-trips defaultRuntimeConfig (all Nothing)" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do

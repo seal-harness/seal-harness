@@ -56,26 +56,30 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Command.Provider (ProviderRuntime (..))
-import Seal.Config.Paths (SealPaths (..), sessionDir, sessionWorkdir, sshAgentsDir)
-import Seal.Core.ChannelKind (ChannelKind (..))
+import Seal.Config.Paths (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir, sshAgentsDir)
+import Seal.Core.ChannelKind (ChannelKind (..), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
+import Seal.Core.Types
+  ( ModelId (..), OpName (..), PlainSendRequest (..), SendPlainOutcome (..)
+  , ToolCallId (..), mkSessionId, SessionId, sessionIdText )
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
 import Seal.Gateway.Send
-  ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps
+  ( SendDeps (..), SendOutcome (..), ensureTabForSession, handleSend, webAskCaps, handleAnswerDelivery
   , handleAnswerTextDelivery, handleAskCancel, parseAnswerBody, newSessionWakeMutex, mkWebTurnDeps
   , sendOutcomeJson, handleSetupRepo, setupRepoInput, validateSetupRepoArgs
   , plainTurn, parseSendBody, mkSendMessageSource, handleSendTurn, sendOutcomeJsonForTurn
-  , SendMode (..), parseSendMode, webTurnCaps, hostKeyConfirmWeb )
+  , SendMode (..), parseSendMode, webTurnCaps, hostKeyConfirmWeb
+  , handleSendTurnWithAttachments, wakeIdleSession )
 import Seal.Tools.Args (branchNameText)
 import Seal.Tools.Exec.HostKeyAdoption (ConfirmOutcome (..))
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), failedSessions, needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.Handles.AskReply
   ( AskOutcome (..), AskReply (..), AskReplyStore, ApprovalScope (..)
   , AskKind (..), QuestionOption (..), askGate, askHumanWithOptions, askIdText
@@ -112,7 +116,8 @@ import Seal.Session.Meta
   , readSessionMeta
 #endif
   )
-import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
+import Seal.Session.Mark (SessionMark (..), readSessionMark)
+import Seal.Session.Store (SessionRuntime (..), saveSessionMeta, updateSessionMark)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
 import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)
 import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier)
@@ -530,6 +535,71 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             Map.lookup "channel" m `shouldBe` Just (A.String "telegram")
             Map.lookup "userId" m `shouldBe` Just (A.String "12345")
             Map.lookup "conversationId" m `shouldBe` Just (A.String "tg:12345")
+
+  -- The SESSION_SEND wiring: a message one session sends another is recorded
+  -- as that session's, so the receiving transcript does not present it as the
+  -- operator's own. Driven through the same callback the opcode calls.
+  describe "SESSION_SEND provenance" $ do
+    it "records the sending session on the receiving turn's request entry" $
+      withSystemTempDirectory "seal-send-agent" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            receiver = mkSid "20261108-120000-recv"
+            sender = mkSid "20261108-110000-send"
+        seedSession paths receiver
+        case ssdSend (tdSessionSend (mkWebTurnDeps sendDeps)) of
+          Nothing -> expectationFailure "expected SESSION_SEND wiring"
+          Just sendFn -> do
+            outcome <- sendFn PlainSendRequest
+              { psrFrom = sender, psrTo = receiver
+              , psrMessage = "hello from another session"
+              , psrMode = SendQueued }
+            outcome `shouldBe` SPOStarted
+            -- The turn runs in a forked body, so the entry lands after the
+            -- callback returns.
+            eventually 200 $ maybe False (Map.member "channel") <$> readFirstRequestMeta paths receiver
+            mMeta <- readFirstRequestMeta paths receiver
+            case mMeta of
+              Nothing -> expectationFailure "expected a request entry"
+              Just m -> do
+                Map.lookup "channel" m `shouldBe` Just (A.String "agent")
+                Map.lookup "userId" m
+                  `shouldBe` Just (A.String (sessionIdText sender))
+                Map.lookup "conversationId" m
+                  `shouldBe` Just (A.String ("agent:" <> sessionIdText sender))
+
+    it "still delivers the message when the sender id cannot be a source" $
+      withSystemTempDirectory "seal-send-agent2" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            receiver = mkSid "20261108-120001-recv"
+            -- Longer than a conversation id may be, so no source can be minted.
+            longSender = case mkSessionId (T.replicate 300 "a") of
+              Right s -> s
+              Left e  -> error ("bad test id: " <> T.unpack e)
+        seedSession paths receiver
+        case ssdSend (tdSessionSend (mkWebTurnDeps sendDeps)) of
+          Nothing -> expectationFailure "expected SESSION_SEND wiring"
+          Just sendFn -> do
+            outcome <- sendFn PlainSendRequest
+              { psrFrom = longSender, psrTo = receiver
+              , psrMessage = "unattributable but delivered"
+              , psrMode = SendQueued }
+            -- Provenance is attribution, not authorization: losing it must
+            -- not lose the message.
+            outcome `shouldBe` SPOStarted
 
   describe "plainTurn session lists" $ do
     -- The lists name a session by its first message. Pages reload the lists
@@ -1530,6 +1600,191 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         mAnswer <- timeout 2000000 getAnswer
         mAnswer `shouldBe` Just (Left AoCancelled)
 
+
+  describe "a message always wins (reactivation at ingress)" $ do
+    let forkPendingGateHere :: AskReplyStore -> SessionId -> Text -> IO ()
+        forkPendingGateHere store sid q = do
+          registered <- newEmptyMVar
+          _ <- forkIO $ void (askGate store sid q Nothing (\_ -> putMVar registered ()))
+          takeMVar registered
+        forkPendingHuman :: AskReplyStore -> SessionId -> Text -> IO ()
+        forkPendingHuman store sid q = do
+          registered <- newEmptyMVar
+          _ <- forkIO $ void (askHumanWithOptions store sid q [] (\_ -> putMVar registered ()))
+          takeMVar registered
+    let mkP tmp = SealPaths
+          { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+          , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+
+    -- Leg A: a plain message, the same ingress a chat channel posts to.
+    it "A: a plain message to a Done session sets it active and opens its tab" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-201"
+        seedSession paths sid
+        updateSessionMark paths sid MarkDone `shouldReturn` True
+        providerRef <- newIORef [CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        let sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        framesRef <- newIORef (0 :: Int)
+        _ <- subscribe broker sid
+               (\case BeListsSnapshot _ -> atomicModifyIORef' framesRef (\n -> (n + 1, ())); _ -> pure ())
+               (pure ())
+        _ <- handleSend sendDeps sid Nothing "hello again"
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+        eventually 100 (do snap <- snapshotTabs tabsH; pure (map tRef (tlTabs snap) == [BoundSession sid]))
+        eventually 100 (fmap (> 0) (readIORef framesRef))
+
+    -- Leg A2: a message that arrived from a chat channel. Channels post to the
+    -- same send endpoint, so this proves the requirement's "and from a chat
+    -- channel" rather than assuming it from the shared code path.
+    it "A2: a message from a chat channel reactivates too" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-202"
+        seedSessionChannel paths "telegram" sid
+        updateSessionMark paths sid MarkOnHold `shouldReturn` True
+        providerRef <- newIORef [CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+        -- A REAL message source on a chat channel, so this leg proves the
+        -- requirement's "and from a chat channel" rather than assuming it.
+        let chatSrc = do
+              cid <- either (const Nothing) Just (mkConversationId "telegram:u1")
+              kind <- channelKindFromText "telegram"
+              uid <- either (const Nothing) Just (mkUserId "u1")
+              either (const Nothing) Just (mkMessageSource cid kind (Just uid) Map.empty)
+        case chatSrc of
+          Nothing -> expectationFailure "could not build a telegram message source"
+          Just src -> do
+            _ <- handleSend sendDeps sid (Just src) "from telegram"
+            doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    -- Leg A': an attachment message takes a different arm of the handler.
+    it "A': a message with an attachment reactivates as well" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-203"
+        seedSession paths sid
+        updateSessionMark paths sid MarkAbandoned `shouldReturn` True
+        providerRef <- newIORef []
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+        -- The unknown attachment id fails AFTER the hook, which is the point:
+        -- the row comes back even when the turn does not start.
+        _ <- handleSendTurnWithAttachments sendDeps "t1" SendAnswersQuestion sid
+               Nothing "with a file" ["no-such-attachment"]
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    -- Leg B: the send endpoint answering a pending question.
+    it "B: send-endpoint text answering a pending question reactivates" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-204"
+        seedSession paths sid
+        updateSessionMark paths sid MarkDone `shouldReturn` True
+        providerRef <- newIORef []
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply sendDeps
+        _ <- forkPendingHuman store sid "Ship it?"
+        (info : _) <- pendingForSession store sid
+        outcome <- handleSend sendDeps sid Nothing (askIdText (pqiId info))
+        case outcome of
+          SendAnswer _ -> pure ()
+          other -> expectationFailure ("expected SendAnswer, got " <> show other)
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    -- Leg C: the web app's own answer buttons — a separate route that never
+    -- touches the send handler at all.
+    it "C: the web answer route reactivates a Done session" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-205"
+        seedSession paths sid
+        updateSessionMark paths sid MarkDone `shouldReturn` True
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply sendDeps
+        _ <- forkPendingHuman store sid "Ship it?"
+        (info : _) <- pendingForSession store sid
+        r <- handleAnswerTextDelivery sendDeps sid (askIdText (pqiId info)) "yes"
+        r `shouldBe` Right True
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    -- The confirmation-gate route, the sibling of C. It has its own handler,
+    -- so it needs its own leg: the two are not the same code path.
+    it "C-gate: the web gate-scope route reactivates a Done session" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-209"
+        seedSession paths sid
+        updateSessionMark paths sid MarkOnHold `shouldReturn` True
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply sendDeps
+        _ <- forkPendingGateHere store sid "Allow SHELL_EXEC {\"command\":\"echo hi\"}? [y/N] "
+        (info : _) <- pendingForSession store sid
+        r <- handleAnswerDelivery sendDeps sid (askIdText (pqiId info)) ScopeOnce
+        r `shouldBe` Right True
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
+
+    it "C': an answer for an already-resolved question does not reactivate" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-206"
+        seedSession paths sid
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            store = sdAskReply sendDeps
+        _ <- forkPendingHuman store sid "Ship it?"
+        (info : _) <- pendingForSession store sid
+        _ <- handleAnswerTextDelivery sendDeps sid (askIdText (pqiId info)) "yes"
+        -- Mark it AFTER the first answer, then answer again: nothing is
+        -- delivered, so nothing may reactivate.
+        updateSessionMark paths sid MarkDone `shouldReturn` True
+        r <- handleAnswerTextDelivery sendDeps sid (askIdText (pqiId info)) "yes again"
+        r `shouldBe` Right False
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` True
+
+    -- The two negatives. A synthetic turn must NOT bring a parked session
+    -- back: a sub-agent completion is not a message.
+    it "wakeIdleSession on a Done session leaves the mark alone" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-207"
+        seedSession paths sid
+        updateSessionMark paths sid MarkDone `shouldReturn` True
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+        wakeIdleSession sendDeps sid
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` True
+        readSessionMark paths sid `shouldReturn` MarkDone
+
+    -- A slash command is not a message: /tab owns its own tab lifecycle.
+    it "a slash command to a Done session leaves the mark alone" $
+      withSystemTempDirectory "seal-mark-send" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-208"
+        seedSession paths sid
+        updateSessionMark paths sid MarkDone `shouldReturn` True
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+        _ <- handleSend sendDeps sid Nothing "/tab"
+        doesFileExist (sessionMarkPath paths sid) `shouldReturn` True
+        readSessionMark paths sid `shouldReturn` MarkDone
+
   -- Integration test for the repo agents.md auto-bind feature. This is the
   -- gateway-level end-to-end test the user asked for: it exercises the SAME
   -- handleSend → plainTurn → autoBindRepoAgent → resolveSystemPrompt path the
@@ -1720,10 +1975,6 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             -- The agent's prompt is present...
             sys `shouldSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
             -- ...and nothing else was added.
-            sys `shouldSatisfy` (not . T.isInfixOf "Parallel tool calls")
-            sys `shouldSatisfy` (not . T.isInfixOf "Tool use")
-            sys `shouldSatisfy` (not . T.isInfixOf "Task completion")
-            sys `shouldSatisfy` (not . T.isInfixOf "Credential-bearing tools")
             sys `shouldSatisfy` (not . T.isInfixOf "<available_skills>")
             sys `shouldSatisfy` (not . T.isInfixOf "<available_agents>")
             sys `shouldSatisfy` (not . T.isInfixOf "Auto-loaded skill")
@@ -1757,7 +2008,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           Nothing -> expectationFailure "provider was never called"
           Just sys -> do
             sys `shouldSatisfy` T.isInfixOf "ZOE_SYSTEM_PROMPT_MARKER"
-            sys `shouldSatisfy` T.isInfixOf "Parallel tool calls"
+            sys `shouldSatisfy` T.isInfixOf "Auto-loaded skill"
 
   -- The /stop slash command must target the request's session (the sid
   -- from the URL), NOT the process-global srActive ref. The web is

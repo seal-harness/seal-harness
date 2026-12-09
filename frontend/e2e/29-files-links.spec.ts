@@ -13,7 +13,7 @@ async function fixture(home: string): Promise<string> {
   return dir
 }
 
-const filesUrl = (path: string) => `/files?ui=new&path=${encodeURIComponent(path)}`
+const filesUrl = (path: string) => `/files?path=${encodeURIComponent(path)}`
 const hrefOf = (path: string) => `/files?path=${encodeURIComponent(path)}`
 
 async function openFolder(page: Page, dir: string) {
@@ -119,7 +119,7 @@ test("the session's files panel opens its folder on the Files page in a new tab,
   await mkdir(join(root, '.ssh'), { recursive: true })
   await writeFile(join(root, '.ssh', 'config'), 'Host x\n')
   await writeFile(join(root, 'README.md'), '# Read me\n')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await page.getByRole('button', { name: 'Files', exact: true }).click()
   const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
   const open = panel.getByRole('link', { name: 'Open in Files' })

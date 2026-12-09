@@ -68,7 +68,11 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const head = main?.querySelector('.page-head')
     const pill = head?.querySelector('.pill')
     // The title's own button is the title, read below; the chat channel's Copy belongs to the tab, not the state.
-    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1, .chat-address')).map((b) => {
+    // The detail control (1 of 3 …) is this tab's own reading preference, like the reading place:
+    // it says nothing about the session, and reading it here made every view disagree with every
+    // other by three buttons. Selected by its role and name, not a class, so a restyle cannot
+    // silently put the buttons back into the facts.
+    const headButtons = Array.from(head?.querySelectorAll('button') ?? []).filter((b) => !b.closest('h1, .chat-address, [role="group"][aria-label="Detail, less to more"]')).map((b) => {
       // The Files button carries "open" while the panel is open: that is this tab's own layout.
       const name = fold(b.childNodes.length ? Array.from(b.childNodes).filter((n) => !(n instanceof Element && n.classList.contains('t-meta'))).map((n) => n.textContent).join('') : b.textContent)
       return b.disabled ? `${name} (off)` : name
@@ -79,7 +83,11 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     const rail = document.querySelector('nav[aria-label="Sessions"]')
     let group: string | null = null
     let icon: string | null = null
-    const row = rail?.querySelector(`a.srow[href="/sessions/${CSS.escape(sessionId)}"], a.srow[href^="/sessions/${CSS.escape(sessionId)}?"]`)
+    // The row is a WRAPPER div with two anchors to the same place, so query the
+    // wrapper and read the href from its a.srow-main. The group walk must then
+    // start from the wrapper: the anchor is the wrapper's FIRST child, so
+    // previousElementSibling on it is null and the group would be lost.
+    const row = rail?.querySelector(`div.srow[data-session-id="${CSS.escape(sessionId)}"]`)
     if (row) {
       icon = row.querySelector('.srow-icon[role="img"]')?.getAttribute('aria-label') ?? null
       let el: Element | null = row.previousElementSibling
@@ -88,13 +96,21 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
     }
 
     const section = main?.querySelector('section.transcript')
+    // Who wrote a row, from its accessible name when it has one: a message of the reader's own
+    // no longer carries a "You" line (the name is plain from where it stands), so the name the
+    // row already gives assistive technology is the one fact both kinds of row share.
+    const authorOf = (a: Element): string => {
+      const named = /^Message from (.+)$/.exec(a.getAttribute('aria-label') ?? '')
+      if (named) return fold(named[1])
+      return fold(a.querySelector('.msg-meta > *')?.textContent)
+    }
     const rows = Array.from(section?.querySelectorAll('article.msg') ?? []).map((a) => {
       const meta = Array.from(a.querySelector('.msg-meta')?.children ?? []).map((c) => fold(c.textContent))
       const writing = a.querySelector('[aria-busy="true"]') !== null
-      const body = fold(Array.from(a.children).filter((c) => !c.classList.contains('msg-meta')).map((c) => (c as HTMLElement).innerText).join('\n'))
+      const body = fold(Array.from(a.children).filter((c) => !c.classList.contains('msg-meta') && !c.classList.contains('msg-foot')).map((c) => (c as HTMLElement).innerText).join('\n'))
       // A reply being written differs from moment to moment; its start is enough.
       const text = writing ? `<being written> ${body.slice(0, 40)}` : body
-      return { author: meta[0] ?? '', meta: meta.slice(1), text, writing }
+      return { author: authorOf(a), meta: meta.slice(1), text, writing }
     })
     const state: 'rows' | 'empty' | 'loading' | 'failed' =
       section?.getAttribute('aria-busy') === 'true' ? 'loading'
@@ -226,7 +242,7 @@ export async function expectListFollowsHead(page: Page, id: string, timeout = 1_
 
 /** Opens the session in a page (the new app). */
 export async function openSession(page: Page, id: string): Promise<void> {
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await settled(page)
 }
 
@@ -315,8 +331,9 @@ export async function allRows(page: Page): Promise<string[] | null> {
   for (let look = 0; look < 400; look++) {
     const rows: Seen[] = await page.locator('section.transcript article').evaluateAll((els) => els.map((el) => {
       const fold = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim()
-      const author = fold(el.querySelector('.msg-meta > *')?.textContent)
-      const body = fold(Array.from(el.children).filter((c) => !c.classList.contains('msg-meta')).map((c) => (c as HTMLElement).innerText).join('\n'))
+      const named = /^Message from (.+)$/.exec(el.getAttribute('aria-label') ?? '')
+      const author = named ? fold(named[1]) : fold(el.querySelector('.msg-meta > *')?.textContent)
+      const body = fold(Array.from(el.children).filter((c) => !c.classList.contains('msg-meta') && !c.classList.contains('msg-foot')).map((c) => (c as HTMLElement).innerText).join('\n'))
       return { key: el.getAttribute('data-scroll-key') ?? '', row: `${author}: ${body}` }
     }))
     if (all.length === 0) all = rows

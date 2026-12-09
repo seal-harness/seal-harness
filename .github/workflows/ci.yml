@@ -32,56 +32,12 @@ jobs:
       runner: ${{ matrix.runner }}
       # PR builds from forks get no secrets, so the push is skipped there.
       push-cache: true
+      # Deliberately NOT set: the portable-artifact build and the hardened
+      # build + suite run on release candidates only (release.yml sets it).
+      # They are release-shaped checks, and on Linux the portable build is a
+      # second musl cross-compile of the whole tree. See
+      # docs/ci-test-time-audit-2026-12-06.md.
     secrets: inherit
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # Package the built binary as a download artifact, so users can grab a
-  # binary straight from a CI run without installing Nix.
-  # ─────────────────────────────────────────────────────────────────────────
-  package:
-    name: Package (${{ matrix.system }})
-    needs: gate
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - system: x86_64-linux
-            runner: ubuntu-latest
-          - system: aarch64-darwin
-            runner: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: DeterminateSystems/nix-installer-action@v22
-        with:
-          extra-conf: |
-            accept-flake-config = true
-            max-jobs = auto
-
-      - name: Restore Nix store cache
-        uses: nix-community/cache-nix-action/restore@v7
-        with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
-
-      - name: Build portable artifact
-        run: nix build --print-build-logs .#dist
-
-      - name: Package binary artifact
-        run: |
-          ./scripts/check-portability.sh result
-          ./scripts/package-release.sh "${{ matrix.system }}" "" "seal-${{ matrix.system }}"
-
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: seal-${{ matrix.system }}
-          path: |
-            seal-${{ matrix.system }}.tar.gz
-            seal-${{ matrix.system }}.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 30
 
   # ─────────────────────────────────────────────────────────────────────────
   # GitHub Pages: publish the HPC coverage HTML + the OpenAPI spec + a
@@ -193,43 +149,3 @@ jobs:
           publish_dir: ./deploy
           force_orphan: true
           commit_message: "Update docs: coverage + OpenAPI spec"
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # Rolling "latest" release: on pushes to main, attach the per-platform
-  # tarballs to a rolling "latest" GitHub Release. For stable versioned
-  # releases, see release.yml (triggered by a release tag). PR builds upload
-  # artifacts but do not create a release.
-  # ─────────────────────────────────────────────────────────────────────────
-  release:
-    name: Rolling latest release
-    needs: package
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Stage release assets
-        run: |
-          mkdir -p release-assets
-          find artifacts -type f \( -name 'seal-*.tar.gz' -o -name 'seal-*.sha256' \) \
-            -exec cp {} release-assets/ \;
-          ( cd release-assets && sha256sum seal-*.tar.gz > checksums-sha256.txt )
-          echo "Release assets:"
-          ls -la release-assets/
-
-      - name: Update rolling "latest" release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "Seal Harness (latest from main)"
-          body: "Automated build from commit ${{ github.sha }}."
-          target_commitish: main
-          files: |
-            release-assets/seal-*.tar.gz
-            release-assets/checksums-sha256.txt
-          prerelease: true

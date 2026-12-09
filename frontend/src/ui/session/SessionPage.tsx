@@ -17,8 +17,11 @@ import { sessionTab } from '../../core/harness/tabs'
 import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
 import { readingPlace } from '../../core/scroll/position'
+import { detailFor } from '../../core/transcript/detail'
+import type { OverrideMap } from '../../core/transcript/overrides'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
 import type { openTranscript } from '../../core/transcript/session'
+import { originOf } from '../../core/transcript/origin'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useFeature, useLive } from '../bind/live'
@@ -35,7 +38,7 @@ import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
 import { PageHead } from './PageHead'
 import { SessionSetupPanel } from './SessionSetupPanel'
 import { StatusBar, WorkingLine } from './StatusBar'
-import { Transcript } from './Transcript'
+import { Transcript, type FoldInput, type TranscriptHandle } from './Transcript'
 
 export function SessionPage({ id, lists, drafts, transcripts }: {
   id: string; lists: Lists | undefined; drafts: Drafts
@@ -45,6 +48,15 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const ports = usePorts()
   const live = useLive()
   const [transcript] = useState(() => transcripts.open(id))
+  // The level is one for the reader across every session, so it comes from the store every
+  // tab shares; this page holds it only to keep it beside the choices it retires.
+  const [detail] = useState(() => detailFor(ports.sharedStore))
+  const level = useStore(detail)
+  const [overrides, setOverrides] = useState<OverrideMap | null>(null)
+  const transcriptHandle = useRef<TranscriptHandle>(null)
+  // The fold's inputs, as they are now, for the subscription below (which runs outside React).
+  const foldNow = useRef<FoldInput>({ level: level.level, overrides: null, anchor: null, running: false })
+  foldNow.current = { level: level.level, overrides, anchor: null, running: false }
   const [place] = useState(() => readingPlace(ports.tabStore, id))
   const [seen] = useState(() => {
     const record = lastSeenFor(ports.sharedStore)
@@ -54,9 +66,26 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const open = useStore(asks)
   const [status] = useState(() => createSessionStatus(ports, live, id))
   useEffect(() => status.follow(), [status])
+  useEffect(() => {
+    // Keyed on the level VALUE, not on the control: a change arriving from another tab runs
+    // exactly the same ceremony as a click, one frame before any effect could clear anything.
+    let was = detail.get().level
+    return detail.subscribe(() => {
+      const now = detail.get().level
+      if (now === was) return
+      was = now
+      // A new position is exactly what it says, so the previous choices retire with it.
+      setOverrides(null)
+      transcriptHandle.current?.beforeFold({ ...foldNow.current, level: now, overrides: null })
+    })
+  }, [detail])
   const state = useStore(status)
   const offlineSince = useOfflineSince()
   const session = lists && findSession(lists, id)
+  // A message from another session is labelled with that session's name or
+  // agent, resolved as the page renders: the lists can arrive after the
+  // transcript, and a session can be renamed at any time.
+  const originResolver = (sid: string) => (lists ? originOf(findSession(lists, sid), sid) : undefined)
   const agent = agentName(session)
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
@@ -156,11 +185,12 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
         archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
         tab={lists ? sessionTab(lists, id) : undefined}
+        detail={detail}
       />
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} detail={detail} handle={transcriptHandle} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} origin={originResolver} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">

@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
 import { AppLink } from '../kit/AppLink'
 import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
+import { applyMarks, createMarkRegistry, MARK_LABELS, type MarkRegistry } from '../../core/sessions/mark'
+import { setMark } from '../../core/api/sessions'
+import { SessionMarkMenu } from './SessionMarkMenu'
+import type { ApiError } from '../../core/api/client'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
 import { formatAge } from '../../core/time'
 import { clockTime } from '../../core/transcript/messages'
-import { sessionTitle, type Lists, type OpenTab, type SessionInfo } from '../../core/wire/session'
+import { sessionTitle, type Lists, type OpenTab, type SessionInfo, type SessionMark } from '../../core/wire/session'
 import { ChevronDown, ChevronRight, IdleDot, Question } from '../kit/icons'
 import type { Unread } from '../../core/sessions/unread'
 import { usePorts, useStore } from '../bind/core'
@@ -39,37 +43,63 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
   )
 }
 
-function SessionRow({ s, kind, active, unread, count, fields, now, tab }: {
+/**
+ * One session row. A wrapper with TWO real links to the same place, the same
+ * URL and one navigation behaviour, so the mark control can live inside it: a
+ * `<button>` inside an `<a>` is invalid and a click on it would navigate.
+ *
+ * The control sits immediately to the RIGHT of the age — in the age's own line.
+ * Both live in the nested `srow-end-top` row, so they share a baseline and are
+ * one column gap apart on every row, whatever width the marks column below
+ * takes. (The operator moved it here from the left of the age.)
+ *
+ * `srow-end` is `tabIndex={-1}` but NOT `aria-hidden`: hiding it would delete
+ * the reply count (`aria-label="3 new replies"`) and the tab badge
+ * (`role="img"`) from the accessibility tree.
+ */
+function SessionRow({ s, kind, active, unread, count, fields, now, tab, canMark, pending, onChoose }: {
   s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number; tab: OpenTab | undefined
+  /** Active-tabs rows carry the control; no other row does. */
+  canMark: boolean
+  pending: SessionMark | null
+  onChoose: (mark: SessionMark) => void
 }) {
   const title = sessionTitle(s)
   return (
-    <AppLink
-      to={{ page: 'session', id: s.id }}
+    <div
       className={active ? 'srow is-active' : 'srow'}
+      data-session-id={s.id}
       aria-current={active ? 'page' : undefined}
     >
-      {kind === 'needs-you'
-        ? <span className="srow-icon acc" role="img" aria-label="Needs you"><Question /></span>
-        : kind === 'working'
-        ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
-        : kind === 'failed'
-        ? <span className="srow-icon bad" role="img" aria-label="Failed"><FailedCross /></span>
-        : unread
-        ? <span className="srow-icon acc" role="img" aria-label="Idle, unread"><UnreadDot /></span>
-        : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
-      <span className="grow">
-        <span className="srow-title" style={{ display: 'block' }} title={title}>{title}</span>
-        <RowLine s={s} fields={fields} />
-      </span>
-      <span className="srow-end">
-        <span className="srow-age">{formatAge(now, s.lastActive)}</span>
+      <AppLink to={{ page: 'session', id: s.id }} className="srow-main">
+        {kind === 'needs-you'
+          ? <span className="srow-icon acc" role="img" aria-label="Needs you"><Question /></span>
+          : kind === 'working'
+          ? <span className="srow-icon" role="img" aria-label="Working"><span className="spin" style={{ width: 12, height: 12 }} /></span>
+          : kind === 'failed'
+          ? <span className="srow-icon bad" role="img" aria-label="Failed"><FailedCross /></span>
+          : unread
+          ? <span className="srow-icon acc" role="img" aria-label="Idle, unread"><UnreadDot /></span>
+          : <span className="srow-icon faint" role="img" aria-label="Idle"><IdleDot /></span>}
+        <span className="grow">
+          <span className="srow-title" style={{ display: 'block' }} title={title}>{title}</span>
+          <RowLine s={s} fields={fields} />
+        </span>
+      </AppLink>
+      <AppLink to={{ page: 'session', id: s.id }} className="srow-end" tabIndex={-1}>
+        <span className="srow-end-top">
+          <span className="srow-age">{formatAge(now, s.lastActive)}</span>
+          {canMark ? <SessionMarkMenu title={title} pending={pending} onChoose={onChoose} /> : null}
+        </span>
         <span className="srow-marks">
+          {s.mark !== 'active' && s.mark !== 'on_hold'
+            ? <span className="srow-mark-pill">{MARK_LABELS[s.mark]}</span>
+            : null}
           {unread && count > 0 ? <span className="srow-count" aria-label={count === 1 ? '1 new reply' : `${count} new replies`}>{count}</span> : null}
           <TabBadge tab={tab} />
         </span>
-      </span>
-    </AppLink>
+      </AppLink>
+    </div>
   )
 }
 
@@ -77,17 +107,35 @@ type RowLook = {
   activeId?: string; unread: (s: SessionInfo) => boolean; counts: Readonly<Record<string, number>>; fields: readonly RowField[]; now: number
   /** The tab a session is in, for its character. */
   tabOf: (s: SessionInfo) => OpenTab | undefined
+  /** The mark in flight for a session, or null. */
+  pending: (id: string) => SessionMark | null
+  choose: (id: string, mark: SessionMark) => void
 }
 
-function Group({ label, rows, kind, look, headRef }: { label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook; headRef?: Ref<HTMLDivElement> }) {
+function Group({ label, rows, kind, look, headRef, collapsible, open, onToggle, canMark = false }: {
+  label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook; headRef?: Ref<HTMLDivElement>
+  /** On hold and Archived have button headings; the rest are plain. */
+  collapsible?: boolean
+  open?: boolean
+  onToggle?: () => void
+  canMark?: boolean
+}) {
   if (rows.length === 0) return null
+  // Every heading is a focus target, so the collapsed-section focus fallback
+  // lands on it rather than dropping focus to document.body.
+  const head = collapsible
+    ? <button type="button" className="rail-group" aria-expanded={open} tabIndex={-1} onClick={onToggle}>
+        {open ? <ChevronDown /> : <ChevronRight />}<span>{label}</span><span>{rows.length}</span>
+      </button>
+    : <div className="rail-group" ref={headRef} tabIndex={-1}><span>{label}</span><span>{rows.length}</span></div>
   return (
     <>
-      <div className="rail-group" ref={headRef}><span>{label}</span><span>{rows.length}</span></div>
-      {rows.map((s) => (
+      {head}
+      {!collapsible || open ? rows.map((s) => (
         <SessionRow key={s.id} s={s} kind={kind(s)} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
-          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)} />
-      ))}
+          count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)}
+          canMark={canMark} pending={look.pending(s.id)} onChoose={(m) => look.choose(s.id, m)} />
+      )) : null}
     </>
   )
 }
@@ -180,10 +228,29 @@ export function SessionRail(props: RailProps) {
 
 const EMPTY_STORE = { get: () => NO_COUNTS, subscribe: () => () => {} }
 
+/** Why a mark change did not happen, in words a person can act on. */
+function reasonText(error: ApiError): string {
+  if (error.kind === 'unknown') return 'the answer was lost, so it is not known whether the change happened'
+  if (error.kind === 'failed') return 'Seal could not be reached'
+  return error.message || 'Seal refused the change'
+}
+
 function RailList({ lists, unread: record, counts: countStore, activeId, starting = false, now, fields: fieldStore, style, harnessIndex, shownAsOf }: RailProps & {
   fields: ReturnType<typeof createRowFields>; style?: CSSProperties
 }) {
+  const ports = usePorts()
   const [archivedOpen, setArchivedOpen] = useState(false)
+  // On hold starts expanded: parking a session must not make it feel lost.
+  const [onHoldOpen, setOnHoldOpen] = useState(true)
+  // Where focus goes after a choose: the control unmounts with the row, so the
+  // intent is held here and applied once the destination row exists.
+  const [focusIntent, setFocusIntent] = useState<{ id: string; to: SessionMark } | null>(null)
+  // Why the last mark change did not happen. Text only: the requirements ask
+  // that the person be told, and retrying is choosing the mark again.
+  const [notice, setNotice] = useState<string | null>(null)
+  // Created once: the registry is a mutable map, not a value React re-renders.
+  const [marks] = useState<MarkRegistry>(() => createMarkRegistry((id) => (m) => setMark(ports, id, m)))
+  const root = useRef<HTMLElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const archivedHead = useRef<HTMLDivElement>(null)
   // Archived opens at the end of the list, out of sight in a long one: bring its heading to the top.
@@ -193,11 +260,45 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   useStore(record)
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
-  const look: RowLook = { activeId, unread: (s) => record.isUnread(s), counts, fields, now, tabOf: (s) => (lists ? sessionTab(lists, s.id) : undefined) }
-  if (!lists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
-  const g = groupSessions(lists, (s) => record.isUnread(s))
-  const none = g.active.length + g.idle.length + g.archived.length + harnessTabs(lists).length === 0
-  const kindOf = (s: SessionInfo) => sessionKind(lists, s.id)
+  const shownLists = lists ? applyMarks(lists, marks) : undefined
+  const look: RowLook = {
+    activeId, unread: (s) => record.isUnread(s), counts, fields, now,
+    tabOf: (s) => (shownLists ? sessionTab(shownLists, s.id) : undefined),
+    pending: (id) => { const st = marks.store(id).get(); return st.phase === 'pending' ? st.to : null },
+    choose: (id, mark) => {
+      setNotice(null)
+      // The row moves as soon as the store is pending (createMark.shown), so
+      // remember where focus should land before the control unmounts. This is
+      // DOM focus, not the page: a mark never navigates (see `appLink`), so the
+      // session someone was reading stays open and only the keyboard position
+      // moves. It must move somewhere — the control unmounts with the row, and
+      // focus left unpinned falls to `document.body` (design §6.2).
+      setFocusIntent({ id, to: mark })
+      void marks.set(id, mark).then((state) => {
+        if (state.phase === 'refused' || state.phase === 'failed' || state.phase === 'unknown') {
+          setFocusIntent(null)
+          setNotice(`Could not set ${MARK_LABELS[mark]}: ${reasonText(state.error)}`)
+        }
+      })
+    },
+  }
+  // Focus follows the row: it is the only success feedback, since messaging is
+  // failure-only. Applied after the re-render, when the destination row exists.
+  useLayoutEffect(() => {
+    if (!focusIntent || !root.current) return
+    const row = root.current.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focusIntent.id)}"] .srow-main`)
+    if (row) { row.focus(); setFocusIntent(null); return }
+    // The destination section is collapsed, so the row has no box: its heading
+    // is the fallback (every heading is a focus target).
+    const label = focusIntent.to === 'on_hold' ? 'On hold' : 'Recent'
+    const head = [...root.current.querySelectorAll<HTMLElement>('.rail-group')]
+      .find((h) => h.textContent?.startsWith(label))
+    if (head) { head.focus(); setFocusIntent(null) }
+  })
+  if (!shownLists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
+  const g = groupSessions(shownLists, (s) => record.isUnread(s))
+  const none = g.active.length + g.onHold.length + g.idle.length + g.archived.length + harnessTabs(shownLists).length === 0
+  const kindOf = (s: SessionInfo) => sessionKind(shownLists, s.id)
   const idle = () => 'idle' as const
   // Only the sessions scroll; the wheel over New session or the Archived button below them scrolls them too.
   const wheel = (e: WheelEvent) => {
@@ -206,16 +307,22 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
     list.scrollTop += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
   }
   return (
-    <nav className="rail" aria-label="Sessions" style={style} onWheel={wheel}>
+    <nav className="rail" aria-label="Sessions" style={style} onWheel={wheel} ref={root}>
       <NewSessionButton current={starting} />
       {shownAsOf ? <p className="t-meta rail-asof">Shown as of {clockTime(shownAsOf)}. Updates again once live updates are back.</p> : null}
+      {/* Outside .rail-scroll on purpose: a notice under a section heading
+          scrolls out of view exactly when the returning row is far down a long
+          list, which is the case it exists for. It renders only on failure. */}
+      {notice ? <p className="t-meta rail-notice" role="status">{notice}</p> : null}
       {none ? (
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
         <div className="rail-scroll" ref={scroller}>
-          <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} />
-          <HarnessGroup lists={lists} activeIndex={harnessIndex} look={look} />
-          <Group label="Idle" rows={g.idle} kind={idle} look={look} />
+          <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} canMark />
+          <Group label="On hold" rows={g.onHold} kind={kindOf} look={look}
+            collapsible open={onHoldOpen} onToggle={() => setOnHoldOpen((o) => !o)} />
+          <HarnessGroup lists={shownLists} activeIndex={harnessIndex} look={look} />
+          <Group label="Recent" rows={g.idle} kind={idle} look={look} />
           {archivedOpen && <Group label="Archived" rows={g.archived} kind={idle} look={look} headRef={archivedHead} />}
         </div>
       )}

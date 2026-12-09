@@ -16,10 +16,12 @@ module Seal.Gateway.Send
   , handleSend
   , handleSendTurn
   , handleSendTurnWithAttachments
+  , handleSendPlain
   , parseSendAttachments
   , newTurnId
   , mkSendMessageSource
   , mkWebMessageSource
+  , mkAgentMessageSource
   , parseSendBody
   , SendMode (..)
   , parseSendMode
@@ -42,6 +44,9 @@ module Seal.Gateway.Send
   , hostKeyConfirmWeb
   , webAskCaps
   , webTurnCaps
+  -- Exported for the session-mark negative test: a synthetic wake-up turn
+  -- must not reactivate a parked session (design §5.1, §9.2).
+  , wakeIdleSession
   , SessionWakeMutex
   , newSessionWakeMutex
   ) where
@@ -88,9 +93,10 @@ import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
-import Seal.Core.ChannelKind (channelKindFromText)
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
+import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
+import Seal.Core.Types (ModelId (..), OpName (..), PlainSendRequest (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
   ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..), QuestionOption (..)
@@ -102,7 +108,7 @@ import Seal.Handles.AskReply
 import Seal.Handles.Transcript (pendingCompletionCount)
 import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
-import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessArchived, snapshotTabs)
+import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessClosed, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput)
 import Seal.ISA.Opcode (OpResult (..))
@@ -132,7 +138,7 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import qualified Seal.Security.Policy as Policy (AutonomyLevel (..))
 import Seal.Session.ExecCache (SessionExecCache)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
-import Seal.Session.Store (SessionRuntime (..))
+import Seal.Session.Store (SessionRuntime (..), reactivateForMessage)
 import Seal.Session.Lock
   ( ReplyRegistry, replyFanout, replyFanoutMessage
   , SessionLocks, sessionTurnInFlight )
@@ -348,6 +354,19 @@ mkWebTurnDeps deps = TurnDeps
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
   , tdOnTurnFailure = sdOnTurnFailure deps
   , tdOnProviderAnswered = sdOnProviderAnswered deps
+  , tdSessionSend = SessionSendDeps
+      { ssdSend = Just $ \req -> do
+          tid <- newTurnId
+          -- Record which session sent the message (SESSION_SEND): the
+          -- receiving turn stamps it into the request entry's channel,
+          -- userId and conversationId, and the transcript shows it as
+          -- another session's rather than the operator's. Delivery does not
+          -- depend on it — an id that cannot form a source (see
+          -- 'mkAgentMessageSource') sends the message unattributed, as
+          -- before.
+          handleSendPlain deps tid (psrMode req) (psrTo req)
+            (mkAgentMessageSource (psrFrom req)) (psrMessage req)
+      }
   }
 
 -- | Like 'mkWebTurnDeps' but resolves the per-session adoption handle. Tests
@@ -713,6 +732,29 @@ mkWebMessageSource sid mPasskey mIp = do
         Just ip -> Map.singleton "clientIp" ip
   either (const Nothing) Just (mkMessageSource cid kind uid open)
 
+-- | Mint the 'MessageSource' for a message one session sent another with
+-- @SESSION_SEND@.
+--
+-- The sending agent's session id is the one thing that makes such a message
+-- attributable: without it the message arrives in the receiving transcript
+-- indistinguishable from something the operator typed, and the model in the
+-- receiving session is told a person said it. So the channel is 'Agent'
+-- (never the receiving surface's own kind), the sender is the @userId@, and
+-- the conversation id is @agent:\<sender session id\>@ — server-derived from
+-- the id the opcode already holds, never from message text, so it keeps the
+-- invariant in 'Seal.Gateway.Types.MessageSource'.
+--
+-- 'Nothing' when the id cannot form a conversation id (only possible for a
+-- session id longer than 'maxConversationIdLen', since the two charsets
+-- overlap and 'SessionId' already excludes a leading dot). The caller sends
+-- the message unattributed rather than refusing it: provenance is
+-- attribution, not authorization, and losing it must not lose the message.
+mkAgentMessageSource :: SessionId -> Maybe MessageSource
+mkAgentMessageSource fromSid = do
+  cid <- either (const Nothing) Just (mkConversationId ("agent:" <> sessionIdText fromSid))
+  uid <- either (const Nothing) Just (mkUserId (sessionIdText fromSid))
+  either (const Nothing) Just (mkMessageSource cid Agent (Just uid) mempty)
+
 -- | Parse a POST /send body into its message text and (optional) inbound
 -- 'MessageSource'. A missing message reads as @""@ (the routing grammar
 -- treats empty input as 'Plain ""'), and a malformed body yields
@@ -746,14 +788,6 @@ parseSendAttachments body = case A.decode body :: Maybe Value of
   where
     asId (A.String t) = Right t
     asId _ = Left "attachments must be a list of attachment ids"
-
--- | Whether a plain message may answer the session's open question.
-data SendMode
-  = SendAnswersQuestion
-    -- ^ An open ordinary question takes the text first (the default).
-  | SendQueued
-    -- ^ The text is never offered to a question; it always starts a turn.
-  deriving stock (Eq, Show)
 
 -- | Read the optional @mode@ of a POST /send body: @"queue"@ is
 -- 'SendQueued'; anything else, or none, is the default.
@@ -805,6 +839,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
     Nothing -> pure (SendError 404 "session not found")
     Just meta | not (null attachmentIds) -> case route rawText of
       Right (Plain t) -> do
+        noteInboundMessage deps meta
         limits <- loadAttachmentLimits (configFilePath (sdPaths deps))
         taken <- takeAttachments (sdAttachments deps) (_attachmentLimits_maxFilesPerMessage limits) (smId meta) attachmentIds
         case taken of
@@ -814,6 +849,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
     Just meta -> case route rawText of
       Left (ParseError e) -> pure (SendSlash e Nothing)
       Right (Plain t) -> do
+        noteInboundMessage deps meta
         -- A blocking ASK_HUMAN keeps the running turn parked on the answer
         -- slot, and that turn holds the session write lock for as long as it
         -- waits ('withSessionLock'). A second turn started for this text can
@@ -851,7 +887,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
             -- A /bg session is headless: never auto-tab it either.
             unless (isTabCommand cmdName) $
               when (shouldAutoTab meta) $
-                ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
+                ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps
             pure r
       Right (NewSession _args) -> do
@@ -860,7 +896,7 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
           SendError _ _ -> pure r
           _            -> do
             when (shouldAutoTab meta) $
-              ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
+              ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
             triggerBroadcast deps
             pure r
       Right (TabCommand _)   -> pure (SendSlash "(tab commands are not supported over the web send endpoint)" Nothing)
@@ -914,10 +950,33 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
       Right (Right ()) -> do
         sdTurnComplete deps sid' (Right ())
         when (shouldAutoTab meta) $
-          ensureTabUnlessArchived (sdPaths deps) (sdTabsHandle deps) KindProvider sid'
+          ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) KindProvider sid'
         triggerBroadcast deps
     ))
   pure SendAssistant
+
+-- | Send a plain text message without slash routing. Used by @SESSION_SEND@.
+-- Handles answer-mode (offer the text as a pending-question answer first),
+-- then starts a plain turn. Does NOT handle slash commands or attachments.
+-- Returns a slim 'SendPlainOutcome' (not the full web-path 'SendOutcome').
+handleSendPlain :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> IO SendPlainOutcome
+handleSendPlain deps tid mode sid mSrc t = do
+  mMeta <- loadSessionMeta (sdPaths deps) sid
+  case mMeta of
+    Nothing -> pure (SPOError "session not found")
+    Just meta -> do
+      noteInboundMessage deps meta
+      mAnswered <- case mode of
+        SendQueued -> pure Nothing
+        SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+      case mAnswered of
+        Just (qid, answer, True) -> do
+          broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"
+          pure (SPOAnswered answer)
+        _ -> do
+          inFlight <- sessionTurnInFlight (sdLocks deps) (smId meta)
+          void (startPlainTurn deps tid meta mSrc t)
+          pure (if inFlight then SPOQueued else SPOStarted)
 
 -- | Render the current tab for the web send endpoint: @<index>  <kind>  [label]@.
 renderWebTab :: Tab -> Text
@@ -947,6 +1006,26 @@ triggerBroadcast deps =
   case sdBroker deps of
     Nothing     -> pure ()
     Just broker -> broadcastListsSnapshot broker (sdTabsHandle deps) (sdPaths deps)
+
+-- | A person's message always wins: bring a marked session back to @active@,
+-- grant it a tab and tell the other clients, before the turn runs.
+--
+-- This lives at message /ingress/, not at turn start. Two reasons, both
+-- requirements: answering a pending question delivers a message without
+-- starting a turn, and a synthetic turn ('wakeIdleSession', a sub-agent
+-- completion) starts a turn with no message — a completion must not resurrect
+-- a session the operator put away.
+--
+-- Callers invoke it only in a @Right (Plain t)@ arm, never before 'route': a
+-- slash command is not a message, and @/tab@ keeps owning its own tab
+-- lifecycle.
+noteInboundMessage :: SendDeps -> SessionMeta -> IO ()
+noteInboundMessage deps meta = do
+  changed <- reactivateForMessage (sdPaths deps) (smId meta)
+  when changed $ do
+    when (shouldAutoTab meta) $
+      ensureTabUnlessClosed (sdPaths deps) (sdTabsHandle deps) KindProvider (smId meta)
+    triggerBroadcast deps
 
 -- | Load a single session's 'SessionMeta' by id from disk. Returns Nothing
 -- when the session directory or session.json is missing or undecodable.
@@ -1373,8 +1452,12 @@ handleAnswerDelivery deps sid qidTxt scope =
     Right qid -> do
       let reply = AskReply scope (approvalScopeText scope)
       accepted <- deliverAnswer (sdAskReply deps) qid reply
-      when accepted $
+      when accepted $ do
         broadcastAskResolved (sdBroker deps) sid qid "answered"
+        -- An accepted answer IS the person's message (§5.1 path C), so it
+        -- returns a parked session exactly as a plain message does.
+        mMeta <- loadSessionMeta (sdPaths deps) sid
+        for_ mMeta (noteInboundMessage deps)
       pure (Right accepted)
 
 -- | Deliver a free-text answer (a chosen option's label or a typed "Other"
@@ -1391,8 +1474,12 @@ handleAnswerTextDelivery deps sid qidTxt answerText =
       mKind <- lookupAskKind (sdAskReply deps) qid
       let accept reply = do
             accepted <- deliverAnswer (sdAskReply deps) qid reply
-            when accepted $
+            when accepted $ do
               broadcastAskResolved (sdBroker deps) sid qid "answered"
+              -- Same as 'handleAnswerDelivery': an accepted answer is the
+              -- person's message, so it reactivates a parked session.
+              mMeta <- loadSessionMeta (sdPaths deps) sid
+              for_ mMeta (noteInboundMessage deps)
             pure (Right accepted)
       case mKind of
         Just AkGate ->
