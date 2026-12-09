@@ -215,6 +215,17 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
    window; the agent's stay at the left. Only the block moves: its text still reads left to right,
    and a note from Seal is not a message either side wrote, so it stays at the left. */
 .seal .msg.is-you { align-self: flex-end; }
+/* Another session's message (SESSION_SEND) stays at the left with the agent's: the
+   right edge is the operator's own. A quiet rule marks where it starts, so the
+   reader sees a different party speaking without the row shouting. */
+.seal .msg.is-session { align-self: flex-start; border-left: 2px solid var(--line); padding-left: 10px; }
+/* A session's message heads with the sender's name, which links to that session; the
+   session id is a tooltip on that link and one small button away, never the heading. */
+.seal .msg-sender { color: var(--muted); text-decoration: none; }
+.seal .msg-sender:hover { color: var(--text); text-decoration: underline; }
+.seal .msg-copy { padding: 0 4px; height: 16px; font-size: 10px; line-height: 16px;
+  color: var(--faint); opacity: .65; }
+.seal .msg:hover .msg-copy, .seal .msg-copy:focus-visible { opacity: 1; }
 /* One part of a row that stands on the reader's own side without being a message:
    the answer given to a question asked in the transcript. */
 .seal .msg.is-mine { align-self: flex-end; }

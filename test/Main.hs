@@ -36,6 +36,7 @@ import qualified Seal.Gateway.EntryCursorSpec
 import qualified Seal.Gateway.OpenApiSpec
 import qualified Seal.Gateway.PatIngestionSpec
 import qualified Seal.Gateway.SendSpec
+import qualified Seal.Gateway.SendPlainSpec
 import qualified Seal.Gateway.ServerSpec
 import qualified Seal.Gateway.StreamBrokerSpec
 import qualified Seal.Gateway.StreamSpec
@@ -319,6 +320,7 @@ specs = do
   Seal.Gateway.PatIngestionSpec.spec
   Seal.Gateway.SendSpec.spec
   Seal.Gateway.SendSpec.turnFailureSpec
+  Seal.Gateway.SendPlainSpec.spec
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
   Seal.Gateway.StreamSpec.spec

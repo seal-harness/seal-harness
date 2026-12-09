@@ -5,7 +5,11 @@ module Seal.ISA.Ops.SessionSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Control.Monad (forM_)
+import Data.Functor (($>))
 import Data.Aeson (encode, object, (.=))
+import Data.Aeson qualified as A
+import Data.Aeson.Key (fromText)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
@@ -22,11 +26,12 @@ import Seal.Config.Paths
   , sessionConversationIndexPath, sessionDir )
 import Seal.Core.Types
   ( OpName (..), SessionId, ToolCallId (..), mkSessionId, sessionIdText
-  , SendMode (..), SendPlainOutcome (..) )
+  , PlainSendRequest (..), SendMode (..), SendPlainOutcome (..) )
 import Seal.ISA.Opcode
 import Seal.ISA.Ops.Session (sessionManageOp, sessionNewOp, sessionListOp, sessionSearchOp, sessionGetOp, sessionSendOp, SessionSendDeps (..))
 import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..), ToolResultPart (..))
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Config.Machines (machineNameText)
 import Seal.Session.Store (newSession, saveSessionMeta)
 import Seal.Session.Search (inMemorySessionSearchBackend)
 import Seal.Transcript.Conv (ConvLine (..), encodeConvLine)
@@ -51,6 +56,16 @@ mkPaths root = SealPaths
   , spState = root </> "state", spKeys = root </> "keys"
   , spCache = root </> "cache"
   }
+
+-- | The session id an op's recorded metadata reports, for a test that then
+-- reads the session back off disk.
+sessionIdFromResult :: OpResult -> SessionId
+sessionIdFromResult r =
+  case orRecorded r of
+    A.Object o -> case KeyMap.lookup (fromText "session_id") o of
+      Just (A.String t) -> fixedSessionId t
+      _                 -> error "sessionIdFromResult: no session_id recorded"
+    _ -> error "sessionIdFromResult: recorded metadata is not an object"
 
 -- | Write a conversation.jsonl with the given lines (each line is a raw JSON
 -- message string).
@@ -174,6 +189,92 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         case orParts r of
           [TrpText t] -> T.isInfixOf "ollama" t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
+
+    -- A session created without a provider or model must start on the
+    -- operator's configured defaults, not a hardcoded pair: the config is the
+    -- system default, and a caller that names neither is asking for it.
+    describe "provider and model default to the system default" $ do
+      let writeConfig :: FilePath -> Text -> IO ()
+          writeConfig root body = do
+            let dir = root </> "config"
+            createDirectoryIfMissing True dir
+            BS.writeFile (dir </> "config.toml") (TE.encodeUtf8 body)
+
+      it "uses the configured default provider and model when the caller names neither" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          writeConfig tmp (T.unlines
+            [ "default_provider = \"ollama\""
+            , "default_model = \"qwen4:latest\"" ])
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend (object []))
+          orIsError r `shouldBe` False
+          case orParts r of
+            [TrpText t] -> do
+              T.isInfixOf "ollama" t `shouldBe` True
+              T.isInfixOf "qwen4:latest" t `shouldBe` True
+            _ -> expectationFailure "expected a single text part"
+
+      it "uses the configured default when only the model is given" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          writeConfig tmp (T.unlines
+            [ "default_provider = \"ollama\""
+            , "default_model = \"qwen4:latest\"" ])
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object ["model" .= ("llama3" :: Text)]))
+          orIsError r `shouldBe` False
+          case orParts r of
+            [TrpText t] -> do
+              T.isInfixOf "ollama" t `shouldBe` True
+              T.isInfixOf "llama3" t `shouldBe` True
+            _ -> expectationFailure "expected a single text part"
+
+      -- A named provider wins over the default, but its model still resolves
+      -- from that provider's own default rather than the other one's.
+      it "keeps a provider the caller names, and its model falls back to that provider" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          writeConfig tmp "default_provider = \"anthropic\""
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object ["provider" .= ("ollama" :: Text)]))
+          orIsError r `shouldBe` False
+          case orParts r of
+            [TrpText t] -> do
+              T.isInfixOf "ollama" t `shouldBe` True
+              -- ollama's own default model, not anthropic's.
+              T.isInfixOf "llama3.2" t `shouldBe` True
+            _ -> expectationFailure "expected a single text part"
+
+    describe "machine" $ do
+      it "records the execution machine the caller names" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object [ "machine" .= ("gpu-box" :: Text) ]))
+          orIsError r `shouldBe` False
+          mMeta <- readSessionMeta paths (sessionIdFromResult r)
+          fmap machineNameText (mMeta >>= smMachine) `shouldBe` Just "gpu-box"
+
+      it "leaves the machine unset when the caller names none, so it resolves at call time" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend (object []))
+          orIsError r `shouldBe` False
+          mMeta <- readSessionMeta paths (sessionIdFromResult r)
+          (mMeta >>= smMachine) `shouldBe` Nothing
+
+      it "rejects a machine name that is not a valid machine name" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object [ "machine" .= ("not a machine!" :: Text) ]))
+          orIsError r `shouldBe` True
 
   describe "SESSION_LIST" $ do
     it "returns an empty message when no sessions exist" $ do
@@ -1786,8 +1887,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
       outcomeRef <- newIORef SPOStarted
       let deps = SessionSendDeps
-            { ssdSend = Just $ \sid msg mode -> do
-                writeIORef callRef (Just (sid, msg, mode))
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
                 readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
@@ -1802,7 +1903,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "returns 'Queued' when the session is running" $ do
       outcomeRef <- newIORef SPOQueued
       let deps = SessionSendDeps
-            { ssdSend = Just $ \_ _ _ -> readIORef outcomeRef
+            { ssdSend = Just $ \_ -> readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
           input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello again" :: Text)]
@@ -1816,8 +1917,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
       outcomeRef <- newIORef SPOStarted
       let deps = SessionSendDeps
-            { ssdSend = Just $ \sid msg mode -> do
-                writeIORef callRef (Just (sid, msg, mode))
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
                 readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
@@ -1833,8 +1934,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
       outcomeRef <- newIORef SPOStarted
       let deps = SessionSendDeps
-            { ssdSend = Just $ \sid msg mode -> do
-                writeIORef callRef (Just (sid, msg, mode))
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
                 readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId, testAncestor] deps
@@ -1849,7 +1950,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "returns the error when the session does not exist" $ do
       outcomeRef <- newIORef (SPOError "session not found")
       let deps = SessionSendDeps
-            { ssdSend = Just $ \_ _ _ -> readIORef outcomeRef
+            { ssdSend = Just $ \_ -> readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
           input = object ["session_id" .= ("s_nonexistent" :: Text), "message" .= ("hello" :: Text)]
@@ -1863,8 +1964,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
       outcomeRef <- newIORef SPOStarted
       let deps = SessionSendDeps
-            { ssdSend = Just $ \sid msg mode -> do
-                writeIORef callRef (Just (sid, msg, mode))
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
                 readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
@@ -1874,7 +1975,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       readIORef callRef `shouldReturn` Nothing
 
     it "rejects a missing session_id at authorization" $ do
-      let deps = SessionSendDeps { ssdSend = Just (\_ _ _ -> pure SPOStarted) }
+      let deps = SessionSendDeps { ssdSend = Just (\_ -> pure SPOStarted) }
           op = sessionSendOp [callerSessionId] deps
           input = object ["message" .= ("hello" :: Text)]
       r <- runTestApp (opRun op localBackend input)
@@ -1884,8 +1985,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
       outcomeRef <- newIORef (SPOAnswered "yes")
       let deps = SessionSendDeps
-            { ssdSend = Just $ \sid msg mode -> do
-                writeIORef callRef (Just (sid, msg, mode))
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
                 readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
@@ -1901,8 +2002,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
       outcomeRef <- newIORef SPOStarted
       let deps = SessionSendDeps
-            { ssdSend = Just $ \sid msg mode -> do
-                writeIORef callRef (Just (sid, msg, mode))
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
                 readIORef outcomeRef
             }
           op = sessionSendOp [callerSessionId] deps
@@ -1914,6 +2015,37 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         _ -> expectationFailure "expected one text part"
       readIORef callRef `shouldReturn` Just (testTarget, "hello", SendAnswersQuestion)
 
+    -- Provenance: the receiving turn records who wrote the message, so the
+    -- callback has to be told. The sender is the lineage head — the session
+    -- the opcode runs in — never the target.
+    it "tells the callback which session is sending" $ do
+      reqRef <- newIORef (Nothing :: Maybe PlainSendRequest)
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> writeIORef reqRef (Just req) $> SPOStarted
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hi" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      mReq <- readIORef reqRef
+      psrFrom <$> mReq `shouldBe` Just callerSessionId
+      psrTo <$> mReq `shouldBe` Just testTarget
+
+    it "carries the message and the mode through to the callback" $ do
+      reqRef <- newIORef (Nothing :: Maybe PlainSendRequest)
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> writeIORef reqRef (Just req) $> SPOAnswered "ok"
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object
+            [ "session_id" .= sessionIdText testTarget
+            , "message" .= ("the text" :: Text)
+            , "mode" .= ("answer" :: Text) ]
+      _ <- runTestApp (opRun op localBackend input)
+      mReq <- readIORef reqRef
+      psrMessage <$> mReq `shouldBe` Just "the text"
+      psrMode <$> mReq `shouldBe` Just SendAnswersQuestion
+
     it "returns a graceful error when send wiring is absent" $ do
       let deps = SessionSendDeps { ssdSend = Nothing }
           op = sessionSendOp [callerSessionId] deps
@@ -1924,8 +2056,24 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         [TrpText t] -> "not available" `T.isInfixOf` t `shouldBe` True
         _ -> expectationFailure "expected one text part"
 
+    -- Without a lineage the opcode knows of no sending session, and a
+    -- message it cannot attribute would reach the receiver looking like the
+    -- operator's own. Refuse rather than misattribute.
+    it "refuses when the wiring supplies no lineage, and sends nothing" $ do
+      callRef <- newIORef False
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \_ -> writeIORef callRef True $> SPOStarted }
+          op = sessionSendOp [] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "no session lineage" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` False
+
     it "rejects a message exceeding the 100 KiB cap" $ do
-      let deps = SessionSendDeps { ssdSend = Just (\_ _ _ -> pure SPOStarted) }
+      let deps = SessionSendDeps { ssdSend = Just (\_ -> pure SPOStarted) }
           op = sessionSendOp [callerSessionId] deps
           bigMsg = T.replicate 102401 "x"
           input = object ["session_id" .= sessionIdText testTarget, "message" .= bigMsg]

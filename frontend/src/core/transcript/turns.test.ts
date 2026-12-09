@@ -41,10 +41,10 @@ describe('grouping rows into turns', () => {
     const turns = groupTurns(rows)
     expect(turns).toHaveLength(3)
     // Rows before the first message are the session's opening: shown, never dropped.
-    expect(turns[0]!.you).toBeNull()
+    expect(turns[0]!.opener).toBeNull()
     expect(turns[0]!.rows).toEqual([rows[0]])
-    expect(turns[1]!.you).toBe(rows[1])
-    expect(turns[2]!.you).toBe(rows[3])
+    expect(turns[1]!.opener).toBe(rows[1])
+    expect(turns[2]!.opener).toBe(rows[3])
   })
 
   it('loses nothing and keeps the order, for any arrangement of every row kind', () => {

@@ -21,6 +21,7 @@ module Seal.Gateway.Send
   , newTurnId
   , mkSendMessageSource
   , mkWebMessageSource
+  , mkAgentMessageSource
   , parseSendBody
   , SendMode (..)
   , parseSendMode
@@ -92,9 +93,9 @@ import Seal.Core.TurnEngine
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
-import Seal.Core.ChannelKind (channelKindFromText)
+import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
+import Seal.Core.Types (ModelId (..), OpName (..), PlainSendRequest (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
   ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..), QuestionOption (..)
@@ -353,9 +354,17 @@ mkWebTurnDeps deps = TurnDeps
   , tdOnTurnFailure = sdOnTurnFailure deps
   , tdOnProviderAnswered = sdOnProviderAnswered deps
   , tdSessionSend = SessionSendDeps
-      { ssdSend = Just $ \sid msg mode -> do
+      { ssdSend = Just $ \req -> do
           tid <- newTurnId
-          handleSendPlain deps tid mode sid Nothing msg
+          -- Record which session sent the message (SESSION_SEND): the
+          -- receiving turn stamps it into the request entry's channel,
+          -- userId and conversationId, and the transcript shows it as
+          -- another session's rather than the operator's. Delivery does not
+          -- depend on it — an id that cannot form a source (see
+          -- 'mkAgentMessageSource') sends the message unattributed, as
+          -- before.
+          handleSendPlain deps tid (psrMode req) (psrTo req)
+            (mkAgentMessageSource (psrFrom req)) (psrMessage req)
       }
   }
 
@@ -721,6 +730,29 @@ mkWebMessageSource sid mPasskey mIp = do
         Nothing -> Map.empty
         Just ip -> Map.singleton "clientIp" ip
   either (const Nothing) Just (mkMessageSource cid kind uid open)
+
+-- | Mint the 'MessageSource' for a message one session sent another with
+-- @SESSION_SEND@.
+--
+-- The sending agent's session id is the one thing that makes such a message
+-- attributable: without it the message arrives in the receiving transcript
+-- indistinguishable from something the operator typed, and the model in the
+-- receiving session is told a person said it. So the channel is 'Agent'
+-- (never the receiving surface's own kind), the sender is the @userId@, and
+-- the conversation id is @agent:\<sender session id\>@ — server-derived from
+-- the id the opcode already holds, never from message text, so it keeps the
+-- invariant in 'Seal.Gateway.Types.MessageSource'.
+--
+-- 'Nothing' when the id cannot form a conversation id (only possible for a
+-- session id longer than 'maxConversationIdLen', since the two charsets
+-- overlap and 'SessionId' already excludes a leading dot). The caller sends
+-- the message unattributed rather than refusing it: provenance is
+-- attribution, not authorization, and losing it must not lose the message.
+mkAgentMessageSource :: SessionId -> Maybe MessageSource
+mkAgentMessageSource fromSid = do
+  cid <- either (const Nothing) Just (mkConversationId ("agent:" <> sessionIdText fromSid))
+  uid <- either (const Nothing) Just (mkUserId (sessionIdText fromSid))
+  either (const Nothing) Just (mkMessageSource cid Agent (Just uid) mempty)
 
 -- | Parse a POST /send body into its message text and (optional) inbound
 -- 'MessageSource'. A missing message reads as @""@ (the routing grammar

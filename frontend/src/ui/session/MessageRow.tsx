@@ -1,11 +1,15 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { formatSize } from '../../core/files/format'
 import { clockTime, messageTime, tokensSplitText, type MessageRow as Row, type RowAttachment } from '../../core/transcript/messages'
+import { senderLabel, senderTitle } from '../../core/transcript/origin'
 import { firstLine } from '../../core/transcript/tools'
 import { Magnifier } from '../kit/icons'
 import { ImageViewer } from './ImageViewer'
 import { Markdown } from './Markdown'
 import { RowTools } from './RowTools'
+import { AppLink } from '../kit/AppLink'
+import { copyText } from '../platform/clipboard'
+import { usePorts } from '../bind/core'
 import { Disclosure } from './Disclosure'
 
 /** Images as thumbnails that open large in a dialog; other files as a row with a download link. */
@@ -113,12 +117,50 @@ function DayBreak({ day }: { day: string }) {
   )
 }
 
-const SENDER_CLASS = { you: 'strong', agent: 'strong acc', seal: 'strong bad' } as const
+/**
+ * How each sender's name reads. Accent is this session's own agent and `bad` is
+ * Seal (a failure, a note), so another session's agent gets neither: it is
+ * neither this session's work nor an alarm, just a different party speaking.
+ */
+/**
+ * A message another session sent: its sender, as a link to that session, and a
+ * copy button for the session id.
+ *
+ * The heading carries the name a reader recognises — the name someone gave the
+ * session, else the agent that sent it — because the id is the least useful
+ * thing to lead with. The id is still how you act on the message, so it is one
+ * click away: the copy button's tooltip shows it, and the link opens the session.
+ */
+function SenderOrigin({ origin, label }: { origin: NonNullable<Row['origin']>; label: string }) {
+  const ports = usePorts()
+  const [copied, setCopied] = useState<boolean | null>(null)
+  useEffect(() => (copied === null ? undefined : ports.clock.setTimer(2000, () => setCopied(null))), [copied, ports])
+  return (
+    <>
+      <AppLink className="msg-sender strong" to={{ page: 'session', id: origin.id }} title={senderTitle(origin)}>{label}</AppLink>
+      <button
+        type="button"
+        className="btn btn-xs msg-copy"
+        aria-label={copied === true ? 'Session id copied' : `Copy the sending session id, ${origin.id}`}
+        title={copied === true ? 'Copied' : `Copy session id: ${origin.id}`}
+        onClick={() => void copyText(origin.id).then(setCopied)}
+      >
+        {copied === true ? 'Copied' : copied === false ? "Couldn't copy" : 'ID'}
+      </button>
+    </>
+  )
+}
+
+const SENDER_CLASS = { you: 'strong', session: 'strong muted', agent: 'strong acc', seal: 'strong bad' } as const
 const YOU_STYLE = { color: 'var(--text)' }
 
-/** The row's classes: a note from Seal is its own small line, and your own message sits on the right. */
+/**
+ * The row's classes: a note from Seal is its own small line, and your own
+ * message sits on the right. A message another session sent sits on the LEFT:
+ * the right edge is the operator's, and nothing else may wear it.
+ */
 function rowClass(row: Row, targeted: boolean): string {
-  const kind = row.note ? ' msg-note' : row.from === 'you' ? ' is-you' : ''
+  const kind = row.note ? ' msg-note' : row.from === 'you' ? ' is-you' : row.from === 'session' ? ' is-session' : ''
   return `msg${kind}${targeted ? ' is-target' : ''}`
 }
 
@@ -160,6 +202,14 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
       </article>
     )
   }
+  // A message from another session is named by that session, from the origin the
+  // page resolved (its name, else its agent, else its id) — `row.sender` holds the
+  // id alone, because the lists can arrive after the row was built.
+  const shownSender = row.from === 'session' ? senderLabel(row.origin) : (row.sender ?? agent)
+  const fromLabel =
+    row.from === 'you' ? `Message from ${sender}`
+      : row.from === 'session' ? `Message from another session, ${shownSender}`
+      : `Message from ${sender}`
   /**
    * The reader's own message says only "You", which is plain from where it stands: a line
    * above it repeating it cost a whole row of the transcript, so the line goes and what it
@@ -168,7 +218,8 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
    *
    * Read from the row's own fact, never by comparing the display name to the string "You":
    * a person on a chat channel can be called that, and their message would then lose their
-   * name and be shown as the reader's own.
+   * name and be shown as the reader's own. `from: 'session'` is a specific other session,
+   * never the reader, so it keeps its line and its heading.
    */
   const mine = row.genericSender === true
   /**
@@ -179,15 +230,19 @@ export const MessageRow = memo(function MessageRow({ row, agent, tabIndex = -1, 
    * whatever the position.
    */
   const when = (mine || detail >= 3 || header) && time ? <time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{time}</time> : null
-  const tools = row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={`Message from ${sender}`} forkAt={row.forkAt} /> : null
+  const tools = row.entry !== null ? <RowTools anchor={row.key} entry={row.entry} title={fromLabel} forkAt={row.forkAt} /> : null
   return (
-    <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Message from ${sender}`}>
+    <article className={rowClass(row, targeted)} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={fromLabel}>
       {row.dayChange ? <DayBreak day={row.dayChange} /> : null}
       {mine ? null : (
         <div className="msg-meta">
-          <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
-            {row.sender ?? agent}
-          </span>
+          {row.from === 'session' && row.origin
+            ? <SenderOrigin origin={row.origin} label={shownSender} />
+            : (
+              <span className={SENDER_CLASS[row.from]} style={row.from === 'you' ? YOU_STYLE : undefined}>
+                {shownSender}
+              </span>
+            )}
           {when}
           {/* Model and tokens are the detail the last position adds; `RowTools` below is not. */}
           {detail >= 3 && row.model ? <span className="mono">{row.model}</span> : null}

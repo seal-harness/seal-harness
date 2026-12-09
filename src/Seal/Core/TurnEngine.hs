@@ -28,6 +28,8 @@ module Seal.Core.TurnEngine
   , callDispatcher
   , buildStartWiring
   , buildWorker
+  , LoopLimits (..)
+  , loopLimits
   , sessionSkillBackend
   , loadChannelLabel
   , broadcastNewEntries
@@ -825,6 +827,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
   eSecCfg <- loadSecurityConfig (securityFilePath paths)
   let operatorCeiling = either (const defaultRetrievalMaxScanBytes) retrievalMaxScanBytes eCfg
+      turnLimits = loopLimits eCfg
   cloneDeps <- mkCloneDepsTurn td
   exec <- either (\_ _ _ _ _ -> pure (failClosedSessionExec cloneDeps))
                  (\sc _sid _cd runner mAdopt -> cachedSessionExec (tdExecCache td) paths sc sid cloneDeps runner mAdopt (smMachine meta))
@@ -899,14 +902,17 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teUioEnv        = uioEnv
               , teDebugReqPath  = debugRequestsPath paths sid eCfg
               , teDebugRespPath = debugResponsesPath paths sid eCfg
-              , teMaxModelRetries = modelRetriesFromConfig eCfg
-              , teRetryBaseDelayMs = retryBaseDelayFromConfig eCfg
+              -- The same resolution the delegation worker uses ('loopLimits'),
+              -- so a delegated session and the turn that spawned it cannot
+              -- disagree about their budget (#160).
+              , teMaxModelRetries = llMaxModelRetries turnLimits
+              , teRetryBaseDelayMs = llRetryBaseDelayMs turnLimits
               , teAutonomy      = tdAutonomy td
               , teApprovals     = tdApprovals td
               , teOnEntry       = onEntry
               , teOnDemand      = onDemand
               , teLogPath       = Just (sessionLogPath paths sid)
-              , teMaxTurns      = either (const defaultMaxTurns) maxTurnsConfig eCfg
+              , teMaxTurns      = llMaxTurns turnLimits
               , teOnUserMessage = taOnUserMessage adapter meta'
               , teChannel       = taChannelLabel adapter meta'
               , teOnStop        = taOnStop adapter sid
@@ -1295,6 +1301,31 @@ debugResponsesPath paths sid eCfg =
       Just (sessionResponsesPath paths sid)
     _ -> Nothing
 
+-- | The three loop limits one resolved config implies: how many tool
+-- iterations a turn gets, how many times a failed model call is retried, and
+-- how long the first retry waits.
+--
+-- One function, two consumers — the top-level turn ('teMaxTurns' and friends)
+-- and every delegated session ('dwdMaxTurns' and friends). It exists because
+-- they had drifted: the turn read the config and the delegation worker
+-- hard-coded 90 / 3 / 1000 (#160), so a handoff session ignored @max_turns@.
+-- Keeping the resolution in one place means the next @config.toml@ limit
+-- cannot be honoured on one path and forgotten on the other.
+data LoopLimits = LoopLimits
+  { llMaxTurns        :: Int
+  , llMaxModelRetries :: Int
+  , llRetryBaseDelayMs :: Int
+  } deriving stock (Eq, Show)
+
+-- | Resolve the loop limits from a loaded config. A config that failed to load
+-- yields the compiled-in defaults, exactly as the turn engine does.
+loopLimits :: Either a RuntimeConfig -> LoopLimits
+loopLimits eCfg = LoopLimits
+  { llMaxTurns         = either (const defaultMaxTurns) maxTurnsConfig eCfg
+  , llMaxModelRetries  = modelRetriesFromConfig eCfg
+  , llRetryBaseDelayMs = retryBaseDelayFromConfig eCfg
+  }
+
 -- | Extract max_model_retries from config (default 3).
 modelRetriesFromConfig :: Either a RuntimeConfig -> Int
 modelRetriesFromConfig eCfg =
@@ -1665,10 +1696,20 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
+    -- The child's loop limits come from the SAME resolved config the parent
+    -- turn uses — both go through 'loopLimits' — so a delegated session
+    -- behaves like a top-level one. These were literals in the worker
+    -- (90 / 3 / 1000) until now, which is why a handoff session ignored
+    -- `max_turns` entirely.
+    , dwdMaxTurns = llMaxTurns limits
+    , dwdMaxModelRetries = llMaxModelRetries limits
+    , dwdRetryBaseDelayMs = llRetryBaseDelayMs limits
     , dwdTopLevel = topLevel
     , dwdRunStarted = showRunning
     }
   where
+    limits = loopLimits eCfg
+
     -- A handoff session's run is not a turn the gateway accepted, so it says
     -- itself that it works, like the turn engine does for a turn.
     showRunning childSid = do

@@ -2,7 +2,8 @@
 module Seal.ISA.Ops.AgentHandoffSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Data.Aeson (object, (.=))
+import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -250,6 +251,7 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
                                     , "active_tab" .= False]))
       readIORef tabCalled `shouldReturn` False
 
+  specHandoffTitle
   specHandoffRepo
 -- ---------------------------------------------------------------------------
 -- Handoff repo propagation (AGENT_MANAGE action=handoff, `repo` input)
@@ -291,6 +293,83 @@ callerMetaWithRepo mRepo = SessionMeta
   }
   where
     t = read "1970-01-01 00:00:00 UTC"
+
+-- ---------------------------------------------------------------------------
+-- The handoff session's title (`description` input) (#160)
+-- ---------------------------------------------------------------------------
+
+specHandoffTitle :: Spec
+specHandoffTitle = describe "AGENT_MANAGE action=handoff (title)" $ do
+  it "passes `description` through as the task's title" $
+    withSystemTempDirectory "seal-handoff-title-op" $ \tmp -> do
+      let paths = samplePathsAt tmp
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                     , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      taskRef <- newIORef Nothing
+      let wiring = mkWiringAt paths backend rt pauseFlag
+      r <- runTestApp (opRun (agentManageOp wiring (stubDeps (taskRecordingWorker taskRef))) localBackend
+                            (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                    , "goal" .= ("go" :: Text)
+                                    , "description" .= ("Setup repo step" :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 100000
+      mTask <- readIORef taskRef
+      fmap Del.ctDescription mTask `shouldBe` Just (Just "Setup repo step")
+
+  it "omits the title when `description` is absent (today's behaviour)" $
+    withSystemTempDirectory "seal-handoff-title-absent" $ \tmp -> do
+      let paths = samplePathsAt tmp
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                     , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      taskRef <- newIORef Nothing
+      let wiring = mkWiringAt paths backend rt pauseFlag
+      r <- runTestApp (opRun (agentManageOp wiring (stubDeps (taskRecordingWorker taskRef))) localBackend
+                            (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                    , "goal" .= ("go" :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 100000
+      mTask <- readIORef taskRef
+      fmap Del.ctDescription mTask `shouldBe` Just Nothing
+
+  it "treats a blank `description` as absent (whitespace is not a title)" $
+    withSystemTempDirectory "seal-handoff-title-blank" $ \tmp -> do
+      let paths = samplePathsAt tmp
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                     , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      taskRef <- newIORef Nothing
+      let wiring = mkWiringAt paths backend rt pauseFlag
+      r <- runTestApp (opRun (agentManageOp wiring (stubDeps (taskRecordingWorker taskRef))) localBackend
+                            (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                    , "goal" .= ("go" :: Text)
+                                    , "description" .= ("   " :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 100000
+      mTask <- readIORef taskRef
+      fmap Del.ctDescription mTask `shouldBe` Just Nothing
+
+  it "offers `description` in the tool schema (the model can only pass what it is told about)" $ do
+    backend <- noneBackend
+    rt <- newAgentRuntime
+    pauseFlag <- newSpawnPauseFlag
+    let wiring = mkWiring backend rt pauseFlag
+        schema = toInSchema (agentManageOp wiring (stubDeps stubWorker))
+    case schema of
+      Object o -> case KeyMap.lookup "properties" o of
+        Just (Object props) -> KeyMap.member "description" props `shouldBe` True
+        _ -> expectationFailure "AGENT_MANAGE schema has no properties object"
+      _ -> expectationFailure "AGENT_MANAGE schema is not an object"
 
 specHandoffRepo :: Spec
 specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do

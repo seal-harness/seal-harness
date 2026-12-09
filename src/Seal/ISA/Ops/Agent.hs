@@ -760,7 +760,7 @@ parseInput v =
           mGoal  = textFieldMaybe "goal" v
       case (mDefId, mGoal) of
         (Just defId, Just goal) | not (T.null goal) ->
-          pure (Right (DiSingle (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing)))
+          pure (Right (DiSingle (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing)))
         (Just _, Just _) -> pure (Left "AGENT_START requires a non-empty 'goal'.")
         (Just _, Nothing) -> pure (Left "AGENT_START single-task mode requires a 'goal'.")
         (Nothing, _) -> pure (Left "AGENT_START requires an 'id' (agent def id) in single-task mode, or a 'tasks' array in batch mode.")
@@ -774,7 +774,7 @@ parseTask v =
       case textFieldMaybe "goal" v of
         Nothing -> pure (Left "Each task requires a 'goal'.")
         Just goal | T.null goal -> pure (Left "Each task requires a non-empty 'goal'.")
-                 | otherwise -> pure (Right (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing))
+                 | otherwise -> pure (Right (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing))
 
 -- | Resolve a task to its def + worker. Returns Left if the def id is
 -- invalid or the def doesn't exist. The role/kill-switch gate is enforced
@@ -1085,7 +1085,8 @@ handleHandoff wiring handoffDeps v = do
               parentSid = aswParentSession wiring
               -- Handoff sessions are top-level peers: their own workdir
               -- (ctIsolateWorkdir) and their own repo checkout.
-              task = ChildTask defId goal (textFieldMaybe "context" v) Nothing True effectiveRepo
+              task = ChildTask defId goal (textFieldMaybe "context" v) Nothing True
+                              effectiveRepo (handoffDescription v)
               callback :: AgentCompletionCallback
               callback result = do
                 registerCompletedAgentResult runtime (crSubagentId result) result
@@ -1161,6 +1162,23 @@ explicitHandoffRepo v = do
           Left err  -> Left ("AGENT_MANAGE handoff: invalid 'branch': " <> err)
           Right bn  -> Right (Just (branchNameText bn))
   pure (mUrl, mBranch)
+
+-- | The optional @description@ field of a handoff: the new session's title.
+--
+-- This is the one piece of information only the caller has — what the session
+-- it is spawning is actually for — so it is an input rather than a config
+-- default. A global default title would name every handoff session the same
+-- thing, which reads worse than the agent's name as soon as there are three.
+--
+-- Blank (or absent) is 'Nothing': the session keeps the previous behaviour and
+-- is named after its agent. The title becomes 'smDescription' in the new
+-- session's @session.json@, which the sidebar, the chat header and @\/tab list@
+-- show ahead of the agent's name.
+handoffDescription :: Value -> Maybe Text
+handoffDescription v =
+  case T.strip <$> textFieldMaybe "description" v of
+    Just t | not (T.null t) -> Just t
+    _                       -> Nothing
 
 -- | Encode handoff 'SpawnInfo' as a text block for the model. Similar to
 -- 'encodeSpawnInfos' but with a handoff-specific message (no completion
@@ -1294,6 +1312,10 @@ agentManageOp wiring handoffDeps = TrustedOpcode
           , fromText "repo" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("Handoff only: git URL for the new session's repo (https://, http://, git://, ssh://, or git@host:path). Cloned into the new session's own workdir via SETUP_REPO before its first turn. Omit to inherit the calling session's repo." :: Text)
+              ]
+          , fromText "description" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Handoff only: the new session's title — what it is working on, in 3-5 words (e.g. \"Setup repo step\", \"Machine SSH key\"). Becomes the tab title and the sidebar name; do not name the repository, which is already shown. Omit to name the session after its agent." :: Text)
               ]
           , fromText "branch" .= object
               [ "type" .= ("string" :: Text)
