@@ -237,6 +237,7 @@ library
         Seal.Session.Store
         Seal.Session.Workdir
         Seal.Session.Search
+        Seal.ISA.Ops.Session.SearchSchema
          Seal.Session.Log
           Seal.SourceControl.Repo
           Seal.SourceControl.Registry
@@ -326,7 +327,10 @@ library
         Seal.Vault.Commands
         Seal.Agent.Env
         Seal.Agent.Loop
+
+        Seal.Agent.Injection
         Seal.Agent.StreamTimeout
+
         Seal.Agent.ContextTruncation
         Seal.Agent.Images
         Seal.Agent.PromptParts
@@ -629,6 +633,9 @@ test-suite tests
         Seal.ISA.Ops.AgentSpec
         Seal.ISA.Ops.AgentHandoffSpec
         Seal.ISA.Ops.SessionSpec
+        Seal.ISA.Ops.Session.SearchFilterSpec
+        Seal.ISA.Ops.Session.Wu5Spec
+        Seal.ISA.Ops.Session.Wu6Spec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec
@@ -795,7 +802,11 @@ test-suite tests
         Seal.Vault.IdentityPathScopingFailSpec
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
+
+        Seal.Agent.InjectionSpec
+        Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
+
         Seal.Agent.ContextTruncationSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec

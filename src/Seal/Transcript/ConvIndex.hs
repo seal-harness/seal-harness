@@ -15,6 +15,7 @@ module Seal.Transcript.ConvIndex
   ( readConvLines
   , readConvLinesRaw
   , readConvLinesWith
+  , readConvIndexed
   , withConvIndex
   , ConvIndexHandles(..)
   , convLineCount
@@ -96,6 +97,8 @@ readConvLines convPath idxPath start end
 -- | Read lines [start, end) as raw Aeson Values (without decoding to Message).
 -- Used by the conv-only transcript path where lines may not be valid Message
 -- JSON (e.g. test fixtures). Decoding to Message is the caller's responsibility.
+-- Note this drops blank/undecodable lines, so positions shift; use
+-- 'readConvIndexed' when the caller needs the TRUE line index.
 readConvLinesRaw :: FilePath -> FilePath -> Int -> Int -> IO (Either Text [A.Value])
 readConvLinesRaw convPath idxPath start end
   | start >= end = pure (Right [])
@@ -124,6 +127,80 @@ readConvLinesRaw convPath idxPath start end
                         let lns = filter (not . BS.null) (BS.split 0x0a raw)
                             vals = mapMaybe (A.decode . BL.fromStrict) lns
                         pure (Right vals)
+
+-- | Read lines [start, end) as @(absolute line index, decoded value)@.
+--
+-- 'readConvLinesRaw' drops blank and undecodable lines, which silently
+-- shifts every later position — unusable when the caller needs a hit's
+-- real @conversation.jsonl@ line (the coordinate @get around_index@
+-- accepts). Here each surviving line is paired with its TRUE index, so a
+-- malformed neighbour costs that neighbour and nothing else.
+--
+-- Pairing happens BEFORE both the blank-line filter and the decode. That
+-- ordering is the whole point: pairing after either step would attribute
+-- the wrong index to every subsequent line.
+--
+-- Reads with 'BS.hGet' and its return count rather than
+-- 'readByteRange', which discards the short-read count and would pack
+-- uninitialised bytes on a truncated file.
+readConvIndexed
+  :: FilePath -> FilePath -> Int -> Int
+  -> IO (Either Text [(Int, A.Value)])
+readConvIndexed convPath idxPath start end
+  | start >= end = pure (Right [])
+  | otherwise = do
+      convExists <- doesFileExist convPath
+      idxExists  <- doesFileExist idxPath
+      if not convExists
+        then pure (Left "conversation.jsonl not found")
+        else if not idxExists
+          then pure (Left "conversation.idx not found")
+          else do
+            lc <- convLineCount idxPath
+            if lc <= 0 || start >= lc
+              then pure (Right [])
+              else do
+                let end' = min end lc
+                eOffsets <- readOffsets idxPath start end'
+                case eOffsets of
+                  Left e -> pure (Left e)
+                  Right (offStart, offEnd) -> do
+                    convSize <- withBinaryFile convPath ReadMode hFileSize
+                    -- Clamp the end offset to EOF rather than failing. A
+                    -- torn tail (crash mid-write) leaves the index pointing
+                    -- past the end; failing here would make one bad trailing
+                    -- byte condemn the whole session, when the surviving
+                    -- lines are perfectly readable. An offset BEFORE the
+                    -- start, or past EOF at the START, is still an error.
+                    let convSizeI = fromIntegral (convSize :: Integer)
+                        endClamped = min offEnd convSizeI
+                    if offStart > endClamped || offStart > convSizeI
+                      then pure (Left "index offset out of bounds")
+                      else do
+                        raw <- readByteRangeExact convPath
+                                 (fromIntegral offStart)
+                                 (fromIntegral endClamped - fromIntegral offStart)
+                        let lns = BS.split 0x0a raw
+                            paired =
+                              [ (start + i, l)
+                              | (i, l) <- zip [0 ..] lns
+                              , not (BS.null l)
+                              ]
+                            vals =
+                              [ (n, v)
+                              | (n, l) <- paired
+                              , Just v <- [ A.decode (BL.fromStrict l) ]
+                              ]
+                        pure (Right vals)
+
+-- | Read exactly @len@ bytes at @off@, returning only what was actually
+-- read. Unlike 'readByteRange' this cannot pack uninitialised memory on a
+-- short read: 'BS.hGet' returns the count it filled.
+readByteRangeExact :: FilePath -> Integer -> Integer -> IO BS.ByteString
+readByteRangeExact path off len =
+  withBinaryFile path ReadMode $ \h -> do
+    _ <- hSeek h AbsoluteSeek off
+    BS.hGet h (fromIntegral len)
 
 -- | A pair of open handles for reading conversation + index files.
 -- Used by 'withConvIndex' to avoid per-entry open/close overhead.

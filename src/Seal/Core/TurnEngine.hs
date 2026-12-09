@@ -129,7 +129,9 @@ import Seal.ISA.Ops.Repo (parseSetupRepoInput, setupRepoOp)
 import Seal.ISA.Ops.Search (searchFilesOp)
 import Seal.ISA.Ops.Secret (secretManageOp)
 import Seal.ISA.Ops.Shell (shellExecOp)
-import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp, sessionSendOp, SessionSendDeps (..))
+import Seal.ISA.Ops.Session
+  ( sessionListOp, sessionSearchOp, sessionSearchOnlyOp, sessionGetOp
+  , sessionManageOp, sessionSendOp, SessionSendDeps (..) )
 import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
@@ -1824,8 +1826,14 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
        , sessionListOp (tdPaths td)
         , sessionSearchOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionGetOp (tdPaths td) lineage
-       , sessionSendOp lineage (tdSessionSend td)
-        , nestedAgentStartOp
+        -- The child registry gets the SEARCH-ONLY narrowed opcode, not the
+        -- consolidated one: registering sessionManageOp here would also hand
+        -- a sub-agent action=new, because its authorizer returns Right ()
+        -- for SessNew. Both registries now share one search implementation
+        -- (the de-drift goal) without the unrequested capability widening.
+        , sessionSearchOnlyOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
+        , sessionSendOp lineage (tdSessionSend td)
+         , nestedAgentStartOp
         ]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
       childWebFetchCfg = WebFetchConfig
