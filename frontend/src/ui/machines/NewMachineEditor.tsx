@@ -5,7 +5,7 @@ import { emptyMachineForm, newMachineProblem, type MachineForm, type MachinesPag
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineFields, TestConnection } from './MachineFields'
+import { MachineFields, PassphrasePrompt, TestConnection } from './MachineFields'
 
 /** The Add machine form. */
 export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPage; onTyped: (typed: boolean) => void; onCancel: () => void }) {
@@ -30,8 +30,20 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
   // pass that still enabled Add machine would defeat the point.
   const probeKey = JSON.stringify([form.name.trim(), form.host.trim(), form.user.trim(), form.port.trim(), form.workspace.trim(), form.key.trim(), form.generateKey ?? false])
   const [tested, setTested] = useState<string | null>(null)
+  // A passphrase the human gave for this encrypted key. Held here rather than in
+  // the form so it is not re-rendered into the page, and passed to the test so
+  // answering the prompt retries immediately instead of leaving them stuck.
+  const [keyPass, setKeyPass] = useState<string | undefined>(undefined)
+  const [askingPass, setAskingPass] = useState(false)
+  // Bumped when a passphrase arrives. Passed to the test as a prop so the test
+  // re-runs by itself: leaving the operator to press Test connection again, with
+  // nothing on screen saying their answer was accepted, is the dead end this
+  // whole flow exists to remove.
+  const [testRetry, setTestRetry] = useState(0)
   const edit = (f: MachineForm) => {
     setForm(f)
+    // A different key means a different passphrase; asking again is honest.
+    if (f.key !== form.key) setKeyPass(undefined)
     onTyped(Object.values(f).some((v) => v !== ''))
   }
   const problem = newMachineProblem(form, (list.data ?? []).map((m) => m.name))
@@ -52,13 +64,33 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
             onGenerate={() => edit({ ...form, key: '', generateKey: true })}
           />
           <TestConnection
+            key={testRetry}
             page={page} name={form.name.trim()} disabled={problem !== null}
             body={unsavedBody(form)}
+            keyPassphrase={keyPass}
+            autoRun={testRetry}
+            onNeedsPassphrase={() => setAskingPass(true)}
             onTested={(r) => setTested(r.ok ? probeKey : null)}
           />
           <p className="t-meta">The first time a session uses the machine, Seal asks you to trust its host key.</p>
         </div>
       </div>
+      {askingPass ? (
+        <div className="editor-notice">
+          <PassphrasePrompt
+            busy={false}
+            onCancel={() => setAskingPass(false)}
+            onSubmit={(pass) => {
+              setAskingPass(false)
+              // Set both before bumping: the test reads its props from a ref on
+              // the render that the bump triggers, so the passphrase has to be
+              // in the same update or the retest runs without it.
+              setKeyPass(pass)
+              setTestRetry((n) => n + 1)
+            }}
+          />
+        </div>
+      ) : null}
       <SaveFailed state={adding} at={at} title="The machine was not added" revert={false} again="press Add machine again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">

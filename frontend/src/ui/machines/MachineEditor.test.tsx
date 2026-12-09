@@ -120,3 +120,43 @@ it('Make a key can be taken back before saving', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Cancel make a key' }))
   expect(screen.getByLabelText('Key')).toBeEnabled()
 })
+
+it('an encrypted key in the Add machine form asks for its passphrase, then retests', async () => {
+  // The bug this guards: the Add form had no passphrase prompt at all, so
+  // testing an encrypted key just showed the gateway's refusal as an error and
+  // there was no way forward.
+  let asked = 0
+  const s = portsAnswering((req: HttpRequest) => {
+    if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
+    if (req.method === 'POST' && req.path === '/api/machines/enc/test') {
+      const body = (req.body ?? {}) as { key_passphrase?: string }
+      asked += 1
+      // First attempt: no passphrase. Second: the one the human typed.
+      if (!body.key_passphrase) {
+        return { status: 400, body: { error: 'key "/home/me/.ssh/id" is encrypted; its passphrase is required', code: 'key_passphrase_required' } }
+      }
+      return { status: 200, body: { ok: true, os: 'linux', error: null } }
+    }
+    return null
+  })
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'enc' } })
+  fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
+  fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
+  fireEvent.change(screen.getByLabelText('Key'), { target: { value: '/home/me/.ssh/id' } })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  // The refusal becomes a question, not an error.
+  expect(await screen.findByText('This key has a passphrase')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Passphrase'), { target: { value: 'hunter2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save with this passphrase' }))
+
+  // It retests by itself, carrying the passphrase.
+  await waitFor(() => expect(asked).toBe(2))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add machine' })).toBeEnabled())
+  expect(asked).toBe(2)
+  const attempts = s.seen.filter((r) => r.path === '/api/machines/enc/test')
+  expect(attempts[attempts.length - 1]).toMatchObject({ body: { key_passphrase: 'hunter2' } })
+})

@@ -5870,8 +5870,14 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
         Nothing -> pure (Left (KeyRefused vaultClosedMsg))
         Just vh -> act vh
 
-    -- A supplied encrypted key: the human typed its passphrase at save time.
-    -- Store it and use the key in place.
+    -- A supplied encrypted key. A passphrase typed now is stored; otherwise the
+    -- one already in the vault is reused.
+    --
+    -- Reusing it is not an optimisation, it is required for the machine to work
+    -- at all after it is saved: every later operation on an encrypted key —
+    -- Test connection, a re-save that touched some other field — would otherwise
+    -- demand a passphrase the operator has already given, and there is no
+    -- question on screen for them to answer.
     storeSuppliedPass path = case mSuppliedPass of
       Just pass | not (T.null pass) ->
         withVault $ \vh -> do
@@ -5879,13 +5885,26 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
           pure $ case ePut of
             Left _   -> Left (KeyRefused vaultClosedMsg)
             Right () -> Right (Just path)
-      -- An encrypted key with no passphrase cannot be used by Seal, ever.
-      -- Refusing here, rather than saving and failing at connect time, is the
-      -- whole point of prompting at save time. The refusal is tagged so the
-      -- client can tell "ask the human for a passphrase" apart from any other
-      -- 400 without matching on this sentence.
-      _ -> pure (Left (NeedsPassphrase
-                        ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
+      -- Nothing typed: accept a passphrase that is already stored for this
+      -- machine, and only ask if there is none.
+      _ -> do
+        stored <- readIORef (vrHandleRef (adVault deps))
+        alreadyHave <- case stored of
+          Nothing -> pure False
+          Just vh -> do
+            eExisting <- vhGet vh (machinePassphraseVaultKey name)
+            pure $ case eExisting of
+              Right bytes -> not (BS.null bytes)
+              Left _      -> False
+        if alreadyHave
+          then pure (Right (Just path))
+          -- An encrypted key with no passphrase anywhere cannot be used by Seal,
+          -- ever. Refusing here, rather than saving and failing at connect time,
+          -- is the whole point of prompting at save time. The refusal is tagged
+          -- so the client can tell "ask the human for a passphrase" apart from
+          -- any other 400 without matching on this sentence.
+          else pure (Left (NeedsPassphrase
+                             ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
 
     -- Generate. This is a port of 'generateDeployKey' — same random passphrase,
     -- same @vhPut@, same @ssh-keygen -N@, same @.pub@ read-back. Only the

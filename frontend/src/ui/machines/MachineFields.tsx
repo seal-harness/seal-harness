@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
 import type { ConnectionTest, Machine, TestMachineBody } from '../../core/api/machines'
@@ -11,13 +11,22 @@ import { useStore } from '../bind/core'
  * machine's settings (the gateway does record the OS it discovers, and the list
  * is re-read afterwards).
  */
-export function TestConnection({ page, name, disabled, onTested, body }: {
+export function TestConnection({ page, name, disabled, onTested, body, keyPassphrase, onNeedsPassphrase, autoRun = 0 }: {
   page: MachinesPage; name: string; disabled?: boolean
   /**
    * The fields to reach, when they are not saved yet. The Add machine form
    * tests what is about to be added, not what happens to be on disk.
    */
   body?: TestMachineBody
+  /** A passphrase the human just gave for an encrypted key. */
+  keyPassphrase?: string
+  /**
+   * Run the test whenever this changes to a new nonzero value. Used after a
+   * passphrase is supplied so the test continues on its own.
+   */
+  autoRun?: number
+  /** Called when the gateway says the key needs a passphrase. */
+  onNeedsPassphrase?: () => void
   /** Called with the result so a caller can gate something on success. */
   onTested?: (r: Result<ConnectionTest>) => void
 }) {
@@ -25,15 +34,29 @@ export function TestConnection({ page, name, disabled, onTested, body }: {
   // `onTested` closes over the form as it was typed at mount, and a caller that
   // gates on the result would compare against a stale value. Keep the latest in
   // a ref and call through it.
-  const latest = useRef({ page, name, body, onTested })
-  latest.current = { page, name, body, onTested }
+  const latest = useRef({ page, name, body, onTested, keyPassphrase, onNeedsPassphrase })
+  latest.current = { page, name, body, onTested, keyPassphrase, onNeedsPassphrase }
   const [test] = useState(() => createAction(async (_arg: undefined) => {
-    const { page, name, body, onTested } = latest.current
-    const r = await page.test(name, undefined, body)
+    const { page, name, body, onTested, keyPassphrase, onNeedsPassphrase } = latest.current
+    const r = await page.test(name, keyPassphrase, body)
+    // An encrypted key with no passphrase is a question, not a failure: say so
+    // and let the caller ask, rather than showing the raw refusal.
+    if (!r.ok && r.error.code === 'key_passphrase_required') {
+      onNeedsPassphrase?.()
+      return r
+    }
     onTested?.(r)
     return r.ok && r.value.ok ? r : { ok: false as const, error: { kind: 'refused' as const, message: r.ok ? (r.value.error ?? 'The machine did not answer.') : r.error.message } }
   }))
   const state = useStore(test)
+  // Run when the caller says to, and only once per value.
+  const ranFor = useRef(0)
+  useEffect(() => {
+    if (autoRun !== 0 && ranFor.current !== autoRun) {
+      ranFor.current = autoRun
+      void test.start(undefined)
+    }
+  }, [autoRun, test])
   const busy = state.phase === 'pending'
   return (
     <div className="col-4">
@@ -48,6 +71,37 @@ export function TestConnection({ page, name, disabled, onTested, body }: {
             : state.phase === 'unknown' ? 'No answer in time, so whether it connected is not known.'
             : ''}
         </span>
+      </div>
+    </div>
+  )
+}
+
+
+export function PassphrasePrompt({ busy, onSubmit, onCancel }: {
+  busy: boolean; onSubmit: (pass: string) => void; onCancel: () => void
+}) {
+  const [pass, setPass] = useState('')
+  return (
+    <div className="notice" role="dialog" aria-labelledby="mPassTitle">
+      <div className="col-4">
+        <span className="t-label" id="mPassTitle">This key has a passphrase</span>
+        <span className="muted">
+          Seal needs it once, to store it in the vault. It is never shown again and never written to disk
+          in the clear.
+        </span>
+        <div className="field">
+          <label htmlFor="mPass">Passphrase</label>
+          <input
+            id="mPass" className="input" type="password" autoComplete="off" value={pass}
+            disabled={busy} onChange={(e) => setPass(e.target.value)}
+          />
+        </div>
+        <div className="row-12">
+          <button type="button" className="btn btn-primary" disabled={busy || pass === ''} onClick={() => onSubmit(pass)}>
+            Save with this passphrase
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
+        </div>
       </div>
     </div>
   )

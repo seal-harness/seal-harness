@@ -9076,6 +9076,74 @@ spec = describe "Seal.Gateway.API" $ do
             ePass <- vhGet vh "machine-key-passphrase:pass"
             ePass `shouldBe` Right "hunter2"
 
+    -- The bug this guards: Test connection on an encrypted key could never work
+    -- after the machine was saved. Resolution demanded a passphrase be supplied
+    -- again on every call, even though the vault already held one and there was
+    -- no prompt on screen to give it through.
+    it "reuses a stored passphrase instead of demanding one again" $
+      withSystemTempDirectory "seal-machine-reuse" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        -- The vault ALREADY has the passphrase, as it does after the machine was
+        -- saved with one.
+        vaultRuntime <- makeFakeVaultRuntime
+          [("machine-key-passphrase:reuse", "hunter2")]
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        TIO.writeFile (homeDir </> "machines.toml") (T.unlines
+          [ "[machines.reuse]"
+          , "host = \"b.example.com\""
+          , "user = \"seal\""
+          , "workspace = \"/srv/w\""
+          , "key = \"" <> T.pack enc <> "\""
+          ])
+        -- A re-save that touches an unrelated field must not demand a passphrase.
+        req <- testPut ["api", "machines", "reuse"] (A.encode (A.object
+          [ "user" .= ("seal2" :: T.Text) ]))
+        status <- runAppStatus (apiApp deps) req
+        status `shouldBe` 200
+
+    it "still asks for a passphrase when the vault has none for that machine" $
+      withSystemTempDirectory "seal-machine-nopass" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime []
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        TIO.writeFile (homeDir </> "machines.toml") (T.unlines
+          [ "[machines.nopass]"
+          , "host = \"b.example.com\""
+          , "user = \"seal\""
+          , "workspace = \"/srv/w\""
+          , "key = \"" <> T.pack enc <> "\""
+          ])
+        req <- testPost ["api", "machines", "nopass", "test"] (A.encode (A.object []))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 400
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "key_passphrase_required")
+          other -> expectationFailure ("expected object, got " <> show other)
+
     it "creates a machine with no key field at all (today's behaviour)" $
       withMachineEnv Nothing $ \app -> do
         req <- testPost ["api", "machines"] (A.encode (A.object

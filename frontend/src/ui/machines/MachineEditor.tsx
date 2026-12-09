@@ -8,7 +8,7 @@ import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Warn } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineDefault, MachineFields, TestConnection } from './MachineFields'
+import { MachineDefault, MachineFields, PassphrasePrompt, TestConnection } from './MachineFields'
 
 /** The form as far as the list knows it, until the stored machine is read. */
 const formOfSummary = (m: Machine): MachineForm => ({
@@ -32,36 +32,6 @@ const formOfSummary = (m: Machine): MachineForm => ({
  * not part of the machine form, so it is not re-rendered into the page or kept
  * around after the save.
  */
-function PassphrasePrompt({ busy, onSubmit, onCancel }: {
-  busy: boolean; onSubmit: (pass: string) => void; onCancel: () => void
-}) {
-  const [pass, setPass] = useState('')
-  return (
-    <div className="notice" role="dialog" aria-labelledby="mPassTitle">
-      <div className="col-4">
-        <span className="t-label" id="mPassTitle">This key has a passphrase</span>
-        <span className="muted">
-          Seal needs it once, to store it in the vault. It is never shown again and never written to disk
-          in the clear.
-        </span>
-        <div className="field">
-          <label htmlFor="mPass">Passphrase</label>
-          <input
-            id="mPass" className="input" type="password" autoComplete="off" value={pass}
-            disabled={busy} onChange={(e) => setPass(e.target.value)}
-          />
-        </div>
-        <div className="row-12">
-          <button type="button" className="btn btn-primary" disabled={busy || pass === ''} onClick={() => onSubmit(pass)}>
-            Save with this passphrase
-          </button>
-          <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 function PublicKey({ pub }: { pub: string }) {
   const [copied, setCopied] = useState(false)
   return (
