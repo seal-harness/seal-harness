@@ -137,6 +137,8 @@ export const NOTES: NoteSection[] = [
     scenes: ['Onb2VaultNeedsAge', 'Onb2VaultCannotOpen', 'Onb2VaultYubiKey', 'Onb4KeyRejected', 'Onb4Unreachable', 'Onb4RateLimited', 'Onb4VaultLocked', 'Onb4Connected', 'Onb4ConnectedDetails', 'OnbDoneCheckFailed'].map((n) => `${n}.light`),
     intro: 'Each failure scene is caused by the gateway\'s answer to the person\'s own click, and shows its screen only for its own code.',
     items: [
+      '**Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 4" where the design is on its page 4.',
+      '**The final check has a Repository row the design has no page for**, so it counts five checks, not four, and a first run that skips the optional step shows "None yet" there.',
       '**Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.',
       '**The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.',
       '**Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.',
@@ -145,7 +147,7 @@ export const NOTES: NoteSection[] = [
       '**Throttling: no countdown ("Available in 30 seconds").** Seal doesn\'t pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.',
       '**No YubiKey answered: the page isn\'t scrolled**, so the card sits lower than in the design.',
       '**Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.',
-      '**The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.',
+      '**The final check words its rows and the sentence under them differently** ("3 of 5 checks passed", "Passkey registered for this address"), and has no "Change model" button.',
     ],
   },
   {

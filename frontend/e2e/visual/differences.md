@@ -17,18 +17,18 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | AutoScheduleHelper.light | 616,049 of 1,296,000 | 47.5% | reported: not approved yet | `c4d90b625f88` |
 | AutoSchedules.dark | 739,468 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `a0a3f81054e1` |
 | AutoSchedules.light | 738,359 of 1,296,000 | 57.0% | reported: not approved yet | `ca262ee0ca8c` |
-| Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
-| Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
-| Onb2VaultYubiKey.light | 299,443 of 912,000 | 32.8% | reported: not approved yet | `d2c255c8d808` |
-| Onb4Connected.light | 41,895 of 912,000 | 4.6% | reported: not approved yet | `f29dd9815ea7` |
-| Onb4ConnectedDetails.light | 43,312 of 912,000 | 4.7% | reported: not approved yet | `c817a7d193db` |
-| Onb4KeyRejected.light | 66,588 of 912,000 | 7.3% | reported: not approved yet | `43d9f36f399d` |
-| Onb4RateLimited.light | 64,095 of 912,000 | 7.0% | reported: not approved yet | `6c1a36b71562` |
-| Onb4Unreachable.light | 28,982 of 912,000 | 3.2% | reported: not approved yet | `e17b22844f3f` |
-| Onb4VaultLocked.light | 19,613 of 912,000 | 2.2% | reported: not approved yet | `c18b67e57822` |
-| OnbDoneCheckFailed.light | 74,871 of 912,000 | 8.2% | reported: not approved yet | `ab5c13e7bd7f` |
-| OnbSignIn.dark | 47,340 of 912,000 | 5.2% | reported: dark scene, not approved yet | `b0bcdd99a08a` |
-| OnbSignIn.light | 47,290 of 912,000 | 5.2% | reported: not approved yet | `9ed539837b6a` |
+| Onb2VaultCannotOpen.light | 255,032 of 912,000 | 28.0% | reported: not approved yet | `d6eecbc290ef` |
+| Onb2VaultNeedsAge.light | 48,611 of 912,000 | 5.3% | reported: not approved yet | `2950f1173b4c` |
+| Onb2VaultYubiKey.light | 300,805 of 912,000 | 33.0% | reported: not approved yet | `4b3c7e425e0c` |
+| Onb4Connected.light | 236,046 of 912,000 | 25.9% | reported: not approved yet | `64e78447387c` |
+| Onb4ConnectedDetails.light | 335,204 of 912,000 | 36.8% | reported: not approved yet | `74b42307b34f` |
+| Onb4KeyRejected.light | 237,800 of 912,000 | 26.1% | reported: not approved yet | `74b73c3ebfd6` |
+| Onb4RateLimited.light | 263,339 of 912,000 | 28.9% | reported: not approved yet | `6474ee18891e` |
+| Onb4Unreachable.light | 243,194 of 912,000 | 26.7% | reported: not approved yet | `96e7d1a24336` |
+| Onb4VaultLocked.light | 251,321 of 912,000 | 27.6% | reported: not approved yet | `0355b83e8bfa` |
+| OnbDoneCheckFailed.light | 177,187 of 912,000 | 19.4% | reported: not approved yet | `ee53210c4394` |
+| OnbSignIn.dark | 50,404 of 912,000 | 5.5% | reported: dark scene, not approved yet | `f74830dcc523` |
+| OnbSignIn.light | 50,294 of 912,000 | 5.5% | reported: not approved yet | `03c53202d679` |
 | SetNarrowEditor.dark | 294,225 of 540,000 | 54.5% | reported: dark scene, not approved yet | `62956a6abbfd` |
 | SetNarrowEditor.light | 293,752 of 540,000 | 54.4% | reported: not approved yet | `6e366cec1227` |
 | SetNarrowList.dark | 219,622 of 540,000 | 40.7% | reported: dark scene, not approved yet | `0894f10325f5` |
@@ -37,13 +37,13 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `d609d566514a` |
 | WorkFirstSession.dark | 116,151 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `920f090d886b` |
 | WorkFirstSession.light | 115,946 of 1,296,000 | 8.9% | reported: not approved yet | `065cb56829a8` |
-| WorkFork.light | 179,528 of 1,296,000 | 13.9% | reported: not approved yet | `d82463ef9124` |
-| WorkNarrow.dark | 268,590 of 720,000 | 37.3% | reported: dark scene, not approved yet | `92eb342f9628` |
-| WorkNarrow.light | 266,491 of 720,000 | 37.0% | reported: not approved yet | `a3dee6e4ecc9` |
-| WorkNarrowList.light | 210,416 of 720,000 | 29.2% | reported: not approved yet | `a5f7820021b9` |
-| WorkSession.dark | 245,467 of 1,296,000 | 18.9% | reported: dark scene, not approved yet | `e1af918987c6` |
-| WorkSession.light | 242,475 of 1,296,000 | 18.7% | reported: not approved yet | `38aded64a8ec` |
-| WorkSessionFailed.light | 334,843 of 1,296,000 | 25.8% | reported: not approved yet | `48133240c311` |
+| WorkFork.light | 183,480 of 1,296,000 | 14.2% | reported: not approved yet | `e13b4825a8b1` |
+| WorkNarrow.dark | 262,913 of 720,000 | 36.5% | reported: dark scene, not approved yet | `20675940c6ed` |
+| WorkNarrow.light | 261,013 of 720,000 | 36.3% | reported: not approved yet | `4089051e4b17` |
+| WorkNarrowList.light | 208,704 of 720,000 | 29.0% | reported: not approved yet | `fd74671e8413` |
+| WorkSession.dark | 245,005 of 1,296,000 | 18.9% | reported: dark scene, not approved yet | `6890881a1e6e` |
+| WorkSession.light | 241,989 of 1,296,000 | 18.7% | reported: not approved yet | `3814d74c51d1` |
+| WorkSessionFailed.light | 297,832 of 1,296,000 | 23.0% | reported: not approved yet | `6bf7f8783bb5` |
 
 ## How to approve a scene
 
@@ -119,7 +119,7 @@ Scenes: WorkFirstSession.light, WorkFirstSession.dark.
 
 24. **Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server's defaults, and the app says so instead of naming them.
 25. **Repository comes first, before the agent and model pickers; "Attach files" added, so the bar wraps.** The repository is the first choice: one that is picked brings its own agent, so the Agent picker then goes away.
-26. **"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The old app offered both when a session was set up.
+26. **"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The design offered both when a session was set up.
 27. **The first hint says "Agent and model come from setup unless you choose others here."** No choice is remembered for the next session.
 28. **"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.
 
@@ -166,24 +166,26 @@ Each failure scene is caused by the gateway's answer to the person's own click, 
 
 Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
 
-44. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
-45. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
-46. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
-47. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
-48. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
-49. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
-50. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
-51. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
-52. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
+44. **Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 4" where the design is on its page 4.
+45. **The final check has a Repository row the design has no page for**, so it counts five checks, not four, and a first run that skips the optional step shows "None yet" there.
+46. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
+47. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
+48. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
+49. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
+50. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
+51. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
+52. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
+53. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
+54. **The final check words its rows and the sentence under them differently** ("3 of 5 checks passed", "Passkey registered for this address"), and has no "Change model" button.
 
 ## Narrow windows
 
 Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
-53. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
-54. **The top bar's second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
-55. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
-56. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+55. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+56. **The top bar's second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+57. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+58. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 
