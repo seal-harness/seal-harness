@@ -404,10 +404,24 @@ mkRealRemoteRunner = RemoteRunner
 -- 'Seal.ISA.Ops.Machine.execErrorToMachineError').
 classifySshFailure :: Text -> ExecError
 classifySshFailure err
-  | "Host key verification failed" `T.isInfixOf` err = ExecHostKeyUnknown
+  -- ORDER MATTERS, and this guard must stay first.
+  --
+  -- When a host key has *changed*, ssh prints BOTH the "REMOTE HOST
+  -- IDENTIFICATION HAS CHANGED" banner and, on the final line, "Host key
+  -- verification failed." Both guards below match that one stderr. Testing the
+  -- unknown-key sentinel first therefore classified a real mismatch as
+  -- 'ExecHostKeyUnknown' — and 'ExecHostKeyUnknown' is the TOFU adoption
+  -- candidate, so a possible man-in-the-middle would have been handed the
+  -- add-this-key prompt. The two cases are indistinguishable by substring
+  -- alone; only the order separates them.
+  --
+  -- The regression was invisible to a unit test built from a one-line string,
+  -- which cannot express that real ssh emits both lines. See
+  -- @realStderrHostKeyChanged@ in MachineProbeSpec for the captured fixture.
   | any (`T.isInfixOf` err)
       [ "REMOTE HOST IDENTIFICATION HAS CHANGED"
       , "has changed and you have requested strict checking" ] = ExecHostKeyMismatch
+  | "Host key verification failed" `T.isInfixOf` err = ExecHostKeyUnknown
   -- A rejected key. ssh says "Permission denied (publickey)" or, when it tried
   -- too many, "Too many authentication failures" — the latter being the exact
   -- symptom of offering a named key alongside the agent and five defaults.

@@ -93,9 +93,34 @@ spec = do
       classifySshFailure "Host key verification failed."
         `shouldBe` ExecHostKeyUnknown
 
-    it "still refuses a changed host key" $
-      classifySshFailure "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"
+    -- This fixture is ssh's real stderr, captured from a deliberate
+    -- host-key mismatch (`ssh-keyscan` a different host, relabelled), not a
+    -- hand-written one-liner. That distinction is the whole point: ssh emits
+    -- BOTH "REMOTE HOST IDENTIFICATION HAS CHANGED" and "Host key verification
+    -- failed." on the same failure, so a single-sentinel string cannot tell
+    -- the guards apart and a test built from one passes while production
+    -- misclassifies.
+    --
+    -- Getting this wrong is not cosmetic. 'ExecHostKeyUnknown' is the TOFU
+    -- adoption candidate: it sends the operator to a "confirm this new host
+    -- key" prompt. A changed key is the man-in-the-middle case and must never
+    -- offer adoption.
+    it "refuses a changed host key using ssh's real, multi-line stderr" $
+      classifySshFailure realStderrHostKeyChanged
         `shouldBe` ExecHostKeyMismatch
+
+    -- The same two sentinels, minus the banner: still a mismatch.
+    it "refuses a changed host key when only the strict-checking line is left" $
+      classifySshFailure
+        "Host key for 192.168.80.6 has changed and you have requested strict checking.\nHost key verification failed."
+        `shouldBe` ExecHostKeyMismatch
+
+    -- And the converse, so the fix cannot be "always say mismatch": a host we
+    -- have never pinned is genuinely the adoption candidate.
+    it "still treats a never-pinned host as the adoption candidate" $
+      classifySshFailure
+        "No ED25519 host key is known for 192.168.80.6 and you have requested strict checking.\nHost key verification failed."
+        `shouldBe` ExecHostKeyUnknown
 
     it "reports a genuine transport failure as unreachable" $
       classifySshFailure "ssh: connect to host b.example.com port 22: Connection refused"
@@ -143,3 +168,26 @@ sshCfg = SshConfig
 -- the host key reads as unpinned.
 unpinnedCfg :: SshConfig
 unpinnedCfg = sshCfg { scKnownHosts = "/tmp/seal-probe-spec-no-such-file" }
+
+
+-- | ssh's stderr for a host key that has CHANGED, captured verbatim from
+-- OpenSSH 9.6p1. Note that it ends with "Host key verification failed." — the
+-- sentinel that also marks a merely-unknown host. The two are separable only by
+-- guard order, which is why 'classifySshFailure' tests the mismatch banner
+-- first and why this fixture exists.
+realStderrHostKeyChanged :: T.Text
+realStderrHostKeyChanged = T.intercalate "\n"
+    [ "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@"
+    , "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @"
+    , "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@"
+    , "IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!"
+    , "Someone could be eavesdropping on you right now (man-in-the-middle attack)!"
+    , "It is also possible that a host key has just been changed."
+    , "The fingerprint for the ED25519 key sent by the remote host is"
+    , "SHA256:adCc74tmQipj310dTvBLiS9pAorPT99j2Y1eGA2vMM8."
+    , "Please contact your system administrator."
+    , "Add correct host key in ~/.ssh/known_hosts to get rid of this message."
+    , "Offending ED25519 key in ~/.ssh/known_hosts:2"
+    , "Host key for 192.168.80.6 has changed and you have requested strict checking."
+    , "Host key verification failed."
+    ]
