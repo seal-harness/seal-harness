@@ -21,9 +21,11 @@ import Seal.Config.File
   , updateRuntimeConfig, upsertProvider, migrateLegacyChannels, upsertChannel, deleteChannel
   , defaultAutoloadSkill, resolvedAutoloadSkill, resolvedAvailableSkills
   , maxTurnsConfig
+  , defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs
   , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
   , streamTimeoutConfig )
 import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
+import Seal.Core.TurnEngine (LoopLimits (..), loopLimits)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -209,6 +211,43 @@ spec = describe "Seal.Config.File" $ do
         saveRuntimeConfig path cfg
         result <- loadRuntimeConfig path
         result `shouldBe` Right cfg
+
+  describe "loopLimits (the one resolution both turn and delegation use, #160)" $ do
+    -- The bug this guards: the top-level turn resolved max_turns /
+    -- max_model_retries / model_retry_base_delay_ms from config.toml, while
+    -- the delegation worker hard-coded 90 / 3 / 1000. One function now feeds
+    -- both, so these assert the resolution those two share.
+
+    it "reads all three keys from a real config.toml" $
+      withSystemTempDirectory "seal-limits" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path defaultRuntimeConfig
+          { rcMaxTurns = Just 5
+          , rcMaxModelRetries = Just 1
+          , rcRetryBaseDelayMs = Just 25
+          }
+        eCfg <- loadRuntimeConfig path
+        loopLimits eCfg `shouldBe` LoopLimits 5 1 25
+
+    it "falls back to the compiled-in defaults when the keys are absent" $
+      withSystemTempDirectory "seal-limits-absent" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path defaultRuntimeConfig
+        eCfg <- loadRuntimeConfig path
+        loopLimits eCfg `shouldBe`
+          LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
+    it "falls back to the compiled-in defaults when the file does not load" $ do
+      -- A parse error is a Left; the limits must still be usable, exactly as
+      -- the turn engine treats an unreadable config.
+      let eCfg = Left ("parse error" :: T.Text)
+      loopLimits eCfg `shouldBe`
+        LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
+    it "clamps a max_turns below 1 the way the turn does" $ do
+      -- maxTurnsConfig clamps to 1; loopLimits must not sidestep that.
+      loopLimits (Right defaultRuntimeConfig { rcMaxTurns = Just 0 })
+        `shouldBe` LoopLimits 1 defaultMaxModelRetries defaultModelRetryBaseDelayMs
 
   describe "maxTurnsConfig" $ do
     it "defaults to 200 when max_turns is absent" $

@@ -6,9 +6,9 @@
 module Seal.Agent.Runtime.Delegation.WorkerSpec (spec) where
 
 import Control.Exception (SomeException, catch, throwIO)
-import Data.Aeson (object, withObject, (.:), (.:?))
+import Data.Aeson (Value (..), object, withObject, (.:), (.:?))
 import Data.Aeson.Types (parseMaybe)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Control.Monad (join)
 import Data.List (findIndex)
 import Data.Map.Strict qualified as Map
@@ -16,7 +16,7 @@ import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (getCurrentTime)
+import Data.Time (diffUTCTime, getCurrentTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -35,16 +35,20 @@ import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
 import Seal.Config.Machines (localMachineName, mkMachineName)
+import Seal.Config.File
+  ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionDir, sessionEntriesPath, sessionMetaPath )
-import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSystemSessionId)
+import Seal.Core.Types (ModelId (..), OpName (..), SessionId, ToolCallId (..), mkSystemSessionId)
 import Seal.Handles.AskReply (AskKind (..), newApprovalCache, noPromptReply)
 import Seal.Handles.Transcript (readEntries, withIndexedTranscript)
 import Seal.ISA.Opcode (Opcode (..), OpResult (..))
 import Seal.ISA.Registry (lookupOp, mkRegistry)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry, lookupOrCreateRepeatTrack)
 import Seal.Logging.Logger (testSealLogger)
-import Seal.Providers.Class (SomeProvider (..), ToolResultPart (..))
+import Seal.Providers.Class
+  ( CompletionResponse (..), ContentBlock (..), Provider (..), SomeProvider (..)
+  , StopReason (..), ToolResultPart (..), Usage (..) )
 import Seal.Security.Policy (AllowList (..), AutonomyLevel (..))
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store (saveSessionMeta)
@@ -66,6 +70,33 @@ import System.FilePath ((</>))
 
 agentStart :: OpName
 agentStart = OpName "AGENT_START"
+
+-- | A provider that pops one scripted response per call and counts the calls,
+-- so a test can assert how many model attempts a turn actually made. The
+-- count is the observable for @max_model_retries@: retries are loop-internal,
+-- but every retry is another @complete@.
+newtype CountingProvider = CountingProvider (IORef [CompletionResponse], IORef Int)
+
+instance Provider CountingProvider where
+  complete (CountingProvider (scriptRef, countRef)) _ = do
+    modifyIORef' countRef (+ 1)
+    let pop rs = case rs of
+          (r : rest) -> (rest, r)
+          []         -> ([], CompletionResponse [CbText "done"] StopEnd (Usage 0 0))
+    fmap Right (atomicModifyIORef' scriptRef pop)
+  listModels _ = pure (Right [])
+
+-- | One response that carries neither text nor a tool call: what the loop
+-- calls a degenerate response and retries.
+degenerateResponse :: CompletionResponse
+degenerateResponse = CompletionResponse [] StopEnd (Usage 0 0)
+
+-- | A response that asks for a tool call and never answers: a turn that will
+-- keep going until the loop's own budget stops it. The opcode need not exist
+-- in the child's registry — an unknown tool still consumes a turn.
+toolUseResponse :: Text -> CompletionResponse
+toolUseResponse tid =
+  CompletionResponse [CbToolUse (ToolCallId tid) agentStart Null] StopToolUse (Usage 0 0)
 
 spec :: Spec
 spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
@@ -166,7 +197,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
         let deps = deps0 { dwdOnEntry = writeIORef hookSidRef . Just }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -188,7 +219,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                 }
           hooks <- mkHooks
           _ <- mkDelegateWorker deps sampleAgentDef (mkSystemSessionId "child")
-                 (ChildTask "a1" "go" Nothing Nothing True Nothing) hooks
+                 (ChildTask "a1" "go" Nothing Nothing True Nothing Nothing) hooks
           reverse <$> readIORef seen
         child = mkSystemSessionId "child"
     it "tells when the run starts and that it completed" $
@@ -214,7 +245,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               }
             worker = mkDelegateWorker deps
             task = ChildTask (agentDefIdText (adId sampleAgentDef)) "continue the work"
-                             Nothing Nothing True Nothing
+                             Nothing Nothing True Nothing Nothing
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
@@ -237,7 +268,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               }
             worker = mkDelegateWorker deps
             task = ChildTask (agentDefIdText (adId sampleAgentDef)) "continue the work"
-                             Nothing Nothing False Nothing
+                             Nothing Nothing False Nothing Nothing
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
@@ -248,6 +279,93 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         cursor <- readEntryCursor broker childSid
         cursor `shouldBe` 0
 
+  describe "loop limits come from config, not from the worker (#160)" $ do
+    -- The bug: the worker built the child's AgentEnv from literals —
+    -- aeMaxTurns = 90, aeMaxModelRetries = 3, aeRetryBaseDelayMs = 1000 — so a
+    -- delegated session (AGENT_START child and AGENT_MANAGE handoff alike)
+    -- ignored config.toml, while a top-level turn honoured it
+    -- (TurnEngine.hs:909 feeding Env.hs:275). Each test below drives a REAL
+    -- child turn whose behaviour depends on the value, so reverting the fix
+    -- turns the test red. They assert what the child DID, never that a field
+    -- was assigned.
+
+    it "the child stops at the configured max_turns, not at 90" $
+      withSystemTempDirectory "seal-worker-maxturns" $ \tmp -> do
+        -- The child asks for a tool call on every response and never produces
+        -- a final answer, so the only thing that can end the turn is the turn
+        -- budget. A 2-turn budget stops it on the third iteration. (The
+        -- opcode is not in the child's registry, so each call returns an
+        -- error result — an error result still consumes a turn, which is what
+        -- this test is measuring.)
+        countRef <- newIORef 0
+        scriptRef <- newIORef (repeat (toolUseResponse "t1"))
+        deps0 <- mkDepsWithProvider tmp
+                 (SomeProvider (CountingProvider (scriptRef, countRef)))
+        let deps = deps0 { dwdMaxTurns = 2 }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing
+            childSid = mkSystemSessionId "child"
+        hooks <- mkHooks
+        outcome <- worker sampleAgentDef childSid task hooks
+        cwoExitReason outcome `shouldBe` CerMaxIterations
+        cwoSummary outcome `shouldSatisfy` maybe False
+          ("(stopped: reached the 2-turn limit" `T.isInfixOf`)
+
+    it "the child retries a failed model call only as many times as configured" $
+      withSystemTempDirectory "seal-worker-retries" $ \tmp -> do
+        -- Every response is degenerate, so each attempt is a retry until the
+        -- budget runs out. max_model_retries = 1 means two attempts total
+        -- (the first call plus one retry), not four (the old literal 3).
+        countRef <- newIORef 0
+        scriptRef <- newIORef (repeat degenerateResponse)
+        deps0 <- mkDepsWithProvider tmp
+                 (SomeProvider (CountingProvider (scriptRef, countRef)))
+        let deps = deps0 { dwdMaxModelRetries = 1, dwdRetryBaseDelayMs = 1 }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing
+            childSid = mkSystemSessionId "child"
+        hooks <- mkHooks
+        _ <- worker sampleAgentDef childSid task hooks
+        -- 1 initial call + 1 retry. The `repeat` script means a run that
+        -- honoured the old literal 3 would make 4 calls instead.
+        readIORef countRef `shouldReturn` 2
+
+    it "the child retry delay follows the configured base delay" $
+      withSystemTempDirectory "seal-worker-delay" $ \tmp -> do
+        -- One degenerate response, then a real answer: exactly one retry, so
+        -- the wall time is one backoff — base * 2^0, i.e. the base itself.
+        -- The assertion is bounded on BOTH sides so it pins the configured
+        -- value rather than merely "waited at all": 40ms sits far below the
+        -- old literal (1000ms) and far above the ~2ms the rest of the turn
+        -- costs. A one-sided "> 0.25s" would pass under the literal 1000 and
+        -- prove nothing, which is exactly what the mutation check catches.
+        countRef <- newIORef 0
+        scriptRef <- newIORef [degenerateResponse, CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+        deps0 <- mkDepsWithProvider tmp
+                 (SomeProvider (CountingProvider (scriptRef, countRef)))
+        let deps = deps0 { dwdMaxModelRetries = 3, dwdRetryBaseDelayMs = 40 }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing
+            childSid = mkSystemSessionId "child"
+        hooks <- mkHooks
+        start <- getCurrentTime
+        _ <- worker sampleAgentDef childSid task hooks
+        end <- getCurrentTime
+        readIORef countRef `shouldReturn` 2
+        let elapsed = realToFrac (diffUTCTime end start) :: Double
+        elapsed `shouldSatisfy` (> 0.030)
+        elapsed `shouldSatisfy` (< 0.500)
+
+    it "a child with the default deps still gets the compiled-in budget (no behaviour change when unconfigured)" $
+      withSystemTempDirectory "seal-worker-defaults" $ \tmp -> do
+        -- 'sampleWorkerDeps' carries the compiled-in defaults, which is what a
+        -- worker resolves an absent config.toml to. This pins that the plumbing
+        -- did not change the unconfigured behaviour.
+        deps <- sampleWorkerDeps tmp
+        dwdMaxTurns deps `shouldBe` defaultMaxTurns
+        dwdMaxModelRetries deps `shouldBe` defaultMaxModelRetries
+        dwdRetryBaseDelayMs deps `shouldBe` defaultModelRetryBaseDelayMs
+
   describe "mkDelegateWorker exit reason (WU-2 behavioral)" $ do
     it "normal completion reports CerCompleted with the final answer as summary" $ do
       withSystemTempDirectory "seal-worker-exit" $ \tmp -> do
@@ -255,7 +373,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         lineageRef <- newIORef Nothing
         deps <- mkWorkerDepsIO tmp anchorRef lineageRef
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
@@ -268,7 +386,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       withSystemTempDirectory "seal-worker-crash" $ \tmp -> do
         deps <- mkCrashingWorkerDepsIO tmp
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
@@ -311,7 +429,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         -- The worker may fail (no real provider round-trip is wired),
@@ -328,7 +446,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing True Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing True Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -360,7 +478,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -382,7 +500,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef lineageRef
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -504,9 +622,37 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       withSystemTempDirectory "seal-handoff-meta-noname" $ \tmp -> do
         let paths = samplePaths tmp
             childSid = mkSystemSessionId "handoff"
-        runHandoffWorkerWith (sampleAgentDef { adName = "   " }) tmp childSid Nothing
+        runHandoffWorkerWith (sampleAgentDef { adName = "   " }) tmp childSid Nothing Nothing
         mMeta <- readSessionMeta paths childSid
         fmap smAgentName mMeta `shouldBe` Just Nothing
+
+  describe "the handoff session's title (#160)" $ do
+    -- The caller is the only party that knows what the session is for, so
+    -- AGENT_MANAGE action=handoff takes an optional `description` and uses it
+    -- as the new session's title (smDescription). Absent, the session keeps
+    -- its previous name — the agent's. Titles must be 3-5 words and never name
+    -- the repository (the sidebar already shows the repo).
+
+    it "names the session from the task's description" $
+      withSystemTempDirectory "seal-handoff-title" $ \tmp -> do
+        let paths = samplePaths tmp
+            childSid = mkSystemSessionId "handoff"
+        saveSessionMeta paths (callerMeta (Just "https://a/b.git") (Just "main"))
+        runHandoffWorkerWith sampleAgentDef tmp childSid Nothing (Just "Setup repo step")
+        mMeta <- readSessionMeta paths childSid
+        fmap smDescription mMeta `shouldBe` Just (Just "Setup repo step")
+
+    it "leaves the session named after its agent when no description was given" $
+      withSystemTempDirectory "seal-handoff-notitle" $ \tmp -> do
+        let paths = samplePaths tmp
+            childSid = mkSystemSessionId "handoff"
+        saveSessionMeta paths (callerMeta (Just "https://a/b.git") (Just "main"))
+        runHandoffWorkerWith sampleAgentDef tmp childSid Nothing Nothing
+        mMeta <- readSessionMeta paths childSid
+        -- Today's behaviour: no title, so the UI falls back to the agent's
+        -- name (the agent is still bound and named).
+        fmap smDescription mMeta `shouldBe` Just Nothing
+        fmap smAgentName mMeta `shouldBe` Just (Just "test-agent")
 
   describe "handoffRepoRegistry" $ do
     it "always contains SETUP_REPO (a def allow-list cannot drop it)" $
@@ -672,8 +818,25 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
       -- (session-read hardening WU4).
     , dwdToolTimeout = defaultToolTimeoutConfig
     , dwdStreamTimeout = defaultStreamTimeoutConfig
+    -- The loop limits: the fixture uses the compiled-in defaults (a real
+    -- config.toml is not on this path), which is also what a worker given an
+    -- absent config resolves to. The config-plumbing tests override these.
+    , dwdMaxTurns = defaultMaxTurns
+    , dwdMaxModelRetries = defaultMaxModelRetries
+    , dwdRetryBaseDelayMs = defaultModelRetryBaseDelayMs
     , dwdTopLevel = False
     , dwdRunStarted = \_ -> pure (const (pure ()))
+    }
+
+-- | Worker deps whose child provider is the caller's — for the loop-limit
+-- tests, where what the child DOES (how many attempts it makes, what budget
+-- stops it) is the assertion. Everything else is the standard fixture.
+mkDepsWithProvider :: FilePath -> SomeProvider -> IO DelegationWorkerDeps
+mkDepsWithProvider tmp prov = do
+  deps <- sampleWorkerDeps tmp
+  pure deps
+    { dwdResolveProvider = \_def ->
+        pure (Right (prov, ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
     }
 
 -- | A minimal 'SealPaths' fixture rooted at @tmp@.
@@ -771,16 +934,17 @@ runDispatch paths sid seen result = do
 -- | Run the delegation worker in TOP-LEVEL (handoff) mode: own workdir
 -- (@ctIsolateWorkdir@) and the given explicit repo.
 runHandoffWorker :: FilePath -> SessionId -> Maybe RepoSpec -> IO ()
-runHandoffWorker = runHandoffWorkerWith sampleAgentDef
+runHandoffWorker tmp childSid mRepo =
+  runHandoffWorkerWith sampleAgentDef tmp childSid mRepo Nothing
 
-runHandoffWorkerWith :: AgentDef -> FilePath -> SessionId -> Maybe RepoSpec -> IO ()
-runHandoffWorkerWith agentDef tmp childSid mRepo = do
+runHandoffWorkerWith :: AgentDef -> FilePath -> SessionId -> Maybe RepoSpec -> Maybe Text -> IO ()
+runHandoffWorkerWith agentDef tmp childSid mRepo mTitle = do
   anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
   deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
   let deps = deps0 { dwdTopLevel = True }
       worker = mkDelegateWorker deps
       task = ChildTask (agentDefIdText (adId agentDef)) "continue the work"
-                       Nothing Nothing True mRepo
+                       Nothing Nothing True mRepo mTitle
   hooks <- mkHooks
   _ <- worker agentDef childSid task hooks
          `catch` \(_e :: SomeException) ->

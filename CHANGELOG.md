@@ -2,6 +2,34 @@
 
 ## 0.1.0.0 — unreleased
 
+* **Delegated sessions now honour `config.toml`.** An agent session you hand
+  off (or one an agent spawns) used to run on baked-in loop limits — 90 turns,
+  3 model retries, a 1-second first retry — no matter what the file said, so a
+  handoff given a long job died at 90 turns while the session that spawned it
+  kept going to `max_turns`. Children and handoffs now resolve `max_turns`,
+  `max_model_retries` and `model_retry_base_delay_ms` from the same config the
+  top-level turn uses.
+
+  **A handoff session can now be named when you start it.** `AGENT_MANAGE`
+  `action=handoff` takes an optional `description` — what the session is
+  working on, in 3–5 words — which becomes the new session's title in the
+  sidebar, the chat header and `/tab list`. Without it the session keeps its
+  previous name (its agent's), so nothing changes for callers that do not pass
+  one.
+
+  Why a per-call name instead of a config default: the caller is the only party
+  that knows what the session is *for*. A single global default would title
+  every handoff the same thing, which reads worse than the agent's name as soon
+  as there are three.
+
+  ```
+  AGENT_MANAGE action=handoff id=coder goal="..." description="Setup repo step"
+  ```
+
+  Delegated sessions still do not write a `seal.log` of their own (`aeLogPath`
+  is `Nothing` in the worker), so their per-turn diagnostics remain invisible;
+  that is unchanged here and is follow-up work, not a regression.
+
 * **Restarting `seal serve` no longer loses the enrollment code.** With no
   passkey registered, every start now mints and prints a fresh code, so the
   code is on the console at each startup instead of only on the first one.
