@@ -20,6 +20,7 @@
 -- #136; those tests now pass against the synchronous model.
 module Seal.Gateway.AgentIntegrationSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, forM)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as A
@@ -34,7 +35,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Control.Exception (bracket)
 import Seal.SourceControl.Repo (RepoCredential (..), srUrl)
-import System.Directory (listDirectory, createDirectoryIfMissing)
+import System.Directory (listDirectory, createDirectoryIfMissing, doesFileExist)
 import System.Environment (lookupEnv, setEnv)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
@@ -49,8 +50,8 @@ import Seal.Agent.Runtime.Delegation
   , defaultDelegationConfig, newSpawnPauseFlag )
 import Seal.Agent.Runtime.Registry (newAgentRuntime)
 import Seal.Config.File (DelegationFileConfig (..))
-import Seal.Config.Paths (SealPaths (..))
-import Seal.Core.Types (OpName (..), ToolCallId (..), mkSystemSessionId)
+import Seal.Config.Paths (SealPaths (..), sessionDir)
+import Seal.Core.Types (OpName (..), ToolCallId (..), mkSessionId, mkSystemSessionId)
 import Seal.ISA.Ops.Agent
 import Seal.ISA.Opcode (opAuthorize)
 import Seal.Providers.Class
@@ -65,6 +66,7 @@ spec = describe "Seal.Gateway.AgentIntegration" $ do
   orchestrationGroupSpec
   w3CatalogSpec
   w2GateSpec
+  configLimitSpec
   concurrentSubagentSpec
   preambleConsistencySpec
 
@@ -661,6 +663,51 @@ concurrentSubagentSpec = describe "concurrent subagent (batch AGENT_START, real 
       -- 1 result line, "running" (async return — not the completion summary)
       startText `shouldSatisfy` ("running" `T.isInfixOf`)
       isErrorOf (firstResult startResults) `shouldBe` False
+
+-- ---------------------------------------------------------------------------
+-- #160: a delegated session's loop limits come from config.toml
+-- ---------------------------------------------------------------------------
+
+-- | Run a test whose config.toml carries the given @max_turns@ BEFORE boot,
+-- and whose spawned child gets its own never-finishing provider. This is the
+-- only path that exercises 'TurnEngine.buildWorker' threading the resolved
+-- config into the child's 'AgentEnv'; the worker specs start downstream of it.
+runConfigLimitTest :: Maybe Int -> (ApiTestEnv -> IO ()) -> Spec
+runConfigLimitTest mMaxTurns =
+  runApiTestOpts Nothing defaultApiTestOptions
+    { atoChildOnlyProvider = True
+    , atoMaxTurnsConfig = mMaxTurns
+    }
+
+configLimitSpec :: Spec
+configLimitSpec = describe "#160 a delegated session's turn budget comes from config.toml" $ do
+  describe "a child spawned through the real worker stops at the configured max_turns" $
+    runConfigLimitTest (Just 6) $ \env -> do
+      sid <- callApiNewTab env "ollama" "llama3.2"
+      setScript env
+        [ -- The parent spends 2 of its 6 turns, then the child runs forever.
+          toolUseTurn "p1" (OpName "AGENT_DEF_WRITE") (writeArgsFor "a-lim" "Lim")
+        , -- The parent spawns it. From here the child runs a REAL turn on its
+          -- own provider: it asks for a tool call and would keep going
+          -- forever, so only its own turn budget can end it.
+          toolUseTurn "p2" (OpName "AGENT_START")
+            (A.object ["id" .= ("a-lim" :: Text), "goal" .= ("keep going" :: Text)])
+        , doneTurn
+        ]
+      _ <- sendMsgToSession env sid "spawn a child and let it run"
+      -- The child's completion is appended to the parent's sidecar and carries
+      -- the child's summary — the stop text its budget produced. Poll, because
+      -- the child runs on a forked thread.
+      let sidT = case mkSessionId sid of
+                   Right s -> s
+                   Left e  -> error ("bad sid: " <> show e)
+          sidecar = sessionDir (atePaths env) sidT </> "agent-completions.jsonl"
+      found <- waitForFile 200 (doesFileExist sidecar)
+      found `shouldBe` True
+      contents <- readFile sidecar
+      -- The configured budget, not the old literal 90.
+      T.pack contents `shouldSatisfy` ("6-turn limit" `T.isInfixOf`)
+      T.pack contents `shouldNotSatisfy` ("90-turn limit" `T.isInfixOf`)
 
 -- ---------------------------------------------------------------------------
 -- Test runners
@@ -1340,3 +1387,11 @@ listToMaybe' (x:_) = Just x
 firstResult :: HasCallStack => [a] -> a
 firstResult []    = error "firstResult: empty list (caller should have asserted length first)"
 firstResult (x:_) = x
+
+-- | Poll for a file to appear (a forked writer creates it), up to the given
+-- number of 25ms attempts.
+waitForFile :: Int -> IO Bool -> IO Bool
+waitForFile 0 _ = pure False
+waitForFile n act = do
+  ok <- act
+  if ok then pure True else threadDelay 25000 >> waitForFile (n - 1) act

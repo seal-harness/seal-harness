@@ -298,6 +298,24 @@ data DelegationWorkerDeps = DelegationWorkerDeps
     -- becomes @sessions\/\<sid\>@ (visible to @SESSION_LIST@), the
     -- metadata has @smParent = Nothing@, the lineage is @[sid]@ only,
     -- and the delegation depth is 0.
+  , dwdMaxTurns :: Int
+    -- ^ The child's per-run iteration budget, resolved from @config.toml@
+    -- @max_turns@ exactly as a top-level session's is
+    -- (@Seal.Config.File.maxTurnsConfig@; absent ⇒ 200).
+    --
+    -- Threaded rather than read here: 'Env' carries no config (only a log
+    -- level and a logger), and re-reading the file inside the worker would
+    -- give the child a different config from the parent's turn. Before this
+    -- field existed the worker hard-coded 90, so every delegated session died
+    -- at 90 turns no matter what the operator had configured.
+  , dwdMaxModelRetries :: Int
+    -- ^ How many times the child's loop retries a failed model call before
+    -- the turn gives up (@max_model_retries@; absent ⇒ 3) — the same
+    -- resolution the parent turn uses.
+  , dwdRetryBaseDelayMs :: Int
+    -- ^ The child's first-retry delay in milliseconds
+    -- (@model_retry_base_delay_ms@; absent ⇒ 1000), doubling per attempt.
+    -- Same resolution as the parent turn's.
   , dwdRunStarted :: SessionId -> IO (Bool -> IO ())
     -- ^ Called when a top-level session's run starts (its meta is saved, its
     -- checkout and turn follow): shows the session as working. The returned
@@ -358,7 +376,8 @@ mkDelegateWorker deps agentDef childSid task hooks = do
         -- repo it carries (explicit @ctRepoUrl@ else the caller's).
         mRepo <- if topLevel
                    then writeHandoffMeta deps childSid agentDef (ctRepo task)
-                   else writeChildMeta deps childSid >> pure Nothing
+                                            (ctDescription task)
+                   else writeChildMeta deps childSid (ctDescription task) >> pure Nothing
         -- WU-2: the terminal reason is structural. The catch handler
         -- records a crash reason here — never into summaryRef, which is
         -- reserved for genuine final answers (the pre-WU-2 conflation a
@@ -423,15 +442,15 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                 , aeUIOEnv     = childUioEnv
                 , aeCaps       = capturingCaps
                 , aeSession    = childSid
-                , aeMaxTurns   = 90
+                , aeMaxTurns   = dwdMaxTurns deps
                 , aeChannel    = dwdChannel deps
                 , aeMessageSource = Nothing
                 , aeAutonomy   = dwdAutonomy deps
                 , aeApprovals  = dwdApprovals deps
                 , aeDebugRequestsPath = Nothing
                     , aeDebugResponsePath = Nothing
-                    , aeMaxModelRetries = 3
-                    , aeRetryBaseDelayMs = 1000
+                    , aeMaxModelRetries = dwdMaxModelRetries deps
+                    , aeRetryBaseDelayMs = dwdRetryBaseDelayMs deps
                 , aeOnEntry    = dwdOnEntry deps childSid
                 , aeOnUserMessage = Nothing
                 , aeOnStop     = childEnvOnStop
@@ -501,6 +520,7 @@ resolveExitReason summary fanoutDone terminalReason = fromMaybe fallback classif
           Just kind -> Just (kindToReason kind)
           Nothing  -> Nothing
         Nothing -> Nothing
+
 -- | Write a minimal 'SessionMeta' for a spawned child session into its
 -- child dir (@\<parent\>\/agents\/\<child\>\/session.json@): the child's
 -- own id, the parent's provider/model (the audit trail records what the
@@ -508,8 +528,11 @@ resolveExitReason summary fanoutDone terminalReason = fromMaybe fallback classif
 -- spawning parent. Unreadable parent meta falls back to @\"unknown\"@.
 -- Idempotent — overwrites harmlessly. The child meta never appears in
 -- 'Seal.Session.Store.listSessions' (which scans only top-level dirs).
-writeChildMeta :: DelegationWorkerDeps -> SessionId -> IO ()
-writeChildMeta deps childSid = do
+-- 'smDescription' is the caller's one-line name for the session
+-- ('ctDescription'), so a handoff session is titled by the work it does
+-- rather than by its agent's name.
+writeChildMeta :: DelegationWorkerDeps -> SessionId -> Maybe Text -> IO ()
+writeChildMeta deps childSid mDescription = do
   mParent <- loadParentMeta deps
   now <- getCurrentTime
   let (provider, model) = case mParent of
@@ -524,7 +547,7 @@ writeChildMeta deps childSid = do
     , smAgent = Nothing
     , smSystemOverride = Nothing
     , smAgentName = Nothing
-    , smDescription = Nothing
+    , smDescription = mDescription
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
     ,smMachine    = Nothing
@@ -639,10 +662,17 @@ dispatchHandoffRepo h reg uioEnv toolTimeout abortFlag repo mChannel = do
 -- no task repo at all). The handoff session IS visible to
 -- 'Seal.Session.Store.listSessions' (it's a top-level dir, not nested under
 -- @agents\/@). Returns the effective checkout, which the caller dispatches.
+--
+-- The session's title is the caller's one-line name for the work
+-- ('ctDescription'), falling back to 'Nothing' — the previous behaviour, where
+-- the sidebar and the chat header name the session after its agent. The caller
+-- is the only party that knows what the session is for, which is why the name
+-- is an input rather than a config default: a single global default would give
+-- every handoff session the same title.
 writeHandoffMeta
-  :: DelegationWorkerDeps -> SessionId -> AgentDef -> Maybe RepoSpec
+  :: DelegationWorkerDeps -> SessionId -> AgentDef -> Maybe RepoSpec -> Maybe Text
   -> IO (Maybe RepoSpec)
-writeHandoffMeta deps childSid agentDef taskRepo = do
+writeHandoffMeta deps childSid agentDef taskRepo mDescription = do
   mParent <- loadParentMeta deps
   now <- getCurrentTime
   let (provider, model) = case mParent of
@@ -664,7 +694,7 @@ writeHandoffMeta deps childSid agentDef taskRepo = do
     , smAgent = Just (adId agentDef)
     , smSystemOverride = Nothing
     , smAgentName = agentName
-    , smDescription = Nothing
+    , smDescription = mDescription
     , smSealFrontMatter = True
     , smRepoUrl = rsUrl <$> repo
     , smMachine = handoffMachine mParent mDefault
