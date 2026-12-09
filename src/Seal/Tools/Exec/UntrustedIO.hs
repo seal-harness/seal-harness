@@ -260,6 +260,9 @@ renderExecError = \case
   ExecLocalNotPermittedForUntrusted -> "local execution not permitted for untrusted opcodes in this configuration"
   ExecRemoteRequired -> "remote execution is required but no remote SSH backend is configured"
   ExecRemoteUnreachable -> "SSH connection to the remote execution host failed (unreachable or authentication failed)"
+  -- Naming the distinction for the model too: "the key was refused" is
+  -- actionable, "unreachable" sends it chasing the wrong thing.
+  ExecAuthFailed why -> "the remote host refused our credentials: " <> why
   ExecHostKeyMismatch -> "REMOTE HOST KEY MISMATCH — the remote host's key has changed. This is a hard security failure; never bypassed."
   ExecHostKeyUnknown -> "the remote host's key is not in known_hosts. Add it manually or use host-key adoption."
   ExecNotImplemented -> "the execution backend is not available (not implemented)"
@@ -649,6 +652,11 @@ secretEnvKeys = Set.fromList
   , "GITHUB_TOKEN"
   , "GIT_CONFIG_PARAMETERS"
   , "http.extraHeader"
+  -- The machine-key passphrase, exported for SSH_ASKPASS. It must never appear
+  -- in a rendered command line: the helper reads it from the child's
+  -- environment, and 'redactEnv' is what keeps it out of any log written from
+  -- here.
+  , "SEAL_ASKPASS_SECRET"
   ]
 
 -- | True if the env extras contain any key in 'secretEnvKeys'. When True,

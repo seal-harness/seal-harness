@@ -13,14 +13,13 @@
 -- typing the result is that the caller can report it honestly rather than
 -- collapsing everything into "failed":
 --
---   * 'MrHostKeyUnknown' — the host answered, but its key is not pinned yet.
---     This is the state a brand-new machine is in, and it is what the human
---     must resolve before anything else can happen.
---   * 'MrAuthFailed' — the host key is pinned and trusted, but the machine
---     rejected our key. Distinguishing this from 'MrUnreachable' is the whole
---     reason a connection test is worth having: it says "the key Seal has is
---     not in that machine's authorized_keys", which is an actionable sentence.
---   * 'MrUnreachable' — nothing answered at all.
+--   * the host answered but its key is not pinned yet. This is the state a
+--     brand-new machine is in, and it is what the human must resolve first.
+--   * a rejected key — the machine answered and refused our key, which says the
+--     key Seal has is not in that machine's @authorized_keys@;
+--   * unreachable — nothing answered at all.
+--
+-- Those three are different operator actions, so they are different sentences.
 --
 -- == Operating system
 --
@@ -46,7 +45,8 @@ import Data.Text qualified as T
 
 import Seal.Tools.Exec.HostKeyAdoption (PinLookup (..), queryPinnedHost)
 import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
-import Seal.Tools.Exec.Types (SshConfig (..), getSshHost, getSshUser)
+import Seal.Tools.Exec.Types
+  ( ExecError (..), SshConfig (..), getSshHost, getSshUser )
 import Seal.Tools.Args (mkShellCommand)
 
 -- | The operating system a machine is running, as far as the harness needs to
@@ -177,20 +177,47 @@ probeMachineConnection runner cfg = do
     LookupFailed -> runProbe
   where
     runProbe = do
-      mOs <- probeOperatingSystem runner cfg
-      case mOs of
-        Just o  -> pure ConnectionTest { ctOk = True, ctOs = Just o, ctFailure = Nothing }
-        -- No answer. Distinguish "wrong key" from "nothing there" when ssh
-        -- told us which, because the operator's next action differs entirely.
-        Nothing -> pure ConnectionTest
+      res <- runProbeCommand
+      case res of
+        Right out -> case parseOsProbe out of
+          Just o  -> pure ConnectionTest { ctOk = True, ctOs = Just o, ctFailure = Nothing }
+          -- A command ran but said nothing we could read. The machine is
+          -- reachable, so this is not a connection failure; say what happened.
+          Nothing -> pure ConnectionTest
+            { ctOk = True, ctOs = Nothing, ctFailure = Nothing }
+        Left err -> pure ConnectionTest
           { ctOk = False
           , ctOs = Nothing
-          , ctFailure = Just ("could not run a command on " <> destination cfg
-              <> ". Either the machine is unreachable, or the key Seal has for it "
-              <> "is not in that machine's authorized_keys.")
+          , ctFailure = Just (explain err)
           }
 
-    destination c = getSshUser (scUser c) <> "@" <> getSshHost (scHost c)
+    runProbeCommand =
+      case mkShellCommand probeCommand of
+        Left e    -> pure (Left (ExecNotImplementedReason e))
+        Right cmd -> runRemoteShell runner cfg cmd
+
+    -- ssh's own reason, when we have it. This is the sentence the operator
+    -- actually needs: "Permission denied (publickey)" says the host is up and
+    -- the key is wrong, which is a completely different action from "the
+    -- network is down".
+    explain = \case
+      ExecAuthFailed why ->
+        "the machine answered but refused Seal's key (" <> why <> "). The public "
+          <> "half of this key must be in " <> destination <> "'s authorized_keys."
+      ExecHostKeyUnknown ->
+        "the host key of " <> getSshHost (scHost cfg) <> " is not confirmed yet, so "
+          <> "Seal will not trust it. Open a session on this machine once to "
+          <> "compare and pin its fingerprint."
+      ExecHostKeyMismatch ->
+        "the host key of " <> getSshHost (scHost cfg) <> " has changed since it was "
+          <> "pinned. Seal will not connect: this is the signature of a "
+          <> "man-in-the-middle, or of a machine that was rebuilt."
+      ExecRemoteUnreachable ->
+        "could not reach " <> destination <> ". Nothing answered on port "
+          <> T.pack (show (scPort cfg)) <> "."
+      other -> "the connection test failed: " <> T.pack (show other)
+
+    destination = getSshUser (scUser cfg) <> "@" <> getSshHost (scHost cfg)
 
     unpinnedMessage c =
       "the host key of " <> getSshHost (scHost c) <> " is not confirmed yet, so Seal "

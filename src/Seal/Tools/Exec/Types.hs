@@ -239,6 +239,15 @@ data ExecError
   | ExecRemoteUnreachable         -- ^ SSH connect failed (not a host-key mismatch)
   | ExecHostKeyMismatch           -- ^ hard security failure; never bypassed
   | ExecHostKeyUnknown            -- ^ no host key in known_hosts (TOFU adoption candidate)
+  | ExecAuthFailed Text
+    -- ^ ssh reached the machine and it refused our credentials. Carries the
+    -- sanitised reason ssh gave ("Permission denied (publickey)"), because that
+    -- sentence is the whole diagnosis: it says the host is up, the network is
+    -- fine, and the key it was offered is not in that machine's authorized_keys.
+    --
+    -- Distinct from 'ExecRemoteUnreachable' on purpose. Both arrive as ssh exit
+    -- 255, and collapsing them reported a rejected key as "unreachable", which
+    -- sent the operator to look at the network when the problem was the key.
   | ExecNotImplemented            -- ^ the backend is stubbed (e.g. TbContainer, TbTmux-as-tool-call)
   | ExecNotImplementedReason Text -- ^ the backend is stubbed with a specific reason
   deriving stock (Eq, Show)

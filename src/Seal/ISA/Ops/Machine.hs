@@ -187,6 +187,9 @@ execErrorToMachineError name = \case
   ExecHostKeyMismatch            -> MachineHostKeyChanged name
   ExecHostKeyUnknown             -> MachineUnreachable name UrHostKeyUnknown
   ExecRemoteUnreachable          -> MachineUnreachable name UrConnectFailed
+  -- Content-free for the model: it may not see ssh's stderr, which can name
+  -- paths and users. The operator-facing renderer keeps the detail.
+  ExecAuthFailed _               -> MachineUnreachable name UrAuthRejected
   ExecRemoteRequired             -> MachineUnreachable name UrConnectFailed
   ExecNotAllowed                 -> MachineUnreachable name UrConnectFailed
   ExecLocalNotPermittedForUntrusted -> MachineNotPermitted name

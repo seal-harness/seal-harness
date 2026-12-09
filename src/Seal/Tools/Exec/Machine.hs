@@ -121,6 +121,9 @@ data UnusableReason
 -- free-text reason would be the drift hazard typed payloads exist to kill.
 data UnreachableReason
   = UrConnectFailed
+  | UrAuthRejected
+    -- ^ The host answered and refused our key. Separate from a connect
+    -- failure: the fix is on the key, not the network.
   | UrBootstrapFailed
   | UrHostKeyUnknown
   | UrSelfKeyRefused
@@ -131,6 +134,7 @@ data UnreachableReason
 renderUnreachableReason :: UnreachableReason -> Text
 renderUnreachableReason = \case
   UrConnectFailed        -> "could not connect"
+  UrAuthRejected         -> "the machine refused our SSH key"
   UrBootstrapFailed      -> "could not prepare the workspace"
   UrHostKeyUnknown       -> "its host key is not confirmed. Confirm it from an interactive session"
   UrSelfKeyRefused       -> "its host key is this machine's own key"

@@ -66,11 +66,14 @@ import Seal.Tools.Exec.Machine
   , mkMachineRouting
   , resolveRegistryTarget, seedRouting )
 #endif
+import Katip qualified as K (ls)
+import Katip (Severity (..))
+import Seal.Logging.Global (globalLogIO)
 import Seal.Tools.Exec.Remote
   (RemoteRunner (..), mkRealRemoteRunner, runRemoteShell)
 import Seal.Tools.Args (mkShellCommand)
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), getRemotePath, mkVaultKeyName, mkRemotePath )
+  ( SshConfig (..), getRemotePath, keyFilePath, mkVaultKeyName, mkRemotePath )
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Seal.Tools.Exec.UIO.Internal
   ( UIOEnv (..), mkLocalUntrustedIO, mkTestUIOEnv, mkTestUIOEnvWith )
@@ -619,7 +622,15 @@ withMachineKeyRunner paths mVault sshCfg runner =
     (Just vaultKey, Just vh) -> do
       ePass <- vhGet vh vaultKey
       case ePass of
-        Left _ -> pure runner
+        -- A key that needs a passphrase but has none stored is a silent
+        -- dead end: ssh will fail with "incorrect passphrase" and nothing
+        -- anywhere says the vault lacks the entry. Say it, by key name (a
+        -- vault key name is not a secret) and without the path.
+        Left _ -> do
+          globalLogIO WarningS (K.ls
+            ("[machine key] no stored passphrase under \"" <> vaultKey
+               <> "\"; ssh will be unable to decrypt this machine's key"))
+          pure runner
         Right bytes -> do
           let passphrase = TE.decodeUtf8Lenient bytes
               helper = machineKeysDir paths </> "askpass"
@@ -629,6 +640,12 @@ withMachineKeyRunner paths mVault sshCfg runner =
               -- had (PATH, HOME, and any caller-supplied extras).
               withOverrides extra = extra ++ overrides
           writeMachineAskpassHelper helper
+          -- Diagnosis without leaking anything: which key, and whether a
+          -- passphrase was found for it. Deliberately NOT the passphrase, not
+          -- its length, and not the helper's contents.
+          globalLogIO NoticeS (K.ls
+            ("[machine key] " <> T.pack (fromMaybe "?" (keyFilePath (scKey sshCfg)))
+               <> " -> askpass armed"))
           -- Every entry point must carry the secret, not just the one that
           -- already took an env list: the workdir bootstrap, the file explorer,
           -- the discovery probe and the remote file writes reach ssh through
@@ -648,4 +665,12 @@ withMachineKeyRunner paths mVault sshCfg runner =
                 , runRemoteStream = runRemoteStream runner
                 }
           pure wrapped
-    _ -> pure runner
+    -- No key at all, or a keyfile that needs no passphrase: nothing to arm.
+    (Nothing, _) -> pure runner
+    -- A key is configured but the vault is closed. ssh will fail and the
+    -- reason is not visible anywhere, so name the condition.
+    (Just vaultKey, Nothing) -> do
+      globalLogIO WarningS (K.ls
+        ("[machine key] a key is configured but the vault is closed, so the "
+           <> "passphrase under \"" <> vaultKey <> "\" cannot be read"))
+      pure runner

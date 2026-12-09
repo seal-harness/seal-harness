@@ -1,8 +1,9 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The connection test and OS discovery.
+-- | The connection test, OS discovery, and how an ssh failure is classified.
 --
 -- The properties worth pinning are the /distinctions/: an unpinned host key is
--- not "unreachable", and "nothing answered" is not "the key was rejected". Those
+-- not "unreachable", and "the key was rejected" is not "nothing answered". Those
 -- are the sentences the operator acts on, so a regression that collapsed them
 -- would still pass a test that only asserted "failed".
 module Seal.Tools.Exec.MachineProbeSpec (spec) where
@@ -13,15 +14,13 @@ import Test.Hspec
 import Seal.Tools.Exec.MachineProbe
   ( MachineOs (..), ctFailure, ctOk, osText, parseOsProbe, probeCommand
   , probeMachineConnection, probeOperatingSystem )
-import Seal.Tools.Exec.Remote (mkFakeRemoteRunner)
+import Seal.Tools.Exec.Remote (classifySshFailure, mkFakeRemoteRunner, sanitiseSshReason)
 import Seal.Tools.Exec.Types
   ( ExecError (..), MachineKey (..), SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
 
 spec :: Spec
-spec = describe "Seal.Tools.Exec.MachineProbe" $ do
-
+spec = do
   describe "parseOsProbe" $ do
-
     it "reads Darwin as macOS" $
       parseOsProbe "os=Darwin\narch=arm64\nrelease=25.0.0\ndistro=" `shouldBe` Just OsDarwin
 
@@ -41,11 +40,10 @@ spec = describe "Seal.Tools.Exec.MachineProbe" $ do
       parseOsProbe "\n  os = Darwin \n\n" `shouldBe` Just OsDarwin
 
     it "round-trips through osText" $
-      map (\o -> parseOsProbe ("os=" <> osText o) ) [OsLinux, OsDarwin, OsOther "SunOS"]
+      map (\o -> parseOsProbe ("os=" <> osText o)) [OsLinux, OsDarwin, OsOther "SunOS"]
         `shouldBe` map Just [OsLinux, OsDarwin, OsOther "SunOS"]
 
   describe "probeCommand" $ do
-
     it "asks a POSIX shell only, with no bashisms or GNU-only flags" $ do
       -- A probe that needs bash cannot be the first thing run on an unknown
       -- machine. These are the constructs that would break on a slim image.
@@ -59,31 +57,77 @@ spec = describe "Seal.Tools.Exec.MachineProbe" $ do
       probeCommand `shouldSatisfy` T.isInfixOf "2>/dev/null"
 
   describe "probeOperatingSystem" $ do
-
     it "reports the OS a machine answers with" $ do
-      let cfg = sshCfg { scKnownHosts = "/tmp/does-not-matter" }
-      mOs <- probeOperatingSystem (mkFakeRemoteRunner (Right "os=Linux\narch=aarch64\n")) cfg
+      mOs <- probeOperatingSystem (mkFakeRemoteRunner (Right "os=Linux\narch=aarch64\n")) sshCfg
       mOs `shouldBe` Just OsLinux
 
     it "is Nothing when the machine does not answer, never a guess" $ do
-      let cfg = sshCfg { scKnownHosts = "/tmp/does-not-matter" }
-      mOs <- probeOperatingSystem (mkFakeRemoteRunner (Left ExecRemoteUnreachable)) cfg
+      mOs <- probeOperatingSystem (mkFakeRemoteRunner (Left ExecRemoteUnreachable)) sshCfg
       mOs `shouldBe` Nothing
 
     it "is Nothing when the answer is unreadable" $ do
-      let cfg = sshCfg { scKnownHosts = "/tmp/does-not-matter" }
-      mOs <- probeOperatingSystem (mkFakeRemoteRunner (Right "command not found")) cfg
+      mOs <- probeOperatingSystem (mkFakeRemoteRunner (Right "command not found")) sshCfg
       mOs `shouldBe` Nothing
 
   describe "probeMachineConnection" $ do
-
-    -- The distinctions the operator acts on. An unpinned host is not an
-    -- unreachable machine, and saying so is the reason to have a test at all.
     it "reports an unconfirmed host key as such, not as unreachable" $ do
-      let cfg = sshCfg { scKnownHosts = "/tmp/seal-probe-spec-no-such-file" }
-      test <- probeMachineConnection (mkFakeRemoteRunner (Right "os=Linux\n")) cfg
+      test <- probeMachineConnection (mkFakeRemoteRunner (Right "os=Linux\n")) unpinnedCfg
       ctOk test `shouldBe` False
       ctFailure test `shouldSatisfy` maybe False (T.isInfixOf "host key")
+
+  -- ssh exit 255 means "ssh itself failed", for every reason. Collapsing them
+  -- into one error told the operator to check the network when the key was the
+  -- problem, which is exactly the confusion this feature exists to remove.
+  describe "classifySshFailure" $ do
+    it "names a rejected key as an auth failure, keeping ssh's reason" $
+      classifySshFailure "agent@host: Permission denied (publickey)."
+        `shouldBe` ExecAuthFailed "agent@host: Permission denied (publickey)."
+
+    -- The exact #424 symptom: a named key competing with the agent and the
+    -- defaults until ssh gave up.
+    it "recognises exhausting the authentication attempts" $
+      classifySshFailure "Received disconnect: Too many authentication failures"
+        `shouldSatisfy` \case ExecAuthFailed _ -> True; _ -> False
+
+    it "still distinguishes an unknown host key" $
+      classifySshFailure "Host key verification failed."
+        `shouldBe` ExecHostKeyUnknown
+
+    it "still refuses a changed host key" $
+      classifySshFailure "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"
+        `shouldBe` ExecHostKeyMismatch
+
+    it "reports a genuine transport failure as unreachable" $
+      classifySshFailure "ssh: connect to host b.example.com port 22: Connection refused"
+        `shouldBe` ExecRemoteUnreachable
+
+    it "reports a DNS failure as unreachable" $
+      classifySshFailure "ssh: Could not resolve hostname nope.invalid"
+        `shouldBe` ExecRemoteUnreachable
+
+  describe "sanitiseSshReason" $ do
+    it "keeps the first meaningful line only" $
+      sanitiseSshReason "line one: Permission denied\nline two\nline three"
+        `shouldBe` "line one: Permission denied"
+
+    -- ssh prints an '@@@@@' banner before some messages; keeping it would make
+    -- every log line start with the same meaningless row.
+    it "skips the banner art" $
+      sanitiseSshReason "@@@@@@@@@@@@@@@@@\nWARNING: something\nreal reason here"
+        `shouldBe` "real reason here"
+
+    it "bounds the length so one bad line cannot flood the log" $
+      T.length (sanitiseSshReason (T.replicate 5000 "x")) `shouldSatisfy` (<= 300)
+
+    -- The passphrase travels in the child's environment on this path; a helper
+    -- that echoed it would put it in ssh's stderr, and from there into a log.
+    it "redacts anything shaped like key material" $ do
+      let line = sanitiseSshReason "bad key AAAAB3NzaC1yc2EAAAADAQABAAABgQ+/abcdefghijklmnop"
+      line `shouldSatisfy` T.isInfixOf "<redacted>"
+      line `shouldSatisfy` not . T.isInfixOf "AAAAB3NzaC1yc2E"
+
+    it "never returns empty, so a log line is never blank" $
+      sanitiseSshReason "" `shouldSatisfy` (not . T.null)
 
 sshCfg :: SshConfig
 sshCfg = SshConfig
@@ -94,3 +138,8 @@ sshCfg = SshConfig
   , scKnownHosts = "/tmp/seal-probe-spec-known-hosts"
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/ws")
   }
+
+-- | The same machine, but pointed at a known-hosts file that does not exist, so
+-- the host key reads as unpinned.
+unpinnedCfg :: SshConfig
+unpinnedCfg = sshCfg { scKnownHosts = "/tmp/seal-probe-spec-no-such-file" }

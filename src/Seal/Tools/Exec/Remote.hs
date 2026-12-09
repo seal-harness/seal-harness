@@ -33,6 +33,8 @@
 -- connection. The socket directory is private (mode 0700) under @~/.seal/@.
 module Seal.Tools.Exec.Remote
   ( sshExecArgv
+  , classifySshFailure
+  , sanitiseSshReason
   , sshExecArgvForwarding
   , runRemoteShell
   , runRemoteShellForwarding
@@ -278,19 +280,14 @@ mkRealRemoteRunner = RemoteRunner
           logRemoteResult (Left ExecRemoteUnreachable)
           pure (Left ExecRemoteUnreachable)  -- launch fail = unreachable
         Right (ExitSuccess, out, _) -> pure (Right out)
-        Right (ExitFailure 255, _, err)
-          | "REMOTE HOST IDENTIFICATION HAS CHANGED" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyMismatch)
-                  pure (Left ExecHostKeyMismatch)
-          | "has changed and you have requested strict checking" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyMismatch)
-                  pure (Left ExecHostKeyMismatch)
-          | "Host key verification failed" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyUnknown)
-                  pure (Left ExecHostKeyUnknown)
-          | otherwise
-            -> do logRemoteResult (Left ExecRemoteUnreachable)
-                  pure (Left ExecRemoteUnreachable)  -- 255 + not host-key = transport/auth failure
+        Right (ExitFailure 255, _, err) -> do
+          -- 255 is ssh itself failing, for any reason. Classify it rather than
+          -- collapsing every case to "unreachable"; the old behaviour is why a
+          -- rejected key looked identical to a dead network.
+          let classified = classifySshFailure err
+          globalLogIO DebugS (K.ls (T.pack (show argv) <> " -> " <> T.pack (show classified)))
+          logRemoteResult (Left classified)
+          pure (Left classified)
         Right (ExitFailure 127, _, _) -> do
           logRemoteResult (Left ExecRemoteUnreachable)
           pure (Left ExecRemoteUnreachable)  -- ssh not on PATH
@@ -391,6 +388,65 @@ mkRealRemoteRunner = RemoteRunner
           pure (Left ExecRemoteUnreachable)
         Right (ExitFailure _, _, _) ->
           pure (Left ExecRemoteUnreachable)
+
+-- | Classify a failed @ssh@ (exit 255) into an 'ExecError' that names what
+-- actually went wrong, keeping ssh's own sentence.
+--
+-- Why this exists: @ssh@ uses 255 for *every* failure of its own — DNS, refused
+-- connection, timeout, unknown host key, and a rejected key. Collapsing them to
+-- "unreachable" told the operator to check the network when the machine was
+-- fine and the key was not in its @authorized_keys@. That is precisely the
+-- confusion #424 was filed about, reproduced in the error message itself.
+--
+-- The returned 'Text' is ssh's reason, sanitised by 'sanitiseSshReason': first
+-- line only, bounded, and with anything shaped like a secret removed. It is for
+-- a log and for the operator; it never reaches the model (see
+-- 'Seal.ISA.Ops.Machine.execErrorToMachineError').
+classifySshFailure :: Text -> ExecError
+classifySshFailure err
+  | "Host key verification failed" `T.isInfixOf` err = ExecHostKeyUnknown
+  | any (`T.isInfixOf` err)
+      [ "REMOTE HOST IDENTIFICATION HAS CHANGED"
+      , "has changed and you have requested strict checking" ] = ExecHostKeyMismatch
+  -- A rejected key. ssh says "Permission denied (publickey)" or, when it tried
+  -- too many, "Too many authentication failures" — the latter being the exact
+  -- symptom of offering a named key alongside the agent and five defaults.
+  | any (`T.isInfixOf` err)
+      [ "Permission denied"
+      , "Too many authentication failures"
+      , "no mutual signature algorithm"
+      ] = ExecAuthFailed (sanitiseSshReason err)
+  -- Everything else really is a transport problem.
+  | otherwise = ExecRemoteUnreachable
+
+-- | Reduce ssh's stderr to one bounded, safe line.
+--
+-- ssh's stderr can echo the @-i@ path, the user, and (with a misconfigured
+-- helper) a passphrase. What is wanted for diagnosis is the reason, not the
+-- material, so this keeps the first meaningful line and redacts any token that
+-- could be a secret.
+sanitiseSshReason :: Text -> Text
+sanitiseSshReason raw =
+  let ls = [ T.strip l | l <- T.lines raw, not (T.null (T.strip l)) ]
+      -- Skip ssh's banner art ("@@@@@@@", "WARNING: ...").
+      meaningful = [ l | l <- ls, not (T.all (== '@') l), not ("WARNING:" `T.isPrefixOf` l) ]
+      first = case meaningful of
+                (l : _) -> l
+                []      -> "ssh failed without a message"
+  in redactLikelySecrets (T.take 300 first)
+
+-- | Last-ditch redaction of anything that looks like secret material in a log
+-- line. 'redactEnv' handles known variable NAMES; this handles a value that
+-- arrived inside a message.
+redactLikelySecrets :: Text -> Text
+redactLikelySecrets =
+  T.unwords . map redactOne . T.words
+  where
+    redactOne w
+      | "PRIVATE KEY" `T.isInfixOf` w = "<redacted>"
+      | T.length w >= 32 && T.any (`elem` ("+/=" :: String)) w && T.any (`elem` ['A'..'Z']) w
+          = "<redacted>"
+      | otherwise = w
 
 -- | Emit a katip log line for the result of a remote SSH exec. Transport
 -- failures (launch fail, exit 255, exit 127) log at 'WarningS' so
