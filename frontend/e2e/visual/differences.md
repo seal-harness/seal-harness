@@ -14,36 +14,36 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 
 | Scene | Differing pixels | Share | Gate | Screenshot SHA-256 |
 |---|---:|---:|---|---|
-| AutoScheduleHelper.light | 615,993 of 1,296,000 | 47.5% | reported: not approved yet | `95145ae468d3` |
-| AutoSchedules.dark | 739,416 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `afe1101c3388` |
-| AutoSchedules.light | 738,303 of 1,296,000 | 57.0% | reported: not approved yet | `6ccd08b940a7` |
-| Onb2VaultCannotOpen.light | 252,497 of 912,000 | 27.7% | reported: not approved yet | `827a8280a4c2` |
-| Onb2VaultNeedsAge.light | 52,658 of 912,000 | 5.8% | reported: not approved yet | `763158846175` |
-| Onb2VaultYubiKey.light | 299,443 of 912,000 | 32.8% | reported: not approved yet | `d2c255c8d808` |
-| Onb4Connected.light | 41,895 of 912,000 | 4.6% | reported: not approved yet | `f29dd9815ea7` |
-| Onb4ConnectedDetails.light | 43,312 of 912,000 | 4.7% | reported: not approved yet | `c817a7d193db` |
-| Onb4KeyRejected.light | 66,588 of 912,000 | 7.3% | reported: not approved yet | `43d9f36f399d` |
-| Onb4RateLimited.light | 64,095 of 912,000 | 7.0% | reported: not approved yet | `6c1a36b71562` |
-| Onb4Unreachable.light | 28,982 of 912,000 | 3.2% | reported: not approved yet | `e17b22844f3f` |
-| Onb4VaultLocked.light | 19,613 of 912,000 | 2.2% | reported: not approved yet | `c18b67e57822` |
-| OnbDoneCheckFailed.light | 74,871 of 912,000 | 8.2% | reported: not approved yet | `ab5c13e7bd7f` |
-| OnbSignIn.dark | 47,340 of 912,000 | 5.2% | reported: dark scene, not approved yet | `b0bcdd99a08a` |
-| OnbSignIn.light | 47,290 of 912,000 | 5.2% | reported: not approved yet | `9ed539837b6a` |
-| SetNarrowEditor.dark | 294,289 of 540,000 | 54.5% | reported: dark scene, not approved yet | `8df8ffebf407` |
-| SetNarrowEditor.light | 293,804 of 540,000 | 54.4% | reported: not approved yet | `58e95e2b853a` |
-| SetNarrowList.dark | 219,686 of 540,000 | 40.7% | reported: dark scene, not approved yet | `0294075cb37e` |
-| SetNarrowList.light | 219,589 of 540,000 | 40.7% | reported: not approved yet | `0b6a3685cc25` |
-| SetSkills.dark | 657,903 of 1,296,000 | 50.8% | reported: dark scene, not approved yet | `e68120976f03` |
-| SetSkills.light | 656,488 of 1,296,000 | 50.7% | reported: not approved yet | `0b7789143a15` |
-| WorkFirstSession.dark | 116,099 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `3309bddb64a1` |
-| WorkFirstSession.light | 115,890 of 1,296,000 | 8.9% | reported: not approved yet | `b95b6212279d` |
-| WorkFork.light | 181,887 of 1,296,000 | 14.0% | reported: not approved yet | `378049990ccc` |
-| WorkNarrow.dark | 261,092 of 720,000 | 36.3% | reported: dark scene, not approved yet | `938c404a6adf` |
-| WorkNarrow.light | 259,262 of 720,000 | 36.0% | reported: not approved yet | `6756c54d54be` |
-| WorkNarrowList.light | 207,992 of 720,000 | 28.9% | reported: not approved yet | `d32f012f7267` |
-| WorkSession.dark | 245,947 of 1,296,000 | 19.0% | reported: dark scene, not approved yet | `965bd7125730` |
-| WorkSession.light | 242,920 of 1,296,000 | 18.7% | reported: not approved yet | `656c0df9170f` |
-| WorkSessionFailed.light | 327,144 of 1,296,000 | 25.2% | reported: not approved yet | `804916234a67` |
+| AutoScheduleHelper.light | 616,049 of 1,296,000 | 47.5% | reported: not approved yet | `c4d90b625f88` |
+| AutoSchedules.dark | 739,468 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `a0a3f81054e1` |
+| AutoSchedules.light | 738,359 of 1,296,000 | 57.0% | reported: not approved yet | `ca262ee0ca8c` |
+| Onb2VaultCannotOpen.light | 255,032 of 912,000 | 28.0% | reported: not approved yet | `d6eecbc290ef` |
+| Onb2VaultNeedsAge.light | 48,611 of 912,000 | 5.3% | reported: not approved yet | `2950f1173b4c` |
+| Onb2VaultYubiKey.light | 300,805 of 912,000 | 33.0% | reported: not approved yet | `4b3c7e425e0c` |
+| Onb4Connected.light | 236,046 of 912,000 | 25.9% | reported: not approved yet | `64e78447387c` |
+| Onb4ConnectedDetails.light | 335,204 of 912,000 | 36.8% | reported: not approved yet | `74b42307b34f` |
+| Onb4KeyRejected.light | 237,800 of 912,000 | 26.1% | reported: not approved yet | `74b73c3ebfd6` |
+| Onb4RateLimited.light | 263,339 of 912,000 | 28.9% | reported: not approved yet | `6474ee18891e` |
+| Onb4Unreachable.light | 243,194 of 912,000 | 26.7% | reported: not approved yet | `96e7d1a24336` |
+| Onb4VaultLocked.light | 251,321 of 912,000 | 27.6% | reported: not approved yet | `0355b83e8bfa` |
+| OnbDoneCheckFailed.light | 177,187 of 912,000 | 19.4% | reported: not approved yet | `ee53210c4394` |
+| OnbSignIn.dark | 50,404 of 912,000 | 5.5% | reported: dark scene, not approved yet | `f74830dcc523` |
+| OnbSignIn.light | 50,294 of 912,000 | 5.5% | reported: not approved yet | `03c53202d679` |
+| SetNarrowEditor.dark | 294,225 of 540,000 | 54.5% | reported: dark scene, not approved yet | `62956a6abbfd` |
+| SetNarrowEditor.light | 293,752 of 540,000 | 54.4% | reported: not approved yet | `6e366cec1227` |
+| SetNarrowList.dark | 219,622 of 540,000 | 40.7% | reported: dark scene, not approved yet | `0894f10325f5` |
+| SetNarrowList.light | 219,537 of 540,000 | 40.7% | reported: not approved yet | `e25a8a60555b` |
+| SetSkills.dark | 657,955 of 1,296,000 | 50.8% | reported: dark scene, not approved yet | `c61327b96f2e` |
+| SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `d609d566514a` |
+| WorkFirstSession.dark | 116,151 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `920f090d886b` |
+| WorkFirstSession.light | 115,946 of 1,296,000 | 8.9% | reported: not approved yet | `065cb56829a8` |
+| WorkFork.light | 183,480 of 1,296,000 | 14.2% | reported: not approved yet | `e13b4825a8b1` |
+| WorkNarrow.dark | 262,913 of 720,000 | 36.5% | reported: dark scene, not approved yet | `20675940c6ed` |
+| WorkNarrow.light | 261,013 of 720,000 | 36.3% | reported: not approved yet | `4089051e4b17` |
+| WorkNarrowList.light | 208,704 of 720,000 | 29.0% | reported: not approved yet | `fd74671e8413` |
+| WorkSession.dark | 245,005 of 1,296,000 | 18.9% | reported: dark scene, not approved yet | `6890881a1e6e` |
+| WorkSession.light | 241,989 of 1,296,000 | 18.7% | reported: not approved yet | `3814d74c51d1` |
+| WorkSessionFailed.light | 297,832 of 1,296,000 | 23.0% | reported: not approved yet | `6bf7f8783bb5` |
 
 ## How to approve a scene
 
@@ -166,24 +166,26 @@ Each failure scene is caused by the gateway's answer to the person's own click, 
 
 Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
 
-44. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
-45. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
-46. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
-47. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
-48. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
-49. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
-50. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
-51. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
-52. **The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.
+44. **Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 4" where the design is on its page 4.
+45. **The final check has a Repository row the design has no page for**, so it counts five checks, not four, and a first run that skips the optional step shows "None yet" there.
+46. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
+47. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
+48. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
+49. **Key rejected and Could not reach: no links to ollama.com, its status page or "Troubleshooting provider keys".** Seal has no such pages, and a provider's own pages aren't linked from setup yet.
+50. **Could not reach: the details don't say "after 10 s".** The provider test has no time limit of its own yet.
+51. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
+52. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
+53. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
+54. **The final check words its rows and the sentence under them differently** ("3 of 5 checks passed", "Passkey registered for this address"), and has no "Change model" button.
 
 ## Narrow windows
 
 Scenes: WorkNarrow.light, WorkNarrow.dark, SetNarrowList.light, SetNarrowList.dark, SetNarrowEditor.light, SetNarrowEditor.dark, WorkNarrowList.light.
 
-53. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
-54. **The top bar's second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
-55. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
-56. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
+55. **The narrow session scenes show the waiting session of WorkSession, not the design's working one with waiting messages.** The queue isn't built, so the example data of WorkSession is reused; the page head, transcript and message box differ for the reasons above.
+56. **The top bar's second line holds the menu only, and at 600 px there is no third line.** Problems and "Report a problem" are left out (see every app screen), so everything below moves up 40 px.
+57. **Agents are read only.** The list shows the one example agent, with its provider as Seal names it ("ollama"), and no "New agent" or "Unsaved"; the editor step shows the read-only form (Name, Display name, Provider and Model as text, "All tools", no instructions in the example agent), without Save, Revert, Delete or the unsaved note.
+58. **The "Settings area" menu stays above the editor step.** The design shows only the way back to the list there.
 
 ## Dark theme (*.dark scenes)
 

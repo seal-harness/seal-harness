@@ -74,6 +74,7 @@ import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Core.TurnEngine (buildSessionRegistry)
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.ISA.Registry (registryToolDefs)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
@@ -905,7 +906,7 @@ toolsSpec = describe "the tools list" $ do
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
     deps <- mkDepsFor fakePaths
     (st, b) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "tools"])

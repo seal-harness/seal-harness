@@ -21,6 +21,7 @@ import { detailFor } from '../../core/transcript/detail'
 import type { OverrideMap } from '../../core/transcript/overrides'
 import { lastSeenFor } from '../../core/sessions/lastSeen'
 import type { openTranscript } from '../../core/transcript/session'
+import { originOf } from '../../core/transcript/origin'
 import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useFeature, useLive } from '../bind/live'
@@ -81,6 +82,10 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const state = useStore(status)
   const offlineSince = useOfflineSince()
   const session = lists && findSession(lists, id)
+  // A message from another session is labelled with that session's name or
+  // agent, resolved as the page renders: the lists can arrive after the
+  // transcript, and a session can be renamed at any time.
+  const originResolver = (sid: string) => (lists ? originOf(findSession(lists, sid), sid) : undefined)
   const agent = agentName(session)
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
@@ -185,7 +190,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
       {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} detail={detail} handle={transcriptHandle} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} detail={detail} handle={transcriptHandle} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} origin={originResolver} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">

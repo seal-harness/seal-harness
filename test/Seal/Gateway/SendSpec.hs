@@ -59,7 +59,9 @@ import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Config.Paths (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir, sshAgentsDir)
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId, SessionId, sessionIdText)
+import Seal.Core.Types
+  ( ModelId (..), OpName (..), PlainSendRequest (..), SendPlainOutcome (..)
+  , ToolCallId (..), mkSessionId, SessionId, sessionIdText )
 import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
@@ -77,6 +79,7 @@ import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), failedSessions, needsYouSessions, newStreamBroker, subscribe, thinkingSessions )
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.Handles.AskReply
   ( AskOutcome (..), AskReply (..), AskReplyStore, ApprovalScope (..)
   , AskKind (..), QuestionOption (..), askGate, askHumanWithOptions, askIdText
@@ -532,6 +535,71 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             Map.lookup "channel" m `shouldBe` Just (A.String "telegram")
             Map.lookup "userId" m `shouldBe` Just (A.String "12345")
             Map.lookup "conversationId" m `shouldBe` Just (A.String "tg:12345")
+
+  -- The SESSION_SEND wiring: a message one session sends another is recorded
+  -- as that session's, so the receiving transcript does not present it as the
+  -- operator's own. Driven through the same callback the opcode calls.
+  describe "SESSION_SEND provenance" $ do
+    it "records the sending session on the receiving turn's request entry" $
+      withSystemTempDirectory "seal-send-agent" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            receiver = mkSid "20261108-120000-recv"
+            sender = mkSid "20261108-110000-send"
+        seedSession paths receiver
+        case ssdSend (tdSessionSend (mkWebTurnDeps sendDeps)) of
+          Nothing -> expectationFailure "expected SESSION_SEND wiring"
+          Just sendFn -> do
+            outcome <- sendFn PlainSendRequest
+              { psrFrom = sender, psrTo = receiver
+              , psrMessage = "hello from another session"
+              , psrMode = SendQueued }
+            outcome `shouldBe` SPOStarted
+            -- The turn runs in a forked body, so the entry lands after the
+            -- callback returns.
+            eventually 200 $ maybe False (Map.member "channel") <$> readFirstRequestMeta paths receiver
+            mMeta <- readFirstRequestMeta paths receiver
+            case mMeta of
+              Nothing -> expectationFailure "expected a request entry"
+              Just m -> do
+                Map.lookup "channel" m `shouldBe` Just (A.String "agent")
+                Map.lookup "userId" m
+                  `shouldBe` Just (A.String (sessionIdText sender))
+                Map.lookup "conversationId" m
+                  `shouldBe` Just (A.String ("agent:" <> sessionIdText sender))
+
+    it "still delivers the message when the sender id cannot be a source" $
+      withSystemTempDirectory "seal-send-agent2" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "ok"] StopEnd (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            receiver = mkSid "20261108-120001-recv"
+            -- Longer than a conversation id may be, so no source can be minted.
+            longSender = case mkSessionId (T.replicate 300 "a") of
+              Right s -> s
+              Left e  -> error ("bad test id: " <> T.unpack e)
+        seedSession paths receiver
+        case ssdSend (tdSessionSend (mkWebTurnDeps sendDeps)) of
+          Nothing -> expectationFailure "expected SESSION_SEND wiring"
+          Just sendFn -> do
+            outcome <- sendFn PlainSendRequest
+              { psrFrom = longSender, psrTo = receiver
+              , psrMessage = "unattributable but delivered"
+              , psrMode = SendQueued }
+            -- Provenance is attribution, not authorization: losing it must
+            -- not lose the message.
+            outcome `shouldBe` SPOStarted
 
   describe "plainTurn session lists" $ do
     -- The lists name a session by its first message. Pages reload the lists

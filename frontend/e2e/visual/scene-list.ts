@@ -104,8 +104,11 @@ export const scenes: Scene[] = [
 const createVault = async (page: Page) => { await page.getByRole('button', { name: 'Create vault' }).click() }
 const KEY = 'example-key-not-real'
 const saveKey = async (page: Page) => {
-  await page.getByRole('button', { name: 'Continue with Ollama Cloud' }).click()
-  await page.getByLabel('API key').fill(KEY)
+  // Choosing a provider and connecting it are one page: pick the row, then save.
+  await page.getByRole('radio', { name: /Ollama Cloud/ }).check()
+  // Exact: each provider row is a label wrapping its radio, and three of their
+  // descriptions say "Needs an API key", so a substring match is five elements.
+  await page.getByLabel('API key', { exact: true }).fill(KEY)
   await page.getByRole('button', { name: 'Save and test' }).click()
 }
 const failed = (title: string) => async (page: Page) => expect(page.getByText(title, { exact: true })).toBeVisible()
@@ -192,11 +195,16 @@ scenes.push(
   {
     name: 'OnbDoneCheckFailed.light',
     path: '/',
-    api: connectAnswers({ status: 200, body: {} }, testFails('provider-unreachable')),
+    // The repository step follows Connect, and reading its list is a request
+    // of its own; the completion page shows what it read.
+    api: { ...connectAnswers({ status: 200, body: {} }, testFails('provider-unreachable')), 'GET /api/repos': [] },
     stream: {},
     act: async (page) => {
       await saveKey(page)
       await page.getByRole('button', { name: /^Continue anyway/ }).click()
+      // The provider is not reachable, but the wizard still ends with the
+      // optional repository step: Not now is how a first run without one goes on.
+      await page.getByRole('button', { name: 'Not now' }).click()
     },
     ready: heading('Seal Harness is almost ready'),
   },

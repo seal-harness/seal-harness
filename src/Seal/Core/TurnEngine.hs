@@ -28,6 +28,8 @@ module Seal.Core.TurnEngine
   , callDispatcher
   , buildStartWiring
   , buildWorker
+  , LoopLimits (..)
+  , loopLimits
   , sessionSkillBackend
   , loadChannelLabel
   , broadcastNewEntries
@@ -127,7 +129,7 @@ import Seal.ISA.Ops.Repo (parseSetupRepoInput, setupRepoOp)
 import Seal.ISA.Ops.Search (searchFilesOp)
 import Seal.ISA.Ops.Secret (secretManageOp)
 import Seal.ISA.Ops.Shell (shellExecOp)
-import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp)
+import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp, sessionSendOp, SessionSendDeps (..))
 import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
@@ -279,7 +281,7 @@ sessionToolNames = map OpName
   , "CRON_MANAGE", "AGENT_DEF_MANAGE", "AGENT_MANAGE", "SEARCH_FILES", "FILE_READ"
   , "FILE_WRITE", "FILE_PATCH", "SHELL_EXEC", "SETUP_REPO", "BIN_EXEC"
   , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH", "HARNESS_LIST"
-  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "OPCODE_DESCRIBE", "OPCODE_LIST"
+  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
   ]
 
 -- | Build the ISA registry for a session turn. This is the **single**
@@ -299,6 +301,7 @@ buildSessionRegistry
   -> Maybe WebConfig
   -> AgentStartWiring
   -> AgentHandoffDeps
+  -> SessionSendDeps
   -> HarnessRegistry
   -> TmuxRunner
   -> Maybe Manager
@@ -306,7 +309,7 @@ buildSessionRegistry
   -> Bool
   -> ISA.Registry
 buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorCeiling autonomy webCfg
-                     startWiring handoffDeps harnessReg tmuxRunner httpManager caps onDemand =
+                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand =
   reg
   where
     baseOps =
@@ -355,6 +358,7 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , sessionSearchOp paths (bSessionSearch backends) [sid]
       , sessionGetOp paths [sid]
       , sessionManageOp paths (bSessionSearch backends) [sid]
+     , sessionSendOp [sid] sessionSendDeps
       ]
     introspectionOps = [ opcodeDescribeOp reg, opcodeListOp reg ]
     reg = ISA.hideOpcodes legacyHidden
@@ -507,6 +511,9 @@ data TurnDeps = TurnDeps
     -- ^ Told each time the model's answer was recorded complete, inside a
     -- turn as well as at its end. The gateway marks the provider healthy
     -- from it; 'Nothing' on surfaces without one (the CLI).
+  , tdSessionSend :: SessionSendDeps
+    -- ^ The callback for @SESSION_SEND@. 'Just' in the web wiring (closes
+    -- over 'handleSendPlain'); 'Nothing' in test/CLI wirings.
   }
 
 -- | Tell @onAnswer@ after each completed model answer the turn records.
@@ -820,6 +827,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
   eSecCfg <- loadSecurityConfig (securityFilePath paths)
   let operatorCeiling = either (const defaultRetrievalMaxScanBytes) retrievalMaxScanBytes eCfg
+      turnLimits = loopLimits eCfg
   cloneDeps <- mkCloneDepsTurn td
   exec <- either (\_ _ _ _ _ -> pure (failClosedSessionExec cloneDeps))
                  (\sc _sid _cd runner mAdopt -> cachedSessionExec (tdExecCache td) paths sc sid cloneDeps runner mAdopt (smMachine meta))
@@ -878,7 +886,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
-                 (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps
+                 (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                  (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
@@ -894,14 +902,17 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teUioEnv        = uioEnv
               , teDebugReqPath  = debugRequestsPath paths sid eCfg
               , teDebugRespPath = debugResponsesPath paths sid eCfg
-              , teMaxModelRetries = modelRetriesFromConfig eCfg
-              , teRetryBaseDelayMs = retryBaseDelayFromConfig eCfg
+              -- The same resolution the delegation worker uses ('loopLimits'),
+              -- so a delegated session and the turn that spawned it cannot
+              -- disagree about their budget (#160).
+              , teMaxModelRetries = llMaxModelRetries turnLimits
+              , teRetryBaseDelayMs = llRetryBaseDelayMs turnLimits
               , teAutonomy      = tdAutonomy td
               , teApprovals     = tdApprovals td
               , teOnEntry       = onEntry
               , teOnDemand      = onDemand
               , teLogPath       = Just (sessionLogPath paths sid)
-              , teMaxTurns      = either (const defaultMaxTurns) maxTurnsConfig eCfg
+              , teMaxTurns      = llMaxTurns turnLimits
               , teOnUserMessage = taOnUserMessage adapter meta'
               , teChannel       = taChannelLabel adapter meta'
               , teOnStop        = taOnStop adapter sid
@@ -1290,6 +1301,31 @@ debugResponsesPath paths sid eCfg =
       Just (sessionResponsesPath paths sid)
     _ -> Nothing
 
+-- | The three loop limits one resolved config implies: how many tool
+-- iterations a turn gets, how many times a failed model call is retried, and
+-- how long the first retry waits.
+--
+-- One function, two consumers — the top-level turn ('teMaxTurns' and friends)
+-- and every delegated session ('dwdMaxTurns' and friends). It exists because
+-- they had drifted: the turn read the config and the delegation worker
+-- hard-coded 90 / 3 / 1000 (#160), so a handoff session ignored @max_turns@.
+-- Keeping the resolution in one place means the next @config.toml@ limit
+-- cannot be honoured on one path and forgotten on the other.
+data LoopLimits = LoopLimits
+  { llMaxTurns        :: Int
+  , llMaxModelRetries :: Int
+  , llRetryBaseDelayMs :: Int
+  } deriving stock (Eq, Show)
+
+-- | Resolve the loop limits from a loaded config. A config that failed to load
+-- yields the compiled-in defaults, exactly as the turn engine does.
+loopLimits :: Either a RuntimeConfig -> LoopLimits
+loopLimits eCfg = LoopLimits
+  { llMaxTurns         = either (const defaultMaxTurns) maxTurnsConfig eCfg
+  , llMaxModelRetries  = modelRetriesFromConfig eCfg
+  , llRetryBaseDelayMs = retryBaseDelayFromConfig eCfg
+  }
+
 -- | Extract max_model_retries from config (default 3).
 modelRetriesFromConfig :: Either a RuntimeConfig -> Int
 modelRetriesFromConfig eCfg =
@@ -1390,7 +1426,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
           , ahdEnsureTab = Just (ensureTabAndAnnounce (tdBroker td) (tdPaths td) (tdTabsHandle td) KindAi)
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
-                   (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps
+                   (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                    (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
@@ -1660,10 +1696,20 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
+    -- The child's loop limits come from the SAME resolved config the parent
+    -- turn uses — both go through 'loopLimits' — so a delegated session
+    -- behaves like a top-level one. These were literals in the worker
+    -- (90 / 3 / 1000) until now, which is why a handoff session ignored
+    -- `max_turns` entirely.
+    , dwdMaxTurns = llMaxTurns limits
+    , dwdMaxModelRetries = llMaxModelRetries limits
+    , dwdRetryBaseDelayMs = llRetryBaseDelayMs limits
     , dwdTopLevel = topLevel
     , dwdRunStarted = showRunning
     }
   where
+    limits = loopLimits eCfg
+
     -- A handoff session's run is not a turn the gateway accepted, so it says
     -- itself that it works, like the turn engine does for a turn.
     showRunning childSid = do
@@ -1778,6 +1824,7 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
        , sessionListOp (tdPaths td)
         , sessionSearchOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionGetOp (tdPaths td) lineage
+       , sessionSendOp lineage (tdSessionSend td)
         , nestedAgentStartOp
         ]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)

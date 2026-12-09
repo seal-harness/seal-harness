@@ -64,7 +64,7 @@ function ChooseModel({ current, listed, onChoose }: { current: string | null; li
       </select>
       {pick === current
         ? <span className="muted">used for new sessions</span>
-        : <button type="button" className="btn btn-sm" disabled={phase === 'saving' || !pick} onClick={() => void use()}>Use this model</button>}
+        : <button type="button" className="btn" disabled={phase === 'saving' || !pick} onClick={() => void use()}>Use this model</button>}
       {phase === 'failed' ? <span className="warn">Not changed. Try again.</span> : null}
     </div>
   )
@@ -93,7 +93,7 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
     return closed === 'locked' ? (
       <FailCard title="The vault is locked, so the key was not saved"
         details={{ summary: 'The save request was refused because the vault is locked. No test was run.', lines: [`POST /api/providers → ${state.error.status ?? 'no answer'}`] }}
-        actions={<>{report}<button type="button" className="btn btn-sm" onClick={onToVault}>Go back to step 2</button>{reportNote}</>}>
+        actions={<>{report}<button type="button" className="btn" onClick={onToVault}>Go back to step 2</button>{reportNote}</>}>
         <div>The vault is the encrypted file from step 2 that holds your API keys. Seal could not open it, which usually happens after a restart. The key you typed was not stored anywhere, and nothing was sent to {label}.</div>
         <Tries>
           <li>Reopen the vault with the button below, then paste the key again.</li>
@@ -103,7 +103,7 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
     ) : (
       <FailCard title="There is no vault, so the key was not saved"
         details={{ summary: 'The save request was refused because there is no vault file. No test was run.', lines: [`POST /api/providers → ${state.error.status ?? 'no answer'}`] }}
-        actions={<>{report}<button type="button" className="btn btn-sm btn-primary" onClick={onToVault}>Go back to step 2</button>{reportNote}</>}>
+        actions={<>{report}<button type="button" className="btn btn-primary" onClick={onToVault}>Go back to step 2</button>{reportNote}</>}>
         <div>The vault is the encrypted file from step 2 that holds your API keys. Seal could not find it. The key you typed was not stored anywhere, and nothing was sent to {label}.</div>
         <Tries><li>Go back to step 2 and create the vault, then paste the key again.</li></Tries>
       </FailCard>
@@ -144,7 +144,7 @@ export function ConnectResult({ label, card, state, name, onToVault, onTestAgain
           <div>{label} answered &quot;too many requests&quot;, so Seal couldn&apos;t tell whether the key works. Limits like this often clear within a few minutes.</div>
         </Notice>
         <div className="row-12">
-          <button type="button" className="btn btn-sm" onClick={onTestAgain}>Test again</button>
+          <button type="button" className="btn" onClick={onTestAgain}>Test again</button>
           <span className="hint">Wait a minute or two first; testing again too soon gets the same answer.</span>
         </div>
         <div className="card"><Details inCard summary={`${state.saved ? 'The key was saved; t' : 'T'}he test was answered with "too many requests"`} lines={[`${testRequest} → too many requests`]} /></div>

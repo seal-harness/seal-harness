@@ -16,10 +16,12 @@ module Seal.Gateway.Send
   , handleSend
   , handleSendTurn
   , handleSendTurnWithAttachments
+  , handleSendPlain
   , parseSendAttachments
   , newTurnId
   , mkSendMessageSource
   , mkWebMessageSource
+  , mkAgentMessageSource
   , parseSendBody
   , SendMode (..)
   , parseSendMode
@@ -90,9 +92,10 @@ import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
-import Seal.Core.ChannelKind (channelKindFromText)
+import Seal.ISA.Ops.Session (SessionSendDeps (..))
+import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
-import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
+import Seal.Core.Types (ModelId (..), OpName (..), PlainSendRequest (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
   ( AskId, ApprovalCache, ApprovalScope (..), AskKind (..), AskOutcome (..), QuestionOption (..)
@@ -350,6 +353,19 @@ mkWebTurnDeps deps = TurnDeps
   , tdOnTurnEnd = if sdEnableIdleWake deps then Just (wakeOnPendingCompletions deps) else Nothing
   , tdOnTurnFailure = sdOnTurnFailure deps
   , tdOnProviderAnswered = sdOnProviderAnswered deps
+  , tdSessionSend = SessionSendDeps
+      { ssdSend = Just $ \req -> do
+          tid <- newTurnId
+          -- Record which session sent the message (SESSION_SEND): the
+          -- receiving turn stamps it into the request entry's channel,
+          -- userId and conversationId, and the transcript shows it as
+          -- another session's rather than the operator's. Delivery does not
+          -- depend on it — an id that cannot form a source (see
+          -- 'mkAgentMessageSource') sends the message unattributed, as
+          -- before.
+          handleSendPlain deps tid (psrMode req) (psrTo req)
+            (mkAgentMessageSource (psrFrom req)) (psrMessage req)
+      }
   }
 
 -- | Like 'mkWebTurnDeps' but resolves the per-session adoption handle. Tests
@@ -715,6 +731,29 @@ mkWebMessageSource sid mPasskey mIp = do
         Just ip -> Map.singleton "clientIp" ip
   either (const Nothing) Just (mkMessageSource cid kind uid open)
 
+-- | Mint the 'MessageSource' for a message one session sent another with
+-- @SESSION_SEND@.
+--
+-- The sending agent's session id is the one thing that makes such a message
+-- attributable: without it the message arrives in the receiving transcript
+-- indistinguishable from something the operator typed, and the model in the
+-- receiving session is told a person said it. So the channel is 'Agent'
+-- (never the receiving surface's own kind), the sender is the @userId@, and
+-- the conversation id is @agent:\<sender session id\>@ — server-derived from
+-- the id the opcode already holds, never from message text, so it keeps the
+-- invariant in 'Seal.Gateway.Types.MessageSource'.
+--
+-- 'Nothing' when the id cannot form a conversation id (only possible for a
+-- session id longer than 'maxConversationIdLen', since the two charsets
+-- overlap and 'SessionId' already excludes a leading dot). The caller sends
+-- the message unattributed rather than refusing it: provenance is
+-- attribution, not authorization, and losing it must not lose the message.
+mkAgentMessageSource :: SessionId -> Maybe MessageSource
+mkAgentMessageSource fromSid = do
+  cid <- either (const Nothing) Just (mkConversationId ("agent:" <> sessionIdText fromSid))
+  uid <- either (const Nothing) Just (mkUserId (sessionIdText fromSid))
+  either (const Nothing) Just (mkMessageSource cid Agent (Just uid) mempty)
+
 -- | Parse a POST /send body into its message text and (optional) inbound
 -- 'MessageSource'. A missing message reads as @""@ (the routing grammar
 -- treats empty input as 'Plain ""'), and a malformed body yields
@@ -748,14 +787,6 @@ parseSendAttachments body = case A.decode body :: Maybe Value of
   where
     asId (A.String t) = Right t
     asId _ = Left "attachments must be a list of attachment ids"
-
--- | Whether a plain message may answer the session's open question.
-data SendMode
-  = SendAnswersQuestion
-    -- ^ An open ordinary question takes the text first (the default).
-  | SendQueued
-    -- ^ The text is never offered to a question; it always starts a turn.
-  deriving stock (Eq, Show)
 
 -- | Read the optional @mode@ of a POST /send body: @"queue"@ is
 -- 'SendQueued'; anything else, or none, is the default.
@@ -922,6 +953,29 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
         triggerBroadcast deps
     ))
   pure SendAssistant
+
+-- | Send a plain text message without slash routing. Used by @SESSION_SEND@.
+-- Handles answer-mode (offer the text as a pending-question answer first),
+-- then starts a plain turn. Does NOT handle slash commands or attachments.
+-- Returns a slim 'SendPlainOutcome' (not the full web-path 'SendOutcome').
+handleSendPlain :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> IO SendPlainOutcome
+handleSendPlain deps tid mode sid mSrc t = do
+  mMeta <- loadSessionMeta (sdPaths deps) sid
+  case mMeta of
+    Nothing -> pure (SPOError "session not found")
+    Just meta -> do
+      noteInboundMessage deps meta
+      mAnswered <- case mode of
+        SendQueued -> pure Nothing
+        SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+      case mAnswered of
+        Just (qid, answer, True) -> do
+          broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"
+          pure (SPOAnswered answer)
+        _ -> do
+          inFlight <- sessionTurnInFlight (sdLocks deps) (smId meta)
+          void (startPlainTurn deps tid meta mSrc t)
+          pure (if inFlight then SPOQueued else SPOStarted)
 
 -- | Render the current tab for the web send endpoint: @<index>  <kind>  [label]@.
 renderWebTab :: Tab -> Text

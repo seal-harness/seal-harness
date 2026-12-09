@@ -11,6 +11,12 @@ const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', 
  * ran. It is the turn's own expand/collapse control, so a person can open this one
  * turn without moving the level, and close it at a position that shows everything.
  *
+ * It wears the transcript's own box — the bordered, rounded, surfaced frame the
+ * thinking and steps rows wear — rather than the bare one-line control it used to
+ * be. That is what lines its chevron up with theirs: the earlier version put its
+ * chevron to the left of every thinking box's, and read as a stray label at the
+ * column's edge rather than as a row of the transcript.
+ *
  * It carries `data-scroll-key` and `tabIndex` like every other row: the page selects
  * rows by that attribute alone (`scrollDom.ts`), so without it this row would be
  * invisible to the height cache, the edge measurements, the pinned set and the
@@ -37,7 +43,7 @@ export const TurnWorkRow = memo(function TurnWorkRow({
     <article className="msg" data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Work of the turn: ${row.text}`}>
       <button
         type="button"
-        className="turn-work qrow-text"
+        className="step turn-work"
         aria-expanded={open}
         aria-controls={open ? (controls ?? fallback) : undefined}
         // A short accessible name (good for voice control, and it is announced on every

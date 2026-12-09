@@ -55,12 +55,17 @@ describe('the turn\'s work line', () => {
     expect(onToggle).toHaveBeenCalled()
   })
 
-  it('is styled by the existing one-line control class, with no new CSS of its own', () => {
+  it('is a boxed control in the transcript\'s own frame, so its chevron lines up with the thinking boxes', () => {
+    // The line used to be a bare one-line control at the column edge, a little faint and a
+    // little out of place: its chevron sat to the LEFT of every thinking box's chevron, and
+    // the eye read it as a stray label rather than as a row of the transcript.
     const { container } = render(<TurnWorkRow row={row} open={false} onToggle={() => {}} />)
     const button = container.querySelector('button')!
-    // `qrow-text` already gives the faint, borderless, ellipsised one-line control and is
-    // already in the stylesheet's hover/press list, so nothing new is needed.
+    // The same frame the thinking and steps boxes wear: a bordered, rounded, surfaced box.
     expect(button.className).toContain('turn-work')
-    expect(button.className).toContain('qrow-text')
+    expect(button.className).toContain('step')
+    // A chevron first, then the summary — never the other way round, so the chevron column
+    // is the same one a thinking box uses.
+    expect(button.firstElementChild!.tagName.toLowerCase()).toBe('svg')
   })
 })

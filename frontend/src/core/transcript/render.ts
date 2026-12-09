@@ -69,7 +69,10 @@ function alwaysEmitted(r: TranscriptRow): boolean {
 function conversationRow(r: TranscriptRow, isFinal: boolean): boolean {
   if (alwaysEmitted(r)) return true
   if (r.kind !== 'message') return false
-  if (r.from === 'you') return true
+  // Your own message, and one another session sent: both are a party to the
+  // conversation rather than detail of this turn's work, and a session's
+  // message is what the turn was opened by.
+  if (r.from === 'you' || r.from === 'session') return true
   // The turn's own reply stays in full: this is what makes position 1 read as a conversation.
   return isFinal
 }

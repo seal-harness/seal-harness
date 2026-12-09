@@ -33,18 +33,37 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   // ── Provider: Ollama, answered by the scripted stand-in ──────────────
   await expect(page.getByRole('heading', { level: 1, name: 'Choose a provider' })).toBeVisible({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check()
-  await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
-
-  // ── Connect: no key for a local Ollama; save, make default, test ─────
-  await expect(page.getByRole('heading', { level: 1, name: 'Connect Ollama (local)' })).toBeVisible()
+  // ── Connect: the same page. No key for a local Ollama; save, make default, test ──
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Finish setup' }).click()
+
+  // ── Repository: optional, so Not now is a first-class way on ─────────
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
+  // The frozen constraint: at 420 by 700 every page's primary action, and this
+  // step's way out, must be reachable. The walk so far proves the earlier pages
+  // (every press above found its button); these two are checked here, at the
+  // width the defect was reported at. Reachable means scrollable to, not
+  // "visible without scrolling": under 800px the whole page scrolls.
+  await page.setViewportSize({ width: 420, height: 700 })
+  const skip = page.getByRole('button', { name: 'Not now' })
+  await skip.scrollIntoViewIfNeeded()
+  await expect(skip).toBeInViewport()
+  // A button, not underlined text: the affordance this change is about.
+  await expect(skip).toHaveCSS('text-decoration-line', 'none')
+  const add = page.getByRole('button', { name: 'Add repository', exact: true })
+  await add.scrollIntoViewIfNeeded()
+  await expect(add).toBeInViewport()
+  await skip.click()
 
   // ── Done: the check list, then into the app without sending ──────────
   await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })
   const check = page.getByRole('list', { name: 'Setup check' })
   await expect(check).toContainText('Passkey registered')
+  // Nothing was registered in the optional step, and that is not a failure.
+  const repo = check.getByRole('listitem').filter({ has: page.getByText('Repository', { exact: true }) })
+  await expect.soft(repo).toContainText('None yet')
+  await expect.soft(repo).not.toContainText('Needs attention')
   // The stand-in lists only its own model, and none was chosen: no other model is named as ready.
   const model = check.getByRole('listitem').filter({ has: page.getByText('Model', { exact: true }) })
   await expect.soft(model).toContainText('None chosen')
