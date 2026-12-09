@@ -33,6 +33,7 @@ import Data.Aeson.Key (fromText)
 import Data.Aeson.Types (Pair, parseMaybe)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -44,14 +45,16 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), attachmentNote, uploadRelPath)
+import Seal.Config.File (defaultRuntimeConfig, loadRuntimeConfig)
+import Seal.Config.Machines (MachineName, machineNameText, mkMachineName)
 import Seal.Config.Paths
   ( SealPaths, sessionConversationPath, sessionDir, sessionMetaPath
-  , resolveChildSessionPath )
+  , resolveChildSessionPath, configFilePath )
 import Seal.Core.Paging
   ( Page (..), PageParams (..), clamp, paginate, paginateDesc, windowSize )
 import Seal.Core.Types
-  ( OpName (..), SessionId, TrustLevel (..), mkSessionId, sessionIdText
-  , SendMode (..), SendPlainOutcome (..) )
+  ( ModelId (..), OpName (..), SessionId, TrustLevel (..), mkSessionId
+  , sessionIdText, SendMode (..), SendPlainOutcome (..), PlainSendRequest (..) )
 import Seal.Handles.Transcript (redactMessages)
 import Seal.ISA.Opcode
 import Seal.ISA.Registry (secretOpcodes)
@@ -59,9 +62,10 @@ import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Search (SessionSearchBackend (..))
+import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Session.Store
-  ( listChildSessions, listSessions, listArchivedSessions, newSession
-  , saveSessionMeta )
+  ( defaultSessionSelection, listChildSessions, listSessions, listArchivedSessions
+  , newSession, saveSessionMeta )
 import Seal.Transcript.ConvIndex (convLineCount, readConvLines)
 import Seal.Util.StrictIO (readFileTextStrict, decodeFileStrict)
 
@@ -338,28 +342,70 @@ searchSnippetCap = 120
 -- Handlers (shared between SESSION_MANAGE and legacy shims)
 -- ---------------------------------------------------------------------------
 
+-- | Parse the @machine@ field of a session-creation request: the execution
+-- machine the new session should run on.
+--
+-- Absent or blank means "let it resolve at call time", which is what every
+-- session created before this argument existed does — the machine follows
+-- @machines.toml@ until something pins it. A named machine is recorded on the
+-- session, so it keeps running where it started even if the config default
+-- changes later.
+--
+-- Only the *name* is validated here (charset and length). Whether a machine of
+-- that name is configured is decided when the session first runs, exactly as
+-- for a session created in the web UI: a session whose machine has since been
+-- removed fails with a message naming it rather than silently running
+-- somewhere else. Validating against the registry here would make session
+-- creation depend on @machines.toml@ being readable, which it otherwise need
+-- not be.
+parseMachineField :: Value -> Either Text (Maybe MachineName)
+parseMachineField v = case textField v "machine" of
+  Nothing -> Right Nothing
+  Just raw
+    | T.null (T.strip raw) -> Right Nothing
+    | otherwise -> either (Left . ("invalid machine: " <>)) (Right . Just)
+                     (mkMachineName (T.strip raw))
+
 handleNew :: SealPaths -> Value -> App OpResult
-handleNew paths v = do
-  let provider = fromMaybe "anthropic" (textField v "provider")
-      model = fromMaybe "claude-sonnet-4-20250514" (textField v "model")
-      channel = fromMaybe "api" (textField v "channel")
-      mDesc = textField v "description"
-  meta <- liftIO (newSession paths provider model channel Nothing Nothing)
-  let meta' = case mDesc of
-        Just d | not (T.null (T.strip d)) -> meta { smDescription = Just d }
-        _ -> meta
-  case mDesc of
-    Just d | not (T.null (T.strip d)) -> liftIO (saveSessionMeta paths meta')
-    _ -> pure ()
-  let rendered = renderSessionMeta meta'
-      recorded = object
-        [ "session_id" .= sessionIdText (smId meta')
-        , "provider" .= smProvider meta'
-        , "model" .= smModel meta'
-        , "channel" .= smChannel meta'
-        , "description" .= smDescription meta'
-        ]
-  pure (OpResult [TrpText rendered] False recorded)
+handleNew paths v = case parseMachineField v of
+  Left err -> pure (OpResult [TrpText err] True (object []))
+  Right mMachine -> do
+    -- Provider and model default to the operator's configured defaults, the
+    -- same pair the web's new-session path resolves: naming neither means
+    -- "the system default", not a hardcoded pair that may not even be
+    -- installed. A provider the caller names keeps its own default model.
+    eCfg <- liftIO (loadRuntimeConfig (configFilePath paths))
+    let cfg = fromRight defaultRuntimeConfig eCfg
+        (cfgProv, cfgModel) = defaultSessionSelection cfg
+        mProvider = textField v "provider"
+        provider = fromMaybe cfgProv mProvider
+        -- A caller that names a provider but no model gets THAT provider's
+        -- default, not the configured default model (which belongs to the
+        -- configured provider). Naming neither gets the config's pair.
+        model = case textField v "model" of
+          Just m -> m
+          Nothing -> case mProvider of
+            Nothing -> cfgModel
+            Just _  -> let ModelId t = resolveDefaultModelForName cfg provider in t
+        channel = fromMaybe "api" (textField v "channel")
+        mDesc = textField v "description"
+    meta <- liftIO (newSession paths provider model channel Nothing mMachine)
+    let meta' = case mDesc of
+          Just d | not (T.null (T.strip d)) -> meta { smDescription = Just d }
+          _ -> meta
+    case mDesc of
+      Just d | not (T.null (T.strip d)) -> liftIO (saveSessionMeta paths meta')
+      _ -> pure ()
+    let rendered = renderSessionMeta meta'
+        recorded = object
+          [ "session_id" .= sessionIdText (smId meta')
+          , "provider" .= smProvider meta'
+          , "model" .= smModel meta'
+          , "channel" .= smChannel meta'
+          , "description" .= smDescription meta'
+          , "machine" .= fmap machineNameText (smMachine meta')
+          ]
+    pure (OpResult [TrpText rendered] False recorded)
 
 handleList :: SealPaths -> Value -> App OpResult
 handleList paths v = do
@@ -611,11 +657,11 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
               ]
           , fromText "provider" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Provider label (new). Default: \"anthropic\"." :: Text)
+              , "description" .= ("Provider label (new). Default: the configured default provider." :: Text)
               ]
           , fromText "model" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Model id (new)." :: Text)
+              , "description" .= ("Model id (new). Default: the chosen provider's default model." :: Text)
               ]
           , fromText "channel" .= object
               [ "type" .= ("string" :: Text)
@@ -624,6 +670,10 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
           , fromText "description" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("Session title (new)." :: Text)
+              ]
+          , fromText "machine" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Execution machine to run the new session on (new). Omit to follow machines.toml's default; a name here pins the session to that machine for its life." :: Text)
               ]
           , fromText "archived" .= object
               [ "type" .= ("boolean" :: Text)
@@ -689,11 +739,11 @@ sessionNewOp paths = TrustedOpcode
       , "properties" .= object
           [ fromText "provider" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Provider label (e.g. \"anthropic\", \"ollama\"). Defaults to \"anthropic\"." :: Text)
+              , "description" .= ("Provider label (e.g. \"anthropic\", \"ollama\"). Defaults to the configured default provider." :: Text)
               ]
           , fromText "model" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Model id (e.g. \"claude-sonnet-4-20250514\"). Defaults to the provider's default model." :: Text)
+              , "description" .= ("Model id. Defaults to the chosen provider's default model." :: Text)
               ]
           , fromText "channel" .= object
               [ "type" .= ("string" :: Text)
@@ -702,6 +752,10 @@ sessionNewOp paths = TrustedOpcode
           , fromText "description" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("Optional human-readable description / title for the session." :: Text)
+              ]
+          , fromText "machine" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Execution machine to run the new session on. Omit to follow machines.toml's default; a name here pins the session to that machine for its life." :: Text)
               ]
           ]
       ]
@@ -1087,7 +1141,7 @@ renderAroundPageFooter displayOffset count total
 -- to the target session, starts (or queues) a turn, ensures a tab, and
 -- returns the outcome. 'Nothing' in test wirings without send plumbing.
 newtype SessionSendDeps = SessionSendDeps
-  { ssdSend :: Maybe (SessionId -> Text -> SendMode -> IO SendPlainOutcome)
+  { ssdSend :: Maybe (PlainSendRequest -> IO SendPlainOutcome)
   }
 
 -- | Refusal message for a session attempting to send to itself. Sending to
@@ -1111,6 +1165,18 @@ ancestorSendRefusal sid =
     , " is in this session's lineage): sending to an ancestor can create a "
     , "feedback loop. Use SESSION_MANAGE action=list or search for unrelated "
     , "sessions."
+    ]
+
+-- | Refusal message for a wiring that gives @SESSION_SEND@ no lineage. The
+-- lineage head is the sender, so without it the message could only be
+-- delivered unattributed — and for a message no person wrote, unattributed
+-- means the receiving transcript presents it as the operator's own. Refusing
+-- is the honest answer; every production wiring supplies a lineage.
+noSenderRefusal :: Text
+noSenderRefusal =
+  T.concat
+    [ "cannot send a message: this wiring gives SESSION_SEND no session "
+    , "lineage, so the message could not be attributed to a sending session."
     ]
 
 -- | The maximum message size accepted by @SESSION_SEND@, in UTF-8 bytes.
@@ -1213,17 +1279,31 @@ sessionSendOp lineage sendDeps = TrustedOpcode
                          Nothing -> pure (OpResult
                            [TrpText "SESSION_SEND is not available in this wiring."] True
                            (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
-                         Just sendFn -> do
-                           result <- liftIO (sendFn sid msg mode)
-                           let (errFlag, bodyText, outcomeTag :: Text) = case result of
-                                 SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
-                                 SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
-                                 SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
-                                 SPOError e    -> (True, e, "error")
-                           pure (OpResult
-                             [TrpText bodyText]
-                             errFlag
-                             (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
+                         Just sendFn -> case lineage of
+                           -- The session this opcode runs in is the sender:
+                           -- the lineage head is always the current session
+                           -- (the guards above already use it as @self@), and
+                           -- it rides to the gateway so the receiving turn can
+                           -- record who wrote the message. A wiring with an
+                           -- empty lineage knows of no sender, and refuses
+                           -- rather than delivering a message it cannot
+                           -- attribute.
+                           [] -> pure (OpResult
+                             [TrpText noSenderRefusal] True
+                             (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
+                           from : _ -> do
+                             result <- liftIO (sendFn PlainSendRequest
+                               { psrFrom = from, psrTo = sid
+                               , psrMessage = msg, psrMode = mode })
+                             let (errFlag, bodyText, outcomeTag :: Text) = case result of
+                                   SPOStarted    -> (False, "Message sent to session " <> sessionIdText sid <> ". Turn started.", "started")
+                                   SPOQueued     -> (False, "Message sent to session " <> sessionIdText sid <> ". Queued behind a running turn.", "queued")
+                                   SPOAnswered ans -> (False, "Message sent to session " <> sessionIdText sid <> ". Consumed as answer to a pending question. Answer: " <> ans, "answered")
+                                   SPOError e    -> (True, e, "error")
+                             pure (OpResult
+                               [TrpText bodyText]
+                               errFlag
+                               (object ["session_id" .= sessionIdText sid, "mode" .= sendModeText mode, "outcome" .= outcomeTag]))
   }
   where
     sendModeText :: SendMode -> Text

@@ -27,9 +27,10 @@ export function withNotices(rows: readonly TranscriptRow[], entries: readonly Wi
   let next = 0
   for (const row of rows) {
     const at = row.entry === null ? undefined : order.get(row.entry)
-    // The person's message that started a turn is stored only when the turn
-    // asks the model, so a notice from early in that turn goes after it.
-    const started = row.kind === 'message' && row.from === 'you'
+    // The message that started a turn is stored only when the turn asks the
+    // model, so a notice from early in that turn goes after it. The opener is
+    // the operator's own or another session's (SESSION_SEND) — both start one.
+    const started = row.kind === 'message' && (row.from === 'you' || row.from === 'session')
     // What the model was sent first comes with that message, so it goes before the notice too.
     if (!started && row.kind !== 'preamble') while (next < sorted.length && at !== undefined && placeOf(sorted[next]!) < at) out.push(noticeRow(sorted[next++]!))
     out.push(row)

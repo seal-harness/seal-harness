@@ -561,6 +561,7 @@ test-suite tests
         Seal.Gateway.EntryCursorSpec
         Seal.Gateway.PatIngestionSpec
         Seal.Gateway.SendSpec
+        Seal.Gateway.SendPlainSpec
         Seal.Gateway.ServerSpec
         Seal.Gateway.StreamBrokerSpec
         Seal.Gateway.StreamSpec

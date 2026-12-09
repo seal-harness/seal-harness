@@ -50,7 +50,7 @@ function App() {
   useEffect(() => listsResource.follow(), [listsResource])
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   // Sessions opened recently stay in memory, so switching back shows them at once.
-  const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
+    const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
   const [health] = useState(() => createHealthSummary(ports, live))
   useEffect(() => health.follow(), [health])
   const lists = useStore(listsResource).data

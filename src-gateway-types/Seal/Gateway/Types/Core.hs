@@ -23,6 +23,7 @@ module Seal.Gateway.Types.Core
   , isValidSessionId
   , SendMode (..)
   , SendPlainOutcome (..)
+  , PlainSendRequest (..)
   ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -101,3 +102,22 @@ data SendPlainOutcome
   | SPOAnswered Text  -- ^ consumed as answer to a pending question
   | SPOError Text     -- ^ send failed (e.g. session not found)
   deriving stock (Eq, Show)
+
+-- | A plain-text send requested by an opcode: who is sending, who receives,
+-- the text, and how it may be delivered.
+--
+-- The sender is a field of its own rather than inferred from the process, so
+-- the gateway can record provenance — which session wrote this message — for
+-- a message no person wrote. It is attribution only: the opcode has already
+-- decided whether the send is allowed, and nothing about the receiver's
+-- behaviour depends on it.
+--
+-- A record rather than another positional argument: 'psrFrom' and 'psrTo' are
+-- both 'SessionId', so a positional pair lets a caller silently swap them, and
+-- a swap here would attribute a message to the wrong session.
+data PlainSendRequest = PlainSendRequest
+  { psrFrom    :: SessionId
+  , psrTo      :: SessionId
+  , psrMessage :: Text
+  , psrMode    :: SendMode
+  } deriving stock (Eq, Show)

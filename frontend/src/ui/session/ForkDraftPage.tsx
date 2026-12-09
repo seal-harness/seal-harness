@@ -42,7 +42,10 @@ function pointText(rows: readonly TranscriptRow[], at: number, agent: string): s
     return `That point is the step ${step?.name ?? ''}${timeText(row.at)}. ${same}`
   }
   if (row.kind === 'message') {
-    const what = row.from === 'you' ? 'your message' : row.from === 'agent' ? `${row.sender ?? agent}'s reply` : 'the failed turn'
+    const what = row.from === 'you' ? 'your message'
+      : row.from === 'session' ? `a message from ${row.sender ?? 'another session'}`
+      : row.from === 'agent' ? `${row.sender ?? agent}'s reply`
+      : 'the failed turn'
     return `That point is ${what}${timeText(row.at)}. ${same}`
   }
   return `That point is ${row.kind === 'preamble' ? row.title : 'the answer'}${timeText(row.at)}. ${same}`
