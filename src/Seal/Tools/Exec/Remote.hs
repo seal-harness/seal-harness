@@ -50,7 +50,9 @@ import Control.Exception (try)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
+import Data.List (find)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -440,14 +442,43 @@ classifySshFailure err
 -- material, so this keeps the first meaningful line and redacts any token that
 -- could be a secret.
 sanitiseSshReason :: Text -> Text
-sanitiseSshReason raw =
-  let ls = [ T.strip l | l <- T.lines raw, not (T.null (T.strip l)) ]
-      -- Skip ssh's banner art ("@@@@@@@", "WARNING: ...").
-      meaningful = [ l | l <- ls, not (T.all (== '@') l), not ("WARNING:" `T.isPrefixOf` l) ]
-      first = case meaningful of
-                (l : _) -> l
-                []      -> "ssh failed without a message"
-  in redactLikelySecrets (T.take 300 first)
+sanitiseSshReason raw = redactLikelySecrets (T.take 300 (lineOfInterest ls))
+  where
+    ls = [ T.strip l | l <- T.lines raw, not (T.null (T.strip l)) ]
+
+    -- Pick the line that explains the failure, not the first line printed.
+    -- ssh is chatty: a warning about ~/.ssh/config, a note about pseudo-terminals
+    -- and a known-hosts notice all precede the actual reason, and reporting the
+    -- first of them told an operator about an unrelated option while their key
+    -- was being refused.
+    lineOfInterest = fromMaybe fallback . find isReason
+
+    -- The phrases ssh uses when it is explaining a failure to authenticate or
+    -- connect. Order does not matter: the first match in the output wins.
+    isReason l = any (`T.isInfixOf` l)
+      [ "Permission denied"
+      , "Too many authentication failures"
+      , "Host key verification failed"
+      , "REMOTE HOST IDENTIFICATION HAS CHANGED"
+      , "has changed and you have requested strict checking"
+      , "no mutual signature algorithm"
+      , "Could not resolve hostname"
+      , "Connection refused"
+      , "Connection timed out"
+      , "Operation timed out"
+      , "Network is unreachable"
+      , "Connection closed"
+      , "Broken pipe"
+      , "No route to host"
+      ]
+
+    -- Nothing recognised: keep the last line, which is where ssh puts a
+    -- one-line summary, rather than the first, which is usually a warning.
+    fallback = fromMaybe "ssh failed without a message"
+                 (listToMaybe (reverse (filter (not . isChrome) ls)))
+
+    -- Banner art and warnings that never explain anything.
+    isChrome l = T.all (== '@') l || "WARNING:" `T.isPrefixOf` l
 
 -- | Last-ditch redaction of anything that looks like secret material in a log
 -- line. 'redactEnv' handles known variable NAMES; this handles a value that

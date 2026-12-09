@@ -126,6 +126,25 @@ spec = do
       classifySshFailure "ssh: connect to host b.example.com port 22: Connection refused"
         `shouldBe` ExecRemoteUnreachable
 
+    -- Observed on a real machine, 2026-12-09. ssh exits 255 having printed a
+    -- warning about ~/.ssh/config, then the host-key line, then the real reason.
+    -- The classifier found "Permission denied" correctly, but the message it
+    -- carried was the config warning -- so the operator was told about an
+    -- unsupported option instead of about their key.
+    it "carries the reason a human needs, not the first line ssh emitted" $ do
+      let real = T.unlines
+            [ "/home/doug/.ssh/config line 52: Unsupported option \"gssapiauthentication\""
+            , "Pseudo-terminal will not be allocated because stdin is not a terminal."
+            , "Warning: Permanently added '192.168.80.3' (ED25519) to the list of known hosts."
+            , "doug@192.168.80.3: Permission denied (publickey)."
+            ]
+      case classifySshFailure real of
+        ExecAuthFailed why -> do
+          why `shouldSatisfy` T.isInfixOf "Permission denied"
+          why `shouldSatisfy` not . T.isInfixOf "Unsupported option"
+          why `shouldSatisfy` not . T.isInfixOf "Pseudo-terminal"
+        other -> expectationFailure ("expected an auth failure, got " <> show other)
+
     it "reports a DNS failure as unreachable" $
       classifySshFailure "ssh: Could not resolve hostname nope.invalid"
         `shouldBe` ExecRemoteUnreachable
