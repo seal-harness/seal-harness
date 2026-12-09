@@ -37,6 +37,7 @@ module Seal.Tools.Ssh.Agent
   , addKeyCreateProcessCloseFds
   , killCreateProcessCloseFds
   , writeMachineAskpassHelper
+  , keyFileNeedsPassphrase
   , askpassEnvFor
   , askpassSecretEnv
   ) where
@@ -338,14 +339,33 @@ writeMachineAskpassHelper path = do
   BS.writeFile path (TE.encodeUtf8 (T.pack "#!/bin/sh\necho $SEAL_ASKPASS_SECRET\n"))
   setFileMode path 0o700
 
+-- | Whether this private key needs a passphrase to decrypt.
+--
+-- The machine resolver is pure and cannot stat or parse the key file, so a
+-- supplied @key@ is recorded without knowing whether a passphrase is stored for
+-- it. This probe lets the exec seam tell two otherwise identical states apart:
+-- an unencrypted key (no vault entry is expected; nothing is wrong) and an
+-- encrypted key whose passphrase has gone missing (a real dead end worth
+-- logging). Only a definite passphrase answer counts as encrypted, so a broken
+-- or unreadable file does not masquerade as one.
+keyFileNeedsPassphrase :: FilePath -> IO Bool
+keyFileNeedsPassphrase path = do
+  eRes <- try @IOError (readCreateProcessWithExitCode
+    (proc "ssh-keygen" ["-y", "-P", "", "-f", path]) "")
+  pure $ case eRes of
+    Left _                       -> False
+    Right (ExitSuccess, _, _)    -> False
+    Right (ExitFailure _, _, err) -> "passphrase" `isInfixOf` err
+
 -- | The environment entries that make @ssh@ consult the helper for an encrypted
 -- keyfile. Pure: the helper path is stable and the passphrase is supplied
 -- separately, so this can be computed where the subprocess is built.
 --
--- @SSH_ASKPASS_REQUIRE=force@ is the load-bearing part. Without it ssh consults
--- @SSH_ASKPASS@ only when it has no terminal, and under @BatchMode=yes@ a daemon
--- has no terminal — but relying on that coincidence would break the moment a
--- human runs the same argv. @force@ states the intent.
+-- @SSH_ASKPASS_REQUIRE=force@ makes ssh consult the helper even when it could
+-- read a terminal instead. On its own it is not enough: ssh still ignores
+-- @SSH_ASKPASS@ while @BatchMode=yes@ is set (observed on OpenSSH 9.6p1), so
+-- the caller must also turn batch mode off for a passphrase-armed spawn — see
+-- 'withMachineKeyRunner' in 'Seal.Session.Workdir'.
 askpassEnvFor :: FilePath -> [(String, String)]
 askpassEnvFor helper =
   [ ("SSH_ASKPASS", helper)

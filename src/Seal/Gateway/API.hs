@@ -90,7 +90,7 @@ import Seal.Config.Paths
   ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
   , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
 import Seal.Config.Security
-  ( SecurityConfig (scVaultPath) )
+  ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
 
@@ -421,9 +421,10 @@ dispatchApi deps req respond =
       respond =<< handleMachineDelete deps name
     -- POST /api/machines/:name/test -> reach the machine, learn its OS, and
     -- (with a passphrase) store the one for a supplied encrypted key. 404 for
-    -- unknown, 400 for "local". The machine must already be saved: a test is
-    -- about the stored configuration, not about a form that has not been
-    -- committed yet.
+    -- unknown, 400 for "local". Fields for a machine that is not saved yet may
+    -- be supplied in the body, so the Add form tests exactly what it is about
+    -- to create; those overrides include the key, since a test that ignores the
+    -- key on screen is not a test of the connection the operator is setting up.
     (m', ["api", "machines", name, "test"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleMachineTest deps name body
@@ -2250,8 +2251,25 @@ handleMachineCreate deps body =
                   case eKey of
                     Left kr -> keyRefusalResponse kr
                     Right mKeyStored -> do
-                      let mfc = mfc0 { mfcKey = mKeyStored }
-                          cfg1 = cfg0 { mcMachines = Map.insert name mfc (mcMachines cfg0) }
+                      -- The first machine in a remote-only install becomes the
+                      -- default. Without this there is no default and no local,
+                      -- so every new session (and every existing one that
+                      -- recorded no machine) fails with NoMachineSelected. An
+                      -- install where local is allowed keeps its implicit local
+                      -- default, and a later machine neither is nor displaces
+                      -- one.
+                      let localAllowed = allowLocalhostFromSecurity (adSecurityConfig deps)
+                          makeFirstDefault =
+                            not localAllowed
+                              && isNothing (mcDefault cfg0)
+                              && Map.null (mcMachines cfg0)
+                          mfc = mfc0 { mfcKey = mKeyStored }
+                          cfg1 = cfg0
+                            { mcMachines = Map.insert name mfc (mcMachines cfg0)
+                            , mcDefault = if makeFirstDefault
+                                            then Just name
+                                            else mcDefault cfg0
+                            }
                       eRes <- saveMachinesConfig paths cfg1
                       case eRes of
                         Left e -> pure (errJson status500 e)
@@ -2425,6 +2443,12 @@ handleMachineTest deps name body
               mUser = flattenMaybe (parseMaybe (withObject "test" (.:? "user")) v)
               mPort = flattenMaybe (parseMaybe (withObject "test" (.:? "port")) v)
               mWs   = flattenMaybe (parseMaybe (withObject "test" (.:? "workspace")) v)
+              -- The key is a field the test depends on, so it is merged like the
+              -- rest. Omitting it was why an unsaved machine was tested with
+              -- whatever ssh found by default instead of the key on screen: an
+              -- encrypted key was never exercised, so its passphrase was never
+              -- asked for and the machine "answered" via the agent.
+              mKey  = flattenMaybe (parseMaybe (withObject "test" (.:? "key")) v)
           eCfg <- loadMachinesConfig paths
           case eCfg of
             Left e -> pure (errJson status500 e)
@@ -2441,6 +2465,7 @@ handleMachineTest deps name body
                                    , mfcUser = mUser <|> mfcUser base
                                    , mfcPort = mPort <|> mfcPort base
                                    , mfcWorkspace = mWs <|> mfcWorkspace base
+                                   , mfcKey = fmap T.unpack mKey <|> mfcKey base
                                    }
                         unsaved = isNothing mStored
                     -- Resolve the key only when the field is set. An unsaved
@@ -2467,7 +2492,7 @@ handleMachineTest deps name body
                           Left msg     -> pure (errJson status400 msg)
                           Right sshCfg -> do
                             mVault <- readIORef (vrHandleRef (adVault deps))
-                            runner <- withMachineKeyRunner paths mVault sshCfg mkRealRemoteRunner
+                            runner <- withMachineKeyRunner paths mn mVault sshCfg mkRealRemoteRunner
                             test   <- probeMachineConnection runner sshCfg
                             -- Only a saved machine can have its OS recorded;
                             -- an unsaved one will get it on the next test after

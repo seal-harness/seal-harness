@@ -21,6 +21,7 @@ module Seal.Session.Workdir
   ) where
 
 import Control.Exception (IOException, try)
+import Control.Monad (when)
 import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -36,18 +37,18 @@ import System.FilePath (splitDirectories, (</>))
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
-  , localMachineName, machineNameText, resolveRegistryForSecurity )
+  , localMachineName, machineNameText, machinePassphraseVaultKey, resolveRegistryForSecurity )
 #else
 import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
-  , localMachineName, machineNameText, resolveRegistryForSecurity )
+  , localMachineName, machineNameText, machinePassphraseVaultKey, resolveRegistryForSecurity )
 #endif
 import Seal.Config.Paths
   ( SealPaths (..), machineKeysDir, sessionWorkdir, workdirsRoot )
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Tools.Ssh.Agent
-  ( askpassEnvFor, askpassSecretEnv, writeMachineAskpassHelper )
+  ( askpassEnvFor, askpassSecretEnv, keyFileNeedsPassphrase, writeMachineAskpassHelper )
 import Seal.Config.Security (SecurityConfig)
 import Seal.Core.Types (SessionId, sessionIdText, isValidSessionId)
 import Seal.Security.Path (WorkspaceRoot (..))
@@ -73,7 +74,7 @@ import Seal.Tools.Exec.Remote
   (RemoteRunner (..), mkRealRemoteRunner, runRemoteShell)
 import Seal.Tools.Args (mkShellCommand)
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), getRemotePath, keyFilePath, mkVaultKeyName, mkRemotePath )
+  ( SshConfig (..), getRemotePath, keyFilePath, mkRemotePath )
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Seal.Tools.Exec.UIO.Internal
   ( UIOEnv (..), mkLocalUntrustedIO, mkTestUIOEnv, mkTestUIOEnvWith )
@@ -276,17 +277,15 @@ mkSessionExec paths secCfg sid cloneDeps runner mAdoption = do
           -- the vault. Wrap the runner so every ssh child this session spawns
           -- can decrypt it.
           --
-          -- The vault is read only when the machine actually has a vaulted
-          -- passphrase. That is not just an optimisation: 'cdVault' is a
-          -- deliberate bottom in 'stubCloneDeps' (a non-Git opcode must never
-          -- touch the Git credential surface), so an unconditional read would
-          -- crash every session built on the stub. The no-key and
-          -- unencrypted-key cases, which are the overwhelming majority, never
-          -- look at the vault at all.
-          mVault <- case mkVaultKeyName (scKey sshCfg) of
-            Nothing   -> pure Nothing
-            Just _    -> readIORef (vrHandleRef (cdVault cloneDeps))
-          runner' <- withMachineKeyRunner paths mVault sshCfg runner
+          -- Any configured key may be encrypted, including a supplied one whose
+          -- encryption state the pure resolver could not learn. The vault is
+          -- read only when a key is configured at all; a keyless session never
+          -- touches 'cdVault', which is a deliberate bottom in 'stubCloneDeps'
+          -- (a non-Git opcode must never touch the Git credential surface).
+          mVault <- case keyFilePath (scKey sshCfg) of
+            Nothing -> pure Nothing
+            Just _  -> readIORef (vrHandleRef (cdVault cloneDeps))
+          runner' <- withMachineKeyRunner paths nm mVault sshCfg runner
           eRemoteWd <- ensureRemoteSessionWorkdir sshCfg runner' sid
           case eRemoteWd of
             Left (WdRemoteMkdirFailed errText)
@@ -303,18 +302,23 @@ mkSessionExec paths secCfg sid cloneDeps runner mAdoption = do
                     outcome <- hkaAdopt hka sid nm sshCfg
                     case outcome of
                       Adopted -> do
-                        -- Retry the workdir bootstrap after adoption.
-                        eRetry <- ensureRemoteSessionWorkdir sshCfg runner sid
+                        -- Retry the workdir bootstrap after adoption. Keep the
+                        -- askpass-armed runner: an encrypted key is just as
+                        -- undecryptable on the retry as on the first attempt.
+                        eRetry <- ensureRemoteSessionWorkdir sshCfg runner' sid
                         case eRetry of
                           Left retryErr -> pure (failClosedSessionExecWithReason cloneDeps
                                                   ("remote workdir creation failed after host-key adoption: "
                                                    <> T.pack (show retryErr)))
-                          Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner
+                          Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner'
                       other -> pure (failClosedSessionExecWithReason cloneDeps
                                       ("host-key adoption failed: " <> T.pack (show other)))
             Left err -> pure (failClosedSessionExecWithReason cloneDeps
                                ("remote workdir creation failed: " <> T.pack (show err)))
-            Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner
+            -- Hand the session the armed runner, not the original: every later
+            -- ssh child must be able to decrypt the key, not just the one that
+            -- happened to establish the multiplexed master.
+            Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner'
 
   where
     hostText cfg = case scHost cfg of
@@ -403,10 +407,17 @@ mkSessionExecFor paths secCfg sid cloneDeps runner mAdoption mMachine = do
         Nothing    -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
         Just MtLocal -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
         Just (MtSsh sshCfg) -> do
-          eRemoteWd <- ensureRemoteWorkdirAdopting runner mAdoption sid (fromMaybe localMachineName mName) sshCfg
+          -- Arm the askpass seam for this machine's key, if any, before the
+          -- bootstrap: the first ssh child is the one that decrypts it.
+          let machineName = fromMaybe localMachineName mName
+          mVault <- case keyFilePath (scKey sshCfg) of
+            Nothing -> pure Nothing
+            Just _  -> readIORef (vrHandleRef (cdVault cloneDeps))
+          runner' <- withMachineKeyRunner paths machineName mVault sshCfg runner
+          eRemoteWd <- ensureRemoteWorkdirAdopting runner' mAdoption sid machineName sshCfg
           case eRemoteWd of
             Left why -> pure (failClosedSessionExecWithReason cloneDeps why)
-            Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner
+            Right remoteWdText -> buildRemoteExec sshCfg remoteWdText cloneDeps runner'
       withFullRouting paths reg sid runner mAdoption mName exec
 
 -- | Replace a freshly built 'SessionExec''s routing table with the session's
@@ -485,14 +496,20 @@ bootstrapMachine paths reg sid runner mAdoption name baseDeps = case Map.lookup 
                       , baseDeps { cdIsRemote = False } ))
 #endif
   Just (MtSsh sshCfg) -> do
-    eWd <- ensureRemoteWorkdirAdopting runner mAdoption sid name sshCfg
+    -- A machine reached lazily on a cross-machine call needs the same askpass
+    -- arm as the session machine; 'baseDeps' carries the vault runtime.
+    mVault <- case keyFilePath (scKey sshCfg) of
+      Nothing -> pure Nothing
+      Just _  -> readIORef (vrHandleRef (cdVault baseDeps))
+    runner' <- withMachineKeyRunner paths name mVault sshCfg runner
+    eWd <- ensureRemoteWorkdirAdopting runner' mAdoption sid name sshCfg
     case eWd of
       Left _ -> pure (Left (MachineUnreachable name UrBootstrapFailed))
       Right wdText -> case mkRemotePath wdText of
         Left _ -> pure (Left (MachineUnreachable name UrBootstrapFailed))
         Right remotePath ->
           let sshCfg' = sshCfg { scWorkspace = remotePath }
-          in pure (Right ( mkRemoteUntrustedIO sshCfg' runner
+          in pure (Right ( mkRemoteUntrustedIO sshCfg' runner'
                          , baseDeps { cdIsRemote = True } ))
 
 -- | Build the routing table a session's turns carry. The session machine is
@@ -597,80 +614,115 @@ mkSessionUntrustedIO paths secCfg sid =
 -- process, which a pure argv builder cannot read. So the lookup happens here,
 -- at the exec seam, once per transport build rather than once per call.
 --
--- @BatchMode=yes@ is not an obstacle — verified on OpenSSH 10.2p1, @ssh@ honours
--- @SSH_ASKPASS@ + @SSH_ASKPASS_REQUIRE=force@ under it — which is what lets this
--- be a wrapper instead of a per-machine ssh-agent lifecycle.
+-- @BatchMode=yes@ /is/ an obstacle: on OpenSSH 9.6p1 (Ubuntu 24.04) @ssh@ does
+-- not consult @SSH_ASKPASS@ while batch mode is on, even with
+-- @SSH_ASKPASS_REQUIRE=force@, so an encrypted key was never decrypted and
+-- every connection fell back to "Permission denied". The wrapped runner
+-- therefore turns batch mode off for the calls that carry a passphrase and
+-- pins @PreferredAuthentications=publickey@, so the only thing the helper can
+-- ever be asked for is the key's passphrase — never a login password.
 --
 -- Three cases, and the middle one is the reason this returns the runner
 -- unchanged rather than failing:
 --
---   * No key, or an unencrypted key: nothing to decrypt, return @runner@ as-is.
---   * Encrypted key, vault open, passphrase present: return a runner whose
---     @ssh@ children see the askpass environment.
---   * Encrypted key, but the vault is closed or the passphrase is gone: return
+--   * No key: nothing to decrypt, return @runner@ as-is.
+--   * A key, vault open, passphrase present: return a runner whose @ssh@
+--     children see the askpass environment.
+--   * A key, but the vault is closed or the passphrase is gone: return
 --     @runner@ unchanged. The connection then fails with ssh's own "incorrect
 --     passphrase" rather than a harness-invented message — and, critically,
 --     this path never writes anything to disk to work around the missing secret.
+--
+-- The vault key is derived from the machine /name/, not from
+-- 'mkVaultKeyName': the pure resolver cannot tell an encrypted supplied key
+-- from an unencrypted one, so it leaves the vault key unset. Naming it here is
+-- what lets a saved supplied key — the common case for an operator's own
+-- passphrase-protected key — reach its stored passphrase at all.
 withMachineKeyRunner
   :: SealPaths
+  -> MachineName
   -> Maybe VaultHandle
   -> SshConfig
   -> RemoteRunner
   -> IO RemoteRunner
-withMachineKeyRunner paths mVault sshCfg runner =
-  case (mkVaultKeyName (scKey sshCfg), mVault) of
-    (Just vaultKey, Just vh) -> do
-      ePass <- vhGet vh vaultKey
-      case ePass of
-        -- A key that needs a passphrase but has none stored is a silent
-        -- dead end: ssh will fail with "incorrect passphrase" and nothing
-        -- anywhere says the vault lacks the entry. Say it, by key name (a
-        -- vault key name is not a secret) and without the path.
-        Left _ -> do
-          globalLogIO WarningS (K.ls
-            ("[machine key] no stored passphrase under \"" <> vaultKey
-               <> "\"; ssh will be unable to decrypt this machine's key"))
-          pure runner
-        Right bytes -> do
-          let passphrase = TE.decodeUtf8Lenient bytes
-              helper = machineKeysDir paths </> "askpass"
-              overrides = askpassEnvFor helper ++ askpassSecretEnv passphrase
-              -- Overrides merged over the inherited environment, so a child
-              -- sees the askpass variables in addition to whatever it already
-              -- had (PATH, HOME, and any caller-supplied extras).
-              withOverrides extra = extra ++ overrides
-          writeMachineAskpassHelper helper
-          -- Diagnosis without leaking anything: which key, and whether a
-          -- passphrase was found for it. Deliberately NOT the passphrase, not
-          -- its length, and not the helper's contents.
-          globalLogIO NoticeS (K.ls
-            ("[machine key] " <> T.pack (fromMaybe "?" (keyFilePath (scKey sshCfg)))
-               <> " -> askpass armed"))
-          -- Every entry point must carry the secret, not just the one that
-          -- already took an env list: the workdir bootstrap, the file explorer,
-          -- the discovery probe and the remote file writes reach ssh through
-          -- four different fields. A key that decrypts for one call and not the
-          -- next would be worse than no key at all.
-          --
-          -- The wrapped runner threads the secret by rebuilding each call
-          -- against the original runner, so stdin payloads and the stdout/exit
-          -- contract are untouched.
-          let wrapped = runner
-                { runRemote      = runRemoteEnv runner (withOverrides [])
-                -- Stdin writes keep their own seam: routing them through
-                -- 'runRemoteEnv' would drop the payload.
-                , runRemoteStdin = runRemoteStdin runner
-                , runRemoteEnv   = runRemoteEnv runner . withOverrides
-                , runRemoteBytes = runRemoteBytes runner
-                , runRemoteStream = runRemoteStream runner
-                }
-          pure wrapped
-    -- No key at all, or a keyfile that needs no passphrase: nothing to arm.
-    (Nothing, _) -> pure runner
-    -- A key is configured but the vault is closed. ssh will fail and the
-    -- reason is not visible anywhere, so name the condition.
-    (Just vaultKey, Nothing) -> do
-      globalLogIO WarningS (K.ls
-        ("[machine key] a key is configured but the vault is closed, so the "
-           <> "passphrase under \"" <> vaultKey <> "\" cannot be read"))
-      pure runner
+withMachineKeyRunner paths name mVault sshCfg runner =
+  case keyFilePath (scKey sshCfg) of
+    -- No key at all: nothing to decrypt.
+    Nothing -> pure runner
+    Just keyPath -> case mVault of
+      -- A key is configured but the vault is closed. Only worth saying when
+      -- the key actually needs a passphrase; an unencrypted key works fine.
+      Nothing -> do
+        encrypted <- keyFileNeedsPassphrase keyPath
+        when encrypted $ globalLogIO WarningS (K.ls
+          ("[machine key] a key is configured but the vault is closed, so the "
+             <> "passphrase under \"" <> vaultKey <> "\" cannot be read"))
+        pure runner
+      Just vh -> do
+        ePass <- vhGet vh vaultKey
+        case ePass of
+          -- A key that needs a passphrase but has none stored is a silent
+          -- dead end: ssh will fail with "incorrect passphrase" and nothing
+          -- anywhere says the vault lacks the entry. Say it, by key name (a
+          -- vault key name is not a secret) and without the path. An
+          -- unencrypted supplied key legitimately has no entry, so probe first.
+          Left _ -> do
+            encrypted <- keyFileNeedsPassphrase keyPath
+            when encrypted $ globalLogIO WarningS (K.ls
+              ("[machine key] no stored passphrase under \"" <> vaultKey
+                 <> "\"; ssh will be unable to decrypt this machine's key"))
+            pure runner
+          Right bytes -> do
+            let passphrase = TE.decodeUtf8Lenient bytes
+                helper = machineKeysDir paths </> "askpass"
+                overrides = askpassEnvFor helper ++ askpassSecretEnv passphrase
+                -- Overrides merged over the inherited environment, so a child
+                -- sees the askpass variables in addition to whatever it already
+                -- had (PATH, HOME, and any caller-supplied extras).
+                withOverrides extra = extra ++ overrides
+                -- ssh ignores SSH_ASKPASS under BatchMode=yes, so an encrypted
+                -- key is undecryptable with the argv 'sshExecArgv' builds.
+                -- Turning it off is safe here because the secret comes from the
+                -- helper, not a terminal, and 'PreferredAuthentications' stops
+                -- that same helper from ever answering a password prompt.
+                allowAskpass = concatMap $ \a -> case a of
+                  "BatchMode=yes" ->
+                    ["BatchMode=no", "-o", "PreferredAuthentications=publickey"]
+                  _ -> [a]
+            writeMachineAskpassHelper helper
+            -- Diagnosis without leaking anything: which key, and whether a
+            -- passphrase was found for it. Deliberately NOT the passphrase, not
+            -- its length, and not the helper's contents.
+            globalLogIO NoticeS (K.ls
+              ("[machine key] " <> T.pack (fromMaybe "?" (keyFilePath (scKey sshCfg)))
+                 <> " -> askpass armed"))
+            -- Every entry point must carry the secret, not just the one that
+            -- already took an env list: the workdir bootstrap, the file explorer,
+            -- the discovery probe and the remote file writes reach ssh through
+            -- four different fields. A key that decrypts for one call and not the
+            -- next would be worse than no key at all.
+            --
+            -- Only the env-taking seams carry the passphrase today; the stdin,
+            -- bytes and stream seams keep their original runner (routing them
+            -- through 'runRemoteEnv' would drop their payload/return contract).
+            -- They benefit from the multiplexed master the first 'runRemote' call
+            -- establishes, which is why the session bootstrap — always a plain
+            -- run — is the one that decrypts the key.
+            --
+            -- The wrapped runner threads the secret by rebuilding each call
+            -- against the original runner, so stdin payloads and the stdout/exit
+            -- contract are untouched.
+            let wrapped = runner
+                  { runRemote      = runRemoteEnv runner (withOverrides [])
+                                       . allowAskpass
+                  -- Stdin writes keep their own seam: routing them through
+                  -- 'runRemoteEnv' would drop the payload.
+                  , runRemoteStdin = runRemoteStdin runner
+                  , runRemoteEnv   = \extra argv ->
+                      runRemoteEnv runner (withOverrides extra) (allowAskpass argv)
+                  , runRemoteBytes = runRemoteBytes runner
+                  , runRemoteStream = runRemoteStream runner
+                  }
+            pure wrapped
+  where
+    vaultKey = machinePassphraseVaultKey name

@@ -57,7 +57,8 @@ import Seal.Config.Paths
   ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMarkPath
   , sessionMetaPath, sessionWorkdir, sshAgentsDir, vaultFilePath )
 import Seal.Config.Machines (machineNameText, mkMachineName)
-import Seal.Config.Security (defaultSecurityConfig)
+import Seal.Config.Security
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig )
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.Types
   ( ModelId (..), SessionId, mkSystemSessionId, mkSessionId, sessionIdText
@@ -8808,6 +8809,47 @@ spec = describe "Seal.Gateway.API" $ do
             other -> expectationFailure ("expected port number, got " <> show other)
           other -> expectationFailure ("expected object, got " <> show other)
 
+    -- A remote-only install has no implicit `local` default, so the first
+    -- machine has to become the default. Otherwise every session — new or
+    -- already created with no machine recorded — resolves to NoMachineSelected.
+    it "makes the first machine the default in a remote-only install" $
+      withSystemTempDirectory "seal-machine-first-default" $ \tmp -> do
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps
+              { adSecurityConfig = defaultSecurityConfig
+                  { scUntrustedExec = Just (UntrustedExecFileConfig False) } }
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("only" :: T.Text)
+          , "host" .= ("only.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 201
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "is_default" o `shouldBe` Just (A.Bool True)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "does not make a machine the default when local execution is allowed" $
+      withMachineEnv Nothing $ \app -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("builder" :: T.Text)
+          , "host" .= ("builder.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/builder-ws" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 201
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "is_default" o `shouldBe` Just (A.Bool False)
+          other -> expectationFailure ("expected object, got " <> show other)
+
     it "returns 400 when host is missing" $
       withMachineEnv Nothing $ \app -> do
         req <- testPost ["api", "machines"] (A.encode (A.object
@@ -9138,6 +9180,64 @@ spec = describe "Seal.Gateway.API" $ do
           , "key = \"" <> T.pack enc <> "\""
           ])
         req <- testPost ["api", "machines", "nopass", "test"] (A.encode (A.object []))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 400
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "key_passphrase_required")
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    -- The Add machine form tests the key it is about to add. The test handler
+    -- merged host, user, port and workspace from the request but not `key`, so
+    -- an unsaved machine was reached with ssh's defaults instead: a
+    -- passphrase-protected key on screen was never touched, its passphrase was
+    -- never asked for, and the machine "answered" through the agent.
+    it "tests an unsaved machine with the key the form supplied" $
+      withSystemTempDirectory "seal-machine-test-key" $ \tmp -> do
+        let notAKey = tmp </> "not-a-key"
+        TIO.writeFile notAKey "this is not a private key\n"
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        deps <- mkDepsFor paths
+        req <- testPost ["api", "machines", "unsaved", "test"] (A.encode (A.object
+          [ "host" .= ("127.0.0.1" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= T.pack notAKey
+          ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        -- The key is classified before any connection is attempted, so the
+        -- answer is "that file is not a key", not a connectivity result.
+        status `shouldBe` 400
+        (A.decode body :: Maybe A.Value) `shouldSatisfy` maybe False (\v ->
+          "not a usable" `T.isInfixOf` T.pack (show v))
+
+    it "asks for an unsaved machine's encrypted key passphrase instead of falling back" $
+      withSystemTempDirectory "seal-machine-test-enc" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime []
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        req <- testPost ["api", "machines", "unsavedenc", "test"] (A.encode (A.object
+          [ "host" .= ("127.0.0.1" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= T.pack enc
+          ]))
         (status, body) <- runAppBody (apiApp deps) req
         status `shouldBe` 400
         case A.decode body :: Maybe A.Value of
