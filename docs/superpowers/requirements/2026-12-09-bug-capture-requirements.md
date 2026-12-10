@@ -1,8 +1,10 @@
 # Notice a bug, show it, report it — Requirements
 
-**Status**: **Rev 2 — D1, D2 and D3 settled by the operator on 2026-12-09.**
+**Status**: **Rev 3 — D1, D2, D3 and D10 settled by the operator on 2026-12-09.**
 Four decisions remain open (D4a, D5, D6, D9); each carries my recommendation.
 Not frozen until those are answered.
+**Rev 3** adds D10: §6 carries **six** fields, and the last failure code is
+deliberately excluded — "This is primarily a visual bug reporter."
 **Date**: 2026-12-09
 **Amends**: `2026-12-07-session-recording-requirements.md` (the button's label,
 affordance, **the cap: 60 s → 120 s**, and what happens to a finished capture).
@@ -252,6 +254,13 @@ closed set matters more now than it did before.
 
 ### 6. What is gathered automatically
 
+**This is a visual bug reporter.** *(Operator, 2026-12-09: "This is primarily a
+visual bug reporter.")* That sentence decides this section, and it is worth
+stating because it is the test for any field proposed later: a field earns its
+place only if it helps a maintainer understand **what the picture shows**. A
+diagnostic that duplicates what the person can simply see in the capture does not
+qualify.
+
 A **closed set**, all of it shown on screen before the person proceeds:
 
 | Field | Source | Note |
@@ -260,9 +269,20 @@ A **closed set**, all of it shown on screen before the person proceeds:
 | Page name | the route, **name only** | e.g. `session`. Never the query |
 | Session id | the open session | already shown in the UI |
 | Time | now, in UTC | the existing `utc()` helper |
-| Last failure code and its sentence | the failed turn, if any | fixed words, as `ReportDialog` already does |
 | Browser and OS family | the user agent, reduced | name + major version only |
 | Recording length and size | the recorder | only when there is a video |
+
+**Six fields. The last failure code and its sentence are deliberately not
+collected** *(D10, decided 2026-12-09)*. The earlier draft carried them because
+`ReportDialog` — the setup-failure report — does. That reason does not transfer:
+that dialog's entire content *is* a diagnostic code, whereas here the content is a
+picture, and a code beside it is noise the person did not ask for and cannot
+interpret. It also could not be sourced without new plumbing (the failure lives in
+a transcript row, unreachable from the top bar), which is a second signal that it
+belongs to a different reporter.
+
+If a seventh field is ever proposed, apply the test at the top of this section
+before adding it.
 
 **Never included, and this needs to be enforced rather than intended:**
 
@@ -428,6 +448,19 @@ app — but you asked for a top-bar affordance, it is additive work, and it is t
 one place where a second door could drift from the first. Revisit once the
 top-bar flow has been used by a real person.
 
+**D10 — Does the report carry the last failure code and its sentence?**
+*(Settled 2026-12-09: **no** — "Last failure code is unnecessary. This is
+primarily a visual bug reporter.")*
+Removed from §6, which now has six fields. The reason is recorded there and the
+general rule with it: a field earns its place only if it helps a maintainer
+understand what the picture shows. This also settles the plan's open question
+(Q1) in favour of dropping it, so no store, no transcript plumbing, and half a
+unit saved.
+
+---
+
+### Still open
+
 **D5 — Does the captured bytes enter the compose screen?**
 **Recommend: yes, and the compose screen joins the recording lint override set.**
 The alternative (bytes go straight to Downloads and never enter the UI) is tidier
@@ -507,7 +540,9 @@ flow has been used by a real person.
    recorder's cap tests use the new constant *(D1)*.
 6. The compose screen shows the exact automatic facts from §6 and **no other
    field** — a test asserts the report text does not contain the session title,
-   any URL query, any host path, or the raw user agent.
+   any URL query, any host path, or the raw user agent; **and** that the fields
+   are exactly §6's six, so a seventh cannot appear unnoticed *(D10: the failure
+   code is one of the things that must not)*.
 7. The "this will be public" note is **visible without expanding anything** and
    appears before the summary field *(D9)*; the security contact link points at
    the URL declared in `.github/ISSUE_TEMPLATE/config.yml`.

@@ -1,15 +1,15 @@
 # Capture and report — Implementation Plan
 
 **Design**: `docs/superpowers/specs/2026-12-09-capture-and-report-design.md` (Rev 1)
-**Requirements**: `docs/superpowers/requirements/2026-12-09-bug-capture-requirements.md` (Rev 2)
+**Requirements**: `docs/superpowers/requirements/2026-12-09-bug-capture-requirements.md` (Rev 3, D10 settled)
 **Branch**: `docs/capture-affordance-brainstorm`, rebased onto
 `web/recording-button` before WU1.
 **Units**: 7, in dependency order.
-**Gate status**: **Rev 3 — round 2 of the plan review gate FAILed on Completeness
-and Scope (Feasibility timed out).** Every blocking finding was verified against
-the source and accepted; round 1's repairs are in §0, round 2's are marked inline
-as "round 2". One disagreement is rebutted (§0.2). One question that would change
-the requirements is raised rather than assumed (§6).
+**Gate status**: **Rev 4 — round 2 FAILed on Completeness and Scope (Feasibility
+timed out).** Every blocking finding was verified against the source and
+accepted; round 1's repairs are in §0, round 2's are marked inline as "round 2".
+**Rev 4 drops §6's failure code at the operator's direction (D10)**, which removes
+work from WU1 and WU6 rather than adding it. No open questions remain.
 
 TDD throughout: each unit writes its failing test first, then the minimum
 implementation, then commits. No `--no-verify`, no skipped gates.
@@ -150,10 +150,16 @@ export type BugFacts = {
   page: PageName
   sessionId: string | null
   at: number
-  failure: { code: string; sentence: string } | null
   browser: { name: string; major: string; os: string } | null
   capture: { kind: 'still' | 'video'; ms?: number; bytes?: number } | null
 }
+
+/* No `failure`. §6 deliberately excludes the last failure code and its sentence
+   — D10, "This is primarily a visual bug reporter." The field was carried in
+   earlier revisions because ReportDialog has one; that reason does not transfer,
+   because ReportDialog's whole content IS a diagnostic. Do not add it back
+   without applying §6's test: does it help a maintainer understand what the
+   picture shows? */
 
 export function bugReport(f: BugFacts, summary: string, comment: string): BugReport
 export type BugReport = { rows: [string, string][]; title: string; text: string; leftOut: string }
@@ -614,7 +620,6 @@ export function gatherFacts(input: {
   page: PageName                 // the route, name only — never the query
   sessionId: string | null
   at: number                     // ports.clock.now()
-  failure: { code: string; sentence: string } | null   // see §WU0a
   capture: { kind: 'still' | 'video'; ms?: number; bytes?: number } | null
   userAgent: string              // passed in, so the test needs no browser
 }): BugFacts
@@ -625,27 +630,29 @@ It calls `versionText()` (`core/setup/report.ts:21`), `utc()` (`:14`) and
 single place where a leak like the session title or the URL query could be
 introduced, so it is also the single place a test guards.
 
-### §WU0a — the failure fact, and why it is a scope question
+### §WU0a — the failure fact: dropped (D10)
 
-§6 lists "Last failure code and its sentence — the failed turn, if any"
-(`requirements:263`). Round 2 found no unit wires a source, and it is right: the
-failure lives in a transcript **row** (`Transcript.tsx:794-795` renders
-`FailureRow` for `row.failed`), and `TopBar` receives only `route` and `theme`
-(`TopBar.tsx:74`). Reaching it means either subscribing the control to transcript
-state (which does not exist above the transcript) or lifting the last failure into
-a store the shell can read.
+Round 2 correctly found that §6's "last failure code and its sentence" had no
+producer: the failure lives in a transcript **row**
+(`Transcript.tsx:794-795`), and `TopBar` receives only `route` and `theme`
+(`TopBar.tsx:74`).
 
-**Both are real work outside this plan's file budget, so this is a decision for
-the operator, not a repair.** The options, with my recommendation, are in
-§6 (Open questions). Until it is answered, `failure` is `null` and Done-when 6 is
-met for the other six fields only — stated plainly rather than claimed.
+**The operator's answer was that the field should not exist** — "Last failure
+code is unnecessary. This is primarily a visual bug reporter." So there is
+nothing to plumb: no store, no transcript subscription, no `failure` field. The
+requirements' §6 is now six fields, and the general rule is recorded there (a
+field must help a maintainer understand what the *picture* shows).
+
+This removes work rather than adding it, and it is the one place in this plan
+where a reviewer found a gap and the correct fix was deletion.
 
 **RED** (`facts.test.ts`, jsdom): a route of `{page:'files'}` with a host path in
 the query yields `page: 'files'` and nothing containing `/home/`; a session route
 yields its id; `versionText` is used (stubbed `BuildInfo` → the expected string);
 `utc` is used; an unrecognised UA yields `browser: null`; a capture with no ms
-yields no length row; a non-null `failure` produces its row and a null one
-produces none (the plumbing is tested even while the source is open).
+yields no length row; **and the report's field count is exactly six**, so a
+seventh cannot be added without a deliberate test change (this is what would have
+caught the failure field creeping back in).
 
 ### Layout order (§5.2)
 
@@ -839,7 +846,7 @@ PR stays a draft until this is done, per `AGENTS.md`.
 | 3 | WU5 T-R1a; WU7 T-R1b (the exported bytes) |
 | 4 | WU6 tests 6, 13 (Save **and** Discard), 17 |
 | 5 | WU2 tests 1-4 |
-| 6 | WU1 T-R4a/b; WU6 tests 5, 16 (positive and negative) |
+| 6 | WU1 T-R4a/b and the **exactly six fields** assertion; WU6 tests 5, 16 |
 | 7 | WU6 T-R7 (test 1) |
 | 8 | WU5 tests 9, 10; WU6 test 15; WU7 T-R2b |
 | 9 | WU7 T-R3 (test 1) |
@@ -874,27 +881,20 @@ PR stays a draft until this is done, per `AGENTS.md`.
 
 ---
 
-## 6. Open question for the operator
+## 6. Questions resolved during review
 
-### Q1 — §6's "last failure code and its sentence": include it, or drop it for v1?
+**Q1 — §6's last failure code. Answered: drop it (D10).**
+I recommended plumbing it into a store so the report could carry it. The operator
+declined: *"Last failure code is unnecessary. This is primarily a visual bug
+reporter."* Recorded as D10 in the requirements; §6 is now six fields and WU1's
+`BugFacts` has no `failure`. Half a unit's work removed.
 
-Round 2 found this field has no producer, and it is right. The fact lives in a
-transcript **row** (`Transcript.tsx:794-795` renders `FailureRow` for
-`row.failed`), and `TopBar` receives only `route` and `theme` (`TopBar.tsx:74`).
-Nothing above the transcript holds it, so it is deliverable only by:
+**The rule that came out of it**, now written into §6: a field earns its place
+only if it helps a maintainer understand **what the picture shows**. That test
+would have rejected the failure code when I first proposed it, which is the real
+lesson — the gap a reviewer found was a symptom of a field that should never have
+been in the set.
 
-- **(a) lifting the last failure into a shell-readable store** — `Transcript`
-  writes it, the control reads it. A store, two edits and a test: half a unit.
-  It would also make the fact available to the future transcript door.
-- **(b) subscribing the control to transcript state**, which does not exist above
-  the transcript — more invasive for the same result.
-- **(c) dropping the field for v1**, so §6 carries six facts instead of seven.
-
-**Recommend (a).** It is small, it is the shape the codebase already uses
-everywhere else (a `Store` read with `useStore`), and a failed turn is *the* most
-valuable automatic fact in the set — it tells a maintainer what to look for.
-Dropping it (c) makes the report materially less useful to save half a unit.
-(b) is (a) with worse seams.
-
-This is the only question here that changes the requirements' §6 field list,
-which is why it is asked rather than assumed.
+No open questions remain. The requirements' D5, D6, D7 and D9 still carry
+recommendations rather than decisions; this plan proceeds on them, and §5 records
+which unit each would change.
