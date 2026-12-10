@@ -40,7 +40,6 @@ module Seal.ISA.Ops.Session.SearchSchema
   ( -- * Input
     SessionSearchInput (..)
   , ArchivedScope (..)
-  , defaultSearchInput
   , parseSearchInput
   , authorizeSearchInput
     -- * Filters
@@ -140,23 +139,6 @@ data SessionSearchInput = SessionSearchInput
   , ssiIncludeChildren :: !Bool
   , ssiLimit :: !Int
   } deriving stock (Eq, Show)
-
--- | Everything absent: the documented defaults.
-defaultSearchInput :: Text -> SessionSearchInput
-defaultSearchInput q = SessionSearchInput
-  { ssiQuery = T.strip q
-  , ssiFrom = FilterAny
-  , ssiSessions = []
-  , ssiSessionsGiven = False
-  , ssiRepo = Nothing
-  , ssiChannel = Nothing
-  , ssiAgent = Nothing
-  , ssiSince = Nothing
-  , ssiBefore = Nothing
-  , ssiArchived = ArchivedActive
-  , ssiIncludeChildren = False
-  , ssiLimit = searchLimitDefault
-  }
 
 -- | Parse and validate a search request.
 --

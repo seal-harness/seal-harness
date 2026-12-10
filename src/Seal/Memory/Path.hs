@@ -25,7 +25,6 @@
 module Seal.Memory.Path
   ( MemoryPath (..)
   , mkMemoryPath
-  , isValidMemoryPath
   , memoryPathText
   , memoryPathSegments
   ) where
@@ -71,14 +70,8 @@ validationRules =
     <> " and no \".\" or \"..\" segment. A single trailing \".md\" is accepted"
     <> " and stripped — the store appends \".md\" itself, so omit it."
 
--- | Whether a path is acceptable after the @.md@ convention is applied.
--- See module docs for the rules.
-isValidMemoryPath :: Text -> Bool
-isValidMemoryPath = isValidCanonical . stripMdSuffix
-
 -- | The canonical (extension-less) validator. Internal: callers go through
--- 'isValidMemoryPath' / 'mkMemoryPath' so the @.md@ stripping stays in one
--- place.
+-- 'mkMemoryPath' so the @.md@ stripping stays in one place.
 isValidCanonical :: Text -> Bool
 isValidCanonical t =
   not (T.null t)

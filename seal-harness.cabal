@@ -180,7 +180,6 @@ library
         Seal.Tabs.Persist
         Seal.Tabs.Partition
         Seal.Tabs.Relay
-        Seal.Tabs.Runtimes
         Seal.Tabs.Types
         Seal.Tabs.Wizard
         Seal.AppMain
@@ -616,7 +615,6 @@ test-suite tests
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
         Seal.VersionSpec
-        Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec
         Seal.Agent.Def.TypesSpec

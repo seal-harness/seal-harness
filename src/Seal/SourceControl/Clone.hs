@@ -57,7 +57,6 @@ module Seal.SourceControl.Clone
   , planClone
   , resolveCloneTarget
   , withCloneTarget
-  , cloneRepo
   , lsRemoteRepo
   , lsRemoteTimeoutMicros
   , cloneWithin
@@ -218,7 +217,7 @@ sshToHttps url
 ----------------------------------------------------------------------------
 
 -- | The per-op credential dependencies, passed as a closed-over param to
--- 'resolveCloneTarget' / 'cloneRepo' / 'lsRemoteRepo' (mirrors
+-- 'resolveCloneTarget' / 'lsRemoteRepo' (mirrors
 -- @secretManageOp (cdVault deps)@ at @Channels/Loop.hs:1094@ — NOT via
 -- 'Env'/'mkEnv'; the codebase proved 'Env' is the wrong vehicle).
 --
@@ -618,32 +617,11 @@ writeKnownHostsTemp parentDir contents = do
   pure (path, cleanup)
 
 ----------------------------------------------------------------------------
--- cloneRepo / lsRemoteRepo
+-- lsRemoteRepo
 ----------------------------------------------------------------------------
 
--- | @git clone@ a 'SourceRepo' into @destDir@ using the resolved credential.
--- The token/passphrase NEVER appears in argv, the URL, or the env (only
--- @SSH_AUTH_SOCK@ / @GIT_SSH_COMMAND@ / @http.extraHeader@ — non-secret
--- paths + the base64-encoded Basic header which is in argv, in memory). On
--- non-zero exit → 'CloneGitFailed' with the exit code ONLY (stderr is
--- DROPPED — §5.4). Cleanup runs via 'withCloneTarget' (bracket — on success
--- AND failure).
-cloneRepo
-  :: CloneDeps -> FilePath -> SourceRepo -> IO (Either CloneError ())
-cloneRepo deps destDir repo =
-  resolveCloneTarget deps repo >>= \case
-    Left e -> pure (Left e)
-    Right target -> withCloneTarget target $ \env -> do
-      let gitArgs = ceGitConfigArgsList env
-                     <> ["clone", "--", T.unpack (ceUrl env), destDir]
-      (ec, _out, _err) <-
-        readProcessBinaryCwdEnv Nothing (ceEnvExtras env) "git" gitArgs BS.empty
-      pure $ case ec of
-        ExitSuccess   -> Right ()
-        ExitFailure n -> Left (CloneGitFailed n)
-
 -- | @git ls-remote@ a 'SourceRepo' (for @/repo test@). Same seam as
--- 'cloneRepo'; on success returns the first line of stdout
+-- the credential-aware clone path; on success returns the first line of stdout
 -- (@<sha>\\t<ref>@ — W5 echoes it). On non-zero exit → 'CloneGitFailed' with
 -- the exit code ONLY (no stderr). A @git@ that has not finished after
 -- 'lsRemoteTimeoutMicros' is stopped → 'CloneTimedOut', so a host that never

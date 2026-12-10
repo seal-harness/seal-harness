@@ -27,8 +27,7 @@ import Data.Aeson (object, (.=))
 import Data.Bifunctor (bimap)
 import Data.Aeson qualified as A
 import Data.ByteString.Lazy qualified as BL
-import Data.List (isInfixOf, sortOn)
-import Data.Maybe (fromMaybe)
+import Data.List (sortOn)
 import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -776,8 +775,3 @@ secretSearchOpcodes = Set.fromList [OpName "SECRET_MANAGE"]
 
 empty :: SessionHits
 empty = SessionHits [] 0 False False 0
-
--- Unused-import guard: keep `isInfixOf`/`fromMaybe` referenced so the
--- import list stays honest if the spec is trimmed.
-_unused :: Bool
-_unused = isInfixOf "" "" || fromMaybe True (Just True)

@@ -37,7 +37,6 @@ module Seal.Security.WebAuthn
   , parseAuthenticatorData
   , adUserPresent
   , adUserVerified
-  , adHasAttestedCredential
   , cosePublicKeyToPoint
   ) where
 
@@ -270,9 +269,6 @@ adUserPresent ad = adFlags ad .&. flagUserPresent /= 0
 
 adUserVerified :: AuthenticatorData -> Bool
 adUserVerified ad = adFlags ad .&. flagUserVerified /= 0
-
-adHasAttestedCredential :: AuthenticatorData -> Bool
-adHasAttestedCredential ad = adFlags ad .&. flagAttested /= 0
 
 -- | Parse @authenticatorData@. Requires at least the 37-byte fixed header;
 -- when @AT@ is set, parses @aaguid(16) || credIdLen(2) || credId || COSE key@.

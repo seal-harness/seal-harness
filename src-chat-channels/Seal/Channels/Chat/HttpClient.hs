@@ -26,7 +26,6 @@ module Seal.Channels.Chat.HttpClient
   , setupRepoBody
   , httpGetRepos
   , httpGetTranscript
-  , httpStopSession
   , httpGetLists
     -- * Slash-command registry
   , httpGetCommands
@@ -34,7 +33,6 @@ module Seal.Channels.Chat.HttpClient
     -- * Questions (ASK_HUMAN)
   , httpAnswerQuestion
   , answerBodyJson
-  , httpCancelQuestion
   , httpGetQuestions
   , PendingQuestionJson (..)
     -- * Helpers
@@ -319,14 +317,6 @@ httpGetTranscript mgr apiBase sid = do
         Just vs -> pure (Right vs)
         Nothing -> pure (Left "failed to parse transcript JSON array")
 
--- | @POST /api/sessions/:id/stop@ — abort the session's in-flight turn.
-httpStopSession :: Manager -> Text -> SessionId -> IO (Either Text ())
-httpStopSession mgr apiBase sid = do
-  let url = T.unpack apiBase <> "/sessions/" <> T.unpack (sessionIdText sid) <> "/stop"
-  doRequest mgr url methodPost Nothing >>= \case
-    Left e -> pure (Left e)
-    Right _ -> pure (Right ())
-
 -- | @POST /api/sessions/:id/questions/:qid/answer@ — answer a pending
 -- ASK_HUMAN question (or the confirmation gate) with free text.
 --
@@ -412,16 +402,6 @@ acceptedFrom body =
 -- Pure and exported so the wire shape is pinned by a test.
 answerBodyJson :: Text -> Value
 answerBodyJson answer = A.object ["answer" .= answer]
-
--- | @POST /api/sessions/:id/questions/:qid/cancel@ — cancel a pending
--- ASK_HUMAN question.
-httpCancelQuestion :: Manager -> Text -> SessionId -> Text -> IO (Either Text ())
-httpCancelQuestion mgr apiBase sid qid = do
-  let url = T.unpack apiBase <> "/sessions/" <> T.unpack (sessionIdText sid)
-            <> "/questions/" <> T.unpack qid <> "/cancel"
-  doRequest mgr url methodPost Nothing >>= \case
-    Left e -> pure (Left e)
-    Right _ -> pure (Right ())
 
 -- ---------------------------------------------------------------------------
 -- Helpers

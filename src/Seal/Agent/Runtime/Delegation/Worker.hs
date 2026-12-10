@@ -15,9 +15,7 @@ module Seal.Agent.Runtime.Delegation.Worker
   , childBlocklist
   , effectiveRole
   , intersectAllowList
-  , filterBlocklisted
   , filterBlocklistedWith
-  , narrowAllowList
   , narrowAllowListWith
   , handoffRepo
   , handoffMachine
@@ -143,33 +141,23 @@ intersectAllowList :: AllowList OpName -> (OpName -> Bool) -> AllowList OpName
 intersectAllowList AllowAll _         = AllowAll
 intersectAllowList (AllowOnly xs) inBase = AllowOnly (Set.filter inBase xs)
 
--- | Apply a (role-aware) blocklist to a child's tool allow-list. Only
--- narrows 'AllowOnly' (set-difference with the blocklist); 'AllowAll' is
--- returned unchanged because the blocklist is enforced at registry-build
--- time by omitting blocklisted opcodes from the ops list (we can't enumerate
--- the universe of opcode names to form a complement here).
-narrowAllowList :: AllowList OpName -> AllowList OpName
-narrowAllowList = narrowAllowListWith delegationBlocklist
-
--- | 'narrowAllowList' over an explicit (role-aware) blocklist — W2's
+-- | Apply a (role-aware) blocklist to a child's tool allow-list — W2's
 -- second chokepoint: a def that explicitly lists @AGENT_START@ keeps it
--- only when the computed blocklist also omits it.
+-- only when the computed blocklist also omits it. Only narrows 'AllowOnly'
+-- (set-difference with the blocklist); 'AllowAll' is returned unchanged
+-- because the blocklist is enforced at registry-build time by omitting
+-- blocklisted opcodes from the ops list (we can't enumerate the universe
+-- of opcode names to form a complement here).
 narrowAllowListWith :: Set.Set OpName -> AllowList OpName -> AllowList OpName
 narrowAllowListWith _ AllowAll       = AllowAll
 narrowAllowListWith bl (AllowOnly xs) = AllowOnly (Set.difference xs bl)
 
--- | Filter a list of opcodes to remove any whose name is in the
--- 'delegationBlocklist'. The wiring layer calls this on its base ops list
--- before passing to 'Seal.ISA.Registry.mkRegistry' to build the child's
--- narrowed registry. This is the primary blocklist enforcement — it works
--- regardless of whether the def's @adTools@ is 'AllowAll' or 'AllowOnly'.
-filterBlocklisted :: [opcode] -> (opcode -> OpName) -> [opcode]
-filterBlocklisted ops getName =
-  [ o | o <- ops, not (getName o `Set.member` delegationBlocklist) ]
-
 -- | Filter a list of opcodes to remove any whose name is in an explicit
--- (role-aware) blocklist. W2's generalized form — 'filterBlocklisted' is
--- the static-blocklist special case.
+-- (role-aware) blocklist. W2's generalized form: the wiring layer calls
+-- this on its base ops list before passing to 'Seal.ISA.Registry.mkRegistry'
+-- to build the child's narrowed registry. This is the primary blocklist
+-- enforcement — it works regardless of whether the def's @adTools@ is
+-- 'AllowAll' or 'AllowOnly'.
 filterBlocklistedWith :: [opcode] -> Set.Set OpName -> (opcode -> OpName) -> [opcode]
 filterBlocklistedWith ops bl getName =
   [ o | o <- ops, not (getName o `Set.member` bl) ]
