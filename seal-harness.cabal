@@ -550,6 +550,7 @@ test-suite tests
         Seal.Gateway.AuditSpec
         Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
+        Seal.Gateway.MachineKeygenSpec
         Seal.Gateway.ApiSpec
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec

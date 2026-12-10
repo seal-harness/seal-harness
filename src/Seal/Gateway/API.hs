@@ -12,6 +12,11 @@ module Seal.Gateway.API
   , handleSetupRepoResponse
   , validateMachineInput
   , validateNewMachine
+  , KeygenPlan (..)
+  , machineKeygenPlan
+  , deployKeygenPlan
+  , keygenArgv
+  , generateMachineKey
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -27,7 +32,7 @@ import Data.ByteString.Base64 qualified as B64
 import Data.Char (isControl)
 import Data.ByteString.Lazy qualified as BL
 import Control.Exception (IOException, SomeException, try)
-import Control.Monad (filterM, void, replicateM, unless, when, forM_)
+import Control.Monad (filterM, void, unless, when, forM_)
 import Control.Applicative ((<|>))
 import Control.Concurrent (MVar, withMVar, newMVar)
 import System.IO.Unsafe (unsafePerformIO)
@@ -62,7 +67,6 @@ import System.Posix.Files (setFileMode)
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
-import System.Random (randomRIO)
 
 import Seal.Agent.Def.Backend
   ( AgentDefBackend (..), workdirAgentDefBackend, unionAgentDefBackend
@@ -193,7 +197,7 @@ import Seal.SourceControl.Registry
 import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
 import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked, VaultNotFound))
 import Seal.SourceControl.AccessCheck (accessResultJson, branchesResultJson)
-import Seal.Security.Crypto (sha256Hash)
+import Seal.Security.Crypto (getRandomBytes, sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
@@ -5931,12 +5935,11 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
           else pure (Left (NeedsPassphrase
                              ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
 
-    -- Generate. This is a port of 'generateDeployKey' — same random passphrase,
-    -- same @vhPut@, same @ssh-keygen -N@, same @.pub@ read-back. Only the
-    -- directory and the comment string differ.
+    -- Generate. The machine path has its own pinned plan (ecdsa-sha2-nistp384);
+    -- it must never share 'generateDeployKey' and regress to ed25519.
     generate = withVault $ \vh -> do
       let keyfile = generatedKeyPath paths name
-      eGen <- generateDeployKey vh (machinePassphraseVaultKey name) keyfile
+      eGen <- generateMachineKey vh (machinePassphraseVaultKey name) keyfile
                                 (machineNameText name)
       pure $ case eGen of
         Left why   -> Left (KeyRefused ("could not generate a key: " <> why))
@@ -5968,14 +5971,50 @@ extractSecretName = parseMaybe (withObject "secret" (.: "name"))
 extractSecretValue :: A.Value -> Maybe Text
 extractSecretValue = parseMaybe (withObject "secret" (.: "value"))
 
--- | Generate a new deploy keypair: random 32-byte passphrase (base64) →
--- vhPut the passphrase under the vault key → ssh-keygen -t ed25519 -f
--- <keyfilePath> -N "<passphrase>" -C "seal-deploy-key:<id>" → read the .pub
--- file. Returns 'Just <pubkey>' on success, 'Left <err>' on failure. The
--- encrypted keyfile is ciphertext (stays on the harness disk; the
--- passphrase lives in the vault). The .pub is public data.
+-- | A keypair's fixed recipe: the algorithm argv and the comment prefix
+-- (including its trailing '-'). There is no default constructor and no
+-- "algorithm" argument, so the machine path cannot choose a type by accident.
+data KeygenPlan = KeygenPlan
+  { kpAlgArgs       :: [String]
+  , kpCommentPrefix :: String
+  }
+  deriving stock (Eq, Show)
+
+-- | The machine plan. NIST P-384, never ed25519, never nistp256: @-t ecdsa@
+-- without @-b 384@ silently produces nistp256 (verified on OpenSSH 10.2p1),
+-- which is the trap this line exists to avoid. There is no algorithm
+-- parameter anywhere on the machine path.
+machineKeygenPlan :: KeygenPlan
+machineKeygenPlan = KeygenPlan ["-t", "ecdsa", "-b", "384"] "seal-machine-key-"
+
+-- | The repo-deploy plan. Unchanged algorithm and argv; deploy keys are a
+-- separate compatibility surface (requirements constraint 1).
+deployKeygenPlan :: KeygenPlan
+deployKeygenPlan = KeygenPlan ["-t", "ed25519"] "seal-deploy-key-"
+
+-- | Pure argv projection, exported so a test can assert it byte-for-byte.
+keygenArgv :: KeygenPlan -> FilePath -> Text -> Text -> [String]
+keygenArgv plan keyfile passphrase comment =
+  kpAlgArgs plan
+    <> [ "-f", keyfile
+       , "-N", T.unpack passphrase
+       , "-C", kpCommentPrefix plan <> T.unpack comment
+       ]
+
+-- | Mint a keypair for a MACHINE. No algorithm argument: 'machineKeygenPlan'
+-- is the only place the key type is chosen.
+generateMachineKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
+generateMachineKey = generateKeypairWith machineKeygenPlan
+
+-- | Mint a REPO DEPLOY keypair (algorithm and argv unchanged).
 generateDeployKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
-generateDeployKey vh vaultKey keyfilePath repoId = do
+generateDeployKey = generateKeypairWith deployKeygenPlan
+
+-- | The mechanics both share: a CSPRNG 32-byte passphrase (base64) → vhPut →
+-- ssh-keygen → read the .pub. NOT exported; the algorithm lives in the plan,
+-- never in a default, so this primitive cannot mint a key whose type it chose.
+generateKeypairWith :: KeygenPlan -> VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
+generateKeypairWith plan vh vaultKey keyfilePath comment = do
   -- Ensure the parent directory exists (ssh-keygen won't create it).
   let keyfilesDir = takeDirectory keyfilePath
   createDirectoryIfMissing True keyfilesDir
@@ -5986,21 +6025,19 @@ generateDeployKey vh vaultKey keyfilePath repoId = do
   let pubPath = keyfilePath <> ".pub"
   ignoringDoesNotExist $ removeFile keyfilePath
   ignoringDoesNotExist $ removeFile pubPath
-  -- Generate a random 32-byte passphrase, base64-encoded.
-  rawPass <- randomByteString 32
+  -- A CSPRNG passphrase, base64-encoded. (Not randomRIO: a filename and a
+  -- vault key name are exactly the kind of secret-adjacent value this repo
+  -- already generates with system entropy.)
+  rawPass <- getRandomBytes 32
   let passphrase = TE.decodeUtf8Lenient (B64.encode rawPass)
-  -- Store the passphrase in the vault.
   ePut <- vhPut vh vaultKey (TE.encodeUtf8 passphrase)
   case ePut of
     Left ve -> pure (Left ("vault put failed: " <> T.pack (show ve)))
     Right _ -> do
-      -- Run ssh-keygen to write the encrypted keyfile + .pub.
-      let args = ["-t", "ed25519", "-f", keyfilePath, "-N", T.unpack passphrase
-                 , "-C", "seal-deploy-key-" <> T.unpack repoId]
+      let args = keygenArgv plan keyfilePath passphrase comment
       (ec, _out, err) <- readCreateProcessWithExitCode (proc "ssh-keygen" args) ""
       case ec of
         ExitSuccess -> do
-          -- Read the .pub file.
           pubExists <- doesFileExist pubPath
           if pubExists
             then do
@@ -6028,10 +6065,6 @@ isUnder parent child =
 -- removeFile (two processes could both delete the same keyfile).
 ignoringDoesNotExist :: IO () -> IO ()
 ignoringDoesNotExist act = void (try act :: IO (Either SomeException ()))
-
--- | Generate a random ByteString of the given length.
-randomByteString :: Int -> IO ByteString
-randomByteString n = BS.pack <$> replicateM n (randomRIO (0, 255))
 
 ----------------------------------------------------------------------------
 -- CORS headers

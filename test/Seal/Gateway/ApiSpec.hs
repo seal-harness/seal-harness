@@ -9289,23 +9289,36 @@ spec = describe "Seal.Gateway.API" $ do
         -- The public half is returned so the operator can paste it.
         case A.decode body :: Maybe A.Value of
           Just (A.Object o) -> case lookupK "key_public" o of
-            Just (A.String pub) -> T.take 12 pub `shouldBe` "ssh-ed25519 "
-            other -> expectationFailure ("expected an ssh-ed25519 public key, got " <> show other)
+            Just (A.String pub) -> T.take 19 pub `shouldBe` "ecdsa-sha2-nistp384"
+            other -> expectationFailure ("expected an ecdsa-sha2-nistp384 public key, got " <> show other)
           other -> expectationFailure ("expected object, got " <> show other)
         -- A ciphertext keyfile exists, at Seal's own path for the machine.
         let keyfile = homeDir </> "keys" </> "machines" </> "genkey"
+            pubfile = keyfile <> ".pub"
         doesFileExist keyfile `shouldReturn` True
-        -- And it really is encrypted: the classification probe must report a
-        -- passphrase, not a usable bare key.
-        (ec, _, _) <- readProcessWithExitCode "ssh-keygen" ["-y", "-P", "", "-f", keyfile] ""
-        ec `shouldSatisfy` (/= ExitSuccess)
-        -- The passphrase went into the vault under the machine's key.
+        -- `ssh-keygen -l` on the .pub must report nistp384, not nistp256. This
+        -- is the assertion that fails on a `-t ecdsa` without `-b 384` key.
+        (lEc, lOut, _) <- readProcessWithExitCode "ssh-keygen" ["-l", "-f", pubfile] ""
+        lEc `shouldBe` ExitSuccess
+        T.pack lOut `shouldSatisfy` T.isInfixOf "384"
+        T.pack lOut `shouldSatisfy` T.isInfixOf "ECDSA"
+        -- The passphrase went into the vault under the machine's key; decrypting
+        -- the private half with it yields the same ecdsa-sha2-nistp384 blob.
+        -- (Never `-y -P ''`: the key is encrypted, and that would just fail.)
         mh <- readIORef (vrHandleRef vaultRuntime)
         case mh of
           Nothing -> expectationFailure "vault runtime unexpectedly empty"
           Just vh -> do
             ePass <- vhGet vh "machine-key-passphrase:genkey"
             ePass `shouldSatisfy` either (const False) (not . BS.null)
+            case ePass of
+              Left _ -> pure ()
+              Right bytes -> do
+                let pass = TE.decodeUtf8 bytes
+                (yEc, yOut, _) <- readProcessWithExitCode
+                  "ssh-keygen" ["-y", "-P", T.unpack pass, "-f", keyfile] ""
+                yEc `shouldBe` ExitSuccess
+                T.take 19 (T.pack yOut) `shouldBe` "ecdsa-sha2-nistp384"
 
     it "never echoes a passphrase in the detail JSON" $
       withMachineEnv Nothing $ \app -> do

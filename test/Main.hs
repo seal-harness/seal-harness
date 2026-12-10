@@ -18,6 +18,7 @@ import qualified Seal.Gateway.EmbeddedSpec
 import qualified Seal.Gateway.ProviderIconSpec
 import qualified Seal.Gateway.ApiErrorSpec
 import qualified Seal.Gateway.ApiRouteSpec
+import qualified Seal.Gateway.MachineKeygenSpec
 import qualified Seal.Gateway.AccessControlSpec
 import qualified Seal.Gateway.OriginGuardSpec
 import qualified Seal.Gateway.MutationGuardSpec
@@ -302,6 +303,7 @@ specs = do
   Seal.Gateway.ProviderIconSpec.spec
   Seal.Gateway.ApiErrorSpec.spec
   Seal.Gateway.ApiRouteSpec.spec
+  Seal.Gateway.MachineKeygenSpec.spec
   Seal.Gateway.AccessControlSpec.spec
   Seal.Gateway.OriginGuardSpec.spec
   Seal.Gateway.MutationGuardSpec.spec
