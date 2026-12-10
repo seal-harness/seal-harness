@@ -58,6 +58,7 @@ export const NOTES: NoteSection[] = [
       '**Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork is offered at each reply that ends a turn, and only when the server lists it; the example data doesn\'t.',
       '**Question card: no "asked 2 min ago", and "Yes, update it" isn\'t drawn as the main button.** The app shows every choice alike.',
       '**"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.',
+      '**The question card\'s header has a fold control, which the design has no equivalent of.** The card sits above the message box, outside the scrolling transcript, so a long question leaves very little to read; folding it down to the header gives that room back. Folded, the header carries the question itself, and the card opens unfolded — the design\'s state is the default.',
       '**Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren\'t built; a message sent while a turn runs is refused.',
       '**Status bar (context use, last turn length, "Waiting for you since 14:15") left out.** Seal doesn\'t send context use or turn timing to the page yet. The message box moves down.',
     ],

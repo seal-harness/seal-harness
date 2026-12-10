@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { OpenAsk } from '../../core/sessions/asks'
 import { AskCard } from './AskCard'
 
@@ -10,6 +10,10 @@ const ask = (over: Partial<OpenAsk> = {}): OpenAsk => ({
   state: { phase: 'idle' },
   ...over,
 })
+
+/** The control in a card's header; its name stays the same while the description flips. */
+const fold = (card: HTMLElement, name: string) => within(card).getByRole('button', { name })
+const described = (button: HTMLElement) => document.getElementById(button.getAttribute('aria-describedby')!)!
 
 it('shows the question and one button per choice', () => {
   render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
@@ -49,7 +53,10 @@ it('an approval of a tool that handles secrets says its input is not shown', () 
 
 it('while a decision is sent no second one can start; a failed one says the approval is still open', () => {
   const { rerender } = render(<AskCard ask={approval({ state: { phase: 'sending', answer: 'once' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
-  for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled()
+  // Every decision, and only the decisions: folding the card away while one is on its
+  // way is exactly when there is room to read the transcript.
+  for (const name of ['Allow once', 'Allow for this session', 'Always allow', 'Reject']) expect(screen.getByRole('button', { name })).toBeDisabled()
+  expect(fold(screen.getByRole('region', { name: 'Approval' }), 'Approval details')).toBeEnabled()
   rerender(<AskCard ask={approval({ state: { phase: 'failed', message: 'The gateway did not answer.' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
   expect(screen.getByRole('status')).toHaveTextContent('The gateway did not answer. The approval is still open.')
   expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled()
@@ -134,4 +141,99 @@ it('without a way to cancel, the card offers none and Esc does nothing', () => {
   render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} hint="Your answer goes as a message." />)
   expect(screen.queryByRole('button', { name: 'Cancel the question' })).toBeNull()
   expect(screen.getByRole('region', { name: 'Question' })).toHaveTextContent('Your answer goes as a message.')
+})
+
+it('the header folds the question away, leaving room to read the transcript, and back again', () => {
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  const head = card.querySelector('.ask-head')!
+  // In the header, where a person looks for it, and not in the body.
+  expect(head).toContainElement(fold(card, 'Question details'))
+  expect(fold(card, 'Question details').getAttribute('aria-expanded')).toBe('true')
+  expect(within(card).getByRole('textbox', { name: 'Or write your own answer' })).toBeTruthy()
+  expect(head).not.toHaveTextContent('Update the pull request description?')
+
+  fireEvent.click(fold(card, 'Question details'))
+  expect(fold(card, 'Question details').getAttribute('aria-expanded')).toBe('false')
+  // Nothing left to answer with, and nothing taking room below the header.
+  expect(within(card).queryByRole('textbox')).toBeNull()
+  expect(within(card).queryByRole('button', { name: 'Yes, update it' })).toBeNull()
+  expect(within(card).queryByRole('button', { name: 'Send answer' })).toBeNull()
+  expect(within(card).queryByRole('button', { name: 'Cancel the question' })).toBeNull()
+  // Folded, the header still says who waits, and what for.
+  expect(head).toHaveTextContent('seal-coder is waiting for your answer')
+  expect(head).toHaveTextContent('Update the pull request description?')
+
+  fireEvent.click(fold(card, 'Question details'))
+  expect(fold(card, 'Question details').getAttribute('aria-expanded')).toBe('true')
+  expect(within(card).getByRole('button', { name: 'Yes, update it' })).toBeTruthy()
+})
+
+it('the fold control says what pressing it does, in a description that flips with the state', () => {
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  // The name is short and stable — it is announced on every press — and the action lives in
+  // the description. A real element, not `display:none`, so assistive technology can reach it.
+  expect(described(fold(card, 'Question details'))).toHaveTextContent('Collapse the question to read the transcript.')
+  fireEvent.click(fold(card, 'Question details'))
+  expect(described(fold(card, 'Question details'))).toHaveTextContent('Expand the question to answer it.')
+})
+
+it('an approval folds the same way, and the folded header still names the tool that waits', () => {
+  render(<AskCard ask={approval()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Approval' })
+  const head = card.querySelector('.ask-head')!
+  const control = fold(card, 'Approval details')
+  expect(control.getAttribute('aria-expanded')).toBe('true')
+  expect(within(card).getByRole('button', { name: 'Allow once' })).toBeTruthy()
+
+  fireEvent.click(control)
+  expect(within(card).queryByRole('button', { name: 'Allow once' })).toBeNull()
+  expect(within(card).queryByLabelText('Input')).toBeNull()
+  expect(head).toHaveTextContent('seal-coder is waiting for your approval')
+  expect(head).toHaveTextContent('Run SHELL_EXEC?')
+})
+
+it('a folded card is not cancelled by Esc: the cancellation it stands for is out of sight', () => {
+  let cancelled = 0
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} onCancel={() => cancelled++} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  fireEvent.click(fold(card, 'Question details'))
+  fireEvent.keyDown(fold(card, 'Question details'), { key: 'Escape' })
+  expect(cancelled).toBe(0)
+  fireEvent.click(fold(card, 'Question details'))
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+  expect(cancelled).toBe(1)
+})
+
+it('a folded card stays folded while the answer is sent, and opens to say the question closed', () => {
+  const { rerender } = render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  fireEvent.click(fold(card, 'Question details'))
+  rerender(<AskCard ask={ask({ state: { phase: 'sending', answer: 'Yes, update it' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(fold(card, 'Question details').getAttribute('aria-expanded')).toBe('false')
+  // Answered elsewhere (another tab, the server): a folded card must not stay folded on a
+  // question that no longer waits, or the person is left looking at a card that says nothing
+  // and wondering whether they still owe an answer. Closed, there is nothing left to fold.
+  rerender(<AskCard ask={ask({ state: { phase: 'closed' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(within(card).getByRole('status')).toHaveTextContent('This question is no longer open')
+  expect(within(card).queryByRole('button')).toBeNull()
+})
+
+it('a folded card opens itself when the answer fails, so the failure is not hidden with the body', () => {
+  const { rerender } = render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  fireEvent.click(fold(card, 'Question details'))
+  // Still folded while the answer is on its way: there is nothing to read yet.
+  rerender(<AskCard ask={ask({ state: { phase: 'sending', answer: 'Yes, update it' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(within(card).queryByRole('status')).toBeNull()
+  // Failed: the card comes back open, because a failure the person cannot see is a failure
+  // they answer twice or not at all. The control stays, so they can fold it again after.
+  rerender(<AskCard ask={ask({ state: { phase: 'failed', message: 'The gateway did not answer.' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(within(card).getByRole('status')).toHaveTextContent('The gateway did not answer. The question is still open.')
+  expect(fold(card, 'Question details').getAttribute('aria-expanded')).toBe('true')
+  // And "may not have arrived" is the same news, so it opens too.
+  fireEvent.click(fold(card, 'Question details'))
+  rerender(<AskCard ask={ask({ state: { phase: 'unknown', message: 'No reply.' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  expect(within(card).getByRole('status')).toBeInTheDocument()
 })
