@@ -615,7 +615,6 @@ test-suite tests
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
         Seal.VersionSpec
-        Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec
         Seal.Agent.Def.TypesSpec

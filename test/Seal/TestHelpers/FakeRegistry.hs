@@ -3,7 +3,6 @@
 -- @fakeRepoRegistryHandle@ so CloneSpec/LoopSpec/SendSpec/ApiSpec share one.
 module Seal.TestHelpers.FakeRegistry
   ( fakeRepoRegistryHandle
-  , mkFakeRepoRegistryHandle
   ) where
 
 import Seal.SourceControl.Registry (RepoRegistryHandle (..))
@@ -19,7 +18,3 @@ fakeRepoRegistryHandle = RepoRegistryHandle
   { rrhList   = pure (Right [])
   , rrhMutate = \_ -> pure (Right ())
   }
-
--- | 'IO'-wrapped 'fakeRepoRegistryHandle' for callers that want an action.
-mkFakeRepoRegistryHandle :: IO RepoRegistryHandle
-mkFakeRepoRegistryHandle = pure fakeRepoRegistryHandle
