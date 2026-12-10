@@ -180,7 +180,6 @@ library
         Seal.Tabs.Persist
         Seal.Tabs.Partition
         Seal.Tabs.Relay
-        Seal.Tabs.Runtimes
         Seal.Tabs.Types
         Seal.Tabs.Wizard
         Seal.AppMain
