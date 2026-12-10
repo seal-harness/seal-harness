@@ -36,7 +36,7 @@ import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, emptyPermissions, findExecutable
   , listDirectory, setOwnerReadable, setOwnerWritable, setPermissions )
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
@@ -56,7 +56,10 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Seal.Config.Paths
   ( SealPaths (..), sessionConversationPath, sessionDir, sessionEntriesPath, sessionMarkPath
   , sessionMetaPath, sessionWorkdir, sshAgentsDir, vaultFilePath )
-import Seal.Config.Machines (machineNameText, mkMachineName)
+import Seal.Config.Machines qualified
+import Seal.Config.Machines
+  ( generatedKeyPath, machineNameText, machinePassphraseVaultKey, mkMachineName
+  , pendingMachineKeyPath, pendingPassphraseVaultKey )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig )
 import Seal.Core.AllowList (AllowList (..))
@@ -8733,6 +8736,48 @@ spec = describe "Seal.Gateway.API" $ do
         , "identity = \"/home/seal/.ssh/builder_key\""
         ]
 
+      -- A machine env with a working fake vault and a keys root, so key
+      -- material lands under the temp home rather than the repo.
+      withMachineVaultEnv :: Maybe T.Text -> Maybe [(T.Text, BS.ByteString)]
+                          -> (Application -> SealPaths -> VaultRuntime -> IO a) -> IO a
+      withMachineVaultEnv mSeed mSecrets body =
+        withSystemTempDirectory "seal-machine-vault" $ \tmp -> do
+          let homeDir = tmp </> "home"
+              stateDir = tmp </> "state"
+              paths = fakePaths
+                { spHome = homeDir, spState = stateDir
+                , spCache = tmp </> "cache"
+                , spKeys = homeDir </> "keys" }
+          createDirectoryIfMissing True homeDir
+          createDirectoryIfMissing True (stateDir </> "sessions")
+          for_ mSeed (TIO.writeFile (homeDir </> "machines.toml"))
+          vaultRuntime <- makeFakeVaultRuntime (fromMaybe [] mSecrets)
+          baseDeps <- mkDepsFor paths
+          body (apiApp baseDeps { adVault = vaultRuntime }) paths vaultRuntime
+
+      requiresSshKeygen :: IO ()
+      requiresSshKeygen = do
+        exe <- findExecutable "ssh-keygen"
+        case exe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+
+      withKeygenVaultEnv :: Maybe T.Text -> Maybe [(T.Text, BS.ByteString)]
+                         -> (Application -> SealPaths -> VaultRuntime -> IO a) -> IO a
+      withKeygenVaultEnv mSeed mSecrets body = do
+        requiresSshKeygen
+        withMachineVaultEnv mSeed mSecrets body
+
+      rightMachine :: T.Text -> Seal.Config.Machines.MachineName
+      rightMachine raw = either (error . T.unpack) id (mkMachineName raw)
+
+      pendingTokenOf :: BL.ByteString -> IO T.Text
+      pendingTokenOf body = case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> case lookupK "pending_key" o of
+          Just (A.String t) -> pure t
+          other -> expectationFailure ("expected pending_key, got " <> show other) >> pure ""
+        other -> expectationFailure ("expected object, got " <> show other) >> pure ""
+
   -- ── GET /api/machines/:name ──────────────────────────────────────────
   describe "GET /api/machines/:name (WU-3)" $ do
 
@@ -9334,6 +9379,161 @@ spec = describe "Seal.Gateway.API" $ do
         -- Refused (not a key), but whatever comes back must not carry the secret.
         status `shouldSatisfy` (>= 400)
         T.pack (show body) `shouldSatisfy` (not . T.isInfixOf "hunter2")
+
+  -- ── Pending keys (WU-3) ──────────────────────────────────────────────
+  describe "pending machine keys (WU-3)" $ do
+
+    it "mints a pending key with an open vault and returns its public half" $
+      withKeygenVaultEnv Nothing Nothing $ \app paths vault -> do
+        req <- testPost ["api", "machines", "fresh", "key"] (A.encode (A.object []))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 201
+        token <- pendingTokenOf body
+        T.length token `shouldBe` 32
+        doesFileExist (pendingMachineKeyPath paths token) `shouldReturn` True
+        doesFileExist (pendingMachineKeyPath paths token <> ".pub") `shouldReturn` True
+        -- The machine's own key was not created.
+        let machineKey = generatedKeyPath paths (rightMachine "fresh")
+        doesFileExist machineKey `shouldReturn` False
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (pendingPassphraseVaultKey token)
+                       >>= \r -> r `shouldSatisfy` either (const False) (not . BS.null)
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "refuses to mint a pending key when the vault is closed" $
+      withKeygenVaultEnv Nothing Nothing $ \app _paths vault -> do
+        writeIORef (vrHandleRef vault) Nothing
+        req <- testPost ["api", "machines", "fresh", "key"] (A.encode (A.object []))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "discards a pending key and its passphrase" $
+      withKeygenVaultEnv Nothing Nothing $ \app paths vault -> do
+        (_, body) <- runAppBody app =<< testPost ["api", "machines", "fresh", "key"] (A.encode (A.object []))
+        token <- pendingTokenOf body
+        req <- testDelete ["api", "machines", "fresh", "key", token]
+        status <- runAppStatus app req
+        status `shouldBe` 204
+        doesFileExist (pendingMachineKeyPath paths token) `shouldReturn` False
+        doesFileExist (pendingMachineKeyPath paths token <> ".pub") `shouldReturn` False
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (pendingPassphraseVaultKey token)
+                       >>= \r -> r `shouldSatisfy` either (const True) (const False)
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "refuses a malformed pending token on discard" $
+      withMachineVaultEnv Nothing Nothing $ \app _ _ -> do
+        req <- testDelete ["api", "machines", "fresh", "key", "../nope"]
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "promotes a pending key on Add" $
+      withKeygenVaultEnv Nothing Nothing $ \app paths vault -> do
+        (_, mintBody) <- runAppBody app =<< testPost ["api", "machines", "fresh", "key"]
+          (A.encode (A.object []))
+        token <- pendingTokenOf mintBody
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("fresh" :: T.Text)
+          , "host" .= ("fresh.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("generate" :: T.Text)
+          , "pending_key" .= token
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 201
+        let finalKey = generatedKeyPath paths (rightMachine "fresh")
+        doesFileExist finalKey `shouldReturn` True
+        doesFileExist (pendingMachineKeyPath paths token) `shouldReturn` False
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePassphraseVaultKey (rightMachine "fresh"))
+                       >>= \r -> r `shouldSatisfy` either (const False) (not . BS.null)
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "promotes a pending key on PUT with only auth and pending_key" $
+      withKeygenVaultEnv (Just seedBuilder) Nothing $ \app paths _ -> do
+        (_, mintBody) <- runAppBody app =<< testPost ["api", "machines", "builder", "key"]
+          (A.encode (A.object []))
+        token <- pendingTokenOf mintBody
+        req <- testPut ["api", "machines", "builder"] (A.encode (A.object
+          [ "auth" .= ("generate" :: T.Text)
+          , "pending_key" .= token
+          ]))
+        (status, _) <- runAppBody app req
+        status `shouldBe` 200
+        doesFileExist (generatedKeyPath paths (rightMachine "builder")) `shouldReturn` True
+        doesFileExist (pendingMachineKeyPath paths token) `shouldReturn` False
+
+    it "classifies an ed25519 file, a junk file and refuses a path under the Seal home" $
+      withKeygenVaultEnv Nothing Nothing $ \app paths _ -> do
+        let outside = takeDirectory (spHome paths)
+        createDirectoryIfMissing True outside
+        let probe = outside </> "probe"
+        _ <- readProcessWithExitCode "ssh-keygen"
+          ["-t", "ed25519", "-N", "", "-f", probe, "-q"] ""
+        classifyReq <- testPost ["api", "machines", "key", "classify"]
+          (A.encode (A.object ["key" .= T.pack probe]))
+        (cStatus, cBody) <- runAppBody app classifyReq
+        cStatus `shouldBe` 200
+        case A.decode cBody :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "key_algorithm" o `shouldBe` Just (A.String "ssh-ed25519")
+          other -> expectationFailure ("expected object, got " <> show other)
+        let junk = outside </> "junk"
+        TIO.writeFile junk "not a key\n"
+        junkReq <- testPost ["api", "machines", "key", "classify"]
+          (A.encode (A.object ["key" .= T.pack junk]))
+        (_, junkBody) <- runAppBody app junkReq
+        case A.decode junkBody :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "key_algorithm" o `shouldBe` Just A.Null
+          other -> expectationFailure ("expected object, got " <> show other)
+        let secret = spHome paths </> "secret"
+        TIO.writeFile secret "x\n"
+        secretReq <- testPost ["api", "machines", "key", "classify"]
+          (A.encode (A.object ["key" .= T.pack secret]))
+        secretStatus <- runAppStatus app secretReq
+        secretStatus `shouldBe` 400
+
+    it "auth 'none' clears the stored key config-first, deleting only Seal-owned files and its passphrase" $
+      withKeygenVaultEnv Nothing Nothing $ \app paths vault -> do
+        createReq <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("clearable" :: T.Text)
+          , "host" .= ("c.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= ("" :: T.Text)
+          ]))
+        (createStatus, createBody) <- runAppBody app createReq
+        createStatus `shouldBe` 201
+        let mn = rightMachine "clearable"
+            keyfile = generatedKeyPath paths mn
+        doesFileExist keyfile `shouldReturn` True
+        case A.decode createBody :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "key" o `shouldBe` Just (A.String (T.pack keyfile))
+          other -> expectationFailure ("expected object, got " <> show other)
+        clearReq <- testPut ["api", "machines", "clearable"]
+          (A.encode (A.object ["auth" .= ("none" :: T.Text)]))
+        (clearStatus, clearBody) <- runAppBody app clearReq
+        clearStatus `shouldBe` 200
+        case A.decode clearBody :: Maybe A.Value of
+          Just (A.Object o) -> lookupK "key" o `shouldBe` Just A.Null
+          other -> expectationFailure ("expected object, got " <> show other)
+        doesFileExist keyfile `shouldReturn` False
+        doesFileExist (keyfile <> ".pub") `shouldReturn` False
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePassphraseVaultKey mn)
+                       >>= \r -> r `shouldSatisfy` either (const True) (const False)
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "keeps the stored key for an auth-less PUT that does not send one" $
+      withMachineVaultEnv (Just seedBuilder) Nothing $ \app _ _ -> do
+        req <- testPut ["api", "machines", "builder"] (A.encode (A.object
+          [ "user" .= ("other" :: T.Text) ]))
+        (status, _) <- runAppBody app req
+        status `shouldBe` 200
 
   -- ── PUT /api/machines/:name ──────────────────────────────────────────
   describe "PUT /api/machines/:name (WU-3)" $ do

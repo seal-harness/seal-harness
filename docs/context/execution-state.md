@@ -1,6 +1,6 @@
 # Execution State — Machine SSH authentication
 
-<!-- updated: 2026-12-10 (WU-1 and WU-2 committed; WU-3 next) -->
+<!-- updated: 2026-12-10 (WU-1 and WU-2 committed; WU-3 implemented, uncommitted) -->
 
 ## Task
 - Requirements (frozen): `docs/superpowers/requirements/2026-12-09-machine-ssh-auth-requirements.md`
@@ -14,7 +14,7 @@
 |----|--------|----------------|
 | WU-1 keygen (ecdsa-384) | COMPLETE | `18fe4008`; adversarial review PASS |
 | WU-2 keyFileAlgorithm + bounded reader + key_algorithm | COMPLETE | `4020f148`; adversarial review PASS |
-| WU-3 pending key + classify + promotion/recovery + sweeper | NOT STARTED | next |
+| WU-3 pending key + classify + promotion/recovery + sweeper | IMPLEMENTED (uncommitted) | new `Seal.Gateway.MachineKeys`; routes 96; WU-2 classifier fixed for PEM-armored keys; targeted tests pass |
 | WU-4 password auth (backend) | NOT STARTED | depends on WU-3 |
 | WU-5 frontend three tabs | NOT STARTED | depends on WU-4 JSON |
 | WU-6 e2e three tabs | NOT STARTED | depends on WU-5 |
@@ -27,15 +27,39 @@
 - WU-2 targeted tests pass (8 parser cases + 4 bounded-reader cases: regular file, directory rejected, fifo rejected without hanging, >4 KiB prefix bounded).
 - FULL `make test` was observed by the WU-2 reviewer to have 6 failures in **untouched** suites (`VaultSpec` cross-handle mtime freshness; `ModelSpec` ollama env) — pre-existing/environmental, not caused by WU-1/WU-2. Re-check before the final gate.
 
-## Next step (WU-3)
-Follow `docs/superpowers/plans/2026-12-09-machine-ssh-auth-plan.md` WU-3:
-new `Seal.Gateway.MachineKeys` (`.pending` dir, token `^[0-9a-f]{32}$`,
-`machineKeysLock`, journaled promotion/recovery, sweeper), three routes
-(`POST machines/:name/key`, `DELETE machines/:name/key/:token`,
-`POST machines/key/classify`) in `Route.hs` + `OpenApi.hs` + `apiApp`, raise
-`ApiRouteSpec.expectedRouteCount` 93→96, and hook recovery at the vault-handle
-install points in `Serve`/`Setup`/`Provision`. WU-3 must be `make check`-green
-before WU-4; it must not import `Seal.Gateway.*`.
+## Next step (WU-4)
+WU-3 is implemented but **not committed** (operator had not asked for a commit).
+Reviewed at HEAD + working tree:
+
+- `Seal.Config.Machines`: `pendingMachineKeyDir`/`pendingMachineKeyPath`/
+  `pendingPassphraseVaultKey`/`pendingOldPassVaultKey`/`isValidPendingToken`.
+- `Seal.Gateway.MachineKeys` (new): `machineKeysLock`, journaled
+  `commitMachineAuth` (backup -> swap -> secret -> config -> cleanup, in-process
+  rollback), `recoverPendingMachineKeyPromotions` (vault-gated, re-derives name
+  and paths, both files forward, both back on rollback), `sweepPendingMachineKeys`
+  (1-hour age, live-journal skip, orphan vault reaping).
+- Routes/OpenApi/`apiApp`: `POST machines/:name/key`,
+  `DELETE machines/:name/key/:token`, `POST machines/key/classify`;
+  `expectedRouteCount` 93→96.
+- Create/Update consume `auth` (`key`/`none`/`generate`) and `pending_key`
+  before the key cases; `auth:"none"` clears config-first; `commitMachineConfig`
+  promotes through `MachineKeys`; handlers hold `machinesWriteLock` then
+  `machineKeysLock`.
+- Recovery/sweeper hooked after the vault handle is installed in `Serve`,
+  `Setup.reopenConfigured`, and both `Provision` publish points.
+- **WU-2 defect fixed:** real on-disk OpenSSH keys are PEM-armored base64;
+  `keyFileAlgorithm` now decodes the armor before parsing, so classify/detail
+  work on real keys (new AgentSpec case).
+
+Verification: `make build` OK, `make lint` -> `No hints`, targeted
+`MachineKeysSpec`/pending-key API/classify tests pass. Full `make test` still
+shows the same **6 pre-existing/environmental failures** (`VaultSpec` cross-handle
+freshness ×5, `ModelSpec` ollama env ×1) — untouched suites. `make check` is
+therefore red only on those.
+
+Continue with WU-4 (password auth). Note WU-4 depends on these pending helpers
+and will add `mfcAuth`, `machinePasswordVaultKey`, password parsing, and the
+five `MachineFileConfig` sites. Commit WU-3 first (operator approval), then WU-4.
 
 ## Open decisions recorded
 - "Use no key" on an existing machine clears the stored key; Save requires a test.

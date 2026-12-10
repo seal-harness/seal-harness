@@ -8,6 +8,7 @@ module Seal.Command.Serve
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (withMVar)
 import Control.Exception (SomeException, catch, try)
 import Control.Monad (when, filterM, void, forever)
 import Data.Foldable (for_, forM_)
@@ -104,6 +105,8 @@ import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlCredentialCount, accessControlMode
   , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.MachineKeys
+  ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Gateway.ProviderIcon (newIconCache)
 import Seal.Gateway.ToolResultPreview (newPartCache)
 import Seal.Gateway.Config
@@ -355,6 +358,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   printAccessControlBanner paths access
   mHandle <- tryOpenVault paths secCfg logger
   ref     <- newIORef mHandle
+  -- Finish or undo any promotion a crash interrupted before serving requests.
+  withMVar machineKeysLock $ \_ -> do
+    recoverPendingMachineKeyPromotions paths mHandle
+    sweepPendingMachineKeys paths mHandle
   let rt = VaultRuntime
             { vrPaths      = paths
             , vrConfigPath = cfgPath

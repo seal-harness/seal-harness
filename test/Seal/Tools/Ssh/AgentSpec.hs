@@ -10,6 +10,7 @@
 module Seal.Tools.Ssh.AgentSpec (spec) where
 
 import Data.ByteString qualified as BS
+import Data.ByteString.Base64 qualified as B64
 import Test.Hspec
 
 import Seal.Tools.Ssh.Agent
@@ -29,6 +30,10 @@ spec = describe "Seal.Tools.Ssh.Agent" $ do
   describe "keyFileAlgorithm (pure, no subprocess)" $ do
     it "reads an unencrypted ed25519 key" $
       keyFileAlgorithm (opensshKey "ssh-ed25519" "none" "none" "")
+        `shouldBe` Just "ssh-ed25519"
+
+    it "reads an on-disk PEM-armored OpenSSH key" $
+      keyFileAlgorithm (armor (opensshKey "ssh-ed25519" "none" "none" ""))
         `shouldBe` Just "ssh-ed25519"
 
     it "reads an encrypted ed25519 key without a passphrase" $
@@ -66,6 +71,10 @@ spec = describe "Seal.Tools.Ssh.Agent" $ do
       ]
     str :: BS.ByteString -> BS.ByteString
     str s = u32 (BS.length s) <> s
+    armor raw =
+      "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        <> B64.encode raw
+        <> "\n-----END OPENSSH PRIVATE KEY-----\n"
     opensshKey alg cipher kdf kdfopt =
       "openssh-key-v1\0"
         <> str cipher <> str kdf <> str kdfopt

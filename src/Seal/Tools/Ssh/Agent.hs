@@ -43,10 +43,13 @@ module Seal.Tools.Ssh.Agent
   , askpassSecretEnv
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Exception (try)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.=), (.:))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Base64 qualified as B64
+import Data.ByteString.Char8 qualified as BC
 import Data.IORef
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)
@@ -373,15 +376,36 @@ keyFileNeedsPassphrase path = do
 -- open it hangs (verified: exit 124 after 8s). This parse is bounded by
 -- construction.
 keyFileAlgorithm :: ByteString -> Maybe Text
-keyFileAlgorithm bs = do
-  rest0 <- BS.stripPrefix "openssh-key-v1\0" bs
-  (_, rest1) <- getLenString rest0     -- ciphername
-  (_, rest2) <- getLenString rest1     -- kdfname
-  (_, rest3) <- getLenString rest2     -- kdfoptions
-  (_, rest4) <- getWord32BE rest3      -- nkeys
-  (pubBlob, _) <- getLenString rest4   -- public-key blob
-  (alg, _) <- getLenString pubBlob     -- algorithm name
-  if BS.null alg then Nothing else either (const Nothing) Just (TE.decodeUtf8' alg)
+keyFileAlgorithm bs = parseBlob bs <|> (decodePemArmor bs >>= parseBlob)
+  where
+    parseBlob raw = do
+      rest0 <- BS.stripPrefix "openssh-key-v1\0" raw
+      (_, rest1) <- getLenString rest0     -- ciphername
+      (_, rest2) <- getLenString rest1     -- kdfname
+      (_, rest3) <- getLenString rest2     -- kdfoptions
+      (_, rest4) <- getWord32BE rest3      -- nkeys
+      (pubBlob, _) <- getLenString rest4   -- public-key blob
+      (alg, _) <- getLenString pubBlob     -- algorithm name
+      if BS.null alg then Nothing else either (const Nothing) Just (TE.decodeUtf8' alg)
+
+    -- On-disk OpenSSH private keys are PEM-armored base64 of the binary blob;
+    -- the raw form above is what the generator produces before armor. Accept
+    -- both so a real key file classifies.
+    decodePemArmor raw = do
+      body <- pemBody raw
+      either (const Nothing) Just (B64.decode body)
+
+    pemBody raw = do
+      let ls = BC.lines raw
+      (_, afterBegin) <- dropThroughBegin ls
+      let content = takeWhile (not . isEnd) afterBegin
+      if null content then Nothing else Just (BS.intercalate "" (map BC.strip content))
+      where
+        dropThroughBegin [] = Nothing
+        dropThroughBegin (l : rest)
+          | "-----BEGIN OPENSSH PRIVATE KEY-----" `BS.isPrefixOf` l = Just (BS.empty, rest)
+          | otherwise = dropThroughBegin rest
+        isEnd l = "-----END OPENSSH PRIVATE KEY-----" `BS.isPrefixOf` l
 
 -- | Read a big-endian Word32 and the rest of the input, or 'Nothing' if fewer
 -- than four bytes remain.

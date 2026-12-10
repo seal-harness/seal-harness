@@ -52,6 +52,11 @@ module Seal.Config.Machines
   , normalizeKeyPath
   , generatedKeyPath
   , machinePassphraseVaultKey
+  , pendingMachineKeyDir
+  , pendingMachineKeyPath
+  , pendingPassphraseVaultKey
+  , pendingOldPassVaultKey
+  , isValidPendingToken
   , isBlankKey
   ) where
 
@@ -486,6 +491,35 @@ generatedKeyPath paths name =
 -- than a schema change.
 machinePassphraseVaultKey :: MachineName -> Text
 machinePassphraseVaultKey name = "machine-key-passphrase:" <> machineNameText name
+
+-- | The dot-directory holding keys minted by the Create key button but not yet
+-- saved. A leading dot cannot be produced by 'mkMachineName', so it can never
+-- collide with 'generatedKeyPath' for a machine literally named @pending@.
+pendingMachineKeyDir :: SealPaths -> FilePath
+pendingMachineKeyDir paths = machineKeysDir paths </> ".pending"
+
+-- | The pending keyfile for a client-held token.
+pendingMachineKeyPath :: SealPaths -> Text -> FilePath
+pendingMachineKeyPath paths token =
+  pendingMachineKeyDir paths </> T.unpack token
+
+-- | The vault key holding a pending key's generated passphrase. Never the
+-- machine's own key: abandoning the form cannot poison a later machine.
+pendingPassphraseVaultKey :: Text -> Text
+pendingPassphraseVaultKey token = "machine-pending-key-passphrase:" <> token
+
+-- | The vault key holding the machine's previous passphrase during a journaled
+-- promotion, so a crash can restore it.
+pendingOldPassVaultKey :: Text -> Text
+pendingOldPassVaultKey token = "machine-pending-oldpass:" <> token
+
+-- | A pending token is exactly 32 lowercase hex characters. Validated before it
+-- becomes a path or a vault key, so it cannot escape the pending directory.
+isValidPendingToken :: Text -> Bool
+isValidPendingToken t =
+  T.length t == 32 && T.all isHexLower t
+  where
+    isHexLower c = isDigit c || (c >= 'a' && c <= 'f')
 
 -- | Is this configured value the explicit "generate" spelling? Present and
 -- blank, or whitespace only. 'Nothing' (absent) is /not/ generate — see

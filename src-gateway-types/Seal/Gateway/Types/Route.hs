@@ -190,6 +190,9 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteMachineDefault :: SealRoute '[] '[] (Body Req) Resp
   RouteMachineUpdate  :: SealRoute '[Text] '[] (Body Req) Resp
   RouteMachineDelete  :: SealRoute '[Text] '[] Bodyless Resp
+  RouteMachineKeyCreate  :: SealRoute '[Text] '[] Bodyless Resp
+  RouteMachineKeyDiscard :: SealRoute '[Text, Text] '[] Bodyless Resp
+  RouteMachineKeyClassify :: SealRoute '[] '[] (Body Req) Resp
 
 -- | The 'Meta' table — one arm per 'SealRoute' constructor. Uses @./@ for
 -- path building, @end@ for path termination, @capture@ for path captures.
@@ -295,6 +298,9 @@ routeMeta = \case
   RouteMachineDefault -> Meta (match "machines" ./ match "default" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteMachineUpdate -> Meta (match "machines" ./ capture textCapture ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteMachineDelete -> Meta (match "machines" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteMachineKeyCreate -> Meta (match "machines" ./ capture textCapture ./ match "key" ./ end) qend bodyless (resp (one respCodec)) M.post
+  RouteMachineKeyDiscard -> Meta (match "machines" ./ capture textCapture ./ match "key" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteMachineKeyClassify -> Meta (match "machines" ./ match "key" ./ match "classify" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
 
 -- | All routes, listed as 'Constructed' values (existential 'SealRoute').
 -- The order controls literal-vs-capture matching at the FIRST segment only
@@ -391,9 +397,12 @@ allRoutes =
   , Constructed RouteHealthChecks
   , Constructed RouteMachineCreate
   , Constructed RouteMachineDefault
+  , Constructed RouteMachineKeyClassify
+  , Constructed RouteMachineKeyCreate
   , Constructed RouteMachineGet
   , Constructed RouteMachineUpdate
   , Constructed RouteMachineDelete
+  , Constructed RouteMachineKeyDiscard
   ]
 
 -- | The 'Router' for 'SealRoute', built from 'allRoutes' + 'routeMeta'.

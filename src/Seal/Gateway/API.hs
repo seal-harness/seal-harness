@@ -63,7 +63,7 @@ import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
   , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
-import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
 import System.IO (hClose)
 import System.Posix.Files (getFdStatus, isRegularFile, setFileMode)
 import System.Posix.IO
@@ -108,7 +108,9 @@ import Seal.Config.Machines
   , machineNameText, mkMachineName, resolveRegistryForSecurity
   , MachinesConfig(..), MachineFileConfig(..), loadMachinesConfig, saveMachinesConfig
   , isLoopbackHost, RejectReason(..)
-  , generatedKeyPath, isBlankKey, machinePassphraseVaultKey, normalizeKeyPath )
+  , generatedKeyPath, isBlankKey, machinePassphraseVaultKey, normalizeKeyPath
+  , pendingMachineKeyDir, pendingMachineKeyPath, pendingPassphraseVaultKey
+  , isValidPendingToken )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir
   ( mkSessionExecFor, remoteSessionWorkdirPath, withMachineKeyRunner
@@ -170,6 +172,9 @@ import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock, workingSessions )
 import Seal.Gateway.OpenApi (encodeOpenApi)
+import Seal.Gateway.MachineKeys
+  ( commitMachineAuth, machineKeysLock, recoverPendingMachineKeyPromotions
+  , sweepPendingMachineKeys )
 import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
 import Seal.Transcript.TurnFailure (FailureCause)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
@@ -202,7 +207,7 @@ import Seal.SourceControl.Registry
 import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
 import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked, VaultNotFound))
 import Seal.SourceControl.AccessCheck (accessResultJson, branchesResultJson)
-import Seal.Security.Crypto (getRandomBytes, sha256Hash)
+import Seal.Security.Crypto (generateToken, getRandomBytes, sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
@@ -407,6 +412,17 @@ dispatchApi deps req respond =
     -- reason, summary). Identity (SSH key path) is never exposed.
     (m', ["api", "machines"]) | m' == methodGet ->
       respond =<< handleMachines deps
+    -- POST /api/machines/key/classify -> {key_algorithm} for a typed path.
+    -- Literal "key" precedes the :name capture below.
+    (m', ["api", "machines", "key", "classify"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMachineKeyClassify deps body
+    -- POST /api/machines/:name/key -> mint a pending key (201).
+    (m', ["api", "machines", name, "key"]) | m' == methodPost ->
+      respond =<< handleMachineKeyCreate deps name
+    -- DELETE /api/machines/:name/key/:token -> discard a pending key (204).
+    (m', ["api", "machines", name, "key", token]) | m' == methodDelete ->
+      respond =<< handleMachineKeyDiscard deps name token
     -- GET /api/machines/:name -> full config for one machine. 404 for unknown.
     (m', ["api", "machines", name]) | m' == methodGet ->
       respond =<< handleMachineGet deps name
@@ -2076,6 +2092,130 @@ sshUserText sc = getSshUser (scUser sc)
 sshWorkspaceText :: SshConfig -> Text
 sshWorkspaceText sc = getRemotePath (scWorkspace sc)
 
+-- | How a machine request wants its authentication settled. WU-3 understands
+-- @key@, @none@ and @generate@ (with an optional pending token); @password@ is
+-- WU-4's and is not parsed here.
+data MachineAuthIntent
+  = AuthAbsent
+  | AuthKey
+  | AuthNone
+  | AuthGenerate (Maybe Text)
+  | AuthUnknown !Text
+  deriving stock (Eq, Show)
+
+parseMachineAuthIntent :: A.Value -> MachineAuthIntent
+parseMachineAuthIntent v =
+  case parseMaybe (withObject "machine" (.:? "auth")) v of
+    Just (Just raw) -> case raw of
+      "key"      -> AuthKey
+      "none"     -> AuthNone
+      "generate" -> AuthGenerate (pending >>= nonEmpty)
+      other      -> AuthUnknown other
+    _ -> AuthAbsent
+  where
+    pending :: Maybe Text
+    pending = flattenMaybe (parseMaybe (withObject "machine" (.:? "pending_key")) v)
+    nonEmpty t
+      | T.null (T.strip t) = Nothing
+      | otherwise          = Just (T.strip t)
+
+vaultClosedText :: Text
+vaultClosedText =
+  "the vault is not open, so Seal cannot store a passphrase. Unlock the "
+    <> "vault and try again."
+
+vaultHandleUsable :: VaultHandle -> IO Bool
+vaultHandleUsable vh = do
+  result <- try (vhList vh) :: IO (Either SomeException (Either VaultError [Text]))
+  pure $ case result of
+    Right (Right _) -> True
+    _               -> False
+
+-- | @POST \/api\/machines\/:name\/key@ — mint a pending keypair without
+-- touching the machine's live key. Returns @201 {pending_key, public_key}@.
+handleMachineKeyCreate :: ApiDeps -> Text -> IO Response
+handleMachineKeyCreate deps name =
+  case mkMachineName name of
+    Left why -> pure (errJson status400 why)
+    Right mn -> withMVar machineKeysLock $ \_ -> do
+      let paths = srPaths (adSessionRuntime deps)
+      mh <- readIORef (vrHandleRef (adVault deps))
+      case mh of
+        Nothing -> pure (errJson status400 vaultClosedText)
+        Just vh -> do
+          usable <- vaultHandleUsable vh
+          if not usable
+            then pure (errJson status400 vaultClosedText)
+            else do
+              recoverPendingMachineKeyPromotions paths (Just vh)
+              sweepPendingMachineKeys paths (Just vh)
+              token <- generateToken 16
+              let pendingKey = pendingMachineKeyPath paths token
+              createDirectoryIfMissing True (pendingMachineKeyDir paths)
+              eGen <- generateMachineKey vh (pendingPassphraseVaultKey token) pendingKey
+                        (machineNameText mn)
+              case eGen of
+                Left why -> pure (errJson status500 ("could not generate a key: " <> why))
+                Right pub -> pure (jsonCreated (object
+                  [ "pending_key" .= token
+                  , "public_key" .= T.strip pub
+                  ]))
+
+-- | @DELETE \/api\/machines\/:name\/key\/:token@ — discard a pending keypair
+-- and its pending passphrase. 204 whether or not it still existed.
+handleMachineKeyDiscard :: ApiDeps -> Text -> Text -> IO Response
+handleMachineKeyDiscard deps name token =
+  case mkMachineName name of
+    Left why -> pure (errJson status400 why)
+    Right _ | not (isValidPendingToken token) ->
+      pure (errJson status400 "that pending key token is not valid")
+    Right _ -> withMVar machineKeysLock $ \_ -> do
+      let paths = srPaths (adSessionRuntime deps)
+          pendingKey = pendingMachineKeyPath paths token
+      mh <- readIORef (vrHandleRef (adVault deps))
+      case mh of
+        Nothing -> pure (errJson status400 vaultClosedText)
+        Just vh -> do
+          usable <- vaultHandleUsable vh
+          if not usable
+            then pure (errJson status400 vaultClosedText)
+            else do
+              ignoringDoesNotExist (removeFile pendingKey)
+              ignoringDoesNotExist (removeFile (pendingKey <> ".pub"))
+              _ <- vhDelete vh (pendingPassphraseVaultKey token)
+              pure noContent
+
+-- | @POST \/api\/machines\/key\/classify@ — report the algorithm of an
+-- operator-supplied key file. Canonicalises both the path and the Seal home
+-- and refuses a path under it; otherwise reads a bounded regular-file prefix
+-- with no subprocess and no vault.
+handleMachineKeyClassify :: ApiDeps -> BL.ByteString -> IO Response
+handleMachineKeyClassify deps body =
+  case A.decode body :: Maybe A.Value of
+    Nothing -> pure (errJson status400 "invalid JSON body")
+    Just v ->
+      case parseMaybe (withObject "classify" (.:? "key")) v :: Maybe (Maybe Text) of
+        Just (Just raw) | not (T.null (T.strip raw)) -> do
+          let paths = srPaths (adSessionRuntime deps)
+              path = T.unpack (T.strip raw)
+          allowed <- classifyPathAllowed paths path
+          if not allowed
+            then pure (errJson status400
+              "the key path must not be inside the Seal home directory")
+            else do
+              alg <- keyFileAlgorithmFromFile path
+              pure (jsonOk (object ["key_algorithm" .= alg]))
+        _ -> pure (errJson status400 "key is required")
+
+classifyPathAllowed :: SealPaths -> FilePath -> IO Bool
+classifyPathAllowed paths path = do
+  eCanon <- try (canonicalizePath path) :: IO (Either IOException FilePath)
+  eHome <- try (canonicalizePath (spHome paths)) :: IO (Either IOException FilePath)
+  pure $ case (eCanon, eHome) of
+    (Right canon, Right home) -> not (isUnder home canon)
+    _                         -> True
+
+
 -- | Handle @GET \/api\/machines\/:name@ — full config for one machine.
 -- Returns 404 for unknown machines. Special-cases @local@ with a synthetic
 -- detail (is_local true, host "this machine", empty user/workspace, port 0).
@@ -2242,62 +2382,91 @@ handleMachineCreate deps body =
           mWorkspace = parseMaybe (withObject "machine" (.: "workspace")) v
           mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
           mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
+          mAuth = parseMachineAuthIntent v
+          -- An auth-bearing request changes what an empty key field means:
+          -- `{auth:'key'}` on Add means "no key", not "generate".
+          mKeyForValidation = case mAuth of
+            AuthNone        -> Nothing
+            AuthGenerate _  -> Nothing
+            AuthUnknown _   -> Nothing
+            AuthKey         -> case mKey of
+              Just raw | isBlankKey raw -> Nothing
+              _                         -> mKey
+            AuthAbsent      -> mKey
       case (mName, mHost, mUser, mWorkspace) of
         (Nothing, _, _, _) -> pure (errJson status400 "name is required")
         (_, Nothing, _, _) -> pure (errJson status400 "host is required")
         (_, _, Nothing, _) -> pure (errJson status400 "user is required")
         (_, _, _, Nothing) -> pure (errJson status400 "workspace is required")
         (Just name, Just host, Just user, Just workspace) ->
-          withMVar machinesWriteLock $ \_ -> do
+          withMVar machinesWriteLock $ \_ -> withMVar machineKeysLock $ \_ -> do
             let paths = srPaths (adSessionRuntime deps)
             eCfg0 <- loadMachinesConfig paths
             case eCfg0 of
               Left e -> pure (errJson status500 e)
-              Right cfg0 -> case validateNewMachine cfg0 name host user mPort workspace mKey of
+              Right cfg0 -> case validateNewMachine cfg0 name host user mPort workspace mKeyForValidation of
                 Left (st, msg) -> pure (errJson st msg)
-                Right mfc0 -> do
-                  -- Resolve the key now, while a human is present: generate if
-                  -- asked, classify an existing file, refuse a non-key. This is
-                  -- the only place a keypair is created.
-                  eKey <- case mkMachineName name of
-                    Left why -> pure (Left (KeyRefused why))
-                    Right mn -> resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase
-                  case eKey of
-                    Left kr -> keyRefusalResponse kr
-                    Right mKeyStored -> do
-                      -- The first machine in a remote-only install becomes the
-                      -- default. Without this there is no default and no local,
-                      -- so every new session (and every existing one that
-                      -- recorded no machine) fails with NoMachineSelected. An
-                      -- install where local is allowed keeps its implicit local
-                      -- default, and a later machine neither is nor displaces
-                      -- one.
-                      let localAllowed = allowLocalhostFromSecurity (adSecurityConfig deps)
-                          makeFirstDefault =
-                            not localAllowed
-                              && isNothing (mcDefault cfg0)
-                              && Map.null (mcMachines cfg0)
-                          mfc = mfc0 { mfcKey = mKeyStored }
-                          cfg1 = cfg0
-                            { mcMachines = Map.insert name mfc (mcMachines cfg0)
-                            , mcDefault = if makeFirstDefault
-                                            then Just name
-                                            else mcDefault cfg0
-                            }
-                      eRes <- saveMachinesConfig paths cfg1
-                      case eRes of
-                        Left e -> pure (errJson status500 e)
-                        Right () -> do
-                          eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
-                          let isDef = case eReg of
-                                Right reg -> case mkMachineName name of
-                                  Right mn -> regDefault reg == Just mn
+                Right mfc0 -> case mkMachineName name of
+                  Left why -> pure (errJson status400 why)
+                  Right mn -> do
+                    mh <- readIORef (vrHandleRef (adVault deps))
+                    recoverPendingMachineKeyPromotions paths mh
+                    sweepPendingMachineKeys paths mh
+                    let mPendingToken = case mAuth of
+                          AuthGenerate t -> t
+                          _              -> Nothing
+                    eKey <- case mAuth of
+                      AuthUnknown raw -> pure (Left (KeyRefused
+                        ("unknown authentication method: " <> raw)))
+                      AuthNone -> pure (Right Nothing)
+                      AuthGenerate (Just token)
+                        | not (isValidPendingToken token) ->
+                            pure (Left (KeyRefused
+                              "that pending key token is not valid; press Create key again"))
+                        | otherwise -> pure (Right (Just (generatedKeyPath paths mn)))
+                      AuthGenerate Nothing ->
+                        resolveMachineKeyOnSave deps paths mn (Just "") mKeyPassphrase
+                      AuthKey -> case mKey of
+                        Nothing -> pure (Right Nothing)
+                        Just raw
+                          | isBlankKey raw -> pure (Right Nothing)
+                          | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase
+                      AuthAbsent ->
+                        resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase
+                    case eKey of
+                      Left kr -> keyRefusalResponse kr
+                      Right mKeyStored -> do
+                        -- The first machine in a remote-only install becomes the
+                        -- default. Without this there is no default and no local,
+                        -- so every new session (and every existing one that
+                        -- recorded no machine) fails with NoMachineSelected. An
+                        -- install where local is allowed keeps its implicit local
+                        -- default, and a later machine neither is nor displaces
+                        -- one.
+                        let localAllowed = allowLocalhostFromSecurity (adSecurityConfig deps)
+                            makeFirstDefault =
+                              not localAllowed
+                                && isNothing (mcDefault cfg0)
+                                && Map.null (mcMachines cfg0)
+                            mfc = mfc0 { mfcKey = mKeyStored }
+                            cfg1 = cfg0
+                              { mcMachines = Map.insert name mfc (mcMachines cfg0)
+                              , mcDefault = if makeFirstDefault
+                                              then Just name
+                                              else mcDefault cfg0
+                              }
+                        eRes <- commitMachineConfig deps paths mn mPendingToken cfg1
+                        case eRes of
+                          Left e -> pure (errJson status400 e)
+                          Right () -> do
+                            eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                            let isDef = case eReg of
+                                  Right reg -> regDefault reg == Just mn
                                   Left _ -> False
-                                Left _ -> False
-                          pub <- machineKeyPublic mKeyStored
-                          alg <- machineKeyAlgorithm mKeyStored
-                          broadcastMachinesChanged (adBroker deps)
-                          pure (jsonCreated (machineDetailJson name mfc isDef False pub alg))
+                            pub <- machineKeyPublic mKeyStored
+                            alg <- machineKeyAlgorithm mKeyStored
+                            broadcastMachinesChanged (adBroker deps)
+                            pure (jsonCreated (machineDetailJson name mfc isDef False pub alg))
 
 -- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
 -- patch semantics: absent fields preserve the existing value. @mfcIdentity@ is
@@ -2306,74 +2475,125 @@ handleMachineCreate deps body =
 handleMachineUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleMachineUpdate deps name body
   | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
-  | otherwise =
-      withMVar machinesWriteLock $ \_ -> do
-        let paths = srPaths (adSessionRuntime deps)
-        eCfg0 <- loadMachinesConfig paths
-        case eCfg0 of
-          Left e -> pure (errJson status500 e)
-          Right cfg0 ->
-            case Map.lookup name (mcMachines cfg0) of
-              Nothing -> pure (errJson status404 "machine not found")
-              Just existing -> case A.decode body :: Maybe A.Value of
-                Nothing -> pure (errJson status400 "invalid JSON body")
-                Just v -> do
-                  let mHost = flattenMaybe $ parseMaybe (withObject "machine" (.:? "host")) v
-                      mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
-                      mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
-                      mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
-                      -- @null@ (absent) preserves the stored key; a string
-                      -- replaces it. @"\"\"@ means "generate a new one".
-                      mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
-                      mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
-                  case validatePatch mHost mUser mPort mWorkspace of
-                    Left e -> pure (errJson status400 e)
-                    Right () -> do
-                      -- Only re-resolve the key when the field was actually
-                      -- sent, so an unrelated edit never mints a keypair.
-                      -- A supplied passphrase is itself a reason to resolve the
-                      -- key, even when the `key` field is absent from the patch.
-                      -- Without this, the answer to a passphrase prompt was
-                      -- dropped on the floor whenever the operator had not also
-                      -- edited the key field — so the prompt reappeared forever.
-                      let mKeyToResolve = case (mKey, mKeyPassphrase) of
-                            (Nothing, Nothing) -> Nothing
-                            (Nothing, Just _)  -> mfcKey existing
-                            (Just k, _)        -> Just k
-                      eKey <- case mKeyToResolve of
-                        Nothing -> pure (Right (mfcKey existing))
-                        Just k -> case mkMachineName name of
-                          Left why -> pure (Left (KeyRefused why))
-                          Right mn -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase
-                      case eKey of
-                        Left kr -> keyRefusalResponse kr
-                        Right mKeyStored -> do
-                          let merged = MachineFileConfig
-                                { mfcHost = mHost <|> mfcHost existing
-                                , mfcUser = mUser <|> mfcUser existing
-                                , mfcPort = mPort <|> mfcPort existing
-                                , mfcIdentity = mfcIdentity existing
-                                , mfcKey = mKeyStored
-                                -- The OS is an observation, not a setting:
-                                -- an ordinary edit must never clear it.
-                                , mfcOs = mfcOs existing
-                                , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
-                                }
-                              cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
-                          eRes <- saveMachinesConfig paths cfg1
-                          case eRes of
-                            Left e -> pure (errJson status500 e)
-                            Right () -> do
-                              eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
-                              let isDef = case eReg of
-                                    Right reg -> case mkMachineName name of
-                                      Right mn -> regDefault reg == Just mn
+  | otherwise = case mkMachineName name of
+      Left why -> pure (errJson status400 why)
+      Right mn ->
+        withMVar machinesWriteLock $ \_ -> withMVar machineKeysLock $ \_ -> do
+          let paths = srPaths (adSessionRuntime deps)
+          eCfg0 <- loadMachinesConfig paths
+          case eCfg0 of
+            Left e -> pure (errJson status500 e)
+            Right cfg0 ->
+              case Map.lookup name (mcMachines cfg0) of
+                Nothing -> pure (errJson status404 "machine not found")
+                Just existing -> case A.decode body :: Maybe A.Value of
+                  Nothing -> pure (errJson status400 "invalid JSON body")
+                  Just v -> do
+                    let mHost = flattenMaybe $ parseMaybe (withObject "machine" (.:? "host")) v
+                        mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
+                        mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
+                        mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
+                        -- @null@ (absent) preserves the stored key; a string
+                        -- replaces it. @"\"\"@ means "generate a new one" only
+                        -- when no auth intent is present.
+                        mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
+                        mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
+                        mAuth = parseMachineAuthIntent v
+                        mPendingToken = case mAuth of
+                          AuthGenerate t -> t
+                          _              -> Nothing
+                        reResolveStored = case mfcKey existing of
+                          Nothing -> pure (Right Nothing)
+                          Just k -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase
+                        reResolveAbsent = case (mKey, mKeyPassphrase) of
+                          (Nothing, Nothing) -> pure (Right (mfcKey existing))
+                          (Nothing, Just _)  -> reResolveStored
+                          (Just k, _)        -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase
+                    case validatePatch mHost mUser mPort mWorkspace of
+                      Left e -> pure (errJson status400 e)
+                      Right () -> do
+                        mh <- readIORef (vrHandleRef (adVault deps))
+                        recoverPendingMachineKeyPromotions paths mh
+                        sweepPendingMachineKeys paths mh
+                        eKey <- case mAuth of
+                          AuthUnknown raw -> pure (Left (KeyRefused
+                            ("unknown authentication method: " <> raw)))
+                          -- Clearing is config-first and needs no journal.
+                          AuthNone -> pure (Right Nothing)
+                          AuthGenerate (Just token)
+                            | not (isValidPendingToken token) ->
+                                pure (Left (KeyRefused
+                                  "that pending key token is not valid; press Create key again"))
+                            | otherwise -> pure (Right (Just (generatedKeyPath paths mn)))
+                          AuthGenerate Nothing -> pure (Left (KeyRefused
+                            "there is no pending key to save; press Create key first"))
+                          -- @{auth:'key'} with no path on an existing machine
+                          -- keeps the stored key; an unrelated edit cannot clear it.
+                          AuthKey -> case mKey of
+                            Just raw | not (isBlankKey raw) ->
+                              resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase
+                            Just raw
+                              | isNothing mKeyPassphrase -> pure (Right (mfcKey existing))
+                              | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase
+                            Nothing -> reResolveStored
+                          AuthAbsent -> reResolveAbsent
+                        case eKey of
+                          Left kr -> keyRefusalResponse kr
+                          Right mKeyStored -> do
+                            let merged = MachineFileConfig
+                                  { mfcHost = mHost <|> mfcHost existing
+                                  , mfcUser = mUser <|> mfcUser existing
+                                  , mfcPort = mPort <|> mfcPort existing
+                                  , mfcIdentity = mfcIdentity existing
+                                  , mfcKey = mKeyStored
+                                  -- The OS is an observation, not a setting:
+                                  -- an ordinary edit must never clear it.
+                                  , mfcOs = mfcOs existing
+                                  , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
+                                  }
+                                cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
+                            eRes <- commitMachineConfig deps paths mn mPendingToken cfg1
+                            case eRes of
+                              Left e -> pure (errJson status400 e)
+                              Right () -> do
+                                -- A successful clear is config-first; only now
+                                -- remove the Seal-owned files and passphrase.
+                                when (mAuth == AuthNone) (clearMachineSecrets deps paths mn existing)
+                                eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                                let isDef = case eReg of
+                                      Right reg -> regDefault reg == Just mn
                                       Left _ -> False
-                                    Left _ -> False
-                              pub <- machineKeyPublic mKeyStored
-                              alg <- machineKeyAlgorithm mKeyStored
-                              broadcastMachinesChanged (adBroker deps)
-                              pure (jsonOk (machineDetailJson name merged isDef False pub alg))
+                                pub <- machineKeyPublic mKeyStored
+                                alg <- machineKeyAlgorithm mKeyStored
+                                broadcastMachinesChanged (adBroker deps)
+                                pure (jsonOk (machineDetailJson name merged isDef False pub alg))
+
+-- | Save the config, promoting a pending key as part of the same commit. The
+-- caller holds both locks.
+commitMachineConfig
+  :: ApiDeps -> SealPaths -> MachineName -> Maybe Text -> MachinesConfig
+  -> IO (Either Text ())
+commitMachineConfig deps paths mn mPendingToken cfg = case mPendingToken of
+  Nothing -> saveMachinesConfig paths cfg
+  Just token -> do
+    mh <- readIORef (vrHandleRef (adVault deps))
+    case mh of
+      Nothing -> pure (Left vaultClosedText)
+      Just vh -> commitMachineAuth paths vh mn token cfg
+
+-- | Best-effort deletion of the secrets a cleared machine owned: only a
+-- Seal-owned keyfile (never a user path) and the machine passphrase.
+clearMachineSecrets :: ApiDeps -> SealPaths -> MachineName -> MachineFileConfig -> IO ()
+clearMachineSecrets deps paths mn existing = do
+  case mfcKey existing of
+    Just keyfile | isUnder (machineKeysDir paths) keyfile -> do
+      ignoringDoesNotExist (removeFile keyfile)
+      ignoringDoesNotExist (removeFile (keyfile <> ".pub"))
+    _ -> pure ()
+  mh <- readIORef (vrHandleRef (adVault deps))
+  forM_ mh $ \vh -> do
+    _ <- vhDelete vh (machinePassphraseVaultKey mn)
+    pure ()
 
 -- | Validate the present fields in a partial-patch update. Only non-empty
 -- values are checked; a present-but-empty string is a validation error.
@@ -2397,7 +2617,7 @@ handleMachineDelete :: ApiDeps -> Text -> IO Response
 handleMachineDelete deps name
   | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
   | otherwise =
-      withMVar machinesWriteLock $ \_ -> do
+      withMVar machinesWriteLock $ \_ -> withMVar machineKeysLock $ \_ -> do
         let paths = srPaths (adSessionRuntime deps)
         eCfg0 <- loadMachinesConfig paths
         case eCfg0 of
@@ -2422,7 +2642,16 @@ handleMachineDelete deps name
             eRes <- saveMachinesConfig paths cfg2
             case eRes of
               Left e -> pure (errJson status500 e)
-              Right () -> broadcastMachinesChanged (adBroker deps) >> pure noContent
+              Right () -> do
+                -- The machine's passphrase is an orphan now; best effort.
+                mh <- readIORef (vrHandleRef (adVault deps))
+                forM_ mh $ \vh -> case mkMachineName name of
+                  Left _ -> pure ()
+                  Right mn -> do
+                    _ <- vhDelete vh (machinePassphraseVaultKey mn)
+                    pure ()
+                broadcastMachinesChanged (adBroker deps)
+                pure noContent
 
 -- | Handle @POST \/api\/machines\/:name\/test@ — Test connection.
 --
