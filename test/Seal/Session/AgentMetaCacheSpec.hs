@@ -182,6 +182,14 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
       ("-i " `isInfixOfS` rsh) `shouldBe` False
       ("IdentitiesOnly" `isInfixOfS` rsh) `shouldBe` False
 
+    it "renders the password arm and no -i for MkPassword" $ do
+      let cfg = sshCfg { scKey = MkPassword "machine-password:web" }
+          rsh = rsyncRshString cfg
+      ("BatchMode=no" `isInfixOfS` rsh) `shouldBe` True
+      ("PreferredAuthentications=password" `isInfixOfS` rsh) `shouldBe` True
+      ("PubkeyAuthentication=no" `isInfixOfS` rsh) `shouldBe` True
+      ("-i " `isInfixOfS` rsh) `shouldBe` False
+
     it "single-quotes rsh values containing spaces (rsync runs -e via sh)" $ do
       let cfg = sshCfg { scKnownHosts = "/home/a b/kh" }
           rsh = rsyncRshString cfg

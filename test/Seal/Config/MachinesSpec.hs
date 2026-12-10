@@ -199,6 +199,28 @@ machinesSpec = do
           other -> expectationFailure ("expected MkGenerated, got " <> show other)
         other -> expectationFailure ("expected MtSsh, got " <> show other)
 
+    it "auth = password resolves to MkPassword and ignores the key line" $
+      case resolve1 ((withKey (Just "/k/ignored")) { mfcAuth = Just "password" }) of
+        Right (MtSsh c) -> scKey c `shouldBe` MkPassword (machinePasswordVaultKey (machineName "builder"))
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "an unrecognised auth value is rejected, naming the value for the operator" $
+      case resolve1 (machineFixture { mfcAuth = Just "pasword" }) of
+        Left (RrUnknownAuth value) -> value `shouldBe` "pasword"
+        other -> expectationFailure ("expected RrUnknownAuth, got " <> show other)
+
+    it "auth = key keeps the historical key semantics" $
+      case resolve1 ((withKey (Just "")) { mfcAuth = Just "key" }) of
+        Right (MtSsh c) -> keyIsSealOwned (scKey c) `shouldBe` True
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "warns once when auth = password accompanies a key line" $
+      let reg = resolveMachines False testSealPaths
+                  (machinesConfigWith Nothing
+                    [("builder", machineFixture { mfcAuth = Just "password"
+                                                , mfcKey = Just "/k/ignored" })])
+      in regWarnings reg `shouldSatisfy` any (T.isInfixOf "the key line is ignored")
+
     it "a whitespace-only key field counts as blank" $
       case resolve1 (withKey (Just "   ")) of
         Right (MtSsh c) -> keyIsSealOwned (scKey c) `shouldBe` True
@@ -260,7 +282,7 @@ machinesSpec = do
     it "every resolved MtSsh has a non-loopback host" $
       property $ \(Positive (n :: Int)) ->
         let host = "host" <> T.pack (show (n `mod` 1000)) <> ".example.com"
-            m = MachineFileConfig (Just host) (Just "u") (Just 22) Nothing Nothing Nothing (Just "/w")
+            m = MachineFileConfig (Just host) (Just "u") (Just 22) Nothing Nothing Nothing Nothing (Just "/w")
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in case Map.lookup (machineName "m") (regMachines reg) of
@@ -275,7 +297,7 @@ machinesSpec = do
     it "a rejected machine never appears in regMachines" $
       property $ \(bad :: String) ->
         let h = T.pack (take 40 bad)
-            m = MachineFileConfig (Just h) (Just "u") (Just 22) Nothing Nothing Nothing Nothing
+            m = MachineFileConfig (Just h) (Just "u") (Just 22) Nothing Nothing Nothing Nothing Nothing
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in Map.member (machineName "m") (regMachines reg) === not (Map.member (machineName "m") (regRejected reg))
@@ -405,7 +427,7 @@ machineFixture = MachineFileConfig
   , mfcUser = Just "seal"
   , mfcPort = Just 22
   , mfcIdentity = Nothing
-  , mfcKey = Nothing, mfcOs = Nothing
+  , mfcKey = Nothing, mfcAuth = Nothing, mfcOs = Nothing
   , mfcWorkspace = Just "/srv/seal/workspace"
   }
 
@@ -495,7 +517,7 @@ specIO = describe "Seal.Config.Machines (file IO)" $ do
                     { mcDefault = Just "builder"
                     , mcMachines = Map.fromList
                         [ ("builder", MachineFileConfig (Just "b.example.com")
-                                        (Just "seal") (Just 22) Nothing Nothing Nothing (Just "/srv/w")) ]
+                                        (Just "seal") (Just 22) Nothing Nothing Nothing Nothing (Just "/srv/w")) ]
                     }
         saved <- saveMachinesConfig paths cfg
         saved `shouldBe` Right ()

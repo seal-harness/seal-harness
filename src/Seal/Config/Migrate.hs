@@ -491,6 +491,7 @@ remoteBlockCodec =
       -- migrate: a machine from it keeps its @identity@ and gets no key. Adding
       -- @key@ here would invent a value the old file never had.
       <*> pure Nothing                             .= mfcKey
+      <*> pure Nothing                             .= mfcAuth
       <*> pure Nothing                             .= mfcOs
       -- known_hosts is deliberately NOT read: it is dropped. Leaving it out of
       -- the codec is what makes "we drop it" a property rather than a comment.

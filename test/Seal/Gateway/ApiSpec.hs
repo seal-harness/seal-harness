@@ -58,7 +58,8 @@ import Seal.Config.Paths
   , sessionMetaPath, sessionWorkdir, sshAgentsDir, vaultFilePath )
 import Seal.Config.Machines qualified
 import Seal.Config.Machines
-  ( generatedKeyPath, machineNameText, machinePassphraseVaultKey, mkMachineName
+  ( generatedKeyPath, machineNameText, machinePassphraseVaultKey
+  , machinePasswordVaultKey, mkMachineName
   , pendingMachineKeyPath, pendingPassphraseVaultKey )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig )
@@ -9337,6 +9338,12 @@ spec = describe "Seal.Gateway.API" $ do
             Just (A.String pub) -> T.take 19 pub `shouldBe` "ecdsa-sha2-nistp384"
             other -> expectationFailure ("expected an ecdsa-sha2-nistp384 public key, got " <> show other)
           other -> expectationFailure ("expected object, got " <> show other)
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "key_seal_owned" o `shouldBe` Just (A.Bool True)
+            lookupK "auth" o `shouldBe` Just A.Null
+            lookupK "password_set" o `shouldBe` Just (A.Bool False)
+          other -> expectationFailure ("expected object, got " <> show other)
         -- A ciphertext keyfile exists, at Seal's own path for the machine.
         let keyfile = homeDir </> "keys" </> "machines" </> "genkey"
             pubfile = keyfile <> ".pub"
@@ -9525,6 +9532,132 @@ spec = describe "Seal.Gateway.API" $ do
         mh <- readIORef (vrHandleRef vault)
         case mh of
           Just vh -> vhGet vh (machinePassphraseVaultKey mn)
+                       >>= \r -> r `shouldSatisfy` either (const True) (const False)
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "reports key_seal_owned and the algorithm for a stored Seal-generated ed25519 key" $
+      withKeygenVaultEnv Nothing Nothing $ \app paths _ -> do
+        let keyfile = generatedKeyPath paths (rightMachine "legacy")
+        createDirectoryIfMissing True (takeDirectory keyfile)
+        _ <- readProcessWithExitCode "ssh-keygen"
+          ["-t", "ed25519", "-N", "", "-f", keyfile, "-q"] ""
+        TIO.writeFile (spHome paths </> "machines.toml") (T.unlines
+          [ "[machines.legacy]"
+          , "host = \"legacy.example.com\""
+          , "user = \"seal\""
+          , "workspace = \"/srv/w\""
+          , "key = \"" <> T.pack keyfile <> "\""
+          ])
+        let req = testRequest methodGet ["api", "machines", "legacy"]
+        (status, body) <- runAppBody app req
+        status `shouldBe` 200
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "key_algorithm" o `shouldBe` Just (A.String "ssh-ed25519")
+            lookupK "key_seal_owned" o `shouldBe` Just (A.Bool True)
+          other -> expectationFailure ("expected object, got " <> show other)
+
+    it "saves a password under the machine's vault key without echoing it" $
+      withMachineVaultEnv Nothing Nothing $ \app _paths vault -> do
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("pw" :: T.Text)
+          , "host" .= ("pw.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("password" :: T.Text)
+          , "password" .= ("hunter2" :: T.Text)
+          ]))
+        (status, body) <- runAppBody app req
+        status `shouldBe` 201
+        case A.decode body :: Maybe A.Value of
+          Just (A.Object o) -> do
+            lookupK "auth" o `shouldBe` Just (A.String "password")
+            lookupK "password_set" o `shouldBe` Just (A.Bool True)
+          other -> expectationFailure ("expected object, got " <> show other)
+        T.pack (show body) `shouldSatisfy` (not . T.isInfixOf "hunter2")
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePasswordVaultKey (rightMachine "pw"))
+                       `shouldReturn` Right "hunter2"
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "an empty password on a password machine keeps the stored one" $
+      withMachineVaultEnv Nothing Nothing $ \app _paths vault -> do
+        void (runAppStatus app =<< testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("pw" :: T.Text), "host" .= ("pw.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text), "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("password" :: T.Text), "password" .= ("hunter2" :: T.Text)
+          ])))
+        req <- testPut ["api", "machines", "pw"] (A.encode (A.object
+          [ "workspace" .= ("/srv/w2" :: T.Text)
+          , "auth" .= ("password" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 200
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePasswordVaultKey (rightMachine "pw"))
+                       `shouldReturn` Right "hunter2"
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "a non-empty password replaces the stored one" $
+      withMachineVaultEnv Nothing Nothing $ \app _paths vault -> do
+        void (runAppStatus app =<< testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("pw" :: T.Text), "host" .= ("pw.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text), "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("password" :: T.Text), "password" .= ("hunter2" :: T.Text)
+          ])))
+        req <- testPut ["api", "machines", "pw"] (A.encode (A.object
+          [ "auth" .= ("password" :: T.Text)
+          , "password" .= ("newpass" :: T.Text) ]))
+        status <- runAppStatus app req
+        status `shouldBe` 200
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePasswordVaultKey (rightMachine "pw"))
+                       `shouldReturn` Right "newpass"
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "switching away from password forgets it but the save succeeds" $
+      withMachineVaultEnv Nothing Nothing $ \app _paths vault -> do
+        void (runAppStatus app =<< testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("pw" :: T.Text), "host" .= ("pw.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text), "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("password" :: T.Text), "password" .= ("hunter2" :: T.Text)
+          ])))
+        req <- testPut ["api", "machines", "pw"] (A.encode (A.object
+          [ "auth" .= ("key" :: T.Text) ]))
+        status <- runAppStatus app req
+        status `shouldBe` 200
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePasswordVaultKey (rightMachine "pw"))
+                       >>= \r -> r `shouldSatisfy` either (const True) (const False)
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+
+    it "refuses to save a password when the vault is closed" $
+      withMachineVaultEnv Nothing Nothing $ \app _paths vault -> do
+        writeIORef (vrHandleRef vault) Nothing
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("pw" :: T.Text), "host" .= ("pw.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text), "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("password" :: T.Text), "password" .= ("hunter2" :: T.Text)
+          ]))
+        status <- runAppStatus app req
+        status `shouldBe` 400
+
+    it "deleting a password machine forgets its password" $
+      withMachineVaultEnv Nothing Nothing $ \app _paths vault -> do
+        void (runAppStatus app =<< testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("pw" :: T.Text), "host" .= ("pw.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text), "workspace" .= ("/srv/w" :: T.Text)
+          , "auth" .= ("password" :: T.Text), "password" .= ("hunter2" :: T.Text)
+          ])))
+        status <- runAppStatus app =<< testDelete ["api", "machines", "pw"]
+        status `shouldBe` 204
+        mh <- readIORef (vrHandleRef vault)
+        case mh of
+          Just vh -> vhGet vh (machinePasswordVaultKey (rightMachine "pw"))
                        >>= \r -> r `shouldSatisfy` either (const True) (const False)
           Nothing -> expectationFailure "vault runtime unexpectedly empty"
 

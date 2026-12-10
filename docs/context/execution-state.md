@@ -1,6 +1,6 @@
 # Execution State — Machine SSH authentication
 
-<!-- updated: 2026-12-10 (WU-1 and WU-2 committed; WU-3 implemented, uncommitted) -->
+<!-- updated: 2026-12-10 (WU-1..WU-3 committed; WU-4 implemented, uncommitted) -->
 
 ## Task
 - Requirements (frozen): `docs/superpowers/requirements/2026-12-09-machine-ssh-auth-requirements.md`
@@ -14,8 +14,8 @@
 |----|--------|----------------|
 | WU-1 keygen (ecdsa-384) | COMPLETE | `18fe4008`; adversarial review PASS |
 | WU-2 keyFileAlgorithm + bounded reader + key_algorithm | COMPLETE | `4020f148`; adversarial review PASS |
-| WU-3 pending key + classify + promotion/recovery + sweeper | IMPLEMENTED (uncommitted) | new `Seal.Gateway.MachineKeys`; routes 96; WU-2 classifier fixed for PEM-armored keys; targeted tests pass |
-| WU-4 password auth (backend) | NOT STARTED | depends on WU-3 |
+| WU-3 pending key + classify + promotion/recovery + sweeper | COMPLETE | `b904ff91`; new `Seal.Gateway.MachineKeys`; routes 96; WU-2 classifier fixed for PEM-armored keys |
+| WU-4 password auth (backend) | IMPLEMENTED (uncommitted) | `MkPassword`, `mfcAuth`, authOptions, password CRUD/JSON, fail-closed runner |
 | WU-5 frontend three tabs | NOT STARTED | depends on WU-4 JSON |
 | WU-6 e2e three tabs | NOT STARTED | depends on WU-5 |
 | WU-7 docs/template/PR | NOT STARTED | |
@@ -27,8 +27,7 @@
 - WU-2 targeted tests pass (8 parser cases + 4 bounded-reader cases: regular file, directory rejected, fifo rejected without hanging, >4 KiB prefix bounded).
 - FULL `make test` was observed by the WU-2 reviewer to have 6 failures in **untouched** suites (`VaultSpec` cross-handle mtime freshness; `ModelSpec` ollama env) — pre-existing/environmental, not caused by WU-1/WU-2. Re-check before the final gate.
 
-## Next step (WU-4)
-WU-3 is implemented but **not committed** (operator had not asked for a commit).
+## WU-3 summary (committed b904ff91)
 Reviewed at HEAD + working tree:
 
 - `Seal.Config.Machines`: `pendingMachineKeyDir`/`pendingMachineKeyPath`/
@@ -57,9 +56,31 @@ shows the same **6 pre-existing/environmental failures** (`VaultSpec` cross-hand
 freshness ×5, `ModelSpec` ollama env ×1) — untouched suites. `make check` is
 therefore red only on those.
 
-Continue with WU-4 (password auth). Note WU-4 depends on these pending helpers
-and will add `mfcAuth`, `machinePasswordVaultKey`, password parsing, and the
-five `MachineFileConfig` sites. Commit WU-3 first (operator approval), then WU-4.
+## Next step (WU-5)
+WU-4 is implemented but **uncommitted**. It added:
+
+- `MachineKey.MkPassword` with total projections and `machineNeedsVaultSecret`;
+  `MachineFileConfig.mfcAuth` (additive `dioptional`), `machinePasswordVaultKey`,
+  `secretVaultKey`, `RrUnknownAuth`/`UrrUnknownAuth` in both renderers.
+- One `authOptions` owner for `BatchMode` (base prefixes dropped it); password
+  arm renders password-only options; forwarding skips `-A`.
+- `withMachineKeyRunner` now returns `Either Text RemoteRunner` and fails closed
+  for a password machine with no stored password; `withDirectSecret` arms a
+  typed password without writing the vault; all three session callers read the
+  vault via `machineNeedsVaultSecret`.
+- API: `auth`/`password`/`pending_key` parsing; non-empty password stored,
+  empty keeps, switch-away and delete forget it; closed vault refuses; detail
+  JSON gains `auth`/`password_set`/`key_seal_owned`; test handler derives
+  `MkPassword`/`MkGenerated pending` and uses `withDirectSecret` for a typed
+  password; boot warns on `auth:"password"` plus a key line.
+
+Verification: `make build` OK, `make lint` -> `No hints`, new argv/runner/
+password/JSON/resolution tests pass. Full `make test` still fails only on the
+same 6 pre-existing failures (`VaultSpec` cross-handle freshness ×5,
+`ModelSpec` ollama env ×1).
+
+Next: WU-5 (frontend three tabs), which depends on WU-4's JSON contract. Commit
+WU-4 first (operator approval), then start WU-5.
 
 ## Open decisions recorded
 - "Use no key" on an existing machine clears the stored key; Save requires a test.

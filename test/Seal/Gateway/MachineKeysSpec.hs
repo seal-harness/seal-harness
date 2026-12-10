@@ -211,6 +211,7 @@ row k = MachineFileConfig
   , mfcPort = Just 22
   , mfcIdentity = Nothing
   , mfcKey = k
+  , mfcAuth = Nothing
   , mfcOs = Nothing
   , mfcWorkspace = Just "/srv/w"
   }

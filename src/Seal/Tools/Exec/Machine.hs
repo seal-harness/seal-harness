@@ -115,6 +115,7 @@ data UnusableReason
   | UrrReservedName
   | UrrInvalidName
   | UrrInvalidKey
+  | UrrUnknownAuth
   deriving stock (Eq, Show)
 
 -- | Why a connection or bootstrap did not complete. Nullary by construction: a

@@ -125,6 +125,7 @@ machineForSession reg meta = case smMachine meta of
       RrKeyNotAFile _                 -> UrrInvalidKey
       RrKeyNotAKey _                  -> UrrInvalidKey
       RrKeyUnreadable _               -> UrrInvalidKey
+      RrUnknownAuth _                 -> UrrUnknownAuth
 
 -- | Render a rejection for a human, with the @machines.toml:@ prefix.
 --
@@ -161,3 +162,5 @@ renderMachineConfigError name reason =
       RrKeyNotAFile path      -> "key \"" <> path <> "\" is not a file."
       RrKeyNotAKey path       -> "key \"" <> path <> "\" is not an SSH private key."
       RrKeyUnreadable path    -> "key \"" <> path <> "\" could not be read."
+      RrUnknownAuth value ->
+        "auth \"" <> value <> "\" is not recognized. Use \"key\" or \"password\"."

@@ -107,6 +107,7 @@ renderUnusableReason = \case
   UrrReservedName     -> "reserved name"
   UrrInvalidName      -> "invalid name"
   UrrInvalidKey       -> "its SSH key is not usable"
+  UrrUnknownAuth      -> "its authentication method is not recognized"
 
 -- | Render a machine error for the model as @\<OP\> failed: \<body\>@.
 --

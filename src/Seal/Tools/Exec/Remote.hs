@@ -98,9 +98,9 @@ sshExecArgv :: SshConfig -> Text -> [String]
 sshExecArgv cfg cmd =
   [ "ssh"
   , "-o", "StrictHostKeyChecking=yes"
-  , "-o", "BatchMode=yes"
   , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
   ]
+  <> authArgs
   <> muxArgs "m"
   <> portArg
   <> identityArg
@@ -127,6 +127,13 @@ sshExecArgv cfg cmd =
     identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
       Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+    authArgs = renderAuthOptions (scKey cfg)
+
+-- | Render the mode-owned options as ssh argv. 'authOptions' is the single
+-- owner of @BatchMode@; see its note.
+renderAuthOptions :: MachineKey -> [String]
+renderAuthOptions key =
+  concatMap (\(k, v) -> ["-o", k <> "=" <> v]) (authOptions key)
 
 -- | Variant of 'sshExecArgv' that adds @-A@ (forward the agent). Used by
 -- git-credential ops (clone/fetch/pull/push with a deploy key) so the
@@ -143,11 +150,12 @@ sshExecArgv cfg cmd =
 -- agent).
 sshExecArgvForwarding :: SshConfig -> Text -> [String]
 sshExecArgvForwarding cfg cmd =
-  [ "ssh", "-A"
-  , "-o", "StrictHostKeyChecking=yes"
-  , "-o", "BatchMode=yes"
-  , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
-  ]
+  [ "ssh" ]
+  <> ["-A" | not (isPasswordKey (scKey cfg))]
+  <> [ "-o", "StrictHostKeyChecking=yes"
+     , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
+     ]
+  <> renderAuthOptions (scKey cfg)
   <> muxArgs "a"
   <> portArg
   <> identityArg
@@ -165,6 +173,12 @@ sshExecArgvForwarding cfg cmd =
     identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
       Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+
+-- | Password machines have no agent identity to forward.
+isPasswordKey :: MachineKey -> Bool
+isPasswordKey = \case
+  MkPassword _ -> True
+  _            -> False
 
 -- | The multiplexing options for one master pool. @pool@ is @\"m\"@ (plain)
 -- or @\"a\"@ (agent-forwarding); the ControlPath suffix keeps the pools

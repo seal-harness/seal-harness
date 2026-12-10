@@ -52,6 +52,8 @@ module Seal.Config.Machines
   , normalizeKeyPath
   , generatedKeyPath
   , machinePassphraseVaultKey
+  , machinePasswordVaultKey
+  , secretVaultKey
   , pendingMachineKeyDir
   , pendingMachineKeyPath
   , pendingPassphraseVaultKey
@@ -171,6 +173,10 @@ data MachineFileConfig = MachineFileConfig
   , mfcKey       :: Maybe FilePath
     -- ^ @Just ""@ means "generate"; @Just "/path"@ means "use this, or generate
     -- if it is absent"; 'Nothing' means "no key configured".
+  , mfcAuth      :: Maybe Text
+    -- ^ Additive method selector. Absent or @"key"@ keeps the historical
+    -- key-based meaning; @"password"@ resolves to 'MkPassword'. Any other value
+    -- is rejected by resolution rather than silently downgraded.
   , mfcOs        :: Maybe Text
     -- ^ The operating system, as discovered by Test connection. Never asked of
     -- the operator and never hand-written: it is a recorded observation, so a
@@ -243,6 +249,7 @@ machineFileCodec = MachineFileConfig
   <*> Toml.dioptional (Toml.int "port")        .= mfcPort
   <*> Toml.dioptional (Toml.string "identity") .= mfcIdentity
   <*> Toml.dioptional (Toml.string "key")      .= mfcKey
+  <*> Toml.dioptional (Toml.text "auth")       .= mfcAuth
   <*> Toml.dioptional (Toml.text "os")         .= mfcOs
   <*> Toml.dioptional (Toml.text "workspace")  .= mfcWorkspace
 
@@ -311,6 +318,9 @@ data RejectReason
   | RrKeyNotAFile !Text
   | RrKeyNotAKey !Text
   | RrKeyUnreadable !Text
+  | RrUnknownAuth !Text
+    -- ^ An @auth@ value other than @key@ or @password@. Carries the value for
+    -- the operator; the model sees the condition only.
   deriving stock (Eq, Show)
 
 data MachineRegistry = MachineRegistry
@@ -376,6 +386,18 @@ resolveMachines allowLocalhost paths cfg =
       -- specific table.
       identityWarnings = concatMap legacyWarning (Map.toList (mcMachines cfg))
 
+      -- auth = "password" wins over a key line. Say it once at boot; the
+      -- machine still works, but the operator should know which is in force.
+      passwordKeyWarnings = concatMap passwordKeyWarning (Map.toList (mcMachines cfg))
+
+      passwordKeyWarning (rawName, mfc) =
+        case (mfcAuth mfc, mfcKey mfc, mkMachineName rawName) of
+          (Just "password", Just _, Right name) ->
+            [ "machines.toml: machine \"" <> machineNameText name
+                <> "\" sets auth = \"password\" and also a key; the password is "
+                <> "used and the key line is ignored." ]
+          _ -> []
+
       legacyWarning (rawName, mfc) =
         case (mfcKey mfc, mfcIdentity mfc, mkMachineName rawName) of
           (Nothing, Just _, Right name) ->
@@ -398,6 +420,7 @@ resolveMachines allowLocalhost paths cfg =
        , regRejected = rejected
        , regDefault  = mDef
        , regWarnings = localWarnings <> defWarnings <> identityWarnings
+                         <> passwordKeyWarnings
        }
 
 -- | Resolve one machine's fields. 'Left' is a rejection reason, not a failure.
@@ -460,7 +483,13 @@ resolveMachine paths _name mfc =
 -- dash — so the path cannot escape 'machineKeysDir'.
 resolveKey :: SealPaths -> MachineName -> MachineFileConfig -> Either RejectReason MachineKey
 resolveKey paths name mfc =
-  case (mfcKey mfc, mfcIdentity mfc) of
+  case mfcAuth mfc of
+    Just "password" -> Right (MkPassword (machinePasswordVaultKey name))
+    Just "key"      -> keyCase
+    Just other      -> Left (RrUnknownAuth other)
+    Nothing         -> keyCase
+  where
+  keyCase = case (mfcKey mfc, mfcIdentity mfc) of
     (Nothing, Nothing) -> Right MkNone
     -- The deprecated field, with pre-existing semantics: a bare path, or
     -- nothing at all when it does not parse as one. Deliberately NOT
@@ -491,6 +520,21 @@ generatedKeyPath paths name =
 -- than a schema change.
 machinePassphraseVaultKey :: MachineName -> Text
 machinePassphraseVaultKey name = "machine-key-passphrase:" <> machineNameText name
+
+-- | The vault key holding a machine's login password.
+machinePasswordVaultKey :: MachineName -> Text
+machinePasswordVaultKey name = "machine-password:" <> machineNameText name
+
+-- | The vault key a machine's secret needs: the password for 'MkPassword', the
+-- passphrase for key modes, and the legacy per-machine passphrase fallback for
+-- a supplied key that never had its own vault key recorded.
+secretVaultKey :: MachineName -> MachineKey -> Maybe Text
+secretVaultKey name = \case
+  MkNone                  -> Nothing
+  MkPassword vk           -> Just vk
+  MkGenerated _ vk        -> Just vk
+  MkSupplied  _ (Just vk) -> Just vk
+  MkSupplied  _ Nothing   -> Just (machinePassphraseVaultKey name)
 
 -- | The dot-directory holding keys minted by the Create key button but not yet
 -- saved. A leading dot cannot be produced by 'mkMachineName', so it can never

@@ -114,9 +114,17 @@ spec = describe "Seal.Tools.Exec.UntrustedIO logExecDebug (redacts secret env va
     allText `shouldSatisfy` ("GH_TOKEN=<redacted>" `T.isInfixOf`)
     allText `shouldNotSatisfy` ("ghp_secretXYZ" `T.isInfixOf`)
 
+  machineKeyShowSpec
+
 -- | A placeholder SSH config for the remote-arm test (the fake runner
 -- ignores the connection details; only the workspace root matters for
 -- SafePath confinement).
+machineKeyShowSpec :: Spec
+machineKeyShowSpec = describe "MachineKey Show (never a secret)" $ do
+  it "renders only the vault key name for MkPassword" $
+    show (MkPassword "machine-password:web")
+      `shouldBe` "MkPassword \"machine-password:web\""
+
 sshCfg :: SshConfig
 sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")

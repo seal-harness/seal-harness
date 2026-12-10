@@ -115,6 +115,25 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
   -- -----------------------------------------------------------------------
   -- W2: opt-in -A invariant (design §5.6)
   -- -----------------------------------------------------------------------
+  describe "password auth argv" $ do
+    it "uses password-only options, BatchMode=no, and no -i" $ do
+      let cfg = sshCfg { scKey = MkPassword "machine-password:web" }
+          argv = sshExecArgv cfg "echo hi"
+      checkAdjacentPair argv "BatchMode" "no"
+      checkAdjacentPair argv "PreferredAuthentications" "password"
+      checkAdjacentPair argv "PubkeyAuthentication" "no"
+      checkAdjacentPair argv "NumberOfPasswordPrompts" "1"
+      argv `shouldSatisfy` notElem "-i"
+      argv `shouldSatisfy` elem "--"
+
+    it "does not forward an agent for a password machine" $ do
+      let cfg = sshCfg { scKey = MkPassword "machine-password:web" }
+      "-A" `notElem` sshExecArgvForwarding cfg "git fetch"
+
+    it "keeps BatchMode=yes for key machines" $ do
+      let cfg = sshCfg { scKey = MkGenerated "/k" "vk" }
+      checkAdjacentPair (sshExecArgv cfg "echo hi") "BatchMode" "yes"
+
   describe "sshExecArgv opt-in -A invariant (W2)" $ do
 
     it "sshExecArgv (non-credential ops) contains NO -A" $ do

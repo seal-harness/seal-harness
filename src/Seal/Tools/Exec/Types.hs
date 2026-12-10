@@ -32,6 +32,8 @@ module Seal.Tools.Exec.Types
   , keyFilePath
   , mkVaultKeyName
   , keyIsSealOwned
+  , machineNeedsVaultSecret
+  , authOptions
   , ContainerSpec (..)
   , ContainerTarget
   , mkContainerTarget
@@ -119,6 +121,10 @@ data MachineKey
     -- ^ The operator named an existing key file. Seal will not delete it.
     --   Field 1 is that path; field 2 is the vault key holding its passphrase,
     --   or 'Nothing' when the key is unencrypted and needs no secret.
+  | MkPassword Text
+    -- ^ Sign in with a password stored in the vault under this key name (not a
+    --   secret). No key file: 'keyFilePath' is 'Nothing', ssh is offered no
+    --   identity.
   deriving stock (Eq, Show)
 
 -- | The vault key holding this machine's key passphrase, when there is one. An
@@ -130,6 +136,7 @@ mkVaultKeyName = \case
   MkGenerated _ vk        -> Just vk
   MkSupplied  _ Nothing   -> Nothing
   MkSupplied  _ (Just vk) -> Just vk
+  MkPassword vk           -> Just vk
 
 -- | The key file to pass to @-i@, when there is one. 'Nothing' means "do not
 -- name a key" — ssh then uses its defaults, which is the pre-existing
@@ -139,6 +146,7 @@ keyFilePath = \case
   MkNone              -> Nothing
   MkGenerated p _     -> Just p
   MkSupplied  p _     -> Just p
+  MkPassword _        -> Nothing
 
 -- | Whether Seal created this key (and may therefore delete it).
 keyIsSealOwned :: MachineKey -> Bool
@@ -146,6 +154,34 @@ keyIsSealOwned = \case
   MkNone          -> False
   MkGenerated _ _ -> True
   MkSupplied  _ _ -> False
+  MkPassword _    -> False
+
+-- | Does resolving this machine require a vault read (a passphrase or a
+-- password)? Pure and exportable because it needs only 'MachineKey'.
+machineNeedsVaultSecret :: MachineKey -> Bool
+machineNeedsVaultSecret = \case
+  MkNone          -> False
+  MkGenerated _ _ -> True
+  MkSupplied  _ _ -> True
+  MkPassword _    -> True
+
+-- | The @-o@ options the authentication mode owns. @BatchMode@ lives here and
+-- nowhere else: ssh honours the FIRST value of an option, so a base prefix that
+-- also set it would make the password arm silently unreachable.
+authOptions :: MachineKey -> [(String, String)]
+authOptions = \case
+  MkNone          -> [("BatchMode", "yes")]
+  MkGenerated _ _ -> [("BatchMode", "yes")]
+  MkSupplied  _ _ -> [("BatchMode", "yes")]
+  MkPassword  _   ->
+    [ ("BatchMode", "no")
+    , ("PreferredAuthentications", "password")
+    , ("PubkeyAuthentication", "no")
+    , ("NumberOfPasswordPrompts", "1")
+    -- Correct HERE: with no -i we want the agent's keys gone.
+    , ("IdentitiesOnly", "yes")
+    , ("IdentityAgent", "none")
+    ]
 
 data ContainerSpec = ContainerSpec
   { csTarget :: ContainerTarget

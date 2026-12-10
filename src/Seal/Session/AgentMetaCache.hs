@@ -82,8 +82,8 @@ import Seal.Tools.Args (mkShellCommand)
 import Seal.Tools.Exec.Proc (readBounded, withManagedProcess)
 import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), getRemotePath, getSshHost
-  , getSshUser, keyFilePath, mkRemotePath
+  ( ExecError (..), RemotePath, SshConfig (..), authOptions, getRemotePath
+  , getSshHost, getSshUser, keyFilePath, mkRemotePath
   )
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), WorkdirFsErr (..), mkLocalWorkdirFs
@@ -187,9 +187,9 @@ rsyncRshString cfg =
   unwords
     ( [ "ssh"
       , "-o", shq "StrictHostKeyChecking=yes"
-      , "-o", shq "BatchMode=yes"
       , "-o", shq ("UserKnownHostsFile=" <> scKnownHosts cfg)
       ]
+        <> authArgs
         <> portArgs
         <> identityArgs
     )
@@ -202,6 +202,10 @@ rsyncRshString cfg =
     portArgs = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
+    -- 'authOptions' is the single owner of BatchMode; rsync renders each
+    -- option single-quoted because the local shell parses the -e string.
+    authArgs = concatMap (\(k, v) -> ["-o", shq (k <> "=" <> v)])
+                         (authOptions (scKey cfg))
     -- Same exclusivity as 'sshExecArgv' (see the note there), plus one hazard
     -- unique to this builder: every value here is single-quoted because rsync
     -- runs the rsh program through the LOCAL shell, so a @~@ in the key path

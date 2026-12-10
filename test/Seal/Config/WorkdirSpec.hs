@@ -15,8 +15,9 @@ import Test.Hspec
 
 import Seal.Config.Paths (SealPaths (..), machinesFilePath)
 import Seal.Config.Machines
-  ( MachineName, machinePassphraseVaultKey, mkMachineName )
+  ( MachineName, machinePassphraseVaultKey, machinePasswordVaultKey, mkMachineName )
 import Seal.TestHelpers.FakeVault (makeFakeVault)
+import Seal.Security.Vault (VaultHandle (vhList))
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig )
 import Seal.Core.Types (mkSystemSessionId)
@@ -25,7 +26,7 @@ import Seal.Session.Workdir
   ( WorkdirError (..), ensureSessionWorkdir, cleanupSessionWorkdir
   , remoteSessionWorkdirPath, ensureRemoteSessionWorkdir
   , mkSessionExec, mkSessionUntrustedIO, seUIOEnv, seWorkdirFs
-  , seWorkspaceRoot, withMachineKeyRunner )
+  , seWorkspaceRoot, withDirectSecret, withMachineKeyRunner )
 import Data.Text.IO qualified as TIO
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Args (mkShellCommand)
@@ -442,16 +443,16 @@ withMachineKeyRunnerSpec = describe "withMachineKeyRunner" $ do
   it "leaves the runner alone when the machine has no key" $ do
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkNone }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (recorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (recorder seen))
     runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
     -- No key means nothing to decrypt, so no askpass variables are injected.
     readIORef seen `shouldReturn` [[]]
 
   it "carries the passphrase to a plain runRemote call" $ do
-    vault <- makeFakeVault [(testVaultKey, "s3cret")]
+    vault <- makeFakeVault [("vk", "s3cret")]
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen))
     runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
@@ -465,7 +466,7 @@ withMachineKeyRunnerSpec = describe "withMachineKeyRunner" $ do
     vault <- makeFakeVault [(testVaultKey, "s3cret")]
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen))
     runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
@@ -476,10 +477,10 @@ withMachineKeyRunnerSpec = describe "withMachineKeyRunner" $ do
   -- safe because the auth method is pinned to publickey, so the helper can only
   -- ever be asked for the key's passphrase, never a login password.
   it "turns off BatchMode for a passphrase-armed spawn and pins publickey auth" $ do
-    vault <- makeFakeVault [(testVaultKey, "s3cret")]
+    vault <- makeFakeVault [("vk", "s3cret")]
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (argvRecorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (argvRecorder seen))
     runRemote out ["ssh", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=x"]
       `shouldReturn` Right "ok"
     argv <- last <$> readIORef seen
@@ -490,15 +491,15 @@ withMachineKeyRunnerSpec = describe "withMachineKeyRunner" $ do
   it "leaves BatchMode alone when there is no passphrase to supply" $ do
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (argvRecorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (argvRecorder seen))
     runRemote out ["ssh", "-o", "BatchMode=yes"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [["ssh", "-o", "BatchMode=yes"]]
 
   it "keeps the caller's own env overrides alongside the askpass ones" $ do
-    vault <- makeFakeVault [(testVaultKey, "s3cret")]
+    vault <- makeFakeVault [("vk", "s3cret")]
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" (Just "vk") }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen))
     runRemoteEnv out [("GIT_TERMINAL_PROMPT", "0")] ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("GIT_TERMINAL_PROMPT", "0")]
@@ -507,19 +508,53 @@ withMachineKeyRunnerSpec = describe "withMachineKeyRunner" $ do
   it "injects nothing for an unencrypted supplied key" $ do
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (recorder seen)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (recorder seen))
     runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [[]]
 
+  it "fails closed for a password machine with no stored password" $ do
+    seen <- newIORef []
+    let cfg = sshCfg { scKey = MkPassword (machinePasswordVaultKey testMachineName) }
+    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName Nothing cfg (recorder seen)
+    case out of
+      Left _  -> pure ()
+      Right _ -> expectationFailure "expected a password machine with no secret to fail closed"
+
+  it "arms a stored password for the password arm" $ do
+    vault <- makeFakeVault [(machinePasswordVaultKey testMachineName, "pw")]
+    seen <- newIORef []
+    let cfg = sshCfg { scKey = MkPassword (machinePasswordVaultKey testMachineName) }
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (recorder seen))
+    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    envs <- readIORef seen
+    last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "pw")]
+
+  it "withDirectSecret arms a typed password and writes nothing" $ do
+    vault <- makeFakeVault []
+    seen <- newIORef []
+    out <- withDirectSecret (mkPaths "/tmp/x") "typed" (recorder seen)
+    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    envs <- readIORef seen
+    last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "typed")]
+    vhList vault `shouldReturn` Right []
+
   it "passes the stdin payload through to the stdin seam" $ do
-    vault <- makeFakeVault [(testVaultKey, "s3cret")]
+    vault <- makeFakeVault [("vk", "s3cret")]
     payloads <- newIORef []
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
-    out <- withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (stdinRecorder payloads)
+    out <- rightRunner (withMachineKeyRunner (mkPaths "/tmp/x") testMachineName (Just vault) cfg (stdinRecorder payloads))
     -- Routing this through the env seam instead would drop the payload and
     -- turn every remote file write into an empty write.
     runRemoteStdin out ["ssh", "x"] "payload" `shouldReturn` Right "ok"
     readIORef payloads `shouldReturn` ["payload"]
+
+rightRunner :: IO (Either T.Text RemoteRunner) -> IO RemoteRunner
+rightRunner action = do
+  outcome <- action
+  case outcome of
+    Right runner -> pure runner
+    Left why -> expectationFailure ("withMachineKeyRunner refused: " <> T.unpack why)
+                  >> error "rightRunner: refused"
 
 -- | The machine the runner tests arm keys for.
 testMachineName :: MachineName
