@@ -1,54 +1,55 @@
 # Machine SSH authentication — Design
 
-**Status**: **round 1 reviewed; gate NOT passed.** Five reviewer passes ran, but
-not as five independent agents — this session is `role: leaf` and cannot spawn
-subagents. The limitation and the full triage are in
-`docs/superpowers/specs/2026-12-09-machine-ssh-auth-triage.md`. This design is
-un-gated until a session with the orchestrator role runs the real gate.
+**Status**: **PASSED the five-agent design review gate (2026-12-10).** Rounds 1–3
+returned `NEEDS_REVISION` and drove the revisions below; the final document was
+approved by the Product Manager, Architect, Designer, Security Design and CTO
+reviewers.
 **Requirements**: `docs/superpowers/requirements/2026-12-09-machine-ssh-auth-requirements.md`
-(the delta, frozen 2026-12-09) over
-`docs/superpowers/requirements/2026-12-08-machine-ssh-key-requirements.md` (the
-parent, still in force where the delta is silent).
+(frozen delta) over
+`docs/superpowers/requirements/2026-12-08-machine-ssh-key-requirements.md`
+(parent, still in force where the delta is silent).
 **Branch**: `feat/machine-ssh-key` · **PR**: #436 (draft).
-**Verified facts**: `~/.seal/memory/active/maya/seal-harness/ssh-auth-verified-facts.md`,
-re-verified on this machine where noted below.
+**Triage**: `docs/superpowers/specs/2026-12-09-machine-ssh-auth-triage.md`,
+`…-gate-round1.md`.
 
 ---
 
-## 0. Scope, and the one decision taken without a fresh answer
+## 0. Scope and operator decisions
 
 This design implements exactly the delta. Nothing in the parent's "out of scope"
-moves, and nothing here is a new user-facing behaviour beyond the delta's five
-changes.
+moves. Two user-facing semantics were decided by the operator on 2026-12-10:
 
-**Repo deploy keys stay on ed25519.** Requirements constraint 1 and "Out of
-scope" both say so. The design question the requirements flag — *how do you
-make the machine path structurally correct rather than correct at one call
-site?* — is answered in §3 without touching `generateDeployKey` at all. I raised
-this with the operator as instructed ("ask once, before designing the helper's
-shape") and got no reply in this session, so I am proceeding on the frozen
-delta's own instruction rather than inventing a scope change. If the operator
-wants deploy keys folded in, §3.1 changes shape (a real algorithm parameter) and
-everything else here is unaffected.
+1. **"Use no key" on an existing machine clears the stored key** — the machine
+   becomes `MkNone`; a Seal-owned keyfile, its `.pub`, and its vault passphrase
+   are deleted; a user-supplied key path is never touched. Saving the clear
+   requires a successful test. Clearing happens **only** through this explicit
+   action (wire `auth:"none"`); merely emptying the path field does not clear.
+2. **The Password tab replaces a stored password.** A non-empty value replaces
+   it and withdraws the test pass; an empty value keeps the stored password.
+
+**Repo deploy keys stay on ed25519.** §2 answers the requirements' structural
+question without touching the deploy key's algorithm. The *passphrase RNG* is
+upgraded to the CSPRNG for both paths (§2.2); that is a security improvement with
+no observable change to a deploy key's type or compatibility.
 
 ---
 
-## 1. What exists today, and what actually has to move
+## 1. What exists today, and what has to move
 
 | Concern | Today | Delta |
 |---|---|---|
-| Key algorithm | `generateDeployKey` (`src/Seal/Gateway/API.hs:5977`) hard-codes `["-t","ed25519"]` at `:5998`. Three real call sites: `:3484`, `:5692` (deploy keys), `:5939` (machines). | Machines get their own generator pinned to `-t ecdsa -b 384`. Deploy keys untouched. |
-| When a key is made | As a side effect of create/update/test, inside `resolveMachineKeyOnSave` (`:5865`). | **Create key** button, before Save, into a *pending* location. |
-| The form | `Key` text box + `Make a key` button + a passphrase prompt. `MachineForm` carries `key: string` and `generateKey?: boolean`. | Three tabs. `MachineForm` carries one explicit mode. |
-| Auth methods | Key only (supplied or generated). | Key, or **password**. |
-| ed25519 warning | None. | Warn (never refuse) on an existing ed25519 key, encrypted too, without asking for its passphrase. |
-| Save gating | Add machine gated on a test. Existing machine never gated. | Existing machine gated when the change affects authentication. |
+| Key algorithm | `generateDeployKey` (`API.hs:5977`) hard-codes `["-t","ed25519"]` at `:5998`. Machine site `:5939` is the `key=""` branch, not a separate path. | Machines get their own generator pinned to `-t ecdsa -b 384`. Deploy keys untouched. |
+| When a key is made | As a side effect of create/update/test, inside `resolveMachineKeyOnSave` (`:5865`). | **Create key** button, before Save, into a pending location. |
+| The form | `Key` box + `Make a key` + passphrase prompt; `MachineForm` carries `key` + `generateKey?`. | Three tabs; one explicit mode plus pending state. |
+| Auth methods | Key only. | Key, or **password**. |
+| ed25519 warning | None. | Warn (never refuse), including encrypted keys, without asking for the passphrase. |
+| Save gating | Add gated on a test; existing never. | Existing gated when the change affects authentication. |
 | Vault keys | `machine-key-passphrase:<name>`. | Plus `machine-password:<name>` and `machine-pending-key-passphrase:<token>`. |
 
-Everything else the parent fixed — `-i <path> -o IdentitiesOnly=yes -o
-IdentityAgent=none` exclusivity, host-key pinning, refuse-when-vault-closed,
-never-delete-a-file-we-did-not-create, the deprecated `identity` field — is
-unchanged and must stay passing.
+Everything else the parent fixed — `-i`/`IdentitiesOnly`/`IdentityAgent`
+exclusivity, host-key pinning, refuse-when-vault-closed, never-delete-a-file-we-
+did-not-create, the deprecated `identity` field — is unchanged and must stay
+passing.
 
 ---
 
@@ -56,191 +57,270 @@ unchanged and must stay passing.
 
 ### 2.1 The verified trap
 
-Re-verified on this machine just now:
-
 ```
 $ ssh-keygen -t ecdsa   -f k256 -N ""     → ssh-keygen -l → 256 SHA256:… (ECDSA)
 $ ssh-keygen -t ecdsa -b 384 -f k384 -N "" → ssh-keygen -l → 384 SHA256:… (ECDSA)
 ```
 
-`-t ecdsa` alone is **nistp256**, a different and weaker curve. `-b 384` is
-load-bearing, and a test that asserts only "ecdsa" would pass against the bug.
-The `.pub` first field is `ecdsa-sha2-nistp256` vs `ecdsa-sha2-nistp384`
-respectively; `ssh-keygen -l` reports `256 (ECDSA)` vs `384 (ECDSA)`.
+`-t ecdsa` alone is **nistp256**. `-b 384` is load-bearing; a test asserting only
+"ecdsa" would pass against the bug.
 
-### 2.2 Shape: two named generators, one private primitive, one CI guard
+### 2.2 Shape: two named plans, one private primitive, one CI guard
 
-The hazard the requirements name is "a parameterised helper whose default is
-still ed25519". A parameter is a value someone can get wrong. So there is **no
-algorithm parameter anywhere** on the machine path:
+No algorithm parameter and no algorithm default. The algorithm comes only from a
+named plan value.
 
 ```haskell
--- Seal.Gateway.API (private)
+-- Seal.Gateway.API
+data KeygenPlan = KeygenPlan
+  { kpAlgArgs       :: [String]
+  , kpCommentPrefix :: String   -- ^ used verbatim; callers include the trailing '-'
+  }
 
--- | Mint a keypair for a MACHINE. There is no algorithm argument and no
--- default: the argv below is the only place a machine key's type is decided,
--- and it is one visible line. NIST P-384, never ed25519, never nistp256 —
--- `-t ecdsa` without `-b 384` silently produces nistp256 (verified on
--- OpenSSH 10.2p1), which is the trap this line exists to avoid.
+machineKeygenPlan :: KeygenPlan
+machineKeygenPlan = KeygenPlan ["-t", "ecdsa", "-b", "384"] "seal-machine-key-"
+
+deployKeygenPlan :: KeygenPlan
+deployKeygenPlan = KeygenPlan ["-t", "ed25519"] "seal-deploy-key-"
+
+-- | Pure argv projection, exported so a test can assert it byte-for-byte.
+keygenArgv :: KeygenPlan -> FilePath -> Text -> Text -> [String]
+keygenArgv plan keyfile passphrase comment =
+  kpAlgArgs plan
+    <> ["-f", keyfile, "-N", T.unpack passphrase
+       , "-C", kpCommentPrefix plan <> T.unpack comment]
+
 generateMachineKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
-generateMachineKey = generateKeypairWith
-  (KeygenPlan ["-t", "ecdsa", "-b", "384"] "seal-machine-key")
+generateMachineKey = generateKeypairWith machineKeygenPlan
 
--- | Mint a keypair for a REPO DEPLOY KEY. Unchanged behaviour, deliberately:
--- see requirements constraint 1 and the follow-up issue.
 generateDeployKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
-generateDeployKey = generateKeypairWith
-  (KeygenPlan ["-t", "ed25519"] "seal-deploy-key")
+generateDeployKey = generateKeypairWith deployKeygenPlan
 
--- | The mechanics both share: random 32-byte passphrase → vhPut → ssh-keygen
--- → read .pub. NOT exported. The algorithm lives in the plan, never in a
--- default, so `generateKeypairWith` cannot mint a key whose type it chose.
-data KeygenPlan = KeygenPlan { kpAlgArgs :: [String], kpCommentPrefix :: String }
+-- | CSPRNG 32-byte passphrase → base64 → vhPut → ssh-keygen → read .pub.
+-- NOT exported. The algorithm lives only in the plan.
 generateKeypairWith :: KeygenPlan -> VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
 ```
 
-`generateDeployKey`'s argv output is byte-identical to today
-(`["-t","ed25519","-f",…,"-N",…,"-C","seal-deploy-key-"<>id]`), so deploy-key
-tests and on-disk behaviour do not move. The `-C` comment prefix keeps its
-trailing `-`, producing `seal-machine-key-<name>` for machines.
+`generateDeployKey`'s argv is byte-identical to today
+(`["-t","ed25519","-f",…,"-N",…,"-C","seal-deploy-key-"<>id]`), asserted by
+`keygenArgv deployKeygenPlan …`. Machine keys are commented
+`seal-machine-key-<name>`.
 
-### 2.3 Two test layers, because "structural" is a claim about future edits
+**Passphrase RNG.** `generateKeypairWith` takes its bytes from
+`Seal.Security.Crypto.getRandomBytes` (`Crypto.hs:41`), not `randomByteString`
+(`randomRIO`, Mersenne-style). The round-2 security review required the machine
+path not to inherit the weaker RNG; the deploy path shares the stronger one
+without changing its algorithm or compatibility.
 
-1. **Behavioural** — call `generateMachineKey` against the fake vault and assert
-   the artefact, not the code: the `.pub` line begins `ecdsa-sha2-nistp384`, and
-   `ssh-keygen -l -f <key>.pub` reports a line containing `384` **and**
-   `(ECDSA)`. Done-when 3 says a `256 (ECDSA)` result fails, and this test fails
-   on it. A second assertion runs `ssh-keygen -y -P '' -f <key>` and checks the
-   blob's algorithm field is `ecdsa-sha2-nistp384`.
-2. **Source guard** — in the established idiom of
-   `test/Seal/CapabilityScopingWorkdirFsFailSpec.hs`, extract
-   `generateMachineKey`'s source block from `src/Seal/Gateway/API.hs` and assert
-   it contains `ecdsa` and `384` and does **not** contain `ed25519`; and assert
-   `generateDeployKey` is called from exactly the two deploy-key sites and never
-   from a machine handler. This is what catches the *next* person, which is the
-   requirement's actual demand.
+**Exports.** `generateMachineKey`, `keygenArgv`, `machineKeygenPlan`,
+`deployKeygenPlan` are exported (same precedent as `validateMachineInput`) so
+the tests compile.
+
+### 2.3 Tests
+
+1. **Behavioural** — `generateMachineKey` against the fake vault: `.pub` starts
+   `ecdsa-sha2-nistp384`; `ssh-keygen -l -f <pub>` contains `384` and `(ECDSA)`
+   (a `256 (ECDSA)` result fails); the `.pub` blob's algorithm field agrees. The
+   generated key is encrypted with a random passphrase, so the test must **not**
+   run `ssh-keygen -y -P ''` on it (that fails with "incorrect passphrase"); it
+   parses the `.pub` blob or, if it needs the private-side blob, passes the
+   stored passphrase (`-P <pass>`) read from the fake vault.
+   `pendingWith`-guarded like `ApiTestHarness.hs:453`.
+2. **Source/structure guard** (non-vacuous after the alias): assert
+   `generateMachineKey` is `generateKeypairWith machineKeygenPlan`; assert
+   `machineKeygenPlan` contains `ecdsa` and `384` and not `ed25519`; assert
+   `keygenArgv machineKeygenPlan …` has `-t ecdsa -b 384`; assert
+   `generateDeployKey` is called only from the two deploy-key sites.
+3. **Argv** — `keygenArgv deployKeygenPlan …` equals today's deploy argv.
 
 ---
 
 ## 3. The pending key: Create key before Save
 
-### 3.1 Why the key cannot be made at the machine's final path
+### 3.1 Why not at the final path
 
-Requirement: "Create key writes to a pending path; Save moves it into place, so
-an abandoned form cannot break a working machine." For an **existing** machine
-the final path *is* `generatedKeyPath paths name`, i.e. the live, working key.
-Minting there on button press would destroy a working machine's authentication
-the moment someone tried the feature and then cancelled. That is precisely
-constraint 5's prohibition.
+For an existing machine the final path *is* `generatedKeyPath paths name`, the
+live key. Minting there on button press would destroy a working machine's
+authentication the moment someone tried the feature and cancelled — constraint 5.
 
-### 3.2 A client-held token, no server-side registry
+### 3.2 A client-held token in a dot-directory
 
-Create key returns an opaque token; the token mechanically names both halves of
-the pending pair:
+The round-2 reviews found that `machineKeysDir </> "pending"` is exactly
+`generatedKeyPath` for a machine literally named `pending` (`mkMachineName`
+accepts it; `generatedKeyPath` is `machineKeysDir </> name`). So pending
+artefacts go in a **dot-directory**, which `mkMachineName` can never produce
+(leading `.` is rejected):
 
 ```haskell
 -- Seal.Config.Machines
-pendingMachineKeyPath    :: SealPaths -> Text -> FilePath   -- machineKeysDir </> ("pending-" <> token)
-pendingPassphraseVaultKey :: Text -> Text                   -- "machine-pending-key-passphrase:" <> token
+pendingMachineKeyDir      :: SealPaths -> FilePath
+pendingMachineKeyDir paths = machineKeysDir paths </> ".pending"
+
+pendingMachineKeyPath     :: SealPaths -> Text -> FilePath
+pendingMachineKeyPath paths token = pendingMachineKeyDir paths </> T.unpack token
+
+pendingPassphraseVaultKey :: Text -> Text
+pendingPassphraseVaultKey token = "machine-pending-key-passphrase:" <> token
+
+pendingOldPassVaultKey    :: Text -> Text
+pendingOldPassVaultKey token = "machine-pending-oldpass:" <> token
+
+isValidPendingToken :: Text -> Bool   -- ^[0-9a-f]{32}$ exactly
 ```
 
-The token is `generateToken 16` — `Seal.Security.Crypto:57`, which is
-`getRandomBytes` from crypton's system entropy rendered as lowercase hex. Not
-`randomByteString`, which `generateDeployKey` uses and which goes through
-`randomRIO`: that is a Mersenne-style generator, and a filename and a vault key
-name are exactly the kind of thing this repo already uses `generateToken` for.
-32 hex characters, and **validated on every use** as `^[0-9a-f]{32}$` before it
-is turned into a path or a vault key.
-That regex is what makes the token safe to hold client-side: it cannot contain a
-separator, a dot, or a dash, so it cannot escape `machineKeysDir`. There is no
-in-memory map, so a gateway restart mid-form does not orphan state, and there is
-nothing to garbage-collect.
-
-The passphrase for a pending key is stored under the **pending** vault key, not
-the machine's. Otherwise abandoning the form would leave a passphrase under
-`machine-key-passphrase:<name>` for a key whose public half was never installed —
-and a later machine created with that name would inherit a passphrase for a
-keyfile it does not have, which is a silent auth failure of exactly the kind #424
-was filed about.
+The token is `generateToken 16` (`Crypto.hs:57`, hex of `getRandomBytes`), 32
+lowercase hex chars, **validated on every use** before it becomes a path or a
+vault key. No separator, dot, or dash, so it cannot escape the directory. No
+in-memory registry is needed for Create/Discard. The pending passphrase lives
+under the **pending** vault key, never the machine's, so abandoning the form
+cannot poison a later machine of the same name.
 
 ### 3.3 Endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/machines/:name/key` | Mint a pending key for `name`. → `201 {pending_key, public_key}` |
-| `DELETE` | `/api/machines/:name/key/:token` | Discard a pending key ("Use no key" / "Create a different key" then leave). → `204` |
+| `POST` | `/api/machines/:name/key` | Mint a pending key. → `201 {pending_key, public_key}` |
+| `DELETE` | `/api/machines/:name/key/:token` | Discard a pending key. → `204` |
+| `POST` | `/api/machines/key/classify` | Report a key file's algorithm. → `200 {key_algorithm}` |
 
-`:name` is used only as the label for the eventual comment and for the final
-path at Save; **the machine need not exist**, which is what lets the Add form
-create a key before the machine does. `name` is validated by `mkMachineName`
-first, so it cannot be a path fragment.
+`:name` is validated by `mkMachineName`; the machine need not exist. Create and
+Discard require an open vault and never write an unencrypted private key.
+Discard deletes the keyfile, `.pub`, and pending vault entry, after validating
+the token.
 
-Both require an open vault; a closed vault refuses with the delta's wording and
-**never** writes an unencrypted private key (constraint 4). Discard deletes the
-pending keyfile, its `.pub`, and its vault entry — all three are
-Seal-created, so `keyIsSealOwned`-style scruples do not apply, but the token
-validation still runs first.
+`POST /api/machines/key/classify` takes `{ "key": "/path" }`. It **canonicalises
+both the input (`realpath`, resolving symlinks) and the seal home, and rejects**
+an input under it — the `~/.seal` invariant, which a lexical prefix test alone
+would let a (possibly symlinked `SEAL_HOME`) path bypass. It otherwise reads a **bounded prefix of a regular file**
+(reject fifo/device, cap ~4 KiB) and runs the pure `keyFileAlgorithm` (§5). No
+subprocess, no vault. `key_algorithm` is null for anything unclassifiable; null
+never warns. This is the pre-save delivery path for the ed25519 warning
+(Done-when 5/6), called (debounced) as the Existing key path changes. It is the
+only addition that reads an operator-supplied arbitrary path, so it is bounded,
+canonicalised and seal-home-rejecting by construction. The routes sit behind the
+gateway's existing origin guard and passkey/access middleware, like every other
+machine route.
 
-### 3.4 How Save consumes it
+Routes are declared in `src-gateway-types/Seal/Gateway/Types/Route.hs`
+(`SealRoute`, `routeMeta`, `allRoutes`), dispatched in `API.hs`'s `apiApp`, and
+added to `src/Seal/Gateway/OpenApi.hs` (which exists and lists the machine
+routes at `:82,168–172`). `key/classify` is a distinct four-segment path.
 
-`resolveMachineKeyOnSave` gains one input, the body's `pending_key` token, and
-one rule that runs **before** the existing `key`-field cases:
+### 3.4 How Save consumes the pending key: a journaled three-store commit
+
+Promotion touches three stores — the keyfile(s), the machine vault key, and
+`machines.toml` — and must be recoverable. **Crash model: process crash.** Writes
+use tmp+`renameFile` (the repo's `writeSecretFile`/`atomicWrite` primitive); this
+design does not claim power-loss durability beyond what those provide. The
+journal, recovery and sweeper live in a new module `Seal.Gateway.MachineKeys`
+with the `machineKeysLock`; the API machine handlers, `Serve`, `Setup` and
+`Provision` all use that lock, so recovery never races a save.
+
+The save runs inside one function (`commitMachineAuth`) so the journal spans the
+config write:
 
 ```
-pending_key present  → pendingMachineKeyPath token must exist (else 400 "that
-                       key is no longer pending; press Create key again")
-                     → rename pending → generatedKeyPath paths name   (same filesystem, atomic)
-                     → rename pending .pub → final .pub
-                     → re-put the passphrase under machinePassphraseVaultKey name
-                     → vhDelete the pending vault key
-                     → mfcKey = Just (generatedKeyPath paths name)
+1. validate token; require .pending/<token> and .pending/<token>.pub to exist
+   (else 400 "that key is no longer pending; press Create key again"); require
+   an open, usable vault (promotion writes the passphrase)
+2. journal .pending/promotion-<token> = { machine: <validated name>,
+                                          token, phase: "started" }
+3. back up the CURRENT machine passphrase, if any:
+     vhGet machinePassphraseVaultKey name
+     Right bytes → vhPut bytes under pendingOldPassVaultKey token
+   This is done for every promotion, including an encrypted SUPPLIED key whose
+   passphrase lives under that same machine vault key — not only for a
+   Seal-owned keyfile, whose file is also moved aside:
+     if final key is Seal-owned:
+       rename final key      → .pending/old-<token>
+       rename final <key>.pub→ .pending/old-<token>.pub
+   phase "backed-up"
+4. rename .pending/<token>     → generatedKeyPath paths name
+   rename .pending/<token>.pub → generatedKeyPath … <> ".pub"   (same fs: atomic)
+   phase "swapped"
+5. vhPut the pending passphrase under machinePassphraseVaultKey name
+   phase "secret"
+6. saveMachinesConfig (the commit: mfcKey → final path, mfcAuth as intended)
+7. vhDelete pendingPassphraseVaultKey token; vhDelete pendingOldPassVaultKey token;
+   delete old-<token> files; delete the journal; delete .pending/<token>.pub
 ```
 
-Ordering matters and is deliberate: the vault entry is written **before** the
-rename, so a crash between the two leaves a passphrase for a keyfile that does
-not exist (harmless, overwritten on the next Create key) rather than a keyfile
-whose passphrase is missing (a machine that cannot connect). This mirrors the
-`vhPut`-before-upsert ordering already relied on at `API.hs:3506`.
+If step 6 fails in-process, roll back (below) and return the write error. The
+only ordering that matters for safety is **3 before 5** (the old secret is
+recoverable before the machine key is overwritten) and **4 before 5 before 6**
+(the pending vault key survives until the passphrase and config are written). A
+crash always has either the old key+passphrase or the new key+pending passphrase
+to recover from.
 
-A pre-existing Seal-owned keyfile at the final path is replaced by the rename,
-which is the requested "create a different key replaces the pending one"
-semantics extended to the stored one. A **user-supplied** path is never touched,
-because the final path is always under `machineKeysDir`.
+**Recovery** (`recoverPendingMachineKeyPromotions`) re-validates the token
+(`isValidPendingToken`), re-derives the machine name with `mkMachineName`, and
+**re-derives the old key path from the validated name and current config** — it
+never trusts a path stored in the journal. It runs whenever a usable vault handle
+is installed (see below) and before each Create/Save; it probes usability with
+`vhList` and **defers, deleting nothing, if the vault is closed or locked**. For
+each journal it reads `machines.toml` and decides:
 
-### 3.5 `key = ""` in `machines.toml` still works
+- **Roll forward** when the config already reflects the new key (Add: the machine
+  exists; supplied→generated: the effective path is the final path;
+  replace-generated: the completed swap is detected by `.pending/<token>` gone
+  and the final key present). Roll forward ensures **both** the keyfile and its
+  `.pub` are at the final path (moving `.pending/<token>.pub` if step 4's second
+  rename had not happened), re-puts the machine passphrase from
+  `pendingPassphraseVaultKey token` if it still exists, then runs step 7.
+- **Roll back** otherwise, **gated on the journal phase** so a restored old key
+  is never clobbered:
+  - If `phase` is `swapped` or `secret`, a new key is at the final path: first
+    move the final **key and `.pub`** back to `.pending/<token>` (restoring the
+    pending state); for Add (no old key) remove them instead.
+  - Then, if `old-<token>` exists, restore it **and its `.pub`** to the final
+    path (this is now the only writer of the final path, so nothing is lost).
+  - Restore the machine passphrase from `pendingOldPassVaultKey token` if
+    present; if neither a backup nor a previous passphrase exists,
+    `vhDelete machinePassphraseVaultKey name` so no stale legacy fallback
+    survives.
+  - Delete `pendingOldPassVaultKey token` and the journal.
+  If `phase` is `started` or `backed-up`, the pending pair is still in
+  `.pending/`, so only the `old-<token>` restore (if any) is needed.
 
-The parent's TOML surface is unchanged by the delta — `config/templates/machines.toml`
-documents `key = ""` as "Seal makes a keypair". So `resolveMachineKeyOnSave`'s
-existing generate branch stays and now calls `generateMachineKey`. That is the
-**second** machine call site, and the reason §2.3's guard test asserts on call
-sites rather than only on behaviour.
+For replace-generated the config is unchanged and the restored old key works,
+satisfying constraint 5.
 
-### 3.6 Orphans, and why they need a sweeper
+**When recovery runs.** "Open" means a usable handle (a successful `vhList`/`vhGet`
+probe), not merely a non-`Nothing` ref (`tryOpenVault` can yield a locked startup
+handle, and the vault is otherwise unlocked at `POST /api/setup/vault/reopen`).
+So recovery is invoked: in `Serve` after the runtime ref is created with a vault
+handle; in `Setup.reopenConfigured` right after `writeIORef (seHandleRef env)
+(Just handle)`; in `Provision` after a vault is created; and before every
+Create/Save. Each call probes and silently defers if the handle is not usable.
 
-The token design has one consequence that must be bounded rather than ignored:
-**a pending key whose form was abandoned leaves a keyfile and a vault entry
-behind.** Closing the browser tab sends no request, so "Discard" cannot be relied
-on. Two files and one vault entry per abandoned attempt, forever, is not
-acceptable in a product whose whole posture is about not leaving secrets in
-unexpected places — and a vault entry is the worse half, because it is the part
-nobody can see.
+**Clearing a key (`auth:"none"`) is config-first and needs no journal.** Set
+`mfcKey = Nothing`, `mfcAuth = Nothing`, save `machines.toml`, then best-effort
+delete the Seal-owned keyfile, `.pub`, `machinePassphraseVaultKey name` and
+`machinePasswordVaultKey name`. A crash after the config write leaves the machine
+`MkNone` with harmless orphan files; a crash before it leaves the machine
+unchanged. User-supplied paths are never deleted.
 
-So pending artefacts are **expired**, on the same principle the repo already uses
-for `enrollment-grant.json`: ephemeral state under a known prefix, swept on boot.
+A **sweeper** (`sweepPendingMachineKeys`) runs under the same lock, after
+recovery, before each Create and on the open-vault hooks. It scans only
+`machineKeysDir/.pending/` and deletes `^[0-9a-f]{32}$` keyfiles, their `.pub`, and
+the matching pending vault entry when the file mtime is older than **1 hour**,
+**skipping any token with a live `promotion-<token>` journal**. It also reaps
+orphaned `machine-pending-key-passphrase:<token>` **and**
+`machine-pending-oldpass:<token>` entries with no matching pending file or live
+journal (found via `vhList`, `Vault.hs:59`), so an out-of-band `.pending/` removal
+cannot leave a secret in the vault forever. It never descends into
+`machineKeysDir` and never touches a non-token name. Failure logs and continues;
+it never blocks boot. A hardlink (not symlink) placed elsewhere to a `~/.seal`
+file is outside the canonicalise check; it is accepted as low risk under the
+same-user gateway trust model, not silently ignored.
 
-- Pending keyfiles are named `pending-<token>` under `machineKeysDir` **and carry
-  their creation time in their mtime** — no sidecar, no index.
-- At boot, and before each Create key, sweep `machineKeysDir` for `pending-*`
-  entries older than **1 hour** and delete the keyfile, its `.pub`, and the vault
-  entry named `machine-pending-key-passphrase:<token>`.
-- 1 hour is chosen to be longer than any plausible form-filling session and far
-  shorter than "forever". It is a constant with a comment, not a requirement.
-- Sweeping is **best effort and never blocks boot**: a failure to sweep logs a
-  warning and continues, exactly like `recordDiscoveredOs`. A stale pending key is
-  not a security problem (it is an encrypted private key whose passphrase is in
-  the vault, and it is not named after any machine), it is untidiness.
-- The sweep only ever touches `pending-` prefixed names inside its own directory,
-  so it cannot delete a machine's working key or anything the operator owns.
+### 3.5 `key = ""` still works; old clients are preserved
+
+`resolveKey`'s existing generate branch stays and calls `generateMachineKey`
+(the one machine call site besides the Create-key endpoint). **An auth-less
+request (`{key:""}` with no `auth` field) keeps today's meaning: generate at
+save.** Only an auth-bearing request changes semantics (§4.5). An API test pins
+this.
 
 ---
 
@@ -248,17 +328,17 @@ for `enrollment-grant.json`: ephemeral state under a known prefix, swept on boot
 
 ### 4.1 Model
 
-`MachineKey` (`src/Seal/Tools/Exec/Types.hs:111`) gains one arm:
-
 ```haskell
-| MkPassword Text
-  -- ^ Sign in with a password stored in the vault under this key. Carries the
-  -- key NAME, which is not a secret. There is no key file, so 'keyFilePath' is
-  -- 'Nothing' and ssh is offered no identity at all.
+data MachineKey
+  = MkNone
+  | MkGenerated FilePath Text
+  | MkSupplied FilePath (Maybe Text)
+  | MkPassword Text
+    -- ^ Sign in with a password stored in the vault under this key name (not a
+    -- secret). No key file: 'keyFilePath' is 'Nothing', ssh is offered no identity.
 ```
 
-The three projections stay total and mechanical, which is the whole reason the
-type exists:
+Projections stay total:
 
 | | `MkNone` | `MkGenerated p vk` | `MkSupplied p mvk` | `MkPassword vk` |
 |---|---|---|---|---|
@@ -266,257 +346,243 @@ type exists:
 | `mkVaultKeyName` | `Nothing` | `Just vk` | `mvk` | `Just vk` |
 | `keyIsSealOwned` | `False` | `True` | `False` | `False` |
 
-`Show` stays: it holds a path and a vault key name, never a secret. The
-existing `LogRedactionSpec` covers this and gains a `MkPassword` case.
+`Show` stays (path + vault key name, never a secret); a test asserts
+`show (MkPassword "machine-password:web")` contains only the vault key name. The
+round-2 build-break note is honoured: adding a constructor also forces the
+exhaustive arms in `Seal.ISA.Ops.Machine.renderUnusableReason`-adjacent matches
+once `UrrUnknownAuth` is added (§4.5).
 
-### 4.2 ssh argv: password means password only
+### 4.2 ssh argv: password only, and `BatchMode` has one owner
 
-Verified on this machine with `ssh -G`:
+Today `BatchMode=yes` is emitted unconditionally in the fixed prefix of all three
+builders (`Remote.hs:101,148`, `AgentMetaCache.hs:190`). A second `BatchMode` for
+the password arm would lose to the first under ssh's **first-wins** precedence.
+So `BatchMode` is removed from the base prefixes and owned by one helper:
 
+```haskell
+authOptions :: MachineKey -> [(String, String)]
+authOptions = \case
+  MkNone          -> [("BatchMode", "yes")]
+  MkGenerated _ _ -> [("BatchMode", "yes")]
+  MkSupplied  _ _ -> [("BatchMode", "yes")]
+  MkPassword  _   ->
+    [ ("BatchMode", "no")
+    , ("PreferredAuthentications", "password")
+    , ("PubkeyAuthentication", "no")
+    , ("NumberOfPasswordPrompts", "1")
+    , ("IdentitiesOnly", "yes")   -- correct HERE: with no -i we want the agent gone
+    , ("IdentityAgent", "none")
+    ]
+
+-- identity args keep today's per-arm rule: only MkGenerated/MkSupplied emit
+-- -i <p> -o IdentitiesOnly=yes -o IdentityAgent=none; MkNone and MkPassword
+-- emit no -i at all.
 ```
--o BatchMode=no -o PreferredAuthentications=password -o PubkeyAuthentication=no
--o NumberOfPasswordPrompts=1 -o IdentitiesOnly=yes -o IdentityAgent=none
-  → preferredauthentications password
-    pubkeyauthentication false
-    numberofpasswordprompts 1
-    identitiesonly yes
-    identityagent none
-    batchmode no
-```
 
-Note `IdentitiesOnly=yes` **with no `-i`** is the documented macOS trap *only
-when you want agent keys*. For password auth we want them gone, so the same two
-options that are harmful for the keyless default are exactly right here. This is
-a per-arm decision, and the comment must say why the two cases differ, or the
-next reader will "fix" it.
+`sshExecArgv`/`sshExecArgvForwarding` render pairs as `["-o", k<>=v]`;
+`rsyncRshString` renders them single-quoted for the local shell. The askpass
+rewrite in `withMachineKeyRunner` still flips `BatchMode=yes`→`no` plus
+`PreferredAuthentications=publickey` **for key modes only**; the password arm has
+no `BatchMode=yes` token, so it is untouched. `sshExecArgvForwarding` skips `-A`
+for `MkPassword` (no agent to forward).
 
-**ssh options are first-wins, and that is load-bearing here.** Verified on this
-machine: `-o PreferredAuthentications=publickey -o
-PreferredAuthentications=password` renders `publickey`, and the reverse renders
-`password`. `withMachineKeyRunner` rewrites `BatchMode=yes` by *appending*
-`["-o","PreferredAuthentications=publickey"]` at the end of the argv, so the
-rendered value depends on argument order rather than on which option was meant
-to win. For `MkPassword` this is safe for two independent reasons, both of
-which must be asserted rather than argued:
-
-1. The password arm emits no `BatchMode=yes` token, so the rewrite does not
-   match and nothing is appended.
-2. `PreferredAuthentications=password` is emitted **before** any position the
-   rewrite could occupy, and first-wins preserves it.
-
-The test therefore asserts the *rendered* `ssh -G` value (or the exact argv
-order), not the mere presence of a token — a presence check passes against the
-broken order, which is exactly the failure that produced the host-key
-classification regression in commit `0bd126c`.
-
-The auth block is built from `scKey`, so it belongs in the pure argv builders —
-`sshExecArgv` (`Remote.hs:97`), `sshExecArgvForwarding` (`:144`) and
-`rsyncRshString` (`AgentMetaCache.hs:190`) — as one shared `authArgs` helper so
-all three cannot drift. Today `Remote.hs` emits `BatchMode=yes` unconditionally
-and `withMachineKeyRunner` *rewrites* it to `no` at spawn time; the password arm
-emits `BatchMode=no` directly and contains no `BatchMode=yes` token, so that
-rewrite is a no-op for it and no ordering hazard is introduced.
-
-Why each option is load-bearing (all verified, none rediscovered):
-
-- `BatchMode=no` — with `BatchMode=yes` the askpass helper is invoked **0
-  times** at any `NumberOfPasswordPrompts`. Same trap as key passphrases.
-- `NumberOfPasswordPrompts=1` — bounds a stale password to exactly one attempt,
-  so a wrong stored password cannot lock an account with three retries.
-- `PreferredAuthentications=password` + `PubkeyAuthentication=no` — "Shall try
-  the password and **only** the password." Without this, ssh silently falls back
-  to keys or the agent, and a machine the operator set to password auth would
-  "work" for a reason nobody chose.
-- `StrictHostKeyChecking=yes` (already unconditional) — with an unknown host key
-  the helper is **never invoked**, so a password can never be typed into a
-  host-key answer. Verified: ssh fails with "Host key verification failed"
-  instead. This is the delta's host-key requirement, satisfied by the existing
-  posture with no new work; it gets a test anyway.
+Why each option is load-bearing (verified): `BatchMode=no` (with `yes` the
+helper is invoked 0 times); `NumberOfPasswordPrompts=1` (a stale password fails
+once, not three retries); `PreferredAuthentications=password` +
+`PubkeyAuthentication=no` (password only — no silent key/agent fallback);
+`IdentitiesOnly=yes` with no `-i` (the macOS trap only when you *want* agent
+keys; here we want them gone); `StrictHostKeyChecking=yes` (unknown host key
+never invokes the helper, so a password is never typed into a host-key answer).
+The test asserts the **rendered** `ssh -G` value with `-F /dev/null` and a fixed
+`HOME`, not token presence.
 
 ### 4.3 Reusing the passphrase machinery
 
-`withMachineKeyRunner` (`Workdir.hs:641`) is structured around the assumption
-that a machine with a secret **has a key file**: it starts
-`case keyFilePath (scKey sshCfg) of Nothing -> pure runner`, and every branch
-below that first line takes a `keyPath`. `MkPassword` has no key file, so
-under the current structure it takes the `Nothing` branch, returns the runner
-unwrapped, and the password is never armed. **Password auth would not work at
-all.** This is the one genuinely structural defect in the first draft of this
-design, and it is why the function is restructured rather than patched.
+`withMachineKeyRunner` (`Workdir.hs:641`) and its three callers
+(`Workdir.hs:285,413,501`) both gate on `keyFilePath`, which is `Nothing` for
+`MkPassword`. Both move to the auth mode:
 
-The restructure is: **dispatch on the auth mode, not on the key path.**
+```haskell
+machineNeedsVaultSecret :: MachineKey -> Bool
+machineNeedsVaultSecret = \case
+  MkNone -> False; MkPassword _ -> True; MkGenerated _ _ -> True; MkSupplied _ _ -> True
+
+secretVaultKey :: MachineName -> MachineKey -> Maybe Text
+secretVaultKey name = \case
+  MkNone                  -> Nothing
+  MkPassword vk           -> Just vk
+  MkGenerated _ vk        -> Just vk
+  MkSupplied  _ (Just vk) -> Just vk
+  MkSupplied  _ Nothing   -> Just (machinePassphraseVaultKey name)  -- legacy fallback
+```
+
+`machineNeedsVaultSecret` is safe in `Seal.Tools.Exec.Types` (it needs only
+`MachineKey`); `secretVaultKey` needs `machinePassphraseVaultKey`, so it lives in
+`Seal.Config.Machines` — putting it in `Types` would cycle (`Machines` imports
+`Types`). Callers read the vault when `machineNeedsVaultSecret (scKey sshCfg)`.
+`withMachineKeyRunner` returns `IO (Either Text RemoteRunner)` so a password
+machine with a missing secret **fails closed** instead of spawning ssh with
+`BatchMode=no` and no askpass (which would tty-prompt or hang — the round-2
+security finding):
 
 ```haskell
 withMachineKeyRunner paths name mVault sshCfg runner =
-  case secretVaultKey (scKey sshCfg) of
-    -- No secret at all (MkNone): nothing to decrypt, nothing to sign in with.
-    Nothing -> pure runner
-    Just vaultKey -> case mVault of
-      -- The vault is closed. Whether that is worth a warning depends on
-      -- whether a secret is actually required, which is a property of the
-      -- MODE, not of a file: a password machine always needs it; a key only
-      -- when the key is encrypted.
-      Nothing -> do
-        required <- case scKey sshCfg of
-          MkPassword _ -> pure True
-          MkSupplied p Nothing -> pure False          -- unencrypted by declaration
-          _ -> keyFileNeedsPassphrase' (scKey sshCfg)  -- probe only when a key exists
-        when required $ globalLogIO WarningS …
-        pure runner
+  case (scKey sshCfg, secretVaultKey name (scKey sshCfg)) of
+    (_, Nothing) -> pure (Right runner)                 -- MkNone only
+    (k, Just vaultKey) -> case mVault of
+      Nothing ->
+        if isPassword k then pure (Left noSecretMsg)     -- closed vault: fail closed
+        else do required <- keyNeedsPassphrase' k
+                when required (warnVaultClosed vaultKey)
+                pure (Right runner)
       Just vh -> do
         eSecret <- vhGet vh vaultKey
         case eSecret of
-          Left _ -> do
-            required <- case scKey sshCfg of
-              MkPassword _ -> pure True
-              _ -> keyFileNeedsPassphrase' (scKey sshCfg)
-            when required $ globalLogIO WarningS …
-            pure runner
-          Right bytes -> … arm askpass, as today …
+          Left _ -> if isPassword k
+                      then pure (Left noSecretMsg)
+                      else do required <- keyNeedsPassphrase' k
+                              when required (warnNoSecret vaultKey)
+                              pure (Right runner)
+          Right bytes -> Right <$> armAskpass bytes
   where
-    -- The machine's OWN vault key when the mode names one; otherwise the
-    -- legacy name-derived key for a supplied key whose encryption state the
-    -- pure resolver could not learn.
-    secretVaultKey k = mkVaultKeyName k <|> case k of
-      MkSupplied _ _ -> Just (machinePassphraseVaultKey name)
-      _              -> Nothing
+    isPassword = \case MkPassword _ -> True; _ -> False
+    keyNeedsPassphrase' = \case
+      MkNone          -> pure False
+      MkPassword _    -> pure True
+      k'              -> maybe (pure False) keyFileNeedsPassphrase (keyFilePath k')
 ```
 
-Two properties matter and both are load-bearing:
+Callers map `Left` to `failClosedSessionExecWithReason`; the test handler maps it
+to an error response. `MkSupplied` still probes (the round-1/2 note that a
+`MkSupplied p Nothing -> False` shortcut would suppress today's warning).
 
-- `secretVaultKey` is `Nothing` for `MkNone` only, so a password machine always
-  reaches the askpass arming branch.
-- `keyFileNeedsPassphrase'` is a **mode-aware** replacement for
-  `keyFileNeedsPassphrase`: it returns `False` for `MkNone`, `True` for
-  `MkPassword`, and only runs the `ssh-keygen` probe when there is a key file to
-  probe. Calling the existing `keyFileNeedsPassphrase` on a password machine
-  would run `ssh-keygen -y -P '' -f <no path>`, which is both wrong and the
-  prompting trap §5 avoids. Both places that probe today (`Workdir.hs:656`,
-  `:670`) go through the replacement.
+The password is delivered by the **same** helper, `SSH_ASKPASS_REQUIRE=force`,
+and `SEAL_ASKPASS_SECRET`; `askpassSecretEnv` does not care whether the text is a
+passphrase or a password. `runRemoteEnv` (`Remote.hs:214`) sets the *local* ssh
+process environment, so the secret is never forwarded to the remote child (the
+`UntrustedIO.hs` list is a redaction list, a different mechanism; both facts are
+asserted).
 
-The existing name-derived vault key stays reachable for exactly one case —
-a supplied key that turns out to be encrypted, which the pure resolver cannot
-know — so today's key paths keep their current behaviour and the pending and
-password modes gain theirs without a special case at any call site.
+**Testing an unsaved credential.**
+- A **pending key** resolves to `MkGenerated (pendingMachineKeyPath paths token)
+  (pendingPassphraseVaultKey token)` — not `machinePassphraseVaultKey name`.
+- A **typed password** is used for one probe and never persisted. Because
+  `withMachineKeyRunner` fails closed for `MkPassword` with no *stored* secret,
+  the test handler does **not** call it for a typed password: it arms the base
+  runner directly with `withDirectSecret :: SealPaths -> Text -> RemoteRunner ->
+  IO RemoteRunner`, which reuses the same helper/env and writes nothing. This
+  bypasses the stored-secret gate deliberately (the secret is in the request),
+  so Done-when 8 does not depend on the fail-closed branch.
+- A password with no stored and no typed value is refused (§6.3).
 
-```haskell
--- The armed-runner table, for reference (unchanged from today except that more
--- modes reach it):
---   MkGenerated  → vaultKey = the mode's own key
---   MkSupplied   → vaultKey = the mode's key, else the name-derived fallback
---   MkPassword   → vaultKey = the mode's own key, never a file probe
---   MkNone       → returns the runner unwrapped
-```
+`rsyncTransferIO` (`AgentMetaCache.hs:524`) does not carry `SEAL_ASKPASS_SECRET`,
+so a password machine's agent-meta sync falls back (`MetaFallback`); recorded in
+§9 beside the `runRemoteBytes`/`Stream` gap.
 
-The password is delivered by the **same** helper, the same
-`SSH_ASKPASS_REQUIRE=force`, and the same `SEAL_ASKPASS_SECRET` env —
-`askpassSecretEnv` takes a `Text` and does not care whether that text is a
-passphrase or a password. Nothing about the helper changes.
+### 4.4 Storage, never-echo, forgetting
 
-`SEAL_ASKPASS_SECRET` is already in `UntrustedIO.hs:659`'s stripped-env list, so
-a password cannot leak into a remote child's environment either. That is a
-coincidence worth asserting in a test rather than assuming.
+- Vault key `machine-password:<name>` (`machinePasswordVaultKey`), same `vhPut`.
+- Never returned: detail JSON gains `"auth"`, `"key_algorithm"`, `"password_set"`
+  but no password value. `password_set` is derived from `mfcAuth == "password"`
+  (so it is reported even when the vault is closed); the UI needs only the
+  boolean.
+- Never logged: `Server.hs` installs `requestTimingMiddleware` (method/path/
+  status/duration — not the body); the machine handlers are the only body
+  consumers. A test pins that the password string is absent from the response.
+- **Empty keeps, non-empty replaces.** On a save with `auth:"password"`, a
+  non-empty `password` replaces the stored value; absent/empty keeps it (an
+  unrelated workspace save cannot clobber it).
+- **Switching away forgets it.** Any save resolving to not-`MkPassword` on a
+  machine that had one → `vhDelete (machinePasswordVaultKey name)`; failure logs
+  and does not fail the save.
+- **Deleting a machine forgets its secrets**: `handleMachineDelete` also
+  `vhDelete`s `machinePasswordVaultKey name` and `machinePassphraseVaultKey name`
+  (warning on failure). The Seal-owned keyfile deletion is unchanged.
 
-### 4.4 Storage, never-echo, and forgetting
+### 4.5 Persistence and the request intent
 
-- Vault key `machine-password:<name>` (`machinePasswordVaultKey`), next to
-  `machinePassphraseVaultKey`, same `vhPut`.
-- Never returned: `machineDetailJson` gains `"auth"` and `"key_algorithm"` but
-  **no** password field of any kind, and no boolean that would let a caller
-  distinguish "password set" from "password set to X". A `password_set: bool`
-  is acceptable and necessary for the UI; the value is not.
-- Never logged: the body is never logged today (no access log middleware; the
-  machine handlers are the only consumers of `collectBody`), and this design adds
-  no logging of it. A test pins that the password string does not appear in the
-  API response body.
-- **Switching away forgets it.** Any save whose resolved auth is not
-  `MkPassword` and whose stored machine had one → `vhDelete (machinePasswordVaultKey name)`.
-  Failure to delete is logged as a warning and does not fail the save (the
-  machine is already no longer using it).
-
-### 4.5 How the auth mode is persisted
-
-`resolveKey` (`Config/Machines.hs:456`) is **pure and reads only
-`machines.toml`**. It is what produces `scKey` for every session, and it runs at
-boot with no vault and no IO. So a machine's auth mode must be a *file* fact,
-and `MkPassword` is therefore unreachable unless the file says so. Any design
-that kept the mode only in a vault entry would be broken for sessions — and
-that is precisely the requirement "a session that runs on the machine signs in
-with the stored password without asking anyone".
-
-`MachineFileConfig` gains one field, written by the CRUD API and readable by
-hand:
-
-```toml
-auth = "password"      # absent means "key": the only other value
-```
+`resolveKey` (`Machines.hs:456`) is pure and reads only `machines.toml`, so the
+mode must be a file fact. `MachineFileConfig` gains `mfcAuth :: Maybe Text`:
 
 | `auth` | `key` field | Result |
 |---|---|---|
-| absent or `"key"` | absent | `MkNone` (unchanged) |
-| absent or `"key"` | `""` | `MkGenerated` (unchanged) |
-| absent or `"key"` | `"/path"` | `MkSupplied` (unchanged) |
+| absent or `"key"` | absent | `MkNone` |
+| absent or `"key"` | `""` | `MkGenerated` |
+| absent or `"key"` | `"/path"` | `MkSupplied` |
 | `"password"` | ignored | `MkPassword (machinePasswordVaultKey name)` |
+| any other | — | `RrUnknownAuth value` |
 
-A `"password"` machine that also carries a `key` line is not a new error class:
-the tab model makes it unrepresentable in the UI, so at the file layer
-`auth = "password"` wins and the `key` line is left untouched on disk — never
-rewritten, never deleted. A boot warning names such a machine once, so a
-hand-edited contradiction is visible rather than silently resolved.
+`RrUnknownAuth !Text` (new) renders for the operator (naming the value) and is
+content-free for the model (`UrrUnknownAuth` in `Seal.Tools.Exec.Machine`, added
+to `Seal.Session.Machine.rejectToUnusable` **and**
+`Seal.ISA.Ops.Machine.renderUnusableReason` plus its test — the exhaustive arms
+that `-Werror` forces). A `"password"` machine with a `key` line: `auth` wins and
+the `key` line is left untouched; a boot warning names it once.
 
-Two consequences worth stating because they are easy to get wrong:
+`auth` is additive and `dioptional`. `MachineFileConfig` is constructed
+positionally in five source sites — `Machines.hs:235` (codec), `Migrate.hs:485`
+(the retired `[untrusted_execution.remote]` block; add `pure Nothing .= mfcAuth`),
+`API.hs:2186` (`validateMachineInput`), `API.hs:2336`
+(`handleMachineUpdate`'s `merged`), `API.hs:2509` (`emptyMachineFile`) — plus the
+test constructors (`MachinesSpec.hs:263,278,403,497`,
+`Session/MachineSpec.hs:170`).
 
-* **An unknown `auth` value is a rejection, not a silent default.** Otherwise a
-  typo (`auth = "pasword"`) would quietly downgrade a password machine to
-  keyless auth, which may well connect through the agent and hide the mistake.
-  This is a new `RejectReason` arm, `RrUnknownAuth !Text`, rendered for the
-  operator and content-free for the model, matching the existing discipline.
-* **`auth` is an added codec field, not a change to `key`.** Every field in
-  `machineFileCodec` (`Machines.hs:229`) is `Toml.dioptional`, so adding one is
-  compatible in both directions: an old file decodes with `auth` absent, and an
-  old Seal reading a new file ignores it.
+**The handlers persist the intent.** When `auth:"password"` is saved, the
+handler writes `mfcAuth = Just "password"`; every other auth writes
+`mfcAuth = Nothing`. A boot resolves the just-saved machine to `MkPassword`
+(test).
+
+**Request intent.** Auth-less requests (`{key:…}` with no `auth`) keep today's
+semantics exactly (`key:""` generates at save; absent `key` preserves). When
+`auth` is present:
+
+| request | meaning |
+|---|---|
+| `{auth:'key', key:'/path'}` | supplied; classify |
+| `{auth:'key'}` (empty/absent key) on an existing machine | **keep** the stored key (no accidental clear) |
+| `{auth:'key'}` on Add | no key |
+| `{auth:'none'}` | **clear** the stored key (`MkNone`; delete Seal-owned keyfile + `.pub` + passphrase) |
+| `{auth:'generate', pending_key:<token>}` | promote the pending pair (§3.4) |
+| `{auth:'generate'}` no token, Add | generate at save (test refuses; §6.3) |
+| `{auth:'password', password:<non-empty>}` | store/replace the password |
+| `{auth:'password'}` empty | keep stored (or 400 if none is stored) |
+
+The test handler derives `storedKey` from this intent, not `mfcKey` alone:
+`password`→`MkPassword` (or a direct secret for the unsaved value);
+`generate`+token→`MkGenerated pendingPath (pendingPassphraseVaultKey token)`;
+`key`+path→classify; `key`/`none` no path→`MkNone`.
 
 ---
 
 ## 5. The ed25519 warning, without a passphrase
 
-Verified on this machine: the algorithm name is plaintext in an encrypted
-OpenSSH private key. Decoding the wire format of an encrypted key gives
-`openssh-key-v1\0`, ciphername `aes256-ctr`, kdfname `bcrypt`, then the
-length-prefixed public-key blob whose first field is `ecdsa-sha2-nistp384` /
-`ssh-ed25519` / `ssh-ed25519`. No passphrase, no key material, no subprocess.
+`keyFileAlgorithm :: ByteString -> Maybe Text` parses
+`openssh-key-v1\0`, ciphername, kdfname, kdfoptions, nkeys, then the
+length-prefixed public-key blob's first field. `Nothing` for anything else
+(legacy PEM RSA, truncated, not a key); `Nothing` never warns.
 
-So the probe is a **pure parse**, `keyFileAlgorithm :: ByteString -> Maybe Text`,
-over the first public-key blob:
+**Not `ssh-keygen -y -P ''`**: on an encrypted key with stdin open it hangs
+(`exit 124` after 8s); `Agent.hs:352`'s `keyFileNeedsPassphrase` is that pattern,
+kept only for its existing purpose.
 
-```
-magic "openssh-key-v1\0"
-u32-len ciphername, u32-len kdfname, u32-len kdfoptions
-u32 nkeys, then u32-len public-key blob  → u32-len algname → algname
-```
+**Bounded read.** Only a regular file, a capped prefix (~4 KiB), shared by the
+classify endpoint and the detail path.
 
-`Nothing` for anything not in that format (a legacy PEM RSA file, a truncated
-file, a file that is not a key). `Nothing` never warns: a legacy PEM key is not
-ed25519, and guessing on a parse failure is how a security warning becomes noise.
-
-**Deliberately not `ssh-keygen -y -P ''`.** Verified: on an encrypted key with
-stdin held open it hangs until killed (`exit 124` after 8s); that is the trap the
-requirements and `Agent.hs:352` both name. `ssh-keygen -l` also works on
-encrypted keys and does not prompt (verified), but it puts a subprocess on a
-gateway request path that a hostile or unlucky file could stall, and its output
-is a human string. The pure parse is bounded by construction and unit-testable
-against fixture bytes.
-
-Surfacing:
-
-- Detail JSON gains `"key_algorithm": "ecdsa-sha2-nistp384" | "ssh-ed25519" | … | null`.
-- The editor and the Existing key tab show the warning when it is `ssh-ed25519`:
-  *"This is an ed25519 key, which Seal does not consider secure. Use an
-  ecdsa-sha2-nistp384 key instead."* Advice, not a refusal — Save stays enabled
-  and the machine still connects (Done-when 5).
-- A machine whose *stored Seal-generated* key is ed25519 (a key minted earlier in
-  this feature's history) reports the same warning and offers **Create key**
-  (Done-when 6/7 path). No key is deleted or replaced silently.
+Surfacing: detail JSON `"key_algorithm"` (null when none/unclassifiable) —
+`machineDetailJson` stays pure, the handler reads the stored key and passes the
+value; `localDetailJson` gains the field as null; the classify endpoint supplies
+it for a typed path. Detail JSON also gains `"key_seal_owned": bool`, derived by
+the handler as `isUnder (machineKeysDir paths) keyfile` — **not**
+`keyIsSealOwned`, because a saved generated key is stored as a concrete path and
+resolves as `MkSupplied … Nothing`, for which `keyIsSealOwned` is `False`. That
+same `isUnder` test is what the delete handler already uses. A test seeds a
+stored Seal-generated **ed25519** key and asserts the warning plus the Create-key
+affordance appear (a `MkSupplied` projection would get this wrong). The editor and
+Existing key tab warn on `ssh-ed25519`:
+*"This is an ed25519 key, which Seal does not consider secure. Use an
+ecdsa-sha2-nistp384 key instead."* Advice, not refusal (Done-when 5). A stored
+ed25519 Seal key reports the warning and offers Create key; nothing is deleted
+silently.
 
 ---
 
@@ -524,263 +590,222 @@ Surfacing:
 
 ### 6.1 The form model
 
-`MachineForm` (`frontend/src/core/machines/machines.ts:18`) currently encodes the
-three-way auth distinction as `key: string` + `generateKey?: boolean`, which is
-what makes "no key", "make one" and "a path" collide. One explicit mode replaces
-both:
-
 ```ts
-// ONE vocabulary, shared by the wire request, the wire response and this type.
-// The tab labelled "Existing key" is mode 'key'; "Make new key" is 'generate';
-// "Password" is 'password'. There is no fourth spelling anywhere.
-export type AuthMode = 'key' | 'generate' | 'password'
+export type AuthMode = 'key' | 'generate' | 'password'   // three tabs
 
 export type MachineForm = {
   name: string; host: string; user: string; port: string; workspace: string
-  /** Exactly one of the three ways to authenticate. */
   auth: AuthMode
-  /** The path, when auth === 'key'. Empty means "no key at all". */
   key: string
-  /** Where the pending key came from, once Create key has run. */
+  /** The stored key is one Seal made (under machineKeysDir). From detail. */
+  keySealOwned: boolean
+  /** The path's/stored key's algorithm, for the ed25519 warning. */
+  keyAlgorithm: string | null
   pendingKey: { token: string; publicKey: string } | null
-  /**
-   * The password, when auth === 'password'. Write-only: sent once with a save
-   * or a test and never rendered back, because the gateway never returns it.
-   */
   password: string
+  /** Incremented on every password edit; part of the Test probe, never sent. */
+  passwordRevision: number
+  /** True only when the operator pressed "Use no key" on an existing machine. */
+  clearKey: boolean
 }
 ```
 
-`keyField` becomes `authField`, producing the wire body:
+Wire (`authField`):
 
 | Mode | Wire |
 |---|---|
-| `key`, path given | `{auth:'key', key: <path>}`, plus `key_passphrase` on the one save that answers the prompt |
-| `key`, empty path | `{auth:'key'}`, meaning no key at all |
-| `generate`, pending key held | `{auth:'generate', pending_key: <token>}` |
-| `generate`, no key yet | `{auth:'generate'}` |
-| `password` | `{auth:'password', password: <value>}` |
+| `key`, path | `{auth:'key', key:<path>}` (+ `key_passphrase` on the one answering save) |
+| `key`, empty, Add | `{auth:'key'}` |
+| `key`, empty, existing | `{auth:'key'}` (server keeps; no accidental clear) |
+| `clearKey` true | `{auth:'none'}` (clear) |
+| `generate` + pending | `{auth:'generate', pending_key:<token>}` |
+| `generate` no pending | `{auth:'generate'}` (Test disabled) |
+| `password` non-empty | `{auth:'password', password:<value>}` |
+| `password` empty | `{auth:'password'}` (keep, if `password_set`) |
 
-The persisted `auth` in `machines.toml` (§4.5) is this same vocabulary with
-`generate` narrowed to `key` at write time — `generate` is a transient intent,
-not a lasting state, because once a key exists the machine is a key machine.
+`clearKey` is set only by "Use no key"; every other edit clears it. `local` sends
+no auth fields.
 
-**The passphrase prompt does not disappear; it moves.** The delta says Existing
-key is "Today's behaviour, moved", and the parent fixes "ask the operator for
-the passphrase once, at save time". So the one-shot `key_passphrase` request
-field, the `key_passphrase_required` error code, and the `PassphrasePrompt`
-component all stay exactly as they are — the prompt is rendered **inside the
-Existing key tab** instead of beside a `Key` field. It is one-shot either way:
-the value goes from local state straight into the save or test request and is
-never put into `MachineForm`, so it cannot be re-rendered into the page or kept
-after the request. `keyPassphrase` is therefore absent from `MachineForm` for
-the same reason it is absent today, not because encrypted supplied keys stopped
-needing it.
+**Stored generated key.** After a save, `mfcKey` is the concrete generated path
+(the handler stores it), so the detail's `key` is a path, not `''`. `formOfMachine`
+sets `auth:'key'`, `key:<path>`, `keySealOwned` from a new detail field. Such a
+machine is testable and an unrelated edit does not clear it; the Existing key tab
+shows the path (and the ed25519 warning + "Create key" when applicable). The
+earlier draft's claim that detail `key:''` meant generated was wrong; the
+`key_seal_owned` field makes the UI condition explicit.
 
-`machineChanged` compares `auth`, `key`, the pending token, and *whether* a
-password is present — not the password's value, which is always write-only and
-would otherwise report "changed" forever once typed. A new password that differs
-from nothing in the response is still a change because `d.auth !== 'password'`
-before the switch; a re-typed password on an already-password machine is not a
-change, and that is the honest answer (there is nothing to compare against, and
-re-saving it is not required).
+**Passphrase prompt** stays (moved into the Existing key tab); `key_passphrase`
+and `key_passphrase_required` are unchanged and one-shot; the value never enters
+`MachineForm`.
 
-The passphrase for a *created* key is Seal's own random one and never touches the
-browser: Create key returns only the public half. A *supplied* encrypted key uses
-the one-shot `key_passphrase` request field described above.
-
-`password` is in the form (unlike `keyPassphrase`) because it is an ordinary
-field the operator types and may correct before saving, and because on the Add
-path it must survive the test-then-add sequence. It is stripped from
-`machinePatch` unless `auth === 'password'`, so it cannot ride along on a key save.
-
-One subtlety the tab model introduces, stated because it is the kind of thing
-that ships broken: **switching away from Password and back must not resurrect a
-typed password.** Leaving the Password tab clears `password` to `''`, so
-returning shows an empty field and `machineChanged` reports "no change" against a
-password machine with a stored password (`password_set: true`, `password: ''`).
-Saving while on a *different* tab is what forgets the stored one (§4.4); merely
-visiting the Password tab does nothing.
+**Password rules.** Non-empty replaces (withdraws the test pass); empty keeps.
+`machineChanged` compares `auth`, `key`, `pendingKey.token`, `clearKey`, and
+`hasReplacementPassword` (`auth==='password' && password!==''`). Leaving the
+Password tab clears `password` (and bumps nothing else); visiting does nothing.
+`password_set` drives "A password is stored".
 
 ### 6.2 The section
 
-One `SshAuthentication` component in `MachineFields.tsx`, used by **both**
-editors, copying `RawJsonDialog.tsx`'s tab pattern (`role="tablist"` /
-`role="tab"` / `aria-selected` / `aria-controls` / `role="tabpanel"` /
-`aria-labelledby`; `btn btn-sm`, `btn-primary` for the selected tab). The fields
-of the unselected tabs are not rendered at all, which is the delta's "not shown".
-
-`local` renders no `SshAuthentication` at all — `LocalMachine` already returns
-before `MachineFields`, so this needs no code, only a test (Done-when 11).
+One `SshAuthentication` in `MachineFields.tsx`, both editors, copying
+`RawJsonDialog.tsx`'s tab ARIA (one tabpanel whose `aria-labelledby` follows the
+selected tab); unselected fields are not rendered. Styles go in `app.css`, never
+`seal.css`. The public key uses `<textarea className="textarea mono">`. `local`
+renders no section.
 
 | Tab | Contents | States |
 |---|---|---|
-| Existing key | Path input; the ed25519 warning when `key_algorithm` says so | empty path is valid ("no key") |
-| Make new key | Empty: `No key yet.` + `[Create key]` + the explanation from the delta. Created: read-only public key + `[Copy]` + `[Create a different key]` + `[Use no key]` | created / not-created / **busy** ("Making a key…") / **vault closed** (the gateway's refusal, verbatim) / **error** |
-| Password | `type="password"` input, `autoComplete="new-password"` | empty is valid (means "no password" → not this tab) |
+| Existing key | Path input; ed25519 warning; `PassphrasePrompt`; for a stored Seal key, the path and a "Create key" affordance | empty path (Add: no key; existing: keep); warning; encrypted prompt |
+| Make new key | Empty: `No key yet.` + `[Create key]` + explanation. Created: read-only public key + `[Copy]` + `[Create a different key]` + `[Use no key]` | not-created / created / busy / vault-closed (verbatim) / error / disabled |
+| Password | `type="password"`, `autoComplete="new-password"`; "A password is stored" when `password_set` | empty valid only when `password_set`; replacement typed; invalid (empty, no stored) |
 
-The created-key public field is a read-only `<textarea className="input mono">`
-so a long line wraps rather than scrolls out of view, and Copy reports through
-`role="status"` (the existing `PublicKey` component already does this and is
-reused, moved into the tab).
+"Create a different key" **DELETEs the old pending token** (best effort) and
+creates a new one. "Use no key" in Make new key sets the form to `auth:'key'`,
+`key:''`, `clearKey:true` on an existing machine (or just no key on Add), and
+discards the pending token; the body builder translates `clearKey` to the wire
+**`{auth:'none'}`** on save/test (the only spelling the server treats as a
+clear). Password mode is **invalid** (Test/Save disabled with the reason
+"Enter a password.") unless `password_set` or a non-empty value is present, so an
+Add form or a key→password switch cannot save an unusable `MkPassword`.
 
-### 6.3 Save gating on an existing machine
+### 6.3 Save gating
 
-A test pass is bound to a JSON probe key, exactly as `NewMachineEditor` already
-does. The two editors differ, and the difference is the requirement:
+Both editors send the **unsaved** probe on Test:
 
 ```ts
-// Add machine: unchanged — a test must reach the workspace it is about to use.
-probe = [name, host, user, port, workspace, auth, key, pendingToken, hasPassword]
-
-// Existing machine: only what can affect reaching the machine.
-probe = [host, user, port, auth, key, pendingToken, hasPassword]
+addProbe    = [name, host, user, port, workspace, auth, key, pendingToken,
+               hasPassword, passwordRevision, clearKey]
+editorProbe = [host, user, port, auth, key, pendingToken,
+               hasPassword, passwordRevision, clearKey]
 ```
 
-`workspace` and "making it the default" are absent from the editor's probe, so
-those edits never demand a test; a new key, a new password, a changed host/user/
-port, or a different tab all withdraw the pass. The reason Save is unavailable is
-rendered in the same words the Add form uses, from the same string constant —
-`aria-describedby` on the Save button ties it to the button so a screen reader
-says why it is disabled.
+`workspace`/default are absent from the editor probe. `passwordRevision` binds the
+pass to the *value*: editing the password changes the probe and withdraws the
+pass (a `hasPassword` boolean alone would let Save store a differently-typed
+password that was never tested). In `generate` mode with no pending key, Test is
+disabled and the server refuses, so the Add gate cannot be passed by testing a
+keyless machine. The reason Save is unavailable is the same string constant the
+Add form uses, with `aria-describedby`.
 
 ---
 
 ## 7. Tests
 
-Each item names what fails if the behaviour regresses. All Haskell tests go in
-the existing spec modules; the frontend in `vitest`; the tabs also in Playwright.
-
 **Haskell**
 
-1. `generateMachineKey` produces `ecdsa-sha2-nistp384`: `.pub` prefix, `ssh-keygen
-   -l` reports `384` and `(ECDSA)`, and `ssh-keygen -y`'s blob header agrees
-   (Done-when 3; fails on a `256 (ECDSA)` key).
-2. Source guard: `generateMachineKey` contains no `ed25519`; `generateDeployKey`
-   has no machine call site (Done-when 4).
-3. `generateDeployKey` still emits `-t ed25519` — the deploy path did not move.
-4. `keyFileAlgorithm`: ed25519, ecdsa-384, ecdsa-256, an **encrypted** ed25519,
-   a legacy PEM RSA, junk, truncated, empty → typed answers, no subprocess, no
-   hang. The encrypted fixture is the one thing that proves the no-passphrase
-   property (Done-when 6).
-5. Pending key lifecycle: create → pending files + pending vault key exist and
-   the machine's own vault key does not; save → final files exist, pending gone,
-   passphrase moved; **abandon** (create, then discard, or create then never
-   save) → the machine's stored key and passphrase are byte-identical to before,
-   and its test still resolves the old key (Done-when 10).
-6. A stale token (already consumed, malformed, `../`, wrong length) is refused
-   and never becomes a path.
-7. `MkPassword` argv, for all three builders (`sshExecArgv`,
-   `sshExecArgvForwarding`, `rsyncRshString`): contains no `-i` and no
-   `BatchMode=yes`, and asserts the **rendered** auth outcome via `ssh -G`
-   (`preferredauthentications password`, `pubkeyauthentication false`,
-   `numberofpasswordprompts 1`, `batchmode no`). A presence check on the
-   `-o PreferredAuthentications=password` token is *not* sufficient: ssh is
-   first-wins, so a later append could override it and a presence check would
-   still pass (§4.2).
-8. `MkNone`/`MkGenerated`/`MkSupplied` argv is unchanged — the password work did
-   not disturb the key path (this is the regression that would hit #424).
-9. Save with a password → vault has `machine-password:<name>`; the PUT response
-   body does not contain the password string; switching to `existing` deletes
-   the vault entry; switching from `existing` to `password` deletes the
-   passphrase entry only if it was Seal's own.
-10. `withMachineKeyRunner` with `MkPassword` arms askpass from the password's
-    vault key; with a missing vault entry it logs and does not crash (the probe
-    path must skip `keyFileNeedsPassphrase` when there is no key file).
-    Explicitly: `MkPassword` must **not** return the runner unwrapped — the
-    regression that makes password auth silently fall back to ssh's own
-    methods (§4.3).
-11. `auth = "password"` in `machines.toml` resolves to `MkPassword` at boot with
-    no vault and no IO; `auth = "pasword"` is rejected with `RrUnknownAuth`;
-    `auth` absent and `key = ""`/`/path` still resolve exactly as before (§4.5).
-12. Detail JSON: `auth` and `key_algorithm` present; a password machine reports
-    `auth: "password"` and `password_set: true`; no password value anywhere in
-    the JSON, and no field whose value changes when the password changes.
-13. Password + untrusted host key → the test fails with the host-key message and
-    the askpass helper is **not** invoked (Done-when: no password into a host-key
-    answer).
+1. `generateMachineKey` produces `ecdsa-sha2-nistp384` (`384 (ECDSA)`, blob
+   header agrees); `pendingWith`-guarded (Done-when 3).
+2. Source/structure guard on `machineKeygenPlan`/`keygenArgv`; deploy argv
+   byte-identical; `ApiSpec.hs:9292`'s `ssh-ed25519` updated (Done-when 4).
+3. `keyFileAlgorithm`: ed25519, encrypted ed25519, ecdsa-384, ecdsa-256, PEM RSA,
+   junk, truncated, empty, non-regular/huge → typed, bounded, no subprocess.
+4. classify: ed25519 path → algorithm; junk → null; seal-home path → 400; writes
+   nothing.
+5. Pending lifecycle: create → pending files + pending vault key; save → final
+   files, pending gone, passphrase moved; abandon → stored key/passphrase
+   byte-identical, old key still resolves (Done-when 10).
+6. Bad token (stale/malformed/`../`/length) refused; a machine named `pending`
+   keeps its working key through Create and the sweeper.
+7. Promotion recovery: crash after backup → rollback; after swap → roll
+   forward/back per config; after config write → forward; a vault-closed boot
+   leaves the journal untouched and recovers on the next open-vault pass.
+8. `MkPassword` argv for all three builders: no `-i`, no `BatchMode=yes`, rendered
+   `ssh -G` (`-F /dev/null`) password-only. `MkNone/Generated/Supplied` argv
+   unchanged (one `BatchMode`).
+9. Unsaved password test arms `withDirectSecret` and writes nothing; unsaved
+   pending key uses the pending vault key; a saved password with an empty field
+   uses the stored one.
+10. `withMachineKeyRunner` `MkPassword`: arms askpass; missing secret → `Left`
+    (fail closed); all three session callers read the vault for `MkPassword`
+    (Done-when 7).
+11. Password save non-empty → vault entry, body has no password; empty on a
+    password machine keeps it; switch away deletes; delete machine deletes
+    password + passphrase.
+12. `auth:"password"` resolves to `MkPassword` at boot with no vault/IO (and after
+    a form save); `"pasword"` → `RrUnknownAuth`/`UrrUnknownAuth`; absent `auth`
+    unchanged; `key:""` with no `auth` still generates; old-binary decode ignores
+    `auth`.
+13. Detail JSON: `auth`, `key_algorithm`, `password_set`, `key_seal_owned`; no
+    password value; `local` nulls.
+14. Password + untrusted host key → host-key message, helper not invoked.
 
 **Frontend (vitest)**
 
-14. The three tabs render, exactly one panel is visible, and the other tabs'
-    fields are absent from the DOM.
-15. Create key in the Add form: pressing it POSTs and shows the public key with
-    Copy, **before** any save; Add machine stays disabled until a test passes.
-16. Create key in the editor: Save changes stays disabled after Create key until
-    a test passes; a workspace-only edit leaves Save enabled with no new test
-    (Done-when 9).
-17. Changing the tab withdraws a test pass.
-18. The password field is `type=password` and its value never appears in a
-    rendered text node or an `aria-describedby` target.
-19. An encrypted key typed into the Existing key tab still opens the passphrase
-    prompt, and answering it retries with `key_passphrase` set (the prompt moved,
-    it did not disappear).
-20. `local` renders no SSH Authentication section (Done-when 11).
+15. Three tabs; one panel; other fields absent from the DOM.
+16. Add: Create key POSTs, shows public key + Copy before save; Add disabled until
+    a test; Test disabled until a key exists in `generate`.
+17. Editor: Create key leaves Save disabled until a test; workspace-only edit
+    leaves Save enabled; the editor Test sends the unsaved probe.
+18. Changing tab withdraws the pass; editing the password changes
+    `passwordRevision` and withdraws the pass; switching back to Password with an
+    empty field keeps a stored password.
+19. Password field type/autocomplete; value never in a text node or
+    `aria-describedby`; cleared on tab leave.
+20. Encrypted key in Existing key still opens the prompt and retries with
+    `key_passphrase`; ed25519 warning appears from classify before Save.
+21. `local` renders no section (Done-when 11); "Use no key" clears via
+    `auth:'none'`; "Create a different key" discards the old token.
 
 **Playwright** (`frontend/e2e/15-machines.spec.ts`)
 
-21. The existing add/change/default/delete walkthrough, updated for the tabs.
-22. A machine added with **Make new key** → Create key shows a public key that
-    begins `ecdsa-sha2-nistp384`, Copy works, the API reports
-    `key_algorithm: "ecdsa-sha2-nistp384"`, and Test connection passes
-    (Done-when 1–3, 12).
+22. Existing walkthrough re-baselined against the real file (it presses no
+    `Make a key`) and updated for the tabs.
+23. Make new key → Create key → `ecdsa-sha2-nistp384`, Copy works,
+    `key_algorithm` reported, and Test is enabled and invokable (Done-when 1–3,
+    12). The e2e fixture has no sshd and uses unreachable hosts, so a real
+    "connection passes" is **not** claimed by e2e: it is covered by backend tests
+    10 and a recorded human run. If a password-capable/sshd fixture is added,
+    assert the pass there; do not invent one.
+24. All three tabs exercised (visibility + one input each). The same fixture
+    limitation applies to password auth; tab-level coverage plus backend test 10
+    is the recorded Done-when 7/12 evidence.
 
 ---
 
 ## 8. Migration and blast radius
 
-- **Existing installs.** No `machines.toml` key is rewritten. A machine with a
-  Seal-generated ed25519 key keeps working, gains a warning, and is offered
-  Create key. A machine with `key = ""` regenerates only when something asks it
-  to — today that is only a save that sends the field, so first boot does not
-  rotate anyone's auth.
-- **`MachineKey` gains a constructor.** 51 `MachineKey` references and 57
-  constructor matches across `src` and `test`; every `case` is exhaustive without
-  a wildcard, so the compiler enumerates the work. That is the intended cost: a
-  new auth method should not be able to slip past a total function.
-- **`machines.toml` gains `auth`.** Additive and `dioptional`, so old files and
-  old binaries both read and write it safely (§4.5). No existing key is
-  rewritten and no existing machine changes which method it uses, because an
-  absent `auth` means `key` — today's meaning.
-- **`MachineKey` gains no new reachable state for existing machines.** The
-  `MkPassword` arm is produced only by `auth = "password"`, which nothing writes
-  unless the operator chooses the Password tab.
-- **API is additive.** New request fields (`auth`, `pending_key`, `password`) and
-  new response fields (`auth`, `key_algorithm`, `password_set`) are additive; a
-  client that sends none of them gets today's behaviour, so an old UI and a new
-  gateway do not conflict.
-- **Nothing deletes a user file.** Unchanged from the parent, and re-asserted by
-  test 5 for the new pending path.
+- **Existing installs.** No `machines.toml` key is rewritten. A stored ed25519
+  Seal key keeps working, gains a warning, and is offered Create key. `key:""`
+  with no `auth` regenerates only on a save that sends the field.
+- **`MachineKey` gains `MkPassword`.** The three projections are exhaustive; the
+  semantic work is the three session callers and the three argv builders.
+- **`machines.toml` gains `auth`.** Additive, `dioptional`, absent means key.
+- **`RejectReason` gains `RrUnknownAuth`; `UnusableReason` gains `UrrUnknownAuth`.**
+  Ripples into `Session/Machine.hs`, `ISA/Ops/Machine.hs`, and their specs.
+- **API additive**: request `auth`, `pending_key`, `password`; response `auth`,
+  `key_algorithm`, `password_set`, `key_seal_owned`. Auth-less clients unchanged.
+- **Nothing deletes a user file.** Re-asserted by tests 5, 6, 21.
 
 ---
 
-## 9. Risks and how each is closed
+## 9. Risks and closures
 
 | Risk | Closure |
 |---|---|
-| A machine key minted as nistp256 by a missing `-b 384` | Test 1 asserts `384 (ECDSA)`, not "ecdsa"; test 2 asserts the source block. |
-| Someone "fixes" `IdentitiesOnly=yes` for the password arm, re-enabling the agent | Comment states the two cases differ and why; test 7 asserts no `-i` and the rendered password-only outcome. |
-| `withMachineKeyRunner` returns early for a machine with no key file, so a password is never armed | §4.3 restructures the guard onto the auth mode; test 10 asserts it explicitly. |
-| ssh's first-wins option precedence lets an appended `PreferredAuthentications=publickey` override the password arm | Test 7 asserts the `ssh -G` outcome, not token presence (§4.2). |
-| A password leaks into a response, a log, or a remote child's env | Test 12 (response), existing `LogRedactionSpec` (+`MkPassword`), `UntrustedIO.hs:659` stripped-env list. **Verified for this design**: `Server.hs` installs no access-log middleware (no `logStdout`, no `RequestLogger`) and the machine handlers are the only readers of `collectBody`, so a request body is not logged — which also closes the unverified item carried in PR #436's body. |
-| An abandoned form breaks a working machine | Pending path + token, never the live path; test 5. |
-| A pending passphrase orphans and poisons a later machine of the same name | Pending keys live under a token-derived vault key, never the machine's; test 5. |
-| A subprocess probe hangs a gateway request | No subprocess: pure parse (test 4 covers the encrypted-key trap). |
-| The password path silently falls back to keys, hiding a misconfiguration | `PreferredAuthentications=password` + `PubkeyAuthentication=no`; test 7. |
-| A typo in `auth` silently downgrades a password machine to keyless | `RrUnknownAuth` rejection, not a default (§4.5); test 11. |
+| nistp256 by a missing `-b 384` | Tests 1–2 assert `384 (ECDSA)`, plan, argv. |
+| Password never armed (vault gate on `keyFilePath`) | `machineNeedsVaultSecret` at all three callers; test 10. |
+| A second `BatchMode=yes` wins first | One `authOptions` owner; base prefixes drop it; test 8. |
+| Pending dir collides with a machine named `pending` | `.pending` dot-dir; test 6. |
+| Crash mid-promotion breaks a working machine | Journaled three-store commit; recovery reads config; test 7. |
+| Recovery deletes state it cannot roll forward (vault closed) | Recovery is vault-open-gated and never deletes an unfinishable journal; test 7. |
+| Empty/stale password clobbers or bypasses the test | Empty keeps; `passwordRevision` in the probe; tests 11/18. |
+| Unsaved password orphaned | `withDirectSecret` writes nothing; test 9. |
+| Password leaks into a response/log/remote env | Test 13, `Show` assertion, `runRemoteEnv` local env. |
+| Typos in `auth` silently downgrade | `RrUnknownAuth`; test 12. |
+| Key-file read stalls a request | Bounded regular-file prefix; test 3. |
+| `key/classify` reads seal secrets | Canonicalise then reject paths under `spHome`; test 4. |
+| Password machine with no secret spawns a prompting ssh | `withMachineKeyRunner` returns `Left`, callers fail closed; a typed-password test uses `withDirectSecret`; test 10. |
+| Clearing a stored key crashes between file and config | Clear is config-first (§3.4); a crash leaves `MkNone` with harmless orphans or the old machine intact; test 21. |
+| Recovery never runs because the vault is unlocked after boot | Recovery hooks the vault-handle install in `Serve`, `Setup.reopenConfigured` and `Provision`, and probes usability with `vhList`; test 7. |
 
-**Known, not fixed here (pre-existing).** `runRemoteBytes` and `runRemoteStream`
-still bypass the askpass wrapper, so an encrypted key cannot decrypt on the
-file-explorer download/chunked-read path (commit `cdb10b3` tracks it). It affects
-key machines today, independently of this delta, and is not made worse by it.
-Filed as a known gap rather than expanded into this change.
+**Known, not fixed here (pre-existing).** `runRemoteBytes` and
+`runRemoteStream` bypass the askpass wrapper (`cdb10b3`); `rsyncTransferIO` lacks
+the askpass env. Both affect key machines today and are not made worse; recorded,
+not expanded.
 
 ---
 
 ## 10. Not in this design
 
-Key rotation · multiple keys or passwords per machine · keys for anything other
-than machines · jump hosts · password strength policy · keyboard-interactive
-(still out of scope, and verified useless: it does not consult the helper) ·
-`~/.ssh/config` ownership · migrating anyone off `identity` · repo deploy keys'
-algorithm (follow-up issue).
+Key rotation · multiple keys/passwords per machine · keys for non-machines · jump
+hosts · password strength policy · keyboard-interactive · `~/.ssh/config`
+ownership · migrating off `identity` · repo deploy keys' algorithm (follow-up).
