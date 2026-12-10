@@ -17,6 +17,7 @@ module Seal.Gateway.API
   , deployKeygenPlan
   , keygenArgv
   , generateMachineKey
+  , keyFileAlgorithmFromFile
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -63,7 +64,11 @@ import Network.Wai
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
   , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
 import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
-import System.Posix.Files (setFileMode)
+import System.IO (hClose)
+import System.Posix.Files (getFdStatus, isRegularFile, setFileMode)
+import System.Posix.IO
+  ( OpenFileFlags (..), OpenMode (ReadOnly), closeFd, defaultFileFlags
+  , fdToHandle, openFd )
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -124,7 +129,7 @@ import Seal.Tools.Exec.Types
 import Seal.Tools.Exec.MachineProbe
   ( MachineOs, ctFailure, ctOk, ctOs, osText, probeMachineConnection )
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
-import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
+import Seal.Tools.Ssh.Agent (keyFileAlgorithm, mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Cron.Store (CronStore, csList, csRead)
@@ -2099,7 +2104,8 @@ handleMachineGet deps name
                       Left _ -> False
                     Left _ -> False
               pub <- machineKeyPublic (mfcKey mfc)
-              pure (jsonOk (machineDetailJson name mfc isDef False pub))
+              alg <- machineKeyAlgorithm (mfcKey mfc)
+              pure (jsonOk (machineDetailJson name mfc isDef False pub alg))
 
 -- | The synthetic detail for the @local@ machine.
 localDetailJson :: Bool -> Value
@@ -2111,11 +2117,12 @@ localDetailJson isDef = object
   , "workspace" .= ("" :: Text)
   , "is_default" .= isDef
   , "is_local" .= True
+  , "key_algorithm" .= (Nothing :: Maybe Text)
   ]
 
 -- | Build a machine detail JSON object (the GET /:name and POST/PUT response).
-machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Maybe Text -> Value
-machineDetailJson name mfc isDef isLocal mPub = object
+machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Maybe Text -> Maybe Text -> Value
+machineDetailJson name mfc isDef isLocal mPub mKeyAlg = object
   [ "name" .= name
   , "host" .= fromMaybe "" (mfcHost mfc)
   , "user" .= fromMaybe "" (mfcUser mfc)
@@ -2130,6 +2137,9 @@ machineDetailJson name mfc isDef isLocal mPub = object
   -- private half. Never the passphrase (which lives in the vault) and never
   -- the private key. Mirrors the @deploy_key_public@ precedent on SourceRepo.
   , "key_public" .= mPub
+  -- The key file's public-key algorithm, parsed with no passphrase and no
+  -- subprocess. Null when there is no key or it cannot be classified.
+  , "key_algorithm" .= mKeyAlg
   -- Recorded by Test connection, never typed by the operator. Advisory.
   , "os" .= mfcOs mfc
   ]
@@ -2285,8 +2295,9 @@ handleMachineCreate deps body =
                                   Left _ -> False
                                 Left _ -> False
                           pub <- machineKeyPublic mKeyStored
+                          alg <- machineKeyAlgorithm mKeyStored
                           broadcastMachinesChanged (adBroker deps)
-                          pure (jsonCreated (machineDetailJson name mfc isDef False pub))
+                          pure (jsonCreated (machineDetailJson name mfc isDef False pub alg))
 
 -- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
 -- patch semantics: absent fields preserve the existing value. @mfcIdentity@ is
@@ -2360,8 +2371,9 @@ handleMachineUpdate deps name body
                                       Left _ -> False
                                     Left _ -> False
                               pub <- machineKeyPublic mKeyStored
+                              alg <- machineKeyAlgorithm mKeyStored
                               broadcastMachinesChanged (adBroker deps)
-                              pure (jsonOk (machineDetailJson name merged isDef False pub))
+                              pure (jsonOk (machineDetailJson name merged isDef False pub alg))
 
 -- | Validate the present fields in a partial-patch update. Only non-empty
 -- values are checked; a present-but-empty string is a validation error.
@@ -5963,6 +5975,34 @@ machineKeyPublic (Just keyfile) = do
       pure $ case bytes of
         Left _     -> Nothing
         Right body -> Just (T.strip (TE.decodeUtf8Lenient body))
+
+-- | Classify a key file's public-key algorithm from a bounded prefix of a
+-- regular file. Rejects fifos/devices and anything past the cap, so an
+-- operator-supplied path cannot stall a gateway request. No subprocess.
+keyFileAlgorithmFromFile :: FilePath -> IO (Maybe Text)
+keyFileAlgorithmFromFile path = do
+  eRes <- try @IOException $ do
+    -- Open non-blocking first, then fstat the OPEN fd: a stat-then-open would
+    -- let a regular file be swapped for a fifo between the two, and opening a
+    -- fifo with a writer-less read could block a request.
+    fd <- openFd path ReadOnly defaultFileFlags { nonBlock = True }
+    st <- getFdStatus fd
+    if isRegularFile st
+      then do
+        h <- fdToHandle fd
+        bs <- BS.hGet h keyAlgorithmPrefixLimit
+        hClose h
+        pure (keyFileAlgorithm bs)
+      else closeFd fd >> pure Nothing
+  pure (fromRight Nothing eRes)
+
+keyAlgorithmPrefixLimit :: Int
+keyAlgorithmPrefixLimit = 4096
+
+-- | The algorithm for a machine's configured key, if any.
+machineKeyAlgorithm :: Maybe FilePath -> IO (Maybe Text)
+machineKeyAlgorithm Nothing = pure Nothing
+machineKeyAlgorithm (Just p) = keyFileAlgorithmFromFile p
 -- | Extract the @name@ field from a JSON object (the secret name).
 extractSecretName :: A.Value -> Maybe Text
 extractSecretName = parseMaybe (withObject "secret" (.: "name"))

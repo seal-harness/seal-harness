@@ -38,6 +38,7 @@ module Seal.Tools.Ssh.Agent
   , killCreateProcessCloseFds
   , writeMachineAskpassHelper
   , keyFileNeedsPassphrase
+  , keyFileAlgorithm
   , askpassEnvFor
   , askpassSecretEnv
   ) where
@@ -51,6 +52,7 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Word (Word32)
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.Exit (ExitCode (..))
 import System.IO (Handle, hClose, hFlush)
@@ -356,6 +358,47 @@ keyFileNeedsPassphrase path = do
     Left _                       -> False
     Right (ExitSuccess, _, _)    -> False
     Right (ExitFailure _, _, err) -> "passphrase" `isInfixOf` err
+
+-- | The public-key algorithm named in an OpenSSH private key file, without a
+-- passphrase and without a subprocess. The algorithm name is plaintext in the
+-- file even when the key material is encrypted: @openssh-key-v1\\0@, then the
+-- ciphername, kdfname, kdfoptions, nkeys, and the length-prefixed public-key
+-- blob whose first field is the algorithm name.
+--
+-- 'Nothing' for anything not in that format (a legacy PEM key, a truncated
+-- file, a non-key). 'Nothing' never warns: guessing on a parse failure is how a
+-- security warning becomes noise.
+--
+-- Deliberately NOT @ssh-keygen -y -P ''@: on an encrypted key with stdin held
+-- open it hangs (verified: exit 124 after 8s). This parse is bounded by
+-- construction.
+keyFileAlgorithm :: ByteString -> Maybe Text
+keyFileAlgorithm bs = do
+  rest0 <- BS.stripPrefix "openssh-key-v1\0" bs
+  (_, rest1) <- getLenString rest0     -- ciphername
+  (_, rest2) <- getLenString rest1     -- kdfname
+  (_, rest3) <- getLenString rest2     -- kdfoptions
+  (_, rest4) <- getWord32BE rest3      -- nkeys
+  (pubBlob, _) <- getLenString rest4   -- public-key blob
+  (alg, _) <- getLenString pubBlob     -- algorithm name
+  if BS.null alg then Nothing else either (const Nothing) Just (TE.decodeUtf8' alg)
+
+-- | Read a big-endian Word32 and the rest of the input, or 'Nothing' if fewer
+-- than four bytes remain.
+getWord32BE :: ByteString -> Maybe (Word32, ByteString)
+getWord32BE b
+  | BS.length b < 4 = Nothing
+  | otherwise =
+      let (h, t) = BS.splitAt 4 b
+          w = foldl' (\acc x -> acc * 256 + fromIntegral x) (0 :: Word32) (BS.unpack h)
+      in Just (w, t)
+
+-- | Read a length-prefixed byte string (OpenSSH @string@) and the rest.
+getLenString :: ByteString -> Maybe (ByteString, ByteString)
+getLenString b = do
+  (n, rest) <- getWord32BE b
+  let len = fromIntegral n
+  if BS.length rest < len then Nothing else Just (BS.splitAt len rest)
 
 -- | The environment entries that make @ssh@ consult the helper for an encrypted
 -- keyfile. Pure: the helper path is stable and the passphrase is supplied
