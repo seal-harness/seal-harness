@@ -5,9 +5,11 @@
 **Branch**: `docs/capture-affordance-brainstorm`, rebased onto
 `web/recording-button` before WU1.
 **Units**: 7, in dependency order.
-**Gate status**: **Rev 2 — round 1 of the plan review gate returned FAIL on all
-three reviewers.** Every blocking finding was verified against the source before
-being accepted; §0 lists what changed and the one finding I am rebutting.
+**Gate status**: **Rev 3 — round 2 of the plan review gate FAILed on Completeness
+and Scope (Feasibility timed out).** Every blocking finding was verified against
+the source and accepted; round 1's repairs are in §0, round 2's are marked inline
+as "round 2". One disagreement is rebutted (§0.2). One question that would change
+the requirements is raised rather than assumed (§6).
 
 TDD throughout: each unit writes its failing test first, then the minimum
 implementation, then commits. No `--no-verify`, no skipped gates.
@@ -105,6 +107,31 @@ explicitly instead of calling it a rename.
 
 ---
 
+## WU0 — the version store (new in Rev 2)
+
+**Files**: `ui/shell/version.ts` (new — a `Store<BuildInfo | null>` created once
+per `Ports` in the `recorderFor` style), `version.test.ts` (new), and one provider
+line where `RecorderProvider` is mounted.
+
+Round 2 found the compose screen's `version` input had no producer that did not
+break something. `getVersion` is a real `GET /api/version`
+(`core/api/version.ts:8-9`), fetched per-mount by `ReportDialog.tsx:23`. Calling it
+from the compose screen would make a request at exactly the moment WU6's DoD and
+two e2e network assertions say nothing is requested.
+
+So it is fetched **once at boot**, before any baseline those tests take, and read
+from a store. **RED**: the store is `null` before the request resolves and holds
+the `BuildInfo` after; a failed request leaves it `null` rather than throwing; the
+request is made **once** however many times it is read; `TopBar`'s `VERSION =
+'v0.1.0'` constant (`TopBar.tsx:41`) reads the store when it has a value and falls
+back to the constant when it does not — which also removes a hardcoded string that
+was already stale.
+
+**DoD**: 4 assertions; exactly one `GET /api/version` at boot, asserted against the
+fake ports' request list.
+
+---
+
 ## WU1 — `core/bugreport/`: the pure half
 
 **Files** (new): `report.ts`, `report.test.ts`, `marks.ts`, `marks.test.ts`,
@@ -152,7 +179,24 @@ first draft dropped it.
    transcript.
 5. `summary` trimmed → title; empty → fallback; a 300-char summary is **not**
    truncated here (`limits.ts` owns that; doing it twice is how they disagree).
-6. `comment` follows the rows after a blank line.
+6. **The body is comment-first, per §4a** (`requirements:192-195`): the summary
+   as the title, **the comment as the first paragraph**, then an
+   `## Automatic details` section, then a line telling the person to **drag the
+   saved capture into the box**. The first draft put the rows first, had no
+   heading and no drag line — round 2 caught all three. `text` is:
+
+   ```
+   <comment>
+
+   ## Automatic details
+   <rows, one `k: v` per line>
+
+   Drag the saved capture into this box before filing — a link cannot carry the
+   file.
+   ```
+
+   With an empty comment the paragraph is omitted and the heading kept, so a
+   person who only wants the facts still gets a valid body.
 
 ### `userAgent.ts` — the reducer §6 needs, made pure
 
@@ -172,6 +216,7 @@ version with no major → `major: '0'`; the output never contains the full UA.
 ```ts
 export type Mark =
   | { kind: 'redact'; x: number; y: number; w: number; h: number }
+  | { kind: 'box'; x: number; y: number; w: number; h: number }
   | { kind: 'arrow'; x: number; y: number; tx: number; ty: number }
 export type Point = { x: number; y: number }
 
@@ -181,6 +226,12 @@ export function normalise(a: Point, b: Point): { x: number; y: number; w: number
 export function addMark(list: Mark[], m: Mark): Mark[]
 export function undo(list: Mark[]): Mark[]
 export function clear(): Mark[]
+/** Move a committed mark by a step in image pixels; `at` indexes the list. */
+export function moveMark(list: Mark[], at: number, dx: number, dy: number, size: { w: number; h: number }): Mark[]
+/** Grow or shrink a committed mark's far corner; redactions and boxes only. */
+export function resizeMark(list: Mark[], at: number, dw: number, dh: number): Mark[]
+/** Step the selection through the marks; -1 means "nothing selected". */
+export function selectMark(at: number, by: 1 | -1, count: number): number
 ```
 
 All normalised 0..1. `normalise` handles a drag from any corner and returns
@@ -189,9 +240,25 @@ All normalised 0..1. `normalise` handles a drag from any corner and returns
 **`clear()` exists because §5 requires "Remove all", twice**
 (`requirements:223,232`) — round 1's blocking finding 6.
 
+**`box` and the three selection functions exist because round 2 found two gaps.**
+§5 defines annotation as "**Boxes and arrows**" (`requirements:228`) and the
+Out-of-scope list confirms "Boxes and arrows only" (`requirements:481`) — the
+first draft's `redact | arrow` union shipped half the vocabulary. And §5 requires
+a mark be "moved and resized with the arrow keys (with and without Shift)"
+(`requirements:239-241`), which `nudge` did not do: `nudge` moves the *crosshair*
+while placing, not a committed mark.
+
+So a committed mark is **selected** (`selectMark`, Tab / Shift-Tab through the
+list), then moved (`moveMark`) or resized (`resizeMark`). A redaction and a box
+have a far corner to resize; an arrow has only two endpoints, so `resizeMark`
+moves its tip — one rule, three kinds, no special case in the view.
+
 **RED**: reversed drag yields positive `w`/`h`; zero-area → `null`; `clamp` pins
 0..1; `nudge` moves 1 image px fine and 10 coarse; `undo` on empty is identity;
-`clear` on any list is empty.
+`clear` on any list is empty; a `box` normalises like a redaction; `moveMark`
+translates every kind and clamps at the edges; `resizeMark` grows a box and moves
+an arrow's tip but never lets a width or height go negative; `selectMark` wraps in
+both directions and returns -1 for an empty list.
 
 ### `limits.ts`
 
@@ -328,7 +395,9 @@ the first `MediaRecorder` chunk.
 
 **Files**: `ui/capture/CaptureControl.tsx` (new), `CaptureControl.test.tsx` (new),
 `ui/capture/CapturePanel.tsx` (new), `CapturePanel.test.tsx` (new),
-`ui/recording/context.tsx` (**edited** — `RecorderEnv` gains `supports` and
+`ui/capture/RecordingIndicator.tsx` (new — **round 2: it was used by the plan's
+own structure and test rewrite but owned by no unit**), `RecordingIndicator.test.tsx`
+(new), `ui/recording/context.tsx` (**edited** — `RecorderEnv` gains `supports` and
 `still`), `ui/shell/TopBar.tsx`, `ui/recording/RecorderButton.tsx`,
 `ui/shell/TopBar.test.tsx`, `ui/recording/RecorderButton.test.tsx`,
 `src/styles/app.css`.
@@ -459,6 +528,12 @@ Neither claim is deferred. The design's §9 T-R1/T-R2 are split accordingly.
 1. **T-R1a**: after drawing a redaction over a region, `getImageData` in that
    region is `255,0,0,255`… i.e. **fully opaque `#000000`**, and a pixel
    immediately outside it is still the source colour.
+   *Corrected:* the source is a canvas of a **known colour** (say `#33cc66`); the
+   region must read exactly `[0, 0, 0, 255]` — opaque black, alpha 255 — and a
+   pixel one row outside must still be `[0x33, 0xcc, 0x66, 255]`. All four
+   channels, because a redaction painted `rgba(0,0,0,0.5)` would pass a
+   three-channel test and hide nothing. The earlier `255,0,0,255` was opaque
+   **red**, described as black; that test could not have passed.
 2. **T-R2a**: an arrow plus a redaction → the region is black **and** the arrow's
    colour is present somewhere in the data.
 3. Canvas backing store dimensions equal the source bitmap's.
@@ -476,6 +551,15 @@ Neither claim is deferred. The design's §9 T-R1/T-R2 are split accordingly.
     names; the fixed sentence **"Black boxes hide. Arrows only point."** is
     rendered, and is *not* inside the annotation tool's control.
 11. A `null` bitmap (a still that failed) renders an empty state, not a throw.
+12. **A committed mark can be moved and resized with the keyboard** (§5,
+    `requirements:239-241`; round 2 found this unimplemented). After committing,
+    `Tab` selects the mark, arrows translate it, `Shift+arrows` resize a box or
+    redaction (or move an arrow's tip), and the model and the canvas both reflect
+    it. Asserted on `moveMark`/`resizeMark` output *and* on the pixels at the new
+    position.
+13. **A box annotation** can be placed and appears in the annotation colour — the
+    `box` kind round 2 found missing, distinct from a redaction because it does
+    not paint over what is inside it.
 
 ### GREEN
 
@@ -484,7 +568,7 @@ Backing store `bitmap.width × bitmap.height`; every paint is
 use `fillStyle '#000'` and **no `globalAlpha`**. One annotation colour, one width
 scaled to the long edge.
 
-**DoD**: 11 assertions in both browsers; `grep globalAlpha` in the file returns
+**DoD**: 13 assertions in both browsers; `grep globalAlpha` in the file returns
 nothing; no `onClick` on the canvas.
 
 ---
@@ -497,16 +581,40 @@ round 1 found missing**), `facts.test.ts` (new), `ui/shell/TopBar.tsx`.
 
 ### `facts.ts` — nobody built the §6 facts
 
-§6 names its sources and round 1 correctly found no unit owned assembling them.
-This is that unit, and it is the only place in the feature that reads `navigator`:
+§6 names its sources and round 1 found no unit owned assembling them. This is
+that unit, and it is the only place in the feature that reads `navigator`.
+
+**Round 2 found that its `version` input contradicted two other things in this
+plan**, and the fix is a decision rather than a sentence: `getVersion` is a real
+`GET /api/version` request (`core/api/version.ts:8-9`, fetched per-mount by
+`ReportDialog.tsx:23`). Fetching it when the compose screen opens would
+(a) contradict WU6's own DoD ("makes no request of its own"), (b) land in the
+added-URL set that `43-recording.spec.ts:86-100` asserts is empty after Stop, and
+(c) land in T-R3's "empty except one navigation".
+
+**Decision: the version is fetched once at app boot, not by the compose screen.**
+`App()` already has `Ports` and already talks to `/api/version` for the top bar's
+`VERSION` constant (`TopBar.tsx:41`, hardcoded today) — so this is a small,
+separate unit (§WU0) that does one thing: read `getVersion` once at boot into a
+store the compose screen reads. Three consequences, all of them good:
+
+- The compose screen makes no request, so WU6's DoD stays true.
+- The fact is present on the **first** press, with no loading state in a dialog
+  that must feel instant.
+- `43-recording.spec.ts`'s baseline-before-Stop still holds, because the request
+  happens at boot, before any baseline is taken.
+
+The alternative — accept the request and widen both e2e assertions — is rejected
+because it puts a network wait inside the "drop-dead simple" moment and weakens
+the zero-request proof that this feature exists to keep.
 
 ```ts
 export function gatherFacts(input: {
-  version: BuildInfo | null      // getVersion, as ReportDialog does
+  version: BuildInfo | null      // from the boot store (WU0), not fetched here
   page: PageName                 // the route, name only — never the query
   sessionId: string | null
   at: number                     // ports.clock.now()
-  failure: { code: string; sentence: string } | null
+  failure: { code: string; sentence: string } | null   // see §WU0a
   capture: { kind: 'still' | 'video'; ms?: number; bytes?: number } | null
   userAgent: string              // passed in, so the test needs no browser
 }): BugFacts
@@ -517,11 +625,27 @@ It calls `versionText()` (`core/setup/report.ts:21`), `utc()` (`:14`) and
 single place where a leak like the session title or the URL query could be
 introduced, so it is also the single place a test guards.
 
+### §WU0a — the failure fact, and why it is a scope question
+
+§6 lists "Last failure code and its sentence — the failed turn, if any"
+(`requirements:263`). Round 2 found no unit wires a source, and it is right: the
+failure lives in a transcript **row** (`Transcript.tsx:794-795` renders
+`FailureRow` for `row.failed`), and `TopBar` receives only `route` and `theme`
+(`TopBar.tsx:74`). Reaching it means either subscribing the control to transcript
+state (which does not exist above the transcript) or lifting the last failure into
+a store the shell can read.
+
+**Both are real work outside this plan's file budget, so this is a decision for
+the operator, not a repair.** The options, with my recommendation, are in
+§6 (Open questions). Until it is answered, `failure` is `null` and Done-when 6 is
+met for the other six fields only — stated plainly rather than claimed.
+
 **RED** (`facts.test.ts`, jsdom): a route of `{page:'files'}` with a host path in
 the query yields `page: 'files'` and nothing containing `/home/`; a session route
 yields its id; `versionText` is used (stubbed `BuildInfo` → the expected string);
 `utc` is used; an unrecognised UA yields `browser: null`; a capture with no ms
-yields no length row.
+yields no length row; a non-null `failure` produces its row and a null one
+produces none (the plumbing is tested even while the source is open).
 
 ### Layout order (§5.2)
 
@@ -531,6 +655,10 @@ summary → comment → details `<details>` → actions.
 **Actions, all four from §4 (`requirements:169`)**: **Copy summary and comment**,
 **Copy image** (still only), **Save PNG / Save video**, and the two handoff
 buttons. Plus **Discard** (§3.3, Done-when 4).
+
+**Tools, all three kinds (§5)**: **Redact** (black box) | **Box** (annotation) |
+**Arrow** (annotation) | **Undo** | **Remove all**. Round 2 found the plan had
+only Redact and Arrow, while §5 says "Boxes and arrows" (`requirements:228`).
 
 ### RED
 
@@ -546,7 +674,12 @@ buttons. Plus **Discard** (§3.3, Done-when 4).
    `gatherFacts` produced — the positive half round 1 found missing.
 6. Save writes a file (still `seal-screenshot-*.png`, video
    `seal-recording-*.webm`) and the dialog stays open.
-7. Copy image is present only for a still.
+7. **Copy image is present only for a still, and it writes image bytes** — not
+   merely that the button exists (round 2, finding 7). The clipboard helper is
+   text-only (`ui/platform/clipboard.ts:7`), so this needs a small
+   `copyImage(blob)` sibling using `ClipboardItem`, with its own refused path:
+   when the browser refuses, the screen says so and points at Save. Asserted by
+   a spy on the clipboard call receiving a `Blob` whose type is `image/png`.
 8. **Copy summary and comment** is a standalone action that writes the text and
    does **not** navigate (round 1's blocking finding 10).
 9. The primary handoff copies **before** navigating — asserted by call order.
@@ -571,12 +704,27 @@ buttons. Plus **Discard** (§3.3, Done-when 4).
 21. **A3's word rule**: no user-visible string in the compose screen uses
     "upload" in a way implying the app does it — asserted by scanning the
     rendered text for `upload`/`Upload` and requiring only the negative form.
+22. **§2.2's promise**: before the compose screen opens, the screen states that
+    the person will see the frame before anything is saved or shared. Round 2
+    found this had no home; it is a fixed sentence on the compose screen's first
+    line under the heading, asserted literal.
+23. **A failed still picker has a UI.** `StillState.failed` was produced and never
+    rendered (round 2). A dismissed or failed screenshot picker shows the same
+    one quiet sentence the recorder uses ("Nothing was captured.") in the panel,
+    and starts nothing; asserted for `'dismissed'` and `'failed'`.
+24. **`RecordingIndicator` is the moved component**, rendering the dot, the
+    `Recording.` label, the `aria-hidden` timer and Stop from recorder state —
+    tested directly, which is what lets `RecorderButton.test.tsx`'s six state
+    tests move rather than die.
+25. **Done-when 10's two clauses**: the href is built **only** on the press (no
+    URL exists before it), and decoding the produced href yields `title` equal to
+    the summary and a `body` holding the comment plus the §6 facts.
 
 **GREEN**: the dialog in `.scrim`/`.dialog`, `width: 720, maxWidth: 100%`, capture
 pane `max-height: 40vh`; the two handoff buttons from `blankIssueUrl`/`formUrl`
 with `repo = 'seal-harness/seal-harness'`; the clipboard-refused path reused.
 
-**DoD**: 21 assertions green; `tsc` clean; the compose screen makes no request of
+**DoD**: 25 assertions green; `tsc` clean; the compose screen makes no request of
 its own.
 
 ---
@@ -723,3 +871,30 @@ PR stays a draft until this is done, per `AGENTS.md`.
    and this plan proceeds on their recommendations. If any is decided differently,
    the affected unit changes: D4a → WU1/WU5, D5 → WU7, D6 → WU4, D7 → WU4,
    D9 → WU6.
+
+---
+
+## 6. Open question for the operator
+
+### Q1 — §6's "last failure code and its sentence": include it, or drop it for v1?
+
+Round 2 found this field has no producer, and it is right. The fact lives in a
+transcript **row** (`Transcript.tsx:794-795` renders `FailureRow` for
+`row.failed`), and `TopBar` receives only `route` and `theme` (`TopBar.tsx:74`).
+Nothing above the transcript holds it, so it is deliverable only by:
+
+- **(a) lifting the last failure into a shell-readable store** — `Transcript`
+  writes it, the control reads it. A store, two edits and a test: half a unit.
+  It would also make the fact available to the future transcript door.
+- **(b) subscribing the control to transcript state**, which does not exist above
+  the transcript — more invasive for the same result.
+- **(c) dropping the field for v1**, so §6 carries six facts instead of seven.
+
+**Recommend (a).** It is small, it is the shape the codebase already uses
+everywhere else (a `Store` read with `useStore`), and a failed turn is *the* most
+valuable automatic fact in the set — it tells a maintainer what to look for.
+Dropping it (c) makes the report materially less useful to save half a unit.
+(b) is (a) with worse seams.
+
+This is the only question here that changes the requirements' §6 field list,
+which is why it is asked rather than assumed.
