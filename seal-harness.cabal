@@ -554,6 +554,7 @@ test-suite tests
         Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
         Seal.Gateway.ApiSpec
+        Seal.Gateway.ApiFixtures
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec
         Seal.Gateway.AttachmentsSpec
