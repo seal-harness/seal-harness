@@ -467,13 +467,21 @@ it breaks the no-network property §8 enforces.
 ```tsx
 <div className="cap"                       // the wrapper: hover scope, and the positioning anchor
      onPointerEnter={…} onPointerLeave={…} onFocus={…} onBlur={…} onKeyDown={…}>
-  <button className="btn btn-sm" aria-haspopup="true" aria-expanded={open}
-          aria-label="Something wrong? Show what went wrong">
+  <button className="btn btn-sm" aria-haspopup="true" aria-expanded={open}>
     <AlertGlyph />Something wrong?<ChevronDown />
   </button>
   {open ? <CapturePanel … /> : null}
 </div>
 ```
+
+**No `aria-label` on the control.** The accessible name is exactly the visible
+text, "Something wrong?", with the glyph and chevron `aria-hidden`.
+`aria-haspopup="true"` and `aria-expanded` say it opens something. An earlier
+revision of this document gave it a longer `aria-label`; that is legal (the
+accessible name contained the visible string) but it is a second string to keep
+in sync, and it is the exact mechanism by which a future copy edit becomes a
+WCAG 2.5.3 violation. Label in Name is satisfied structurally when the name *is*
+the text.
 
 This is `SessionMarkMenu`'s structure, adopted deliberately, including the parts
 that look like ceremony:
@@ -645,10 +653,17 @@ is nested. The test's intent — "the capture control sits immediately left of S
 out" — survives; its mechanism does not. It should assert on the wrapper, and the
 comment should say why the wrapper is the thing in the row.
 
-Four lookups by the accessible name `'Record a video'` break with the rename
-(two in `TopBar.test.tsx`, two in `43-recording.spec.ts`). That is the whole cost
-of D6 in test churn, and it is small — but it is not zero, and a reviewer who
-greps for the old name should find exactly four hits.
+**The rename breaks 22 assertions, not four.** Measured on this branch:
+`TopBar.test.tsx` 4, `RecorderButton.test.tsx` 10, `43-recording.spec.ts` 8 —
+plus the 2 in `RecorderButton.tsx` itself (the `aria-label` and a doc comment).
+An earlier revision of this document said "exactly four", which was wrong and
+would have made the unit look cheaper than it is.
+
+The 10 in `RecorderButton.test.tsx` are not all renames: six test *recording*
+behaviour (Stop replaces the button, focus moves to Stop, the timer reads
+`00:03`, the name never changes while recording) that survives the change. Those
+must be **moved** to drive the indicator, not deleted — they are the only
+coverage of the `aria-hidden` timer that the 120-second cap relies on.
 
 ---
 
