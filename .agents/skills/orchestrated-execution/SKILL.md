@@ -289,6 +289,11 @@ A **separate review subagent** checks the implementation against the spec contra
 1. Spawn a **new** review subagent in adversarial mode
 2. Pass: the spec, the DoD items, and the diff (NOT the coding subagent's self-assessment)
 3. The reviewer checks each DoD item with evidence (file:line references)
+4. **Order the DoD items cheapest-first before interpolating them.** Items decidable
+   from the diff alone go first; then items needing one enclosing declaration; then
+   items needing a test read; then anything needing whole-module reasoning. The
+   reviewer works the list top to bottom and stops at its budget, so this ordering
+   is what makes a truncated review still worth having
 
 **Reviewer spawn template:**
 
@@ -299,19 +304,68 @@ You are the ADVERSARIAL REVIEWER for work unit ${wuId}.
 Adversarial — your job is to FIND FAILURES, not to approve.
 
 ## Rubric
-Read and follow: ./rubrics/adversarial-review-rubric.md
+Read and follow: .agents/skills/orchestrated-execution/rubrics/adversarial-review-rubric.md
 
 ## Spec
 ${spec}
 
 ## Definition of Done
+Ordered cheapest-first. Work through it top to bottom.
 ${dodItems.map((item, i) => `${i+1}. ${item}`).join('\n')}
 
 ## What to Review
-Run: git diff main..HEAD -- ${fileScope.join(' ')}
+Run this once, and read the diff before anything else:
+
+git diff main..HEAD -- ${fileScope.join(' ')}
+
+The diff is your primary evidence. Most DoD items are decidable from it alone.
+
+## Reading budget (hard limits)
+- To judge a hunk you cannot settle from the diff, read **only its enclosing
+  declaration** — the function, instance, class, or case arm that contains it.
+  Never the whole file.
+- Navigate with codegraph instead of reading: `codegraph explore "<symbol>"`
+  returns a symbol's source and its call paths in one call. Use it to locate the
+  enclosing definition rather than grepping or scrolling.
+- Never read a file over 500 lines in full. For a larger file, `rg -n` the anchor
+  and read a bounded window around it.
+- Read a test only when the DoD item requires one, and then only the test case
+  that covers it.
+
+## Wall-clock budget
+You have **600 seconds** of wall clock. If the orchestrator gives you a different
+number, use that instead. The spawn timeout is 1200s; stop reviewing with at least
+60 seconds to spare.
+
+When the budget is close, **report instead of running out**. A partial review is a
+valid outcome; a silent timeout is not.
+- Give the verdict for every DoD item you reached.
+- List every DoD item you did **not** reach under `### Not Reached`, by number and text.
+- An unchecked DoD item is unverified, not passing. If you did not reach every
+  item, your verdict is **FAIL** — state plainly in `### Not Reached` what you did
+  not cover, so the orchestrator knows the failure is coverage, not a defect.
+
+## Early exit
+The first BLOCKING issue ends the review: report it and stop. Do not check the
+remaining DoD items.
+
+This follows from the rule below — any single BLOCKING issue means overall FAIL, so
+further coverage cannot change the verdict.
+
+## Output contract
+At most **5 findings**, ordered by severity (BLOCKING before WARNING), highest
+impact first. Each finding is:
+- one `file:line`
+- one sentence saying what is wrong
+- one line of evidence: expected vs found
+
+Nothing else — no preamble, no prose summary, no restatement of the spec, no
+suggested fix. Use the rubric's output format, plus the `### Not Reached` section
+only if you stopped early.
 
 ## Rules
-- Check EACH DoD item. Cite file:line evidence for PASS or expected-vs-found for FAIL.
+- Check each DoD item in the order given. Cite file:line evidence for PASS or
+  expected-vs-found for FAIL.
 - Any single BLOCKING issue means overall FAIL.
 - You have NO context from previous reviews. Judge fresh.
 - Do NOT suggest improvements. Only report PASS or FAIL with evidence.
@@ -321,6 +375,9 @@ Run: git diff main..HEAD -- ${fileScope.join(' ')}
 
 - **PASS** (zero BLOCKING issues) → proceed to Phase 4
 - **FAIL** (any BLOCKING issue) → return to Phase 1 with the failure report
+- **FAIL, coverage-limited** (budget reached before every DoD item was checked) →
+  spawn a **fresh** reviewer scoped to only the `### Not Reached` items. An
+  unchecked item is never PASS, and the covered items need no re-review.
 
 **Fresh reviewer rule:** On re-review after FAIL, the orchestrator MUST spawn a **new** review subagent. Never pass previous findings to the new reviewer. Never reuse the same reviewer instance. This prevents anchoring bias and ensures independent verification.
 

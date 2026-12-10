@@ -145,6 +145,11 @@ git diff main..HEAD --name-only
 
 The adversarial review MUST produce output in this exact format:
 
+Rows appear only for DoD items you actually checked. Early exit is expected when
+a BLOCKING issue is found, so a table that stops at row 2 is correct output, not
+an incomplete one. Do not pad it to cover items you never reached — list those
+under `### Not Reached` instead.
+
 ```markdown
 ## Adversarial Review: Work Unit <wu-id>
 
@@ -171,6 +176,10 @@ The adversarial review MUST produce output in this exact format:
 
 - `src/middleware/auth.ts` (modified, in scope)
 - `src/middleware/auth.test.ts` (added, in scope)
+
+### Not Reached
+
+1. DoD #4 — <item text>. Not checked: <budget / early exit at #2>.
 ```
 
 ---
@@ -182,6 +191,43 @@ The adversarial review MUST produce output in this exact format:
 3. **No leniency.** "Close enough" is FAIL. The spec is the contract.
 4. **No anchoring.** If you're re-reviewing after a FAIL, you should have NO knowledge of the previous review. If you do, you are not a fresh reviewer — escalate this to the orchestrator.
 5. **Evidence or silence.** If you can't cite a file:line reference, you can't make the claim.
+6. **Bounded reading.** The diff is primary evidence. For a hunk you cannot settle
+   from the diff, read only the enclosing declaration — never the whole file — and
+   never a file over 500 lines in full. Use `codegraph explore "<symbol>"` to find
+   the enclosing definition in one call instead of grepping or scrolling.
+7. **Bounded output.** At most 5 findings, ordered by severity (BLOCKING before
+   WARNING), each one `file:line` plus a one-sentence reason. No preamble, no prose
+   summary, no suggested fix.
+8. **Early exit.** The first BLOCKING issue ends the review: report it and stop.
+   Any single BLOCKING issue means overall FAIL, so further coverage cannot change
+   the verdict.
+9. **Report, don't time out.** You have 600 seconds of wall clock (or whatever the
+   spawn brief states) against a 1200s spawn timeout. When the budget is close, give
+   the verdict for every item reached and list the rest under `### Not Reached`. An
+   unchecked DoD item is unverified, not passing: if you did not reach every item,
+   the verdict is FAIL, and the list says the failure is coverage, not a defect.
+10. **Work the DoD list in order.** It arrives ordered cheapest-first. Top to
+    bottom is what makes a truncated review still worth having.
+
+---
+
+## Reviewer Brief Checklist
+
+The orchestrator's spawn brief and this rubric must agree. Before starting,
+confirm the brief gives you all six; if one is missing, say so in your output
+rather than compensating by reading more:
+
+1. The DoD items, ordered cheapest-first.
+2. An explicit wall-clock budget.
+3. The reading limits above (enclosing declaration only, 500-line ceiling,
+   `codegraph`) — or a statement that this rubric governs them.
+4. Permission to stop at the first BLOCKING issue.
+5. The output cap (5 findings, one `file:line` each).
+6. An instruction to report `### Not Reached` rather than run to the timeout.
+
+These constraints exist because unbounded reviewer briefs time out at 1200s and
+produce no verdict at all. A partial review that names its own gaps is worth more
+than a complete review that never returns.
 
 ---
 
