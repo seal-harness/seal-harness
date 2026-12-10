@@ -555,6 +555,29 @@ test-suite tests
        Seal.Gateway.ApiRouteSpec
         Seal.Gateway.ApiSpec
         Seal.Gateway.ApiFixtures
+        Seal.Gateway.ApiPreambleSpec
+        Seal.Gateway.ApiProvidersReadinessSpec
+        Seal.Gateway.ApiHealthSpec
+        Seal.Gateway.ApiTabsSpec
+        Seal.Gateway.ApiSessionsNewSpec
+        Seal.Gateway.ApiSetupSpec
+        Seal.Gateway.ApiMachinesSpec
+        Seal.Gateway.ApiHarnessSpec
+        Seal.Gateway.ApiSessionsSpec
+        Seal.Gateway.ApiTranscriptSpec
+        Seal.Gateway.ApiListsSpec
+        Seal.Gateway.ApiSessionSettingsSpec
+        Seal.Gateway.ApiAgentsSpec
+        Seal.Gateway.ApiSkillsSpec
+        Seal.Gateway.ApiReposSpec
+        Seal.Gateway.ApiSecretsSpec
+        Seal.Gateway.ApiRepoAuthSpec
+        Seal.Gateway.ApiProvidersSpec
+        Seal.Gateway.ApiChannelsSpec
+        Seal.Gateway.ApiUiStateSpec
+        Seal.Gateway.ApiCronSpec
+        Seal.Gateway.ApiSessionAgentsSpec
+        Seal.Gateway.ApiSendSpec
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec
         Seal.Gateway.AttachmentsSpec
