@@ -1,6 +1,6 @@
 # Execution State — Machine SSH authentication
 
-<!-- updated: 2026-12-10 (WU-1..WU-4 committed; WU-5 implemented, uncommitted) -->
+<!-- updated: 2026-12-10 (WU-1..WU-5 committed; WU-6 implemented, uncommitted) -->
 
 ## Task
 - Requirements (frozen): `docs/superpowers/requirements/2026-12-09-machine-ssh-auth-requirements.md`
@@ -16,8 +16,8 @@
 | WU-2 keyFileAlgorithm + bounded reader + key_algorithm | COMPLETE | `4020f148`; adversarial review PASS |
 | WU-3 pending key + classify + promotion/recovery + sweeper | COMPLETE | `b904ff91`; new `Seal.Gateway.MachineKeys`; routes 96; WU-2 classifier fixed for PEM-armored keys |
 | WU-4 password auth (backend) | COMPLETE | `d96d428a`; `MkPassword`, `mfcAuth`, authOptions, password CRUD/JSON, fail-closed runner |
-| WU-5 frontend three tabs | IMPLEMENTED (uncommitted) | three auth tabs, pending key flow, password, classify warning, editor test gating |
-| WU-6 e2e three tabs | NOT STARTED | depends on WU-5 |
+| WU-5 frontend three tabs | COMPLETE | `31788059`; three auth tabs, pending key flow, password, classify warning, editor test gating |
+| WU-6 e2e three tabs | IMPLEMENTED (uncommitted) | machines + parity specs updated; machines specs green; human run still required |
 | WU-7 docs/template/PR | NOT STARTED | |
 
 ## Verified at HEAD (WU-2 commit)
@@ -56,28 +56,29 @@ shows the same **6 pre-existing/environmental failures** (`VaultSpec` cross-hand
 freshness ×5, `ModelSpec` ollama env ×1) — untouched suites. `make check` is
 therefore red only on those.
 
-## Next step (WU-6)
-WU-5 is implemented but **uncommitted**. It added:
+## Next step (WU-7)
+WU-6 is implemented but **uncommitted**:
 
-- `MachineDetail` decoder fields `auth`/`key_algorithm`/`password_set`/
-  `key_seal_owned` (tolerating their absence); API helpers for Create key,
-  Discard, and classify.
-- `MachineForm` with `auth`/`pendingKey`/`password`/`passwordRevision`/
-  `clearKey`; `authField`, `machineAuthProblem`, `editorTestBody`, `MUST_TEST`;
-  `machineChanged` compares auth intent, not just paths.
-- `SshAuthentication` (three ARIA tabs, one panel): Existing key (path,
-  ed25519 warning from debounced classify, passphrase prompt, stored Seal key +
-  Create key), Make new key (Create key/Copy/Create a different key/Use no key,
-  busy/error), Password (stored hint, clears on tab leave).
-- Both editors use it; Add requires Create key then Test; the editor Test sends
-  the unsaved probe (host/user/port/auth/key/pending/password, no workspace),
-  and Save is gated until a successful test **only** for connection-affecting
-  changes (workspace-only edits save without one).
+- `e2e/15-machines.spec.ts` re-baselined: Add shows the rules/tabs without
+  needing a reachable host (the machine is created over the API because Add is
+  gated on a test the fixture cannot pass); change/default/delete still run in
+  the UI; a workspace-only save needs no test; a connection field does.
+- New e2e: Create key → public key begins `ecdsa-sha2-nistp384` → Copy works →
+  Test is enabled and invokable (reports the fixture's expected failure) →
+  promotion over the API reports `key_algorithm = ecdsa-sha2-nistp384`,
+  `key_seal_owned = true`, and the Password tab renders its field.
+- `e2e/25-settings-parity.spec.ts` updated for the new Add gating (no Revert).
 
-Verification: `make frontend-test` green (1419 tests, lint + selftests),
-`make build` (tsc + Haskell) green. Next: WU-6 e2e. A human must then run the
-e2e before the PR is marked ready. Commit WU-5 first (operator approval), then
-start WU-6.
+Verification: targeted run
+`playwright test e2e/15-machines.spec.ts e2e/25-settings-parity.spec.ts` ->
+**13 passed**. A full `make e2e` run was also attempted: 291 passed, and 24
+unrelated tests in untouched suites failed (new-app/session/providers/
+transcript timing under load) — the machines/parity tests were among the
+failures only before the fixes above, then passed targeted. **A human must run
+the e2e before the PR is marked ready**; this recorded run is not a human run.
+
+Next: WU-7 (template + PR body + self-reflect). Commit WU-6 first (operator
+approval), then WU-7.
 
 ## WU-4 summary (committed d96d428a)
 It added `MkPassword`; `mfcAuth`; `authOptions` as the one BatchMode owner;

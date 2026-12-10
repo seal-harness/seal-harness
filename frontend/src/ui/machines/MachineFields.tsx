@@ -154,6 +154,7 @@ export function SshAuthentication({ page, name, form, onChange, disabled, existi
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
   const id = 'mAuth'
   const tab = (mode: AuthMode, label: string) => (
     <button type="button" role="tab" id={`${id}-${mode}`} aria-selected={form.auth === mode}
@@ -252,7 +253,12 @@ export function SshAuthentication({ page, name, form, onChange, disabled, existi
                 </div>
                 <div className="row-12">
                   <button type="button" className="btn btn-sm"
-                    onClick={() => { void navigator.clipboard?.writeText(form.pendingKey?.publicKey ?? '') }}>Copy</button>
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(form.pendingKey?.publicKey ?? '').then(() => {
+                        setCopied(true)
+                        setTimeout(() => setCopied(false), 2000)
+                      })
+                    }}>{copied ? 'Copied' : 'Copy'}</button>
                   <button type="button" className="btn btn-sm" disabled={busy || !canCreateKey} onClick={() => void createKey(true)}>
                     Create a different key
                   </button>
