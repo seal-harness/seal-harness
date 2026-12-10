@@ -161,11 +161,20 @@ explain and test, for a benefit the panel's "pick this window" line already
 provides.
 
 **Sizes.** A 4K still is a large PNG. `.seal` has no stated limit, but the tracker
-does. §6.3 handles the budget; the still itself is never downscaled for the
-*purpose of* the URL, only if it exceeds `MAX_STILL_BYTES = 8_000_000` after
-encoding, in which case the long edge is halved once and the person is told. Text
-legibility is the point of a screenshot, so one halving is the most that is
-defensible.
+does. §6.3 handles the URL budget.
+
+**The still is never downscaled, cropped or re-encoded for size.** An earlier
+revision proposed halving the long edge above `MAX_STILL_BYTES = 8_000_000`. That
+was wrong: the requirements put "editing the captured PNG beyond redaction
+rectangles and annotations" out of scope, and halving the image is exactly that,
+whatever the notice says. It would also destroy the thing a screenshot exists for
+— legible text.
+
+Instead, a still over the limit is **reported and left alone**: the compose screen
+says the image is too large for the tracker and offers the two honest routes
+already available — save it and attach it by hand, or retake a smaller window.
+Nothing is edited, and the person is never handed a file that silently differs
+from what they saw.
 
 ---
 
@@ -700,5 +709,5 @@ coverage of the `aria-hidden` timer that the 120-second cap relies on.
   one). They follow from the layout rather than from taste, but a reviewer
   looking at a phone should confirm the panel does not cover the field it is
   about to fill in.
-- Whether `MAX_STILL_BYTES = 8_000_000` (§3.2) is the right line. GitHub's image
-  limit is 10 MB; the gap is margin for the re-encode.
+- Nothing. §3.2's downscaling was removed: it contradicted the requirements'
+  Out-of-scope list, and an oversize still is now reported rather than edited.

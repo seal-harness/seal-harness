@@ -2,67 +2,85 @@
 
 **Design**: `docs/superpowers/specs/2026-12-09-capture-and-report-design.md` (Rev 1)
 **Requirements**: `docs/superpowers/requirements/2026-12-09-bug-capture-requirements.md` (Rev 2)
-**Branch**: `docs/capture-affordance-brainstorm`, to be rebased onto
+**Branch**: `docs/capture-affordance-brainstorm`, rebased onto
 `web/recording-button` before WU1.
 **Units**: 7, in dependency order.
+**Gate status**: **Rev 2 — round 1 of the plan review gate returned FAIL on all
+three reviewers.** Every blocking finding was verified against the source before
+being accepted; §0 lists what changed and the one finding I am rebutting.
 
 TDD throughout: each unit writes its failing test first, then the minimum
 implementation, then commits. No `--no-verify`, no skipped gates.
 
-**Gate status**: this plan needs the `plan-review-gate` (feasibility,
-completeness, scope) before execution, per `AGENTS.md`. It has not been through
-it yet.
-
 ---
 
-## 0. What this plan revises, and two errors it corrects
+## 0. Round 1 findings, and what changed
 
-Three things were found while planning, and none of them are cosmetic.
+### 0.1 Accepted and fixed
 
-### 0.1 The test-churn count in the design is wrong — it is 22, not 4
+| # | Finding | From | Fix |
+|---|---|---|---|
+| 1 | `scripts/lint-selftest.mjs` does not exist; the gate-wired script is `scripts/lint/selftest.mjs` under `frontend/` (`package.json:10`) | Feas | WU7 path corrected |
+| 2 | `pngjs` cannot be imported in `*.browser.test.tsx` (no Node polyfill; `vite.config.ts` has no alias) — and the plan deferred the decision | Feas, Comp | **Decided:** the browser test proves compositing with `ctx.getImageData` (no pngjs); **e2e** proves the exported bytes with pngjs. Two tests, two claims, neither deferred. §WU5, §WU7 |
+| 3 | `watchNetwork` is unexported inside a spec; importing it re-registers that spec's tests | Feas | Extracted to a new `e2e/net.ts`; WU7 file list updated |
+| 4 | Per-item `support()` has no seam; `Recorder` exposes none and `RecorderEnv` carries none | Feas, Comp | `RecorderEnv` gains `supports` and `still`; `InjectedRecorderProvider` defaults them, so **`TopBar.test.tsx` needs no new provider** |
+| 5 | Discard is required by §3.3 and Done-when 4 but absent from the compose screen | Comp, Scope | Added as a control and a test (WU6 test 13) |
+| 6 | "Remove all" is required twice by §5 and has no plan work at all | Comp, Scope | `clear()` added to `marks.ts`, a button, and WU5 test 9 |
+| 7 | The fixed "a video cannot be redacted" sentence has no home | Comp, Scope | WU6 test 14 |
+| 8 | Done-when 8's distinctness/ordering/labelling half is unaddressed, and "Black boxes hide. Arrows only point." appears nowhere | Comp, Scope | WU5 test 10 and WU6 test 15 |
+| 9 | Nothing assembles `BugFacts`; `browser` has no producer, and `versionText`/`utc` appear nowhere | Comp, Scope | New `core/bugreport/userAgent.ts` (pure) + `ui/capture/facts.ts` (WU6 files), WU6 test 16 |
+| 10 | "Copy summary and comment" is a required standalone action with no home | Scope | WU6 test 17 |
+| 11 | `43-recording.spec.ts` breaks more than its 8 lookups — `heading 'Recorded video'` (`:63`, `:90`), `Save` focused (`:67`), `Discard` (`:92`) | Comp | WU7 accounts for all of them; §0.3 |
+| 12 | `e2e/06-layout.spec.ts:313-331` also sweeps `.topbar *` at 390 px and is unmentioned | Comp | WU7 file list and DoD |
+| 13 | WU2's two RED steps are no-ops: `recorder.test.ts` already uses `MAX_RECORDING_MS`, and `:147` already clamps with it | Feas | Rewritten as one RED step and one new assertion |
+| 14 | WU2's "three announcements" has no implementation in its GREEN — nothing announces today | Feas | GREEN now specifies the live-region markup |
+| 15 | WU3 RED 1 needs an `isSecureContext` stub, unmentioned | Feas | Stated, following `recordingDevice.browser.test.tsx:108-112` |
+| 16 | Unverified edge cases: 4K/over-size notice, `ok:false` → Copy-only, second capture while open, `createImageBitmap` absent, A3's "upload" word rule | Comp | WU3 test 6, WU5 test 11, WU6 tests 18-20 |
 
-Design §10 says the rename breaks "exactly four" lookups on
-`{ name: 'Record a video' }`. Measured:
+### 0.2 Rebutted
 
-| File | Occurrences |
-|---|---|
-| `src/ui/shell/TopBar.test.tsx` | 4 |
-| `src/ui/recording/RecorderButton.test.tsx` | 10 |
-| `e2e/43-recording.spec.ts` | 8 |
-| **Total** | **22** |
+**"Scope creep: `MAX_STILL_BYTES` downscaling contradicts Out-of-scope."** The
+reviewer is right that halving the long edge is an edit to the captured PNG beyond
+marks, and that the baseline's Out-of-scope forbids it. **The finding is accepted,
+not rebutted:** downscaling is **removed** from the plan and from the design. An
+oversize still is reported and the person is told to re-take, which edits nothing.
+This is an error I introduced in the design, not a baseline problem.
 
-`RecorderButton.tsx` holds the other 2 (`aria-label` and a doc comment). The
-design's sentence must be corrected before review, and the plan's WU4 budget
-reflects 22.
+One genuine rebuttal remains. **"Three lint patterns where A2 mandates one."**
+A2 says the *compose screen* must join the override set. It cannot: `ui/capture/**`
+holds the compose screen, the canvas and the control, and `core/bugreport/**`
+builds the URL that carries the person's words — that module needs the
+no-request/narrowing rules at least as much as the compose screen does.
+`ui/platform/screenshotDevice.ts` needs the `recordingDevice` treatment for the
+same reason that file has it: it owns a captured stream. The count is three
+because the code is in three places; the invariant is one.
 
-### 0.2 The design overrides the accessible name; it should not
+### 0.3 The count that was wrong twice
 
-Design §7.1 gives the control
-`aria-label="Something wrong? Show what went wrong"` over visible text
-"Something wrong?". That is legal (the accessible name contains the visible
-string) but it is a needless second string to keep in sync, and it is the exact
-mechanism that makes WCAG 2.5.3 violations easy to introduce later.
+Design §10 said the rename breaks "exactly four" assertions. Round 1 measured 22
+name lookups **and** four non-name assertions in `43-recording.spec.ts` that break
+because `ready` + bytes now routes to the compose screen:
 
-**Revision: no `aria-label` at all.** The visible text is "Something wrong?"; the
-chevron is `aria-hidden`; `aria-haspopup="true"` and `aria-expanded` say it opens
-something. Accessible name is then exactly the visible text, which satisfies
-Label in Name by construction.
+| `43-recording.spec.ts` | Line | What breaks |
+|---|---|---|
+| `heading 'Recorded video'` | `:63`, `:90` | the compose screen's heading is "Report a problem" |
+| `getByRole('button', { name: 'Save' })).toBeFocused()` | `:67` | focus lands on the summary field |
+| `getByRole('button', { name: 'Discard' })` | `:92` | the compose screen's control is now present — see 0.1 #5 |
 
-### 0.3 Two lint rules decided the shape of WU3 and WU5
+So the churn is **22 name lookups + 4 behaviour assertions across 3 files**
+(`TopBar.test.tsx`, `RecorderButton.test.tsx`, `43-recording.spec.ts`, plus
+`06-layout.spec.ts` untouched but now newly relevant). The plan budgets this
+explicitly instead of calling it a rename.
 
-Read `frontend/oxlint.config.ts` before writing either, because both would have
-been written wrong:
+### 0.4 Two lint facts that decide the shape of WU3 and WU5
 
-- **`jsx-a11y/no-static-element-interactions` with `handlers: ['onClick', …]`**
-  (`oxlint.config.ts:87-89`). A `<canvas>` or `<div>` may **not** carry
-  `onClick`. It may carry `onPointerDown`/`onPointerMove`, which are not in the
-  handler list. So the marks canvas takes **pointer events only**, and a click
-  is recognised as pointerdown+pointerup within a slop distance. Do not reach for
-  `onClick` and then add an eslint-disable.
-- **`requestAnimationFrame` is a restricted global in `core/`**
-  (`oxlint.config.ts:51`). The still device's frame wait therefore lives in
-  `ui/platform/`, not in `core/`. `core/bugreport/marks.ts` stays pure geometry
-  with no waiting at all.
+- **`jsx-a11y/no-static-element-interactions`** with `handlers: ['onClick', …]`
+  (`oxlint.config.ts:72,90`) bans `onClick` on a `<canvas>` or `<div>`. Pointer
+  handlers are not in that list, so the canvas takes **pointer events only** and
+  recognises a click as pointerdown+pointerup within a slop. No `eslint-disable`.
+- **`requestAnimationFrame` is core-restricted** (`oxlint.config.ts:49-52`), so the
+  still device's frame wait lives in `ui/platform/`, and
+  `core/bugreport/marks.ts` stays pure geometry with no waiting.
 
 ---
 
@@ -70,29 +88,29 @@ been written wrong:
 
 | Requirement (Rev 2) | Unit |
 |---|---|
-| §1 control: label, panel, hover/click/focus, teaching lines | WU4 |
-| §2 screenshot path | WU3 (device), WU5 (canvas), WU6 (screen) |
-| §3 recording path | WU2 (cap), WU6 (screen) |
-| §3.5 / D1 cap 120 s + countdown | WU2 |
-| §4 compose screen | WU6 |
-| §4a handoff, two buttons | WU1 (URL), WU6 (buttons) |
-| §5 redaction + annotation, pixel destruction | WU1 (model), WU5 (canvas) |
-| §6 closed fact set | WU1 |
-| A1 keyboard | WU1 (stepping), WU4, WU5, WU7 |
-| A2 no implicit capture/transmission | WU7 (T-R3), WU6 (URL discipline) |
-| A3 public-means-public | WU6 |
-| A4 layout at 390 px | WU4 (panel), WU7 (check) |
-| A5 human authorship | WU1 (no prose generation) |
-| Done-when 1-14 | §4 below |
+| US1 / US2a / US2b | WU4 (the control and its teaching lines) |
+| §1 control, panel, hover/click/focus | WU4 |
+| §2 screenshot path | WU3, WU5, WU6 |
+| §3 recording path, §3.3 Save **and Discard**, §3.4 video sentence | WU2, WU6 |
+| §4 compose screen, all four actions | WU6 |
+| §4a two-button handoff | WU1 (URL), WU6 (buttons) |
+| §5 redaction + annotation, distinctness, Remove all, pixel destruction | WU1 (model), WU5 (canvas) |
+| §6 closed fact set, including browser **and OS family** | WU1 (pure), WU6 (gathering) |
+| A1 keyboard | WU1, WU4, WU5, WU7 |
+| A2 no implicit capture or transmission | WU7 (T-R3), WU6 |
+| A3 public-means-public, and the word rule | WU6 |
+| A4 layout at 390 px | WU4, WU6, WU7 |
+| A5 human authorship | WU1 |
+| Done-when 1-14 | §4 |
 
 ---
 
 ## WU1 — `core/bugreport/`: the pure half
 
-**Files** (all new): `core/bugreport/report.ts`, `report.test.ts`, `marks.ts`,
-`marks.test.ts`, `limits.ts`, `limits.test.ts`.
+**Files** (new): `report.ts`, `report.test.ts`, `marks.ts`, `marks.test.ts`,
+`limits.ts`, `limits.test.ts`, `userAgent.ts`, `userAgent.test.ts`.
 
-No DOM, no React, no `ports`. Node test group, `testTimeout: 1000`.
+No DOM, no React, no `ports`, no `navigator`. Node group, `testTimeout: 1000`.
 
 ### `report.ts`
 
@@ -106,7 +124,7 @@ export type BugFacts = {
   sessionId: string | null
   at: number
   failure: { code: string; sentence: string } | null
-  browser: { name: string; major: string } | null
+  browser: { name: string; major: string; os: string } | null
   capture: { kind: 'still' | 'video'; ms?: number; bytes?: number } | null
 }
 
@@ -114,29 +132,40 @@ export function bugReport(f: BugFacts, summary: string, comment: string): BugRep
 export type BugReport = { rows: [string, string][]; title: string; text: string; leftOut: string }
 ```
 
-`rows` is built from a **closed literal list**, exactly as `setupReport` does
-(`core/setup/report.ts:71-89`): each entry is pushed only when non-null, and
-there is no loop over object keys. A field that is not in the literal cannot
-appear.
+`rows` is a **closed literal list**, as `setupReport` does
+(`core/setup/report.ts:75-86`): entries pushed only when non-null, no key loop.
+
+**Note the corrected shape:** `browser` now carries `os`, because §6 requires
+"Browser **and OS family** … name + major version only". Round 1 caught that the
+first draft dropped it.
 
 `title`: the trimmed summary, or `'A problem with Seal Harness'` when empty.
-Never generated prose.
 
-**RED** — `report.test.ts`, and the negative assertions are the point:
+**RED** (`report.test.ts`):
 
-1. `version` null → no version row, and `text` has no `Version:` line.
-2. All seven fields non-null → exactly seven rows, in the declared order.
-3. **T-R4a**: `text` does not contain the string `'session title'` and does not
-   contain a title passed nowhere — this is really an absence test, so instead
-   assert: given a `BugFacts` built from an object that *has* a `title` and a
-   `url` property, `JSON.stringify` of the result never contains them. (Type
-   excess-property checking does the rest; the test pins the runtime shape.)
+1. `version` null → no version row.
+2. All fields non-null → one row per §6 field, in declared order, and the browser
+   row reads e.g. `Firefox 121 on macOS`.
+3. **T-R4a**: build facts from an object carrying extra `title` and `url`
+   properties; `JSON.stringify(report)` never contains either value.
 4. **T-R4b**: `leftOut` names the title, the page address, file paths and the
    transcript.
-5. `summary` with surrounding whitespace becomes the trimmed title; empty
-   summary becomes the fallback; a 300-character summary is **not** truncated
-   here (that is `limits.ts`'s job, and doing it twice is how the two disagree).
-6. `comment` appears after the rows, separated by a blank line.
+5. `summary` trimmed → title; empty → fallback; a 300-char summary is **not**
+   truncated here (`limits.ts` owns that; doing it twice is how they disagree).
+6. `comment` follows the rows after a blank line.
+
+### `userAgent.ts` — the reducer §6 needs, made pure
+
+```ts
+/** Reduced to a family name and a major version, plus an OS family. Anything
+ *  unrecognised is null rather than the raw string. */
+export function reduceUserAgent(ua: string): { name: string; major: string; os: string } | null
+```
+
+Pure `string → value`, so it is Node-testable and `report.ts` never touches
+`navigator`. **RED**: Chromium, Firefox, Safari/WebKit and an iPhone UA each
+reduce to the expected family + major + OS; an unrecognised string → `null`; a
+version with no major → `major: '0'`; the output never contains the full UA.
 
 ### `marks.ts`
 
@@ -144,32 +173,31 @@ Never generated prose.
 export type Mark =
   | { kind: 'redact'; x: number; y: number; w: number; h: number }
   | { kind: 'arrow'; x: number; y: number; tx: number; ty: number }
-
-/** A point in 0..1 of the image. */
 export type Point = { x: number; y: number }
 
 export function clamp(p: Point): Point
 export function nudge(p: Point, dx: number, dy: number, coarse: boolean, size: { w: number; h: number }): Point
-export function normalise(a: Point, b: Point): { x: number; y: number; w: number; h: number }
+export function normalise(a: Point, b: Point): { x: number; y: number; w: number; h: number } | null
 export function addMark(list: Mark[], m: Mark): Mark[]
 export function undo(list: Mark[]): Mark[]
+export function clear(): Mark[]
 ```
 
-Everything is normalised coordinates. `normalise` handles a drag from any corner
-(the second point may be up and to the left), and a zero-area box is rejected so
-a stray `Enter` does not add an invisible mark.
+All normalised 0..1. `normalise` handles a drag from any corner and returns
+`null` for a zero-area box, so a stray `Enter` adds nothing.
 
-`nudge` moves by a step expressed in **image pixels** and converted using `size`,
-so a 1-pixel move is 1 image pixel at any zoom.
+**`clear()` exists because §5 requires "Remove all", twice**
+(`requirements:223,232`) — round 1's blocking finding 6.
 
-**RED**: a drag from bottom-right to top-left yields a positive `w`/`h`; `clamp`
-pins 0..1; `nudge` with `coarse` moves 10 image px and fine moves 1; `undo` on an
-empty list returns the same list; a zero-area `normalise` is rejected.
+**RED**: reversed drag yields positive `w`/`h`; zero-area → `null`; `clamp` pins
+0..1; `nudge` moves 1 image px fine and 10 coarse; `undo` on empty is identity;
+`clear` on any list is empty.
 
 ### `limits.ts`
 
 ```ts
 export const URL_BUDGET = 7000
+export const SUMMARY_MAX = 120
 export type UrlOutcome =
   | { ok: true; href: string; truncated: null }
   | { ok: true; href: string; truncated: { dropped: 'comment' | 'details' } }
@@ -179,76 +207,58 @@ export function blankIssueUrl(repo: string, r: BugReport, budget?: number): UrlO
 export function formUrl(repo: string): string
 ```
 
-**RED**:
+**RED**: under budget with `truncated: null`; over budget truncates the comment on
+a word boundary with the marker and `dropped:'comment'`; still over drops the
+details section with `dropped:'details'`; a pathologically long summary is capped
+at `SUMMARY_MAX` with no marker; still over → `{ok:false}`; **for every `ok:true`
+case the unt truncated comment is still recoverable from `r.text`** (the invariant
+that makes truncation safe, asserted not assumed); `formUrl` carries
+`template=bug_report.yml` and **no `title=`/`body=`** (Done-when 10);
+`encodeURIComponent` survives `&`, `#`, `+`, newlines and non-ASCII.
 
-1. A small report produces a URL under budget with `truncated: null`, containing
-   `title=` and `body=`, both percent-encoded.
-2. A long comment truncates on a word boundary, sets `truncated.dropped ===
-   'comment'`, and appends the fixed marker.
-3. A comment that still overflows after truncation drops the details section and
-   sets `'details'`.
-4. A pathologically long summary — summary is **truncated last**, and the title
-   is capped at `SUMMARY_MAX = 120` characters with no marker (a title with
-   "[cut here]" is worse than a short one).
-5. Over budget even after everything → `{ ok: false, why: 'too-long' }`.
-6. **The full text is never lost**: for every case above that returns `ok: true`,
-   the *unt truncated* comment is recoverable from `r.text` — asserted by
-   checking `r.text` still contains the original comment. This is the invariant
-   that makes truncation safe, and it is asserted rather than assumed.
-7. `formUrl` contains `template=bug_report.yml` and **no `body=` and no
-   `title=`** (Done-when 10).
-8. `encodeURIComponent` handles `&`, `#`, `+`, newlines and non-ASCII in the
-   comment without breaking the query.
-
-**DoD**: all three test files pass in Node with no DOM; `tsc` clean; the four
-files contain no `window`, `document`, `navigator`, `setTimeout`,
-`requestAnimationFrame` or `Date.now`.
+**DoD**: all four test files green in Node; `tsc` clean; no `window`, `document`,
+`navigator`, `setTimeout`, `requestAnimationFrame` or `Date.now` in any of the
+eight files.
 
 ---
 
 ## WU2 — the cap: 120 s and a visible countdown
 
-The only unit that touches a shipped file. It is first because it is independent
-of everything else and it is the one requirement that changes an existing
-constant with existing tests.
-
 **Files**: `core/recording/recorder.ts` (two constants),
-`core/recording/recorder.test.ts` (the cap cases),
-`ui/recording/RecorderButton.tsx` (the countdown), a new view test.
+`core/recording/recorder.test.ts`, `ui/recording/RecorderButton.tsx`, a new view
+test.
 
 ```ts
 export const MAX_RECORDING_MS = 120_000
-/** The final stretch, counted down visibly. */
 export const COUNTDOWN_MS = 15_000
 ```
 
-**RED**:
+**RED** — corrected, because the first draft's two steps were no-ops
+(`recorder.test.ts:2` already imports the constant and `:76-118` already use it;
+`recorder.ts:147` already clamps with it):
 
-1. `recorder.test.ts` — the four existing cap cases (`:76-118`) move from
-   `60_000` to `MAX_RECORDING_MS` and keep passing. **Do not hardcode 120_000 in
-   the tests**; the original bug this prevents is a test that agrees with a
-   constant it duplicates.
-2. New: `elapsedMs` is clamped to `MAX_RECORDING_MS` exactly, not `60_000`.
-3. View: `RecorderButton` shows `-0:15` … `-0:01` when `MAX_RECORDING_MS -
-   elapsedMs <= COUNTDOWN_MS`, and the plain `mm:ss` figure before that.
-4. View: the countdown element is **still `aria-hidden`**, and the number of
-   `role="status"` announcements over a 120-second fake run is **three** (start,
-   first countdown tick, stop) — not 120. This is the regression the design §4
-   decision exists to prevent, and it needs a test because the easiest
-   implementation is to announce the timer.
+1. The four existing cap cases pass **unchanged** with the new constant — proof
+   the tests were written against the constant, not a literal. No edit to them.
+2. New: a recording that runs to the cap settles with `ms === MAX_RECORDING_MS`,
+   driven by the fake clock, in under 50 ms of real time (never wait 2 minutes).
+3. View: `-0:15` … `-0:01` appears when `MAX_RECORDING_MS - elapsedMs <=
+   COUNTDOWN_MS`, and the plain `mm:ss` figure before that.
+4. View: the countdown element is **still `aria-hidden`**, and over a 120-second
+   fake run there are **three** `role="status"` announcements — start, first
+   countdown tick, stop — not 120.
 
-**GREEN**: two constants; the countdown derived in render from
-`MAX_RECORDING_MS - elapsedMs`; a `countdownNote()` pure helper in the view's own
-module if the threshold logic needs more than one condition.
+**GREEN**: two constants; the countdown derived in render. `RecorderButton`
+gains the live region the first draft assumed existed: it does not
+(`RecorderButton.tsx:42-50` renders the timer `aria-hidden` with no status role,
+and `note()` returns `null` for `recording`, `recorder.ts:70-76`). The markup is
+one `role="status"` span whose text changes at start, at the first countdown tick
+and at stop — **not** per second.
 
-**Rejected in the design, do not re-open**: a `countdown` boolean in
-`RecorderState`.
+**Rejected (design, do not re-open)**: a `countdown` boolean in `RecorderState`.
 
-**DoD**: `recorder.test.ts` green with the new constant; the three-announcement
-test passes; `43-recording.spec.ts`'s existing timer assertions
-(`time[data-clock]` reads `00:00` then changes) still pass unmodified — if they
-do not, the countdown changed the element the test reads and the element must be
-kept separate.
+**DoD**: existing cap cases green untouched; the three-announcement test green;
+`43-recording.spec.ts`'s `time[data-clock]` assertions still pass unmodified — if
+they fail, the countdown took over the element the test reads and must use its own.
 
 ---
 
@@ -264,21 +274,17 @@ kept separate.
 export function refusal(name: string | undefined): StartRefusal
 ```
 
-One function, extracted from `recordingDevice.ts:52-54`'s inline ternary, so the
-two devices cannot disagree about which browser errors mean "you dismissed it".
-`recordingDevice.ts` then imports it — a **two-line edit to a shipped file**, and
-the only one.
+Extracted from `recordingDevice.ts:49-51`'s inline ternary so the two devices
+cannot disagree about which errors mean "you dismissed it". `recordingDevice.ts`
+then imports it — a **two-line edit to a shipped file**, and the only one.
 
-**RED**: `NotAllowedError` and `AbortError` → `'dismissed'`; `NotReadableError`,
+**RED**: `NotAllowedError`, `AbortError` → `'dismissed'`; `NotReadableError`,
 `InvalidStateError`, `TypeError`, `undefined` → `'failed'`.
 
 ### `screenshotDevice.ts`
 
 ```ts
 export const FRAME_DEADLINE_MS = 2000
-export const MAX_STILL_BYTES = 8_000_000
-export const STILL_TYPES: readonly ['image/png']
-
 export interface StillDevice {
   support(): RecordingSupport
   grab(): Promise<{ bitmap: ImageBitmap; width: number; height: number }>
@@ -286,28 +292,35 @@ export interface StillDevice {
 export const browserStill: StillDevice
 ```
 
-**RED** (browser project, real Chromium + WebKit, `canvas.captureStream()`
-stubbed in for `getDisplayMedia` as `43-recording.spec.ts` already does):
+**No `MAX_STILL_BYTES` and no downscaling** — §0.2. An oversize still is handled
+in WU6 by telling the person, not by editing the PNG.
 
-1. `support()` is `'ok'` with the APIs present; `'insecure'` when
-   `isSecureContext` is false; `'unsupported'` when `getDisplayMedia` is absent.
+**RED** (browser project, Chromium + WebKit, `canvas.captureStream()` stubbed in
+for `getDisplayMedia` exactly as `43-recording.spec.ts:17-34` does):
+
+1. `support()` is `'ok'` with the APIs present; `'unsupported'` when
+   `getDisplayMedia` is absent; `'unsupported'` when **`createImageBitmap`** is
+   absent while `getDisplayMedia` is present — the per-device distinction the
+   design relies on (§3.2) and the first draft omitted. `'insecure'` is asserted
+   with a `Object.defineProperty` stub on `isSecureContext`, because the existing
+   precedent deliberately only asserts it *never* says insecure on localhost
+   (`recordingDevice.browser.test.tsx:108-112`).
 2. `grab()` returns a bitmap whose `width`/`height` equal the source canvas's.
-3. **Every track is stopped on success** — assert via the stub's
-   `getTracks().every(t => t.readyState === 'ended')`.
-4. **Every track is stopped when the frame never arrives** — a stream whose video
-   track never produces a frame hits `FRAME_DEADLINE_MS` and throws `'failed'`,
-   and the tracks are still stopped. This is the leak the design calls out.
+3. **Every track is stopped on success** — `getTracks().every(t => t.readyState
+   === 'ended')`.
+4. **Every track is stopped when no frame ever arrives** — the deadline path.
+   This is the leak the design calls out.
 5. A rejected `getDisplayMedia` throws `'dismissed'` and creates no tracks.
 
-**GREEN**: `getDisplayMedia({video: true, audio: false})` → detached `<video>` →
+**GREEN**: `getDisplayMedia({video:true, audio:false})` → detached `<video>` →
 `play()` → wait for `videoWidth > 0 && readyState >= 2` on `requestAnimationFrame`
-with a `FRAME_DEADLINE_MS` deadline → `drawImage` into an offscreen canvas →
-`createImageBitmap` → `stopTracks` in a `finally`.
+with a `FRAME_DEADLINE_MS` deadline → offscreen canvas → `createImageBitmap` →
+`stopTracks` in a `finally`.
 
-**Rejected in the design, do not re-open**: `ImageCapture.grabFrame()`,
-`preferCurrentTab`, grabbing the first `MediaRecorder` chunk.
+**Rejected (design)**: `ImageCapture.grabFrame()`, `preferCurrentTab`, grabbing
+the first `MediaRecorder` chunk.
 
-**DoD**: 5 assertions in both browsers; `grab()` is never called by anything yet.
+**DoD**: 5 assertions in both browsers.
 
 ---
 
@@ -315,14 +328,51 @@ with a `FRAME_DEADLINE_MS` deadline → `drawImage` into an offscreen canvas →
 
 **Files**: `ui/capture/CaptureControl.tsx` (new), `CaptureControl.test.tsx` (new),
 `ui/capture/CapturePanel.tsx` (new), `CapturePanel.test.tsx` (new),
-`ui/capture/context.tsx` (new — the `CaptureSession` store),
-`ui/shell/TopBar.tsx` (swap one component),
-`ui/recording/RecorderButton.tsx` (becomes the recording *item*: export a
-`startRecording` action and the recording indicator, delete the entry button),
-`ui/shell/TopBar.test.tsx` (4 lookups + the adjacency test),
-`ui/recording/RecorderButton.test.tsx` (**10 lookups; keep the 6 state-machine
-tests by driving the recorder directly rather than through the entry button**),
-`src/styles/app.css` (`.cap`, `.cap-panel`).
+`ui/recording/context.tsx` (**edited** — `RecorderEnv` gains `supports` and
+`still`), `ui/shell/TopBar.tsx`, `ui/recording/RecorderButton.tsx`,
+`ui/shell/TopBar.test.tsx`, `ui/recording/RecorderButton.test.tsx`,
+`src/styles/app.css`.
+
+### The seam, fixed
+
+Round 1's blocking finding 4: the panel must show per-item availability, and
+neither `Recorder` (`recorder.ts:57-68`, which consults `support()` only inside
+`start()`) nor `RecorderEnv` (`context.tsx:11`) exposes it. And finding 8 of
+Completeness: a `Ports`-keyed `CaptureSession` would make `usePorts()` throw for
+all nine tests in `TopBar.test.tsx:25-27`, which renders **without a
+`PortsProvider`** (`bind/core.tsx:11-15`).
+
+**Fix — one change that solves both:**
+
+```ts
+export type RecorderEnv = {
+  recorder: Recorder
+  address: string
+  /** What each capture path can do here, resolved by the provider, not by Ports. */
+  supports: { video: RecordingSupport; still: RecordingSupport }
+  /** The still capture in flight or shown; null when there is none. */
+  still: Store<StillState> | null
+}
+```
+
+`RecorderProvider` (which *does* have `usePorts`) resolves both supports and
+creates the still store. `InjectedRecorderProvider` **defaults** them —
+`supports: { video: 'ok', still: 'ok' }, still: null` — so **`TopBar.test.tsx`
+keeps working with no new provider and no `PortsProvider`.** That is the whole
+point of putting the seam on the existing injected context rather than inventing
+a second one.
+
+```ts
+export type StillState =
+  | { s: 'idle' }
+  | { s: 'grabbing' }
+  | { s: 'still'; bitmap: ImageBitmap; marks: Mark[] }
+  | { s: 'failed'; why: StartRefusal }
+```
+
+**A second press while `grabbing` is a no-op** (`start()`'s guard at
+`recorder.ts:174` is the precedent); while `still` is open, the panel is not
+reachable because the compose screen is modal. WU6 test 18 asserts it.
 
 ### Structure
 
@@ -339,159 +389,208 @@ tests by driving the recorder directly rather than through the entry button**),
 </div>
 ```
 
-**The recording indicator replaces the panel entirely, as today.** Frozen
-requirement §3 says the dot, the timer and Stop appear while recording; the panel
-must not be reachable then. This keeps `43-recording.spec.ts`'s `'Recording.'` and
-`'Stop recording'` assertions and the focus-moves-to-Stop test working unchanged.
+**No `aria-label`** (§0 of the design's revision): the accessible name is exactly
+the visible text, glyph and chevron `aria-hidden`. The recording indicator
+replaces the panel entirely, as today, so the frozen recording requirements keep
+holding.
 
-**RED**:
+### RED
 
-1. The control's accessible name is exactly `'Something wrong?'` — no
-   `aria-label` override (revision 0.2), so `getByRole('button', { name:
-   'Something wrong?' })` finds it and a regex `^Something wrong\?$` confirms no
-   extra words.
+1. Accessible name is exactly `'Something wrong?'` — `getByRole('button', { name:
+   'Something wrong?' })` finds it, and a `^…$` regex confirms no extra words.
 2. `aria-haspopup="true"`, `aria-expanded` false then true.
-3. Opens on **pointer enter** with `pointerType: 'mouse'`; does **not** open on
-   enter with `pointerType: 'touch'` (the tap-open-then-close bug).
-4. Opens on **click** when closed; a click never closes an open panel.
-5. Opens on **focus** (Tab to it) and the panel's items are then reachable by
-   Tab.
-6. Escape closes and returns focus to the button, and **the panel does not
-   reopen from the focus it just restored** (the `afterEscape` latch).
+3. Opens on pointer enter with `pointerType:'mouse'`; **not** with `'touch'`.
+4. Opens on click when closed; a click never closes an open panel.
+5. Opens on focus, and the panel's items are then reachable by Tab.
+6. Escape closes, returns focus, and the panel does not reopen from the focus it
+   restored (`afterEscape`).
 7. An outside `pointerdown` closes it.
-8. The two teaching sentences appear **verbatim** (D7): asserted as literal
-   strings, one test each, so a copy edit fails a test rather than shipping.
-9. Both items present; with `support() === 'unsupported'` for video and `'ok'`
-   for still, the video item is `disabled` **with its reason in text** and the
-   still item is enabled.
-10. Neither supported → both disabled, and `.rec-note` is not rendered by the
-    panel (it is `CaptureFlow`'s, WU6) but `CapturePanel` does not pretend.
-11. At 390 px, no descendant of `.cap-panel` has
-    `getBoundingClientRect().right > clientWidth` — the panel's own assertion,
-    in a jsdom-level approximation here and for real in WU7.
+8. **The two teaching sentences appear verbatim**, one literal assertion each
+   (D7) — so a copy edit fails a test rather than shipping.
+9. `supports.video === 'unsupported'`, `supports.still === 'ok'` → the video item
+   is `disabled` **with its reason in text**, the still item is enabled.
+10. Both unsupported → both disabled, with the reason stated.
+11. At 390 px no `.cap-panel` descendant exceeds `clientWidth` (approximated in
+    jsdom; proven in WU7).
 
-**GREEN**: adopt `SessionMarkMenu`'s structure exactly —
-`pointerType === 'mouse'` gate, `onFocus`/`onBlur`, `afterEscape` latch,
-outside-`pointerdown` listener, `role="group"`, Escape restores focus. **No close
-delay** (design §7.1 correction). Wide layout: `position: absolute; top: 100%;
-right: 0` against a `position: relative` wrapper. Narrow: `position: fixed;
-left: 8px; right: 8px`.
+### `RecorderButton.test.tsx` — move, do not delete
 
-### The `RecorderButton.test.tsx` problem, and how to keep the coverage
-
-Ten of its occurrences are the entry button. Six of its tests are about the state
-machine's *view* (Stop replaces the button, focus moves, `00:03`, the name never
-changes while recording, Stop ends it). Those are still true and still valuable;
-they should be rewritten to drive `createRecorder` directly and render
-`<RecordingIndicator/>`, rather than deleted with the button. **Deleting them
-would silently drop the `aria-hidden` timer coverage that WU2 relies on.**
+Ten of its occurrences are the entry button, but six test *recording* behaviour
+that survives: Stop replaces the button, focus moves to Stop, `00:03`, the name
+never changes while recording, Stop ends it, the picker is held. **They must be
+rewritten to drive `createRecorder` directly and render `<RecordingIndicator/>`.**
+Deleting them would drop the only coverage of the `aria-hidden` timer that WU2's
+three-announcement rule depends on.
 
 ### Adjacency test
 
-`TopBar.test.tsx:79`'s `record.nextElementSibling` must become an assertion on
-the `.cap` wrapper, with a comment saying why the wrapper — and not the button
-inside it — is the thing that sits in the row.
+`TopBar.test.tsx:79`'s `record.nextElementSibling` becomes an assertion on the
+`.cap` wrapper, with a comment saying why the wrapper — not the button inside it —
+is the thing in the row.
 
-**DoD**: 11 red assertions green; the six rewritten state tests green; `TopBar`
-renders the control in both layouts; `tsc` clean.
+**DoD**: 11 red assertions green; the six moved state tests green; `TopBar`
+renders the control in both layouts with **no new provider**; `tsc` clean.
 
 ---
 
 ## WU5 — the marks canvas
 
-**Files**: `ui/capture/MarksCanvas.tsx` (new), `MarksCanvas.test.tsx` (new, jsdom
-for structure), `MarksCanvas.browser.test.tsx` (new — the real assertions).
+**Files**: `ui/capture/MarksCanvas.tsx` (new), `MarksCanvas.test.tsx` (new,
+jsdom, structure only), `MarksCanvas.browser.test.tsx` (new).
 
-**Pointer events only** — `onPointerDown`/`onPointerMove`/`onPointerUp`. `onClick`
-on a `<canvas>` fails `no-static-element-interactions` (see 0.3).
+**Pointer events only** — `onPointerDown/Move/Up`; `onClick` on a `<canvas>` fails
+`no-static-element-interactions` (§0.4).
 
-**RED** (browser project, because jsdom has no real canvas):
+### The pixel proof, split in two (round 1's finding 2)
 
-1. **T-R1** — a redaction over a region: export, decode the PNG with `pngjs`
-   (already a devDependency), and assert the pixels in that region are exactly
-   `#000000` **and** that the pixel underneath is no longer the source colour.
-   Asserting "a rectangle exists in the model" is the bug this test exists to
-   catch.
-2. **T-R2** — an annotation plus a redaction: the decoded PNG contains the
-   mark's colour **and** the black region.
-3. Export is `image/png` and its dimensions equal the source's.
+`pngjs` cannot be imported here. But this unit does not need it:
+
+- **`MarksCanvas.browser.test.tsx` asserts `ctx.getImageData`** on the rendered
+  canvas. Reading the composited pixels directly proves the canvas content is
+  opaque black — which is exactly what a canvas bug would break — with no Node
+  library and no export.
+- **`e2e/44-capture-report.spec.ts` asserts the *downloaded* PNG** with `pngjs`,
+  where the harness already decodes downloads. That proves the export path.
+
+Neither claim is deferred. The design's §9 T-R1/T-R2 are split accordingly.
+
+### RED (browser project)
+
+1. **T-R1a**: after drawing a redaction over a region, `getImageData` in that
+   region is `255,0,0,255`… i.e. **fully opaque `#000000`**, and a pixel
+   immediately outside it is still the source colour.
+2. **T-R2a**: an arrow plus a redaction → the region is black **and** the arrow's
+   colour is present somewhere in the data.
+3. Canvas backing store dimensions equal the source bitmap's.
 4. Undo removes the last mark and the redraw shows the underlying pixel again.
 5. A drag from any corner yields a positive-area box on screen.
-6. **Keyboard**: focus the canvas, `2` selects the arrow tool, arrows move the
-   crosshair, `Enter` twice commits, `Backspace` undoes. Asserted on the model,
-   plus on a live region's text changing at most 4 times per second.
-7. `bitmap.close()` is called on unmount — asserted with a spied bitmap.
-8. Rendering the canvas twice with two different bitmaps does not accumulate
-   (design risk 3).
+6. **Keyboard**: focus, `2` selects the arrow tool, arrows move the crosshair,
+   `Enter` twice commits, `Backspace` undoes. Model asserted; the live region's
+   text changes at most 4× per second.
+7. The bitmap is `close()`d on unmount (spied bitmap).
+8. Two different bitmaps in sequence do not accumulate.
+9. **"Remove all"** clears every mark, both kinds, in one action, and the canvas
+   redraws to the unmarked image.
+10. **Distinctness** (Done-when 8's first half): redaction is the **first** tool in
+    DOM order; the two tools are different elements with different accessible
+    names; the fixed sentence **"Black boxes hide. Arrows only point."** is
+    rendered, and is *not* inside the annotation tool's control.
+11. A `null` bitmap (a still that failed) renders an empty state, not a throw.
 
-**GREEN**: the canvas's backing store is `bitmap.width × bitmap.height`; every
-paint is `drawImage(bitmap)` then marks; export is `toBlob` **of that canvas**.
-Marks are painted with `fillStyle '#000'` and **no** `globalAlpha`. The annotation
-colour is one constant.
+### GREEN
 
-**DoD**: 8 assertions in both browsers; no `onClick` on the canvas; `grep` for
-`globalAlpha` in the file returns nothing.
+Backing store `bitmap.width × bitmap.height`; every paint is
+`drawImage(bitmap)` then marks; export is `toBlob` **of that canvas**. Redactions
+use `fillStyle '#000'` and **no `globalAlpha`**. One annotation colour, one width
+scaled to the long edge.
+
+**DoD**: 11 assertions in both browsers; `grep globalAlpha` in the file returns
+nothing; no `onClick` on the canvas.
 
 ---
 
-## WU6 — the compose screen and the handoff
+## WU6 — the compose screen, the facts, and the handoff
 
 **Files**: `ui/capture/ComposeScreen.tsx` (new), `ComposeScreen.test.tsx` (new),
-`ui/capture/CaptureFlow.tsx` (new — replaces `TopBar`'s preview decision),
-`ui/shell/TopBar.tsx` (second swap), `ui/capture/context.tsx` (store wiring).
+`ui/capture/CaptureFlow.tsx` (new), `ui/capture/facts.ts` (new — **the assembler
+round 1 found missing**), `facts.test.ts` (new), `ui/shell/TopBar.tsx`.
 
-### Layout order (design §5.2)
+### `facts.ts` — nobody built the §6 facts
 
-`<h2>Report a problem</h2>` → public warning → capture → tools → summary →
-comment → details `<details>` → actions.
+§6 names its sources and round 1 correctly found no unit owned assembling them.
+This is that unit, and it is the only place in the feature that reads `navigator`:
 
-**RED**:
+```ts
+export function gatherFacts(input: {
+  version: BuildInfo | null      // getVersion, as ReportDialog does
+  page: PageName                 // the route, name only — never the query
+  sessionId: string | null
+  at: number                     // ports.clock.now()
+  failure: { code: string; sentence: string } | null
+  capture: { kind: 'still' | 'video'; ms?: number; bytes?: number } | null
+  userAgent: string              // passed in, so the test needs no browser
+}): BugFacts
+```
 
-1. **T-R7 (Done-when 7)**: the public warning's text is rendered, and it is
-   **not** inside the `<details>` element — asserted by
-   `expect(details).not.toContainElement(warning)`. Also asserted to come before
-   the summary input in DOM order.
-2. The security-contact link's `href` equals the URL in
-   `ISSUE_TEMPLATE/config.yml` (read from the file at test time, so the two
-   cannot drift).
-3. **Summary and comment start empty**; nothing is prefilled.
-4. The `<details>` summary states the number of facts; opened, it shows exactly
-   the rows in `report.rows`.
-5. **Done-when 6**: the report text contains none of: a session title, a `?`
-   query, a `/` -prefixed path, the raw user agent. One assertion per exclusion,
-   against `report.text` **and** against the URL built for the handoff.
-6. Save writes a file (still: `seal-screenshot-*.png`; video:
-   `seal-recording-*.webm`), and the dialog stays open (Save is not Close).
+It calls `versionText()` (`core/setup/report.ts:21`), `utc()` (`:14`) and
+`reduceUserAgent()` (WU1), and passes the route's **page name only**. It is the
+single place where a leak like the session title or the URL query could be
+introduced, so it is also the single place a test guards.
+
+**RED** (`facts.test.ts`, jsdom): a route of `{page:'files'}` with a host path in
+the query yields `page: 'files'` and nothing containing `/home/`; a session route
+yields its id; `versionText` is used (stubbed `BuildInfo` → the expected string);
+`utc` is used; an unrecognised UA yields `browser: null`; a capture with no ms
+yields no length row.
+
+### Layout order (§5.2)
+
+`<h2>Report a problem</h2>` → public warning → capture → tools (still only) →
+summary → comment → details `<details>` → actions.
+
+**Actions, all four from §4 (`requirements:169`)**: **Copy summary and comment**,
+**Copy image** (still only), **Save PNG / Save video**, and the two handoff
+buttons. Plus **Discard** (§3.3, Done-when 4).
+
+### RED
+
+1. **T-R7 (Done-when 7)**: the public warning renders, is **not** inside the
+   `<details>`, and precedes the summary input in DOM order.
+2. The security-contact link's `href` equals the URL read from
+   `.github/ISSUE_TEMPLATE/config.yml` at test time, so the two cannot drift.
+3. Summary and comment start empty; nothing prefilled.
+4. The `<details>` summary states the count; opened, it shows exactly
+   `report.rows`.
+5. **Done-when 6, both directions**: `report.text` contains **no** session title,
+   `?` query, `/`-prefixed path or raw UA; **and** contains every §6 row that
+   `gatherFacts` produced — the positive half round 1 found missing.
+6. Save writes a file (still `seal-screenshot-*.png`, video
+   `seal-recording-*.webm`) and the dialog stays open.
 7. Copy image is present only for a still.
-8. The primary handoff **copies first, then navigates** — asserted by ordering:
-   the clipboard write is called before `open`.
-9. When the clipboard is refused, an inline textarea appears with the full text
-   and the handoff button still works.
-10. Escape with text or marks present **asks** before closing; with neither, it
-    closes.
-11. Focus lands on the summary field on open.
-12. `CaptureFlow`: `ready` + bytes → `ComposeScreen`; `ready` + `bytes === null` →
-    `RecordingPreview` (unchanged); otherwise → `RecorderNote`.
+8. **Copy summary and comment** is a standalone action that writes the text and
+   does **not** navigate (round 1's blocking finding 10).
+9. The primary handoff copies **before** navigating — asserted by call order.
+10. Clipboard refused → inline textarea with the full text, and the handoff still
+    works (reusing `ReportDialog`'s `copy === 'refused'` treatment).
+11. Escape with text or marks present asks first; with neither, it closes.
+12. Focus lands on the summary field on open.
+13. **Discard** is present in the compose screen, is not the focused default, and
+    on press drops the capture without saving (§3.3, Done-when 4).
+14. **The fixed video sentence** renders for a video and is absent for a still:
+    "A video cannot be redacted" (§3.4).
+15. Redaction appears before annotation in DOM order and the "Black boxes hide."
+    sentence is present — the screen-level half of Done-when 8.
+16. `gatherFacts` output appears in the details card (§6 end to end).
+17. `CaptureFlow`: `ready` + bytes → `ComposeScreen`; `ready` + `bytes === null` →
+    `RecordingPreview`; otherwise → `RecorderNote`.
+18. A second press of the still item while `grabbing` starts nothing.
+19. `blankIssueUrl` returning `{ok:false}` degrades the primary button to
+    **Copy only** with the reason shown, and does not navigate (design §6.3).
+20. An oversize still (over 10 MB) is **reported and not edited** — the person is
+    told to re-take; the PNG is unchanged (§0.2).
+21. **A3's word rule**: no user-visible string in the compose screen uses
+    "upload" in a way implying the app does it — asserted by scanning the
+    rendered text for `upload`/`Upload` and requiring only the negative form.
 
-**GREEN**: the dialog in `.scrim`/`.dialog`; `width: 720, maxWidth: 100%`; the
-capture pane `max-height: 40vh`; `MAX_STILL_BYTES` downscaling once with a notice;
-the two handoff buttons built from `blankIssueUrl`/`formUrl` with
-`repo = 'seal-harness/seal-harness'`; the clipboard-refused path reusing
-`ReportDialog`'s treatment.
+**GREEN**: the dialog in `.scrim`/`.dialog`, `width: 720, maxWidth: 100%`, capture
+pane `max-height: 40vh`; the two handoff buttons from `blankIssueUrl`/`formUrl`
+with `repo = 'seal-harness/seal-harness'`; the clipboard-refused path reused.
 
-**DoD**: 12 assertions green; `tsc` clean; the compose screen imports
-`blankIssueUrl`/`formUrl` from core and makes no request of its own.
+**DoD**: 21 assertions green; `tsc` clean; the compose screen makes no request of
+its own.
 
 ---
 
-## WU7 — lint, e2e, styles, and the checks only e2e can make
+## WU7 — lint, e2e, styles
 
 **Files**: `frontend/oxlint.config.ts` (three patterns),
-`lint-fixtures/src/core/bugreport/**` (new), `lint-fixtures/src/ui/capture/**`
-(new), `lint-fixtures/src/ui/platform/screenshotDevice.ts` (new),
-`scripts/lint-selftest.mjs` (new expectations), `e2e/44-capture-report.spec.ts`
-(new), `e2e/43-recording.spec.ts` (8 lookups), `frontend/src/styles/app.css`
-(final `.cap`/`.cap-panel`/`.compose` rules).
+`frontend/lint-fixtures/src/core/bugreport/**` (new),
+`frontend/lint-fixtures/src/ui/capture/**` (new),
+`frontend/lint-fixtures/src/ui/platform/screenshotDevice.ts` (new),
+**`frontend/scripts/lint/selftest.mjs`** (new expectations — *this is the
+gate-wired path*, `package.json:10`), **`frontend/e2e/net.ts`** (new — the
+extracted `watchNetwork`), `frontend/e2e/44-capture-report.spec.ts` (new),
+`frontend/e2e/43-recording.spec.ts`, `frontend/src/styles/app.css`.
 
 ### Lint
 
@@ -501,128 +600,126 @@ the two handoff buttons built from `blankIssueUrl`/`formUrl` with
 { files: ['**/src/ui/platform/screenshotDevice.ts'], /* the recordingDevice treatment */ },
 ```
 
-**Do not forget the "did the override lose a rule" check.** Adding a `fetch(` to
-a fixture under `core/bugreport/` must be rejected, then removed. That check is
-what caught `ui/platform/**` letting `fetch` through, and each new pattern needs
-it repeated.
+Repeat the **"did the override lose a rule"** check for each new pattern: add a
+`fetch(` to a fixture, confirm it is rejected, remove it. That check is what
+caught `ui/platform/**` letting `fetch` through.
 
-**RED**: the self-test fails until the three fixtures and their expectations
-exist; it passes when every rule fires.
+### `e2e/net.ts`
+
+`watchNetwork` moves here from `43-recording.spec.ts:36` **verbatim** and is
+exported; `43-recording.spec.ts` imports it. Round 1's finding 3: it cannot be
+imported from a spec, because importing a spec re-registers its `test()` calls.
 
 ### e2e — `44-capture-report.spec.ts`
 
-1. **T-R3 (Done-when 9)**: reuse `43-recording.spec.ts`'s `watchNetwork` and its
-   URL-diff technique. Baseline after boot, then open the panel, take a still,
-   redact, annotate, type, hand off — and assert the added-URL set is empty
-   **excluding the deliberate `github.com` navigation**, which must be asserted
-   to be exactly one navigation to a URL whose path is `/seal-harness/seal-harness/issues/new`.
-   The exclusion is the delicate part: assert the *shape* of the one allowed
-   entry rather than filtering by substring, or the test passes for the wrong
-   reason.
-2. **T-R6 (Done-when 11)**: keyboard only, from `Tab` to the control through to
-   the handoff — including `Enter`/arrows to place a redaction box. No
-   `page.click` anywhere in the test.
-3. **T-R8 (Done-when 10)**: the secondary button opens
-   `?template=bug_report.yml` with no `title` and no `body`.
-4. **T-R7 (Done-when 12)**: at 390, 1100 and 1440 px, open the panel and assert
-   no `.cap-panel *` right edge exceeds `clientWidth`; then repeat with the
-   compose screen open.
-5. **Done-when 13**: on a stubbed insecure context, both items explain themselves
-   and start nothing. (`43-recording.spec.ts` covers the video half today.)
-6. The screenshot path end to end: stub `getDisplayMedia` with a canvas showing
-   **a known colour and a known "secret" region**, redact the region, save, read
-   the downloaded PNG with `pngjs`, and assert the region is black. This is the
-   only test that proves the whole chain in a real browser.
+1. **T-R3 (Done-when 9)**: baseline the URL set after boot, then panel → still →
+   redact → annotate → type → hand off. The added set must be empty **except one
+   navigation whose path is exactly
+   `/seal-harness/seal-harness/issues/new`** — asserted by shape, not by
+   substring filtering, or the test passes for the wrong reason.
+2. **T-R6 (Done-when 11)**: keyboard only, `Tab` to the control through to the
+   handoff, including `Enter`/arrows to place a redaction. No `page.click`.
+3. **T-R8 (Done-when 10)**: the secondary opens `?template=bug_report.yml` with
+   no `title` and no `body`.
+4. **T-R7 (Done-when 12)**: at 390, 1100, 1440 px, panel open, no `.cap-panel *`
+   exceeds `clientWidth`; then the same with the compose screen open.
+5. **Done-when 13**: stubbed insecure context → both items explain themselves and
+   start nothing.
+6. **T-R1b / T-R2b**: the full chain in a real browser — stub `getDisplayMedia`
+   with a canvas showing a known colour and a "secret" region, redact it, save,
+   read the downloaded PNG with `pngjs`, assert the region is black and the arrow
+   colour is present. **This is the export proof WU5 cannot make.**
+
+### `43-recording.spec.ts` — the full cost
+
+8 name lookups, **plus** the four behaviour assertions in §0.3: the heading
+(`:63`, `:90`), `Save` focused (`:67`), `Discard` (`:92`). The recording flow now
+ends in the compose screen, so those are rewritten to the compose screen's
+markup — they are not deleted, because they are the only e2e proof that a real
+`MediaRecorder` produces a downloadable file.
+
+`06-layout.spec.ts:313-331` sweeps `.topbar *` at 390 px and needs **no change**,
+but it must be run and must stay green with the longer label — D6 warns the label
+may need to shorten at that width, and that spec is what decides it.
 
 ### Styles
 
 `.cap { position: relative; display: flex; }`,
 `.cap-panel { position: absolute; top: 100%; right: 0; z-index: 6; … }`,
 `.seal.is-narrow .cap-panel { position: fixed; left: 8px; right: 8px; }`.
-No new colour tokens; reuse `--surface`, `--control`, `--warn`.
+No new colour tokens.
 
-**DoD**: lint self-test proves all rules fire including the three new patterns;
-7 e2e tests green; `npm test` green; `43-recording.spec.ts` green with only its
-8 name lookups changed.
+**DoD**: the lint self-test proves all rules fire including the three new
+patterns; 6 e2e tests in `44-*` green; `43-recording.spec.ts` green with its 8
+lookups **and** 4 behaviour assertions updated; `06-layout.spec.ts` green
+unchanged; `npm test` green.
 
 ---
 
 ## 2. The full-suite gate
 
-Before the PR, on this branch, all of:
-
-- `npm test` — core, ui, and the pinned-deps + lint steps.
+- `npm test` — core, ui, pinned-deps, lint.
 - `npm run test:browser` — Chromium **and** WebKit.
-- `make e2e` — including the new `44-capture-report.spec.ts`.
-- `npm run test:visual` — **cannot run here**: `scene.ts:54` reads
-  `reference/${process.platform}` and only `reference/linux` exists, and the
-  check runs only on Linux in CI. The top bar changes in **every** scene, so this
-  check *will* fail on CI until `differences.md` is regenerated. Treat that as
-  expected output requiring a decision (regenerate and record why, or add an
-  `approved.json` entry with a name and a reason — `approval.ts:21-25`), not as a
-  failure to fix by loosening the gate.
-- `cabal build all && cabal test && hlint` — no Haskell changes, but the gate
-  runs them.
+- `make e2e` — including `44-capture-report.spec.ts`.
+- `npm run test:visual` — **cannot run here**: `e2e/visual/scene.ts:55` reads
+  `reference/${process.platform}` and only `reference/linux` exists. The top bar
+  appears in **every** scene, so this *will* be red on CI until `differences.md`
+  is regenerated. Treat as expected output needing a decision (regenerate, or an
+  `approved.json` entry naming who approved and why — `approval.ts:21-25`), not as
+  a gate to loosen.
+- `cabal build all && cabal test && hlint` — no Haskell changes, but the gate runs them.
 - `make check`.
 
 ---
 
 ## 3. The human gate (Done-when 14)
 
-Not automatable, and not to be claimed by an agent. A person must, in a real
-browser at a real origin:
-
-1. Take a screenshot of a page showing something that **should not be shared**.
-2. Redact it, save it, open the saved PNG, and confirm the region is gone —
-   **not** that the app drew a box.
-3. Record a reproduction with the panel, stop it, and confirm the file plays.
-4. File nothing; just confirm the URL it offers carries the summary and comment.
-
-The PR stays a draft until this is done, per `AGENTS.md`.
+Not automatable, not to be claimed by an agent. In a real browser at a real
+origin: capture a screenshot showing something **that should not be shared**;
+redact it; save; open the saved PNG and confirm the region is **gone** — not that
+a box was drawn. Then record a reproduction, stop it, confirm the file plays. The
+PR stays a draft until this is done, per `AGENTS.md`.
 
 ---
 
 ## 4. Done-when → evidence
 
-| # | Requirement | Evidence |
-|---|---|---|
-| 1 | control in both layouts, hover/click/focus, Escape | WU4 tests 2-7; WU7 §7 |
-| 2 | both paths + teaching lines verbatim | WU4 tests 8, 9 |
-| 3 | redaction changes exported pixels | WU5 T-R1; WU7 §6 end to end |
-| 4 | video reaches compose, Save/Discard | WU6 test 6, 12 |
-| 5 | cap 120 s + countdown, 3 announcements | WU2 |
-| 6 | exactly §6 facts, no title/query/path/UA | WU1 T-R4; WU6 test 5 |
-| 7 | public note visible, contact link | WU6 T-R7 |
-| 8 | tools distinct, both in the file | WU5 T-R2; WU6 test 7 |
-| 9 | no request carries bytes | WU7 T-R3 |
-| 10 | handoff against the real tracker | WU1 test 7; WU7 T-R8 |
-| 11 | keyboard-only | WU5 test 6; WU7 T-R6 |
-| 12 | 390 px with panel open | WU4 test 11; WU7 T-R7 |
-| 13 | `http://` explains, starts nothing | WU7 §5 |
-| 14 | a human did it | §3, by hand |
+| # | Evidence |
+|---|---|
+| 1 | WU4 tests 2-7; WU7 test 4 |
+| 2 | WU4 tests 8-10 (literals) |
+| 3 | WU5 T-R1a; WU7 T-R1b (the exported bytes) |
+| 4 | WU6 tests 6, 13 (Save **and** Discard), 17 |
+| 5 | WU2 tests 1-4 |
+| 6 | WU1 T-R4a/b; WU6 tests 5, 16 (positive and negative) |
+| 7 | WU6 T-R7 (test 1) |
+| 8 | WU5 tests 9, 10; WU6 test 15; WU7 T-R2b |
+| 9 | WU7 T-R3 (test 1) |
+| 10 | WU1 limits test 7; WU7 T-R8 |
+| 11 | WU5 test 6; WU7 T-R6 |
+| 12 | WU4 test 11; WU7 T-R7 |
+| 13 | WU7 test 5 |
+| 14 | §3, by hand |
 
 ---
 
-## 5. Risks during execution
+## 5. Risks
 
-1. **`TopBar.test.tsx`'s adjacency test is the canary.** If it is "fixed" by
-   loosening it rather than by asserting on the wrapper, the intent ("the control
-   is immediately left of Sign out") is lost. Rewrite the mechanism, keep the
-   intent, say so in a comment.
-2. **WU4 deletes a component other tests import.** `RecorderButton` is imported
-   by `TopBar.tsx` and its own test only. Check for others before deleting; the
-   six state tests must be *moved*, not dropped.
-3. **The e2e URL-diff will get this wrong once before it gets it right.** The
-   deliberate `github.com` navigation is a request the idle page never made, so a
-   naive diff fails. Assert the one allowed entry's shape; do not filter by
-   substring.
-4. **`pngjs` decoding in the browser project** — `pngjs` is a Node library.
-   `MarksCanvas.browser.test.tsx` runs in a real browser and cannot import it
-   directly. Options: assert on `canvas.toDataURL()` parsed in the Node-side
-   harness, or move the pixel assertion to e2e (where `pngjs` already works in
-   `43-recording.spec.ts`'s download path). **Decide this in WU5, before writing
-   the test** — it is the one place this plan could stall.
-5. **The visual check will be red** (§2). Plan for the decision, do not discover
-   it at PR time.
-6. **The 120-second cap means a longer recording e2e** if anyone writes one.
-   Keep the fake clock for cap tests; do not wait two real minutes in a test.
+1. **`TopBar.test.tsx`'s adjacency test is the canary.** Fixed by asserting on
+   the wrapper, not by loosening it.
+2. **WU4 edits a shared context.** `RecorderEnv` is read by `TopBar`,
+   `RecorderButton` and every test that injects it; the defaults in
+   `InjectedRecorderProvider` are what keep the other harnesses compiling. Check
+   every `InjectedRecorderProvider` call site before changing the type.
+3. **The e2e URL-diff gets this wrong once before it gets it right.** The
+   deliberate `github.com` navigation is a request the idle page never made;
+   assert the one allowed entry's shape.
+4. **The split pixel proof is now the load-bearing design** (WU5 `getImageData`,
+   WU7 pngjs). If either half is skipped, the claim "redaction destroys pixels" is
+   only half-evidenced. Both are required; neither substitutes for the other.
+5. **The visual check will be red** (§2). Plan the decision, do not discover it.
+6. **No real-time cap test.** The 120-second cap is proven on the fake clock only.
+7. **The requirements are not yet frozen** — D4a, D5, D6, D7, D9 are marked open,
+   and this plan proceeds on their recommendations. If any is decided differently,
+   the affected unit changes: D4a → WU1/WU5, D5 → WU7, D6 → WU4, D7 → WU4,
+   D9 → WU6.
