@@ -31,7 +31,6 @@ module Seal.Core.TurnEngine
   , LoopLimits (..)
   , loopLimits
   , sessionSkillBackend
-  , loadChannelLabel
   , broadcastNewEntries
   , loadSessionMeta
   , broadcastSessionEntries
@@ -1341,15 +1340,6 @@ retryBaseDelayFromConfig eCfg =
   case eCfg of
     Right cfg | Just n <- rcRetryBaseDelayMs cfg -> n
     _ -> defaultModelRetryBaseDelayMs
-
--- | Load a session's channel label (e.g. @"telegram"@, @"web"@, @"cli"@)
--- from its @session.json@. Returns 'Nothing' when the session directory or
--- file is missing or undecodable. Used by 'callDispatcher' to stamp
--- channel origin into the SKILL_LOAD transcript entry.
-loadChannelLabel :: SealPaths -> SessionId -> IO (Maybe Text)
-loadChannelLabel paths sid = do
-  mMeta <- loadSessionMeta paths sid
-  pure (smChannel <$> mMeta)
 
 -- | Build a session-aware 'SkillBackend' that includes workdir-discovered
 -- skills (from cloned repos) on top of the user store and built-ins. This

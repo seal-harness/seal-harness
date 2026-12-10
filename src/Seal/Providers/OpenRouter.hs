@@ -39,7 +39,6 @@ module Seal.Providers.OpenRouter
   , openRouterKeyCheck
   , runKeyCheck
   , defaultOpenRouterBaseUrl
-  , openRouterBaseUrl
   , encodeRequest
   , decodeResponse
   , mapFinishReason
@@ -186,10 +185,6 @@ mkOpenAICompatible = mkOpenRouter
 -- | Default base URL for OpenRouter (OpenAI-compatible endpoint).
 defaultOpenRouterBaseUrl :: Text
 defaultOpenRouterBaseUrl = "https://openrouter.ai/api/v1"
-
--- | Access the configured base URL.
-openRouterBaseUrl :: OpenRouter -> Text
-openRouterBaseUrl = orBaseUrl
 
 -- Pure request mapping ------------------------------------------------------
 
