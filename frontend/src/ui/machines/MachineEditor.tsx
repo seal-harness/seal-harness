@@ -2,63 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { ApiError } from '../../core/api/client'
 import type { Machine, MachineDetail } from '../../core/api/machines'
-import { formOfMachine, machineChanged, machineFieldsProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
+import { editorTestBody, formOfMachine, machineAuthProblem, machineChanged, machineFieldsProblem, MUST_TEST, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Warn } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineDefault, MachineFields, PassphrasePrompt, TestConnection } from './MachineFields'
+import { MachineDefault, MachineFields, SshAuthentication, TestConnection } from './MachineFields'
 
 /** The form as far as the list knows it, until the stored machine is read. */
 const formOfSummary = (m: Machine): MachineForm => ({
   name: m.name, host: m.host ?? '', user: m.user ?? '', port: m.port ? String(m.port) : '', workspace: m.workspace ?? '', key: '',
+  auth: 'key', keySealOwned: false, keyAlgorithm: null, pendingKey: null, password: '', passwordRevision: 0, clearKey: false,
 })
-
-/**
- * The public half of the key Seal made for this machine. Public data — it is
- * what goes into the machine's `authorized_keys` — so showing it is safe. The
- * private half never leaves the harness, and the passphrase lives in the vault.
- */
-/**
- * Asked once, at save time, for the passphrase of an existing encrypted key.
- *
- * The alternative — saving the machine and letting it fail at connect — is
- * exactly the failure #424 was filed about: a machine that silently cannot
- * connect until someone tries to use it. Asking here means the passphrase goes
- * into the vault once and the machine is usable from the moment it is saved.
- *
- * The value is held in local state and handed straight to the save action; it is
- * not part of the machine form, so it is not re-rendered into the page or kept
- * around after the save.
- */
-function PublicKey({ pub }: { pub: string }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <div className="field">
-      <label htmlFor="mKeyPub">Public key</label>
-      <textarea id="mKeyPub" className="input mono" readOnly rows={3} value={pub} aria-describedby="mKeyPubHint" />
-      <div className="row-12">
-        <button
-          type="button" className="btn btn-sm"
-          onClick={() => {
-            void navigator.clipboard?.writeText(pub).then(() => {
-              setCopied(true)
-              setTimeout(() => setCopied(false), 2000)
-            })
-          }}
-        >
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-        <span className="hint" id="mKeyPubHint" role="status">
-          {copied
-            ? 'Copied. Paste it into this machine’s ~/.ssh/authorized_keys.'
-            : 'Add this line to the machine’s ~/.ssh/authorized_keys. Seal keeps the private half.'}
-        </span>
-      </div>
-    </div>
-  )
-}
 
 function Unusable({ reason }: { reason: string | null }) {
   return (
@@ -120,11 +76,15 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
     edited.current = false
     setStored(d)
     setForm(formOfMachine(d))
+    setTestedAuth(null)
     onTyped(false)
   }
   const [at, setAt] = useState(0)
   // Set when Seal refuses the save because an encrypted key needs a passphrase.
   const [passphraseAsked, setPassphraseAsked] = useState(false)
+  // The probe a successful Test covered. Any change to the connection fields
+  // withdraws the pass, so a differently-typed password cannot ride it.
+  const [testedAuth, setTestedAuth] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
   const [save] = useState(() => createAction(async (f: MachineForm) => {
     const r = await page.save(m.name, f, f.keyPassphrase)
@@ -146,7 +106,18 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
   }))
   const saving = useStore(save)
   const removing = useStore(remove)
-  const problem = machineFieldsProblem(form)
+  const passwordSet = stored?.passwordSet ?? false
+  const authProbe = JSON.stringify([
+    form.host.trim(), form.user.trim(), form.port.trim(), form.auth, form.key.trim(),
+    form.pendingKey?.token ?? '', form.password !== '', form.passwordRevision, form.clearKey,
+  ])
+  const storedProbe = stored === null ? '' : JSON.stringify([
+    stored.host, stored.user, String(stored.port), stored.auth === 'password' ? 'password' : 'key',
+    (stored.key ?? '').trim(), '', false, 0, false,
+  ])
+  const authChanged = stored !== null && authProbe !== storedProbe
+  const mustTest = authChanged && testedAuth !== authProbe
+  const problem = machineFieldsProblem(form) ?? machineAuthProblem(form, passwordSet) ?? (mustTest ? MUST_TEST : null)
   return (
     <div className="editor">
       <div className="page-head">
@@ -176,38 +147,28 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             <input id="mName" className="input mono" type="text" value={m.name} readOnly aria-describedby="mNameHint" />
             <span className="hint" id="mNameHint">Names can’t be changed. To rename, add a new machine and delete this one.</span>
           </div>
-          <MachineFields
-            form={form} onChange={edit} disabled={stored === null}
-            portHint="The SSH port. Left empty, the stored port stays."
-            onGenerate={() => {
-              // Marks the form, it does not save: generating replaces whatever
-              // key is stored, so it goes through the ordinary Save changes
-              // path where the operator can still back out with Revert.
-              edited.current = true
-              const f = { ...form, key: '', generateKey: true }
-              setForm(f)
-              // The form is disabled until the stored machine is read, so the
-              // button cannot be pressed before this exists.
-              if (stored) onTyped(machineChanged(stored, f))
+          <MachineFields form={form} onChange={edit} disabled={stored === null}
+            portHint="The SSH port. Left empty, the stored port stays." />
+          <SshAuthentication
+            page={page} name={m.name} form={form} onChange={edit} disabled={stored === null}
+            existing passwordSet={passwordSet} canCreateKey={stored !== null}
+            needsPassphrase={passphraseAsked} passphraseBusy={saving.phase === 'pending'}
+            onCancelPassphrase={() => setPassphraseAsked(false)}
+            onSubmitPassphrase={(pass) => {
+              setPassphraseAsked(false)
+              void save.start({ ...form, keyPassphrase: pass })
             }}
           />
-          {stored?.keyPublic ? <PublicKey pub={stored.keyPublic} /> : null}
-          <TestConnection page={page} name={m.name} disabled={stored === null} />
+          <TestConnection
+            page={page} name={m.name}
+            disabled={stored === null || machineFieldsProblem(form) !== null || machineAuthProblem(form, passwordSet) !== null}
+            body={editorTestBody(form)}
+            onNeedsPassphrase={() => setPassphraseAsked(true)}
+            onTested={(r) => setTestedAuth(r.ok && r.value.ok ? authProbe : null)}
+          />
           <MachineDefault machine={m} onMake={() => page.makeDefault(m.name)} />
         </div>
       </div>
-      {passphraseAsked ? (
-        <div className="editor-notice">
-        <PassphrasePrompt
-          busy={saving.phase === 'pending'}
-          onCancel={() => setPassphraseAsked(false)}
-          onSubmit={(pass) => {
-            setPassphraseAsked(false)
-            void save.start({ ...form, keyPassphrase: pass } as MachineForm)
-          }}
-        />
-        </div>
-      ) : null}
       <SaveFailed state={saving} at={at} />
       <SaveFailed state={removing} at={at} title="The machine was not deleted" revert={false} />
       <div className="editor-actions">

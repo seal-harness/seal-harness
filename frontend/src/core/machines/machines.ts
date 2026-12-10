@@ -1,43 +1,58 @@
 import type { Result } from '../api/client'
 import {
-  createMachine, deleteMachine, getMachine, listMachines, setDefaultMachine, testMachine as apiTestMachine, updateMachine,
-  type ConnectionTest, type Machine, type MachineDetail, type MachinePatch, type NewMachineBody, type TestMachineBody,
+  classifyMachineKey, createMachine, createPendingMachineKey, deleteMachine, discardPendingMachineKey,
+  getMachine, listMachines, setDefaultMachine, testMachine as apiTestMachine, updateMachine,
+  type AuthIntent, type ConnectionTest, type Machine, type MachineDetail, type MachinePatch, type NewMachineBody,
+  type PendingKey, type TestMachineBody,
 } from '../api/machines'
 import type { Ports } from '../ports'
 import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
 
+/** The three ways a machine can sign in. */
+export type AuthMode = 'key' | 'generate' | 'password'
+
+/** A key Seal minted but has not saved. The token is client-held. */
+export type PendingKeyState = { token: string; publicKey: string }
+
 /**
  * The machine form as typed. The port is text so it can be left empty (22).
  *
- * `key` is the raw field: an absolute path, or `''` for "generate one". The
- * passphrase is never part of the form — it is asked for at the moment of
- * saving an encrypted key and sent once, so it does not linger in component
- * state or in a re-render.
+ * `auth` is the selected tab. `key` is the Existing key path; `pendingKey` is
+ * the not-yet-saved result of Create key; `password` is a replacement only and
+ * is cleared when the Password tab is left. The passphrase is asked for at the
+ * moment of saving an encrypted key and sent once, so it does not linger.
  */
 export type MachineForm = {
-  name: string; host: string; user: string; port: string; workspace: string; key: string
-  /**
-   * The operator asked Seal to make a keypair. This is deliberately its own
-   * field rather than "the key box is empty": an empty box means "no key", and
-   * conflating the two loses the request the moment anyone routes the form
-   * through a body builder that omits empty values.
-   */
-  generateKey?: boolean
-  /**
-   * Set only for the single save that answers a passphrase prompt. It is never
-   * persisted into the form state by the editor, and it is stripped before the
-   * comparison that decides whether anything changed.
-   */
+  name: string; host: string; user: string; port: string; workspace: string
+  auth: AuthMode
+  key: string
+  /** The stored key is one Seal made (under machineKeysDir). From detail. */
+  keySealOwned: boolean
+  /** The path's/stored key's algorithm, for the ed25519 warning. */
+  keyAlgorithm: string | null
+  pendingKey: PendingKeyState | null
+  password: string
+  /** Incremented on every password edit; part of the Test probe, never sent. */
+  passwordRevision: number
+  /** True only when the operator pressed "Use no key" on an existing machine. */
+  clearKey: boolean
+  /** Set only for the single save that answers a passphrase prompt. */
   keyPassphrase?: string
 }
 
-export const emptyMachineForm = (): MachineForm => ({ name: '', host: '', user: '', port: '', workspace: '', key: '' })
+export const emptyMachineForm = (): MachineForm => ({
+  name: '', host: '', user: '', port: '', workspace: '',
+  auth: 'key', key: '', keySealOwned: false, keyAlgorithm: null, pendingKey: null,
+  password: '', passwordRevision: 0, clearKey: false,
+})
 
 export function formOfMachine(d: MachineDetail): MachineForm {
   return {
     name: d.name, host: d.host, user: d.user, port: d.port ? String(d.port) : '', workspace: d.workspace,
-    key: d.key ?? '',
+    auth: d.auth === 'password' ? 'password' : 'key',
+    key: d.key ?? '', keySealOwned: d.keySealOwned, keyAlgorithm: d.keyAlgorithm,
+    pendingKey: null, password: '', passwordRevision: 0, clearKey: false,
   }
 }
 
@@ -63,8 +78,35 @@ export function machineFieldsProblem(f: MachineForm): string | null {
   return null
 }
 
+/**
+ * Why the selected authentication tab can't be saved or tested, or null.
+ * `passwordSet` is the stored fact, so a key→password switch with no typed
+ * value and no stored password cannot save an unusable machine.
+ */
+export function machineAuthProblem(f: MachineForm, passwordSet: boolean): string | null {
+  if (f.auth === 'password' && !passwordSet && f.password === '') return 'Enter a password.'
+  if (f.auth === 'generate' && f.pendingKey === null) return 'Press Create key first.'
+  return null
+}
+
 export function newMachineProblem(f: MachineForm, taken: readonly string[]): string | null {
-  return machineNameProblem(f.name.trim(), taken) ?? machineFieldsProblem(f)
+  return machineNameProblem(f.name.trim(), taken) ?? machineFieldsProblem(f) ?? machineAuthProblem(f, false)
+}
+
+/**
+ * The authentication intent to send. An auth-bearing request is what changes
+ * the server's meaning of an empty key field, so every save carries one.
+ */
+export function authField(f: MachineForm): AuthIntent {
+  if (f.clearKey) return { auth: 'none' }
+  if (f.auth === 'password') {
+    return f.password !== '' ? { auth: 'password', password: f.password } : { auth: 'password' }
+  }
+  if (f.auth === 'generate') {
+    return f.pendingKey ? { auth: 'generate', pending_key: f.pendingKey.token } : { auth: 'generate' }
+  }
+  const key = f.key.trim()
+  return key ? { auth: 'key', key } : { auth: 'key' }
 }
 
 export function newMachineBody(f: MachineForm): NewMachineBody {
@@ -72,41 +114,47 @@ export function newMachineBody(f: MachineForm): NewMachineBody {
   return {
     name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    ...keyField(f),
+    ...authField(f),
   }
 }
 
-/**
- * The `key` field to send, or nothing when the machine has no key. An explicit
- * empty string is how Seal is asked to generate one, so it must survive a body
- * builder that otherwise omits empty values — which is exactly the bug this
- * function exists to prevent.
- */
-function keyField(f: MachineForm): { key?: string } {
-  if (f.generateKey) return { key: '' }
-  const key = f.key.trim()
-  return key ? { key } : {}
+/** The one reason both editors give for a Save that needs a connection test. */
+export const MUST_TEST = 'Test the connection first: Seal will only save a machine it can reach.'
+
+/** The unsaved probe for an existing machine: workspace/default are not tested. */
+export function editorTestBody(f: MachineForm): TestMachineBody {
+  const port = f.port.trim()
+  return {
+    host: f.host.trim(), user: f.user.trim(),
+    ...(port ? { port: Number(port) } : {}),
+    ...authField(f),
+  }
 }
 
-/** The change to send. An empty port is left out, so Seal keeps the stored one, as today's app does. */
+/** The change to send. An empty port is left out, so Seal keeps the stored one. */
 export function machinePatch(f: MachineForm): MachinePatch {
   const port = f.port.trim()
   return {
     host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    ...keyField(f),
+    ...authField(f),
   }
 }
 
-/** Whether the form says something other than the stored machine. An empty port keeps the stored one, so it is no change. */
+/** Whether the form says something other than the stored machine. */
 export function machineChanged(d: MachineDetail, f: MachineForm): boolean {
-  const b = machinePatch(f)
-  // Asking Seal to make a key is a change even when no key is stored and the box
-  // is empty: "no key" and "make one" both look like an empty path, so the flag
-  // has to be consulted directly or the Save button never enables.
-  if (f.generateKey) return true
-  return d.host !== b.host || d.user !== b.user || (b.port !== undefined && b.port !== d.port)
-    || d.workspace !== b.workspace || (d.key ?? '') !== (b.key ?? '')
+  // "Use no key" is an intent of its own: the stored key path may look
+  // unchanged while the operator has asked to clear it.
+  if (f.clearKey) return true
+  const storedAuth: AuthMode = d.auth === 'password' ? 'password' : 'key'
+  if (f.auth !== storedAuth) return true
+  if (f.auth === 'password') return f.password !== ''
+  if (f.pendingKey !== null) return true
+  const port = f.port.trim()
+  return d.host !== f.host.trim() || d.user !== f.user.trim()
+    || (port !== '' && Number(port) !== d.port)
+    || d.workspace !== f.workspace.trim()
+    || (d.key ?? '').trim() !== f.key.trim()
 }
 
 /** Machines by name, as today's app lists them. */
@@ -166,6 +214,14 @@ export function createMachinesPage(ports: Ports) {
       return r
     },
     makeDefault: async (name: string): Promise<Result<null>> => after(await setDefaultMachine(ports, name)),
+    /** Mint a pending key. Nothing about the stored machine changes yet. */
+    createPendingKey: async (name: string): Promise<Result<PendingKey>> =>
+      createPendingMachineKey(ports, name),
+    /** Throw away a pending key the operator abandoned or replaced. */
+    discardPendingKey: async (name: string, token: string): Promise<Result<null>> =>
+      discardPendingMachineKey(ports, name, token),
+    /** The algorithm of a typed key path, for the ed25519 warning. */
+    classifyKey: (key: string): Promise<Result<string | null>> => classifyMachineKey(ports, key),
     /**
      * Reach the machine and learn what it is running. The result is reported to
      * the caller rather than stored: a test is evidence for a decision the

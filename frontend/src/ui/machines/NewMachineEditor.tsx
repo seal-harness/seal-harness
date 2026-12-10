@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import type { NewMachineBody } from '../../core/api/machines'
 import { createAction } from '../../core/actions/runner'
-import { emptyMachineForm, newMachineProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
+import { authField, emptyMachineForm, machineAuthProblem, machineFieldsProblem, MUST_TEST, newMachineProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineFields, PassphrasePrompt, TestConnection } from './MachineFields'
+import { MachineFields, SshAuthentication, TestConnection } from './MachineFields'
 
 /** The Add machine form. */
 export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPage; onTyped: (typed: boolean) => void; onCancel: () => void }) {
@@ -28,7 +28,11 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
   // The pass is bound to everything a reachability test depends on (name, host,
   // user, port, workspace, key), so changing any of them withdraws it. A stale
   // pass that still enabled Add machine would defeat the point.
-  const probeKey = JSON.stringify([form.name.trim(), form.host.trim(), form.user.trim(), form.port.trim(), form.workspace.trim(), form.key.trim(), form.generateKey ?? false])
+  const probeKey = JSON.stringify([
+    form.name.trim(), form.host.trim(), form.user.trim(), form.port.trim(), form.workspace.trim(),
+    form.auth, form.key.trim(), form.pendingKey?.token ?? '', form.password !== '',
+    form.passwordRevision, form.clearKey,
+  ])
   const [tested, setTested] = useState<string | null>(null)
   // A passphrase the human gave for this encrypted key. Held here rather than in
   // the form so it is not re-rendered into the page, and passed to the test so
@@ -42,11 +46,13 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
   const [testRetry, setTestRetry] = useState(0)
   const edit = (f: MachineForm) => {
     setForm(f)
-    // A different key means a different passphrase; asking again is honest.
-    if (f.key !== form.key) setKeyPass(undefined)
-    onTyped(Object.values(f).some((v) => v !== ''))
+    // A different key or auth mode means a different passphrase; asking again
+    // is honest.
+    if (f.key !== form.key || f.auth !== form.auth) setKeyPass(undefined)
+    onTyped(f.name !== '' || f.host !== '' || f.user !== '' || f.workspace !== '')
   }
   const problem = newMachineProblem(form, (list.data ?? []).map((m) => m.name))
+    ?? machineAuthProblem(form, false)
   const mustTest = tested !== probeKey
   return (
     <div className="editor">
@@ -59,9 +65,18 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
               onChange={(e) => edit({ ...form, name: e.target.value })} aria-describedby="mNameHint" />
             <span className="hint" id="mNameHint">Letters, digits, dots, dashes and underscores; not “local”. Sessions are started on it by this name, and it can’t be changed later.</span>
           </div>
-          <MachineFields
-            form={form} onChange={edit}
-            onGenerate={() => edit({ ...form, key: '', generateKey: true })}
+          <MachineFields form={form} onChange={edit} />
+          <SshAuthentication
+            page={page} name={form.name.trim()} form={form} onChange={edit}
+            existing={false} passwordSet={false}
+            canCreateKey={form.name.trim() !== '' && machineFieldsProblem(form) === null}
+            needsPassphrase={askingPass} passphraseBusy={false}
+            onCancelPassphrase={() => setAskingPass(false)}
+            onSubmitPassphrase={(pass) => {
+              setAskingPass(false)
+              setKeyPass(pass)
+              setTestRetry((n) => n + 1)
+            }}
           />
           <TestConnection
             key={testRetry}
@@ -75,27 +90,11 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
           <p className="t-meta">The first time a session uses the machine, Seal asks you to trust its host key.</p>
         </div>
       </div>
-      {askingPass ? (
-        <div className="editor-notice">
-          <PassphrasePrompt
-            busy={false}
-            onCancel={() => setAskingPass(false)}
-            onSubmit={(pass) => {
-              setAskingPass(false)
-              // Set both before bumping: the test reads its props from a ref on
-              // the render that the bump triggers, so the passphrase has to be
-              // in the same update or the retest runs without it.
-              setKeyPass(pass)
-              setTestRetry((n) => n + 1)
-            }}
-          />
-        </div>
-      ) : null}
       <SaveFailed state={adding} at={at} title="The machine was not added" revert={false} again="press Add machine again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {adding.phase === 'pending' || adding.phase === 'unknown' ? <SaveStatus state={adding} at={at} what="the machine" />
-            : <span className="hint" id="whyNot">{problem ?? (mustTest ? 'Test the connection first: Seal will only add a machine it can reach.' : 'Nothing is stored until you add it.')}</span>}
+            : <span className="hint" id="whyNot">{problem ?? (mustTest ? MUST_TEST : 'Nothing is stored until you add it.')}</span>}
         </div>
         <button type="button" className="btn btn-primary" disabled={problem !== null || mustTest || adding.phase === 'pending'} aria-describedby="whyNot" onClick={() => void add.start(form)}>Add machine</button>
         <button type="button" className="btn" onClick={onCancel}>Cancel</button>
@@ -110,9 +109,6 @@ function unsavedBody(f: MachineForm): NewMachineBody & { name: string } {
   return {
     name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    // An explicit empty key means "Seal will make one". It has to survive here
-    // too, or a machine set to generate is tested with no key and then added
-    // with one — testing something other than what is about to be created.
-    ...(f.generateKey ? { key: '' } : f.key.trim() ? { key: f.key.trim() } : {}),
+    ...authField(f),
   }
 }

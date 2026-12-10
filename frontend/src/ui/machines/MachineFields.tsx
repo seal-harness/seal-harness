@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
 import type { ConnectionTest, Machine, TestMachineBody } from '../../core/api/machines'
-import type { MachineForm, MachinesPage } from '../../core/machines/machines'
+import type { AuthMode, MachineForm, MachinesPage } from '../../core/machines/machines'
 import { useStore } from '../bind/core'
 
 /**
@@ -112,10 +112,8 @@ export function PassphrasePrompt({ busy, onSubmit, onCancel }: {
 type StringField = 'host' | 'user' | 'port' | 'workspace'
 
 /** Host, user, port and workspace: the fields every machine reached over SSH has. */
-export function MachineFields({ form, onChange, disabled, onGenerate, portHint = 'The SSH port. Empty means 22.' }: {
+export function MachineFields({ form, onChange, disabled, portHint = 'The SSH port. Empty means 22.' }: {
   form: MachineForm; onChange: (f: MachineForm) => void; disabled?: boolean
-  /** Record that Seal should make a keypair. Always supplied by both editors. */
-  onGenerate: () => void
   portHint?: string
 }) {
   const text = (id: string, label: string, key: StringField, placeholder: string, hint: string, mono = true) => (
@@ -135,30 +133,162 @@ export function MachineFields({ form, onChange, disabled, onGenerate, portHint =
       {text('mUser', 'User', 'user', 'seal', 'The user Seal signs in as.')}
       {text('mPort', 'Port', 'port', '22', portHint)}
       {text('mWorkspace', 'Workspace', 'workspace', '/srv/seal/workspace', 'The folder on that machine where sessions keep their files.')}
-      <div className="field">
-        <label htmlFor="mKey">Key</label>
-        <input
-          id="mKey" className="input mono" type="text" autoComplete="off" spellCheck={false}
-          placeholder="An existing key file, or leave blank to have Seal make one"
-          value={form.key} disabled={disabled || form.generateKey}
-          aria-describedby="mKeyHint" onChange={(e) => onChange({ ...form, key: e.target.value })}
-        />
-        <span className="hint" id="mKeyHint">
-          {form.generateKey
-            ? 'Seal will make a key when you save, and show you its public half to paste into authorized_keys.'
-            : <>Name an existing key file to use it, or press Make a key to have Seal create one. A key with a
-              passphrase is asked for its passphrase when you save.</>}
-        </span>
-        <div className="row-12">
-          <button type="button" className="btn btn-sm" disabled={disabled} onClick={onGenerate}>Make a key</button>
-          {form.generateKey
-            ? <button type="button" className="btn btn-sm" disabled={disabled}
-                aria-label="Cancel make a key"
-                onClick={() => onChange({ ...form, generateKey: false })}>Cancel</button>
-            : null}
-        </div>
-      </div>
     </>
+  )
+}
+
+/** The exact words the UI uses for the algorithm advice. */
+export const ED25519_WARNING =
+  'This is an ed25519 key, which Seal does not consider secure. Use an ecdsa-sha2-nistp384 key instead.'
+
+/**
+ * The three authentication tabs. One tabpanel follows the selected tab; the
+ * fields of the other tabs are not rendered at all. Pending keys are minted by
+ * the server and held by its token until Save promotes them.
+ */
+export function SshAuthentication({ page, name, form, onChange, disabled, existing, passwordSet, canCreateKey, needsPassphrase, onSubmitPassphrase, onCancelPassphrase, passphraseBusy }: {
+  page: MachinesPage; name: string; form: MachineForm; onChange: (f: MachineForm) => void
+  disabled?: boolean; existing: boolean; passwordSet: boolean; canCreateKey: boolean
+  needsPassphrase?: boolean; onSubmitPassphrase?: (pass: string) => void; onCancelPassphrase?: () => void
+  passphraseBusy?: boolean
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const id = 'mAuth'
+  const tab = (mode: AuthMode, label: string) => (
+    <button type="button" role="tab" id={`${id}-${mode}`} aria-selected={form.auth === mode}
+      aria-controls={`${id}-panel`} className={`btn btn-sm${form.auth === mode ? ' btn-primary' : ''}`}
+      disabled={disabled} onClick={() => onChange({ ...form, auth: mode, clearKey: false, password: mode === 'password' ? form.password : '' })}>
+      {label}
+    </button>
+  )
+  const discardPending = async () => {
+    if (form.pendingKey) await page.discardPendingKey(name, form.pendingKey.token)
+  }
+  const createKey = async (replace: boolean) => {
+    setBusy(true)
+    setError(null)
+    if (replace) await discardPending()
+    const r = await page.createPendingKey(name)
+    setBusy(false)
+    if (r.ok) {
+      onChange({ ...form, auth: 'generate', pendingKey: { token: r.value.pendingKey, publicKey: r.value.publicKey }, clearKey: false })
+    } else {
+      setError(r.error.message)
+    }
+  }
+  const useNoKey = () => {
+    void discardPending()
+    onChange({ ...form, auth: 'key', key: '', pendingKey: null, clearKey: existing })
+  }
+  // The typed path is classified (debounced) so the ed25519 warning appears
+  // before Save, without an ssh subprocess on this side.
+  useEffect(() => {
+    if (form.auth !== 'key') return
+    const key = form.key.trim()
+    if (key === '') {
+      if (form.keyAlgorithm !== null) onChange({ ...form, keyAlgorithm: null })
+      return
+    }
+    let live = true
+    const timer = setTimeout(() => {
+      void page.classifyKey(key).then((r) => {
+        if (live && r.ok) onChange({ ...form, keyAlgorithm: r.value })
+      })
+    }, 400)
+    return () => { live = false; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onChange is a setter; only the path selects the call.
+  }, [form.auth, form.key])
+
+  const warning = form.keyAlgorithm === 'ssh-ed25519'
+    ? <span className="warn" role="status">{ED25519_WARNING}</span>
+    : null
+
+  return (
+    <div className="field">
+      <span className="t-label" id={`${id}-label`}>Sign in with</span>
+      <span className="row" role="tablist" aria-labelledby={`${id}-label`}>
+        {tab('key', 'Existing key')}
+        {tab('generate', 'Make new key')}
+        {tab('password', 'Password')}
+      </span>
+      <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${form.auth}`} tabIndex={0}>
+        {form.auth === 'key' ? (
+          <div className="col-4">
+            <div className="field">
+              <label htmlFor="mKey">Key file</label>
+              <input id="mKey" className="input mono" type="text" autoComplete="off" spellCheck={false}
+                placeholder="An existing key file, or press Create key"
+                value={form.key} disabled={disabled}
+                aria-describedby="mKeyHint" onChange={(e) => onChange({ ...form, key: e.target.value, clearKey: false })} />
+              <span className="hint" id="mKeyHint">
+                Name an existing key file to use it
+                {form.keySealOwned ? ', or make a new one. This key was made by Seal.' : '.'}
+                {' '}A key with a passphrase is asked for its passphrase when you save.
+              </span>
+            </div>
+            {warning}
+            {form.keySealOwned ? (
+              <div className="row-12">
+                <button type="button" className="btn btn-sm" disabled={disabled || !canCreateKey} onClick={() => void createKey(true)}>
+                  Create key
+                </button>
+                <span className="hint">Makes a new ecdsa-sha2-nistp384 key; the stored one is replaced when you save.</span>
+              </div>
+            ) : null}
+            {needsPassphrase && onSubmitPassphrase && onCancelPassphrase
+              ? <PassphrasePrompt busy={passphraseBusy ?? false} onSubmit={onSubmitPassphrase} onCancel={onCancelPassphrase} />
+              : null}
+          </div>
+        ) : form.auth === 'generate' ? (
+          <div className="col-4">
+            {form.pendingKey ? (
+              <>
+                <div className="field">
+                  <label htmlFor="mPendingPub">Public key</label>
+                  <textarea id="mPendingPub" className="input mono" readOnly rows={3} value={form.pendingKey.publicKey}
+                    aria-describedby="mPendingHint" />
+                  <span className="hint" id="mPendingHint">Add this line to the machine’s ~/.ssh/authorized_keys. Seal keeps the private half.</span>
+                </div>
+                <div className="row-12">
+                  <button type="button" className="btn btn-sm"
+                    onClick={() => { void navigator.clipboard?.writeText(form.pendingKey?.publicKey ?? '') }}>Copy</button>
+                  <button type="button" className="btn btn-sm" disabled={busy || !canCreateKey} onClick={() => void createKey(true)}>
+                    Create a different key
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={busy} onClick={useNoKey}>Use no key</button>
+                </div>
+              </>
+            ) : (
+              <div className="col-4">
+                <span className="muted">No key yet.</span>
+                <span className="hint">Seal makes an ecdsa-sha2-nistp384 key and shows its public half before you save.</span>
+                <div className="row-12">
+                  <button type="button" className="btn btn-sm btn-primary" disabled={disabled || busy || !canCreateKey} onClick={() => void createKey(false)}>
+                    {busy ? 'Making a key…' : 'Create key'}
+                  </button>
+                  <button type="button" className="btn btn-sm" disabled={busy} onClick={useNoKey}>Use no key</button>
+                </div>
+              </div>
+            )}
+            {error ? <span className="bad" role="alert">{error}</span> : null}
+          </div>
+        ) : (
+          <div className="col-4">
+            <div className="field">
+              <label htmlFor="mPassword">Password</label>
+              <input id="mPassword" className="input" type="password" autoComplete="new-password"
+                value={form.password} disabled={disabled}
+                aria-describedby="mPasswordHint"
+                onChange={(e) => onChange({ ...form, password: e.target.value, passwordRevision: form.passwordRevision + 1 })} />
+              <span className="hint" id="mPasswordHint">
+                {passwordSet ? 'A password is stored. Leave this empty to keep it.' : 'Enter the password Seal should use to sign in.'}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   )
 }
 

@@ -27,12 +27,22 @@ export type Machine = {
 export type MachineList = { machines: Machine[]; defaultName: string | null }
 
 /** A machine as stored, read one at a time: also for a machine Seal can't use, so it can be fixed. */
+export type MachineAuth = 'key' | 'password'
+
 export type MachineDetail = {
   name: string; host: string; user: string; port: number; workspace: string; isDefault: boolean; isLocal: boolean
   /** The configured key path. `null`: none set. `''`: Seal generates one. */
   key: string | null
   /** The PUBLIC half of a Seal-generated key, for pasting into authorized_keys. Never the private key. */
   keyPublic: string | null
+  /** How this machine signs in. `null`/`key` is the historical key mode. */
+  auth: MachineAuth | null
+  /** The key file's public-key algorithm, for the ed25519 warning. */
+  keyAlgorithm: string | null
+  /** Whether a login password is stored (never the password itself). */
+  passwordSet: boolean
+  /** Whether the key file lives in Seal's own key directory. */
+  keySealOwned: boolean
   /** The operating system Test connection discovered, such as `linux`. Null until a test has run. */
   os: string | null
 }
@@ -53,22 +63,37 @@ const list: Decoder<MachineList> = (v, at) => {
   return { machines: w.machines, defaultName: w.default }
 }
 
+const withDefault = <T>(d: Decoder<T>, fallback: T): Decoder<T> => (v, at) => (v === undefined ? fallback : d(v, at))
+/** Unknown or absent auth reads as the historical key mode. */
+const authMode: Decoder<MachineAuth | null> = (v) => (v === 'password' ? 'password' : null)
+
 const detail: Decoder<MachineDetail> = (v, at) => {
   const w = obj({
     name: str, host: str, user: str, port: num, workspace: str, is_default: bool, is_local: bool,
     key: nullable(str), key_public: nullable(str), os: nullable(str),
+    auth: authMode, key_algorithm: nullable(str),
+    password_set: withDefault(bool, false), key_seal_owned: withDefault(bool, false),
   })(v, at)
   return {
     name: w.name, host: w.host, user: w.user, port: w.port, workspace: w.workspace,
-    isDefault: w.is_default, isLocal: w.is_local, key: w.key, keyPublic: w.key_public, os: w.os,
+    isDefault: w.is_default, isLocal: w.is_local, key: w.key, keyPublic: w.key_public,
+    auth: w.auth, keyAlgorithm: w.key_algorithm, passwordSet: w.password_set,
+    keySealOwned: w.key_seal_owned, os: w.os,
   }
+}
+
+/** The authentication intent a save or test carries. */
+export type AuthIntent = {
+  auth?: 'key' | 'none' | 'generate' | 'password'
+  key?: string
+  pending_key?: string
+  password?: string
 }
 
 /** What Seal takes to add a machine. Without a port it uses 22. */
 export type NewMachineBody = {
   name: string; host: string; user: string; port?: number; workspace: string
-  /** `''` asks Seal to generate a keypair. Omit for no key. */
-  key?: string
+} & AuthIntent & {
   /** The passphrase for an encrypted `key`, asked for once at save time. */
   key_passphrase?: string
 }
@@ -76,7 +101,7 @@ export type NewMachineBody = {
 /** A change to a machine; a field left out keeps its stored value. */
 export type MachinePatch = {
   host?: string; user?: string; port?: number; workspace?: string
-  key?: string
+} & AuthIntent & {
   key_passphrase?: string
 }
 
@@ -105,7 +130,7 @@ export type ConnectionTest = { ok: boolean; os: string | null; error: string | n
  * gateway waits on ssh — so this gets a longer deadline than an ordinary call.
  */
 /** What to reach, for a machine that has not been saved yet. */
-export type TestMachineBody = Omit<NewMachineBody, 'name'>
+export type TestMachineBody = Partial<Omit<NewMachineBody, 'name'>>
 
 export const testMachine = (ports: Ports, name: string, keyPassphrase?: string, body?: TestMachineBody): Promise<Result<ConnectionTest>> =>
   request(
@@ -117,6 +142,25 @@ export const testMachine = (ports: Ports, name: string, keyPassphrase?: string, 
     },
     TEST_DEADLINE_MS,
   )
+
+/** A key Seal has minted but not yet saved. The token is client-held. */
+export type PendingKey = { pendingKey: string; publicKey: string }
+
+export const createPendingMachineKey = (ports: Ports, name: string): Promise<Result<PendingKey>> =>
+  request(ports, { method: 'POST', path: `${path(name)}/key` }, (v, at) => {
+    const w = obj({ pending_key: str, public_key: str })(v, at)
+    return { pendingKey: w.pending_key, publicKey: w.public_key }
+  })
+
+export const discardPendingMachineKey = (ports: Ports, name: string, token: string): Promise<Result<null>> =>
+  request(ports, { method: 'DELETE', path: `${path(name)}/key/${encodeURIComponent(token)}` }, () => null)
+
+/** The algorithm of a key file on this machine, for the ed25519 warning. */
+export const classifyMachineKey = (ports: Ports, key: string): Promise<Result<string | null>> =>
+  request(ports, { method: 'POST', path: '/api/machines/key/classify', body: { key } }, (v, at) => {
+    const w = obj({ key_algorithm: nullable(str) })(v, at)
+    return w.key_algorithm
+  })
 
 /** New sessions run on `name` when none is chosen. */
 export const setDefaultMachine = (ports: Ports, name: string): Promise<Result<null>> =>
