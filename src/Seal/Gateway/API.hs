@@ -128,6 +128,9 @@ import Seal.Tools.Exec.Machine (resolveRegistryTarget)
 import Seal.Tools.Exec.Types
   ( MachineKey (..), SshConfig (..), getSshHost, getSshUser, getRemotePath
   , mkRemotePath, mkSshHost, mkSshUser )
+import Seal.Tools.Exec.HostKeyAdoption
+  ( HostKeyInfo (..), PinLookup (..), appendKeyToKnownHosts, defaultHostKeyPaths
+  , isSelfHostKey, probeHostKey, queryPinnedHost )
 import Seal.Tools.Exec.MachineProbe
   ( MachineOs, ctFailure, ctOk, ctOs, osText, probeMachineConnection )
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
@@ -2736,9 +2739,10 @@ handleMachineDelete deps name
 --   3. __The discovered OS is recorded on the machine__, so anything that later
 --      wants the platform does not have to ask again.
 --
--- Test connection never trusts a new host key. Pinning is a trust decision with a
--- human comparing a fingerprint, and it stays in the session path that asks. A
--- button labelled "test" that silently pinned a key would be a footgun.
+-- Test connection never *silently* trusts a new host key. It reports the
+-- unpinned key with its fingerprint; only a request that echoes the same
+-- fingerprint pins it, so a button labelled "test" cannot adopt a machine
+-- without the human seeing what they are trusting. A changed key is refused.
 handleMachineTest :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleMachineTest deps name body
   | name == "local" =
@@ -2764,6 +2768,7 @@ handleMachineTest deps name body
               -- asked for and the machine "answered" via the agent.
               mKey  = flattenMaybe (parseMaybe (withObject "test" (.:? "key")) v)
               mPassword = flattenMaybe (parseMaybe (withObject "test" (.:? "password")) v)
+              mConfirmHostKey = flattenMaybe (parseMaybe (withObject "test" (.:? "confirm_host_key")) v)
               mAuth = parseMachineAuthIntent v
           eCfg <- loadMachinesConfig paths
           case eCfg of
@@ -2830,23 +2835,73 @@ handleMachineTest deps name body
                         case buildTestSshConfig paths mfc storedKey of
                           Left msg     -> pure (errJson status400 msg)
                           Right sshCfg -> do
-                            mVault <- readIORef (vrHandleRef (adVault deps))
-                            eRunner <- case mTypedPassword of
-                              Just pass -> Right <$> withDirectSecret paths pass mkRealRemoteRunner
-                              Nothing -> withMachineKeyRunner paths mn mVault sshCfg mkRealRemoteRunner
-                            case eRunner of
-                              Left why -> pure (errJson status400 why)
-                              Right runner -> do
-                                test <- probeMachineConnection runner sshCfg
-                                -- Only a saved machine can have its OS recorded;
-                                -- an unsaved one will get it on the next test
-                                -- after it is added.
-                                unless unsaved (recordDiscoveredOs paths deps name (ctOs test))
-                                pure (jsonOk (object
-                                  [ "ok" .= ctOk test
-                                  , "os" .= fmap osText (ctOs test)
-                                  , "error" .= ctFailure test
-                                  ]))
+                            ePin <- ensureTestHostKey sshCfg mConfirmHostKey
+                            case ePin of
+                              Left (mInfo, why) -> pure (jsonOk (object
+                                [ "ok" .= False
+                                , "os" .= (Nothing :: Maybe Text)
+                                , "error" .= why
+                                , "host_key" .= fmap hostKeyJson mInfo
+                                ]))
+                              Right () -> do
+                                mVault <- readIORef (vrHandleRef (adVault deps))
+                                eRunner <- case mTypedPassword of
+                                  Just pass -> Right <$> withDirectSecret paths pass mkRealRemoteRunner
+                                  Nothing -> withMachineKeyRunner paths mn mVault sshCfg mkRealRemoteRunner
+                                case eRunner of
+                                  Left why -> pure (errJson status400 why)
+                                  Right runner -> do
+                                    test <- probeMachineConnection runner sshCfg
+                                    -- Only a saved machine can have its OS
+                                    -- recorded; an unsaved one will get it on
+                                    -- the next test after it is added.
+                                    unless unsaved (recordDiscoveredOs paths deps name (ctOs test))
+                                    pure (jsonOk (object
+                                      [ "ok" .= ctOk test
+                                      , "os" .= fmap osText (ctOs test)
+                                      , "error" .= ctFailure test
+                                      , "host_key" .= (Nothing :: Maybe Value)
+                                      ]))
+-- | Whether the host key may be used for this test. An unpinned key is
+-- returned to the UI with its fingerprint; confirming the same fingerprint
+-- pins it in the harness-owned known-hosts file and lets the test run. A key
+-- that changed between the prompt and the confirmation is not pinned.
+ensureTestHostKey
+  :: SshConfig -> Maybe Text -> IO (Either (Maybe HostKeyInfo, Text) ())
+ensureTestHostKey sshCfg mConfirm = do
+  pinned <- queryPinnedHost sshCfg
+  case pinned of
+    Pinned _     -> pure (Right ())
+    LookupFailed -> pure (Right ())
+    NoPins -> do
+      eInfo <- probeHostKey sshCfg
+      case eInfo of
+        Left why -> pure (Left (Nothing,
+          "the host key of " <> getSshHost (scHost sshCfg)
+            <> " could not be read (" <> why <> "). Nothing was pinned."))
+        Right info -> do
+          self <- isSelfHostKey defaultHostKeyPaths (hkiKeyLine info)
+          if self
+            then pure (Left (Nothing,
+              "its host key is this machine's own key, so it is never pinned."))
+            else case mConfirm of
+              Just fp | fp == hkiFingerprint info -> do
+                eAppend <- appendKeyToKnownHosts (scKnownHosts sshCfg) (hkiKeyLine info)
+                pure $ case eAppend of
+                  Left why' -> Left (Nothing, why')
+                  Right ()  -> Right ()
+              _ -> pure (Left (Just info,
+                "the host key of " <> getSshHost (scHost sshCfg)
+                  <> " is not confirmed yet. Compare the fingerprint and confirm it "
+                  <> "to continue."))
+
+hostKeyJson :: HostKeyInfo -> Value
+hostKeyJson info = object
+  [ "host" .= hkiHost info
+  , "key_type" .= hkiKeyType info
+  , "fingerprint" .= hkiFingerprint info
+  ]
+
 -- | An empty machine row, for testing fields that are not stored yet.
 emptyMachineFile :: MachineFileConfig
 emptyMachineFile = MachineFileConfig

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
-import type { ConnectionTest, Machine, TestMachineBody } from '../../core/api/machines'
+import type { ConnectionTest, HostKeyInfo, Machine, TestMachineBody } from '../../core/api/machines'
 import type { AuthMode, MachineForm, MachinesPage } from '../../core/machines/machines'
 import { useStore } from '../bind/core'
 
@@ -11,8 +11,12 @@ import { useStore } from '../bind/core'
  * machine's settings (the gateway does record the OS it discovers, and the list
  * is re-read afterwards).
  */
-export function TestConnection({ page, name, disabled, onTested, body, keyPassphrase, onNeedsPassphrase, autoRun = 0 }: {
+export function TestConnection({ page, name, disabled, onTested, body, keyPassphrase, onNeedsPassphrase, onNeedsHostKey, confirmHostKey, autoRun = 0 }: {
   page: MachinesPage; name: string; disabled?: boolean
+  /** The fingerprint the operator just confirmed; pins it and retries. */
+  confirmHostKey?: string
+  /** Called when the host key is unpinned; show the fingerprint for confirmation. */
+  onNeedsHostKey?: (info: HostKeyInfo) => void
   /**
    * The fields to reach, when they are not saved yet. The Add machine form
    * tests what is about to be added, not what happens to be on disk.
@@ -34,16 +38,24 @@ export function TestConnection({ page, name, disabled, onTested, body, keyPassph
   // `onTested` closes over the form as it was typed at mount, and a caller that
   // gates on the result would compare against a stale value. Keep the latest in
   // a ref and call through it.
-  const latest = useRef({ page, name, body, onTested, keyPassphrase, onNeedsPassphrase })
-  latest.current = { page, name, body, onTested, keyPassphrase, onNeedsPassphrase }
+  const latest = useRef({ page, name, body, onTested, keyPassphrase, onNeedsPassphrase, onNeedsHostKey, confirmHostKey })
+  latest.current = { page, name, body, onTested, keyPassphrase, onNeedsPassphrase, onNeedsHostKey, confirmHostKey }
   const [test] = useState(() => createAction(async (_arg: undefined) => {
-    const { page, name, body, onTested, keyPassphrase, onNeedsPassphrase } = latest.current
-    const r = await page.test(name, keyPassphrase, body)
+    const { page, name, body, onTested, keyPassphrase, onNeedsPassphrase, onNeedsHostKey, confirmHostKey } = latest.current
+    const probeBody = confirmHostKey ? { ...body, confirm_host_key: confirmHostKey } : body
+    const r = await page.test(name, keyPassphrase, probeBody)
     // An encrypted key with no passphrase is a question, not a failure: say so
     // and let the caller ask, rather than showing the raw refusal.
     if (!r.ok && r.error.code === 'key_passphrase_required') {
       onNeedsPassphrase?.()
       return r
+    }
+    // An unpinned host key is a fingerprint question for the human. Only after
+    // they confirm it does a retry pin it, so a Test button never trusts a
+    // machine silently.
+    if (r.ok && r.value.hostKey) {
+      onNeedsHostKey?.(r.value.hostKey)
+      return { ok: false as const, error: { kind: 'refused' as const, message: 'Confirm the host key to continue.' } }
     }
     onTested?.(r)
     return r.ok && r.value.ok ? r : { ok: false as const, error: { kind: 'refused' as const, message: r.ok ? (r.value.error ?? 'The machine did not answer.') : r.error.message } }
@@ -71,6 +83,36 @@ export function TestConnection({ page, name, disabled, onTested, body, keyPassph
             : state.phase === 'unknown' ? 'No answer in time, so whether it connected is not known.'
             : ''}
         </span>
+      </div>
+    </div>
+  )
+}
+
+
+/**
+ * The fingerprint of an unpinned host key. Trust is a human decision: show the
+ * whole SHA256 fingerprint and continue only after they compare it with the
+ * machine's own `ssh-keygen -lf` output.
+ */
+export function HostKeyPrompt({ info, busy, onConfirm, onCancel }: {
+  info: HostKeyInfo; busy: boolean; onConfirm: () => void; onCancel: () => void
+}) {
+  return (
+    <div className="notice" role="dialog" aria-labelledby="mHostKeyTitle">
+      <div className="col-4">
+        <span className="t-label" id="mHostKeyTitle">Confirm this machine’s host key</span>
+        <span className="muted">
+          Seal has not seen <span className="mono">{info.host}</span> before. Compare this fingerprint with
+          the machine’s own <span className="mono">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</span>
+          {' '}before you trust it.
+        </span>
+        <span className="mono" id="mHostKeyFingerprint" role="status">{info.fingerprint}</span>
+        <div className="row-12">
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={onConfirm}>
+            Trust this key and continue
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
+        </div>
       </div>
     </div>
   )

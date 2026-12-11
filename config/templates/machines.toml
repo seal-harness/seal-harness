@@ -18,8 +18,9 @@
 # name "local" is reserved for this machine and cannot be used.
 #
 # Every machine's host key is pinned in ~/.seal/exec-known-hosts, which Seal
-# fills itself: the first connection to a machine shows its fingerprint and asks
-# you to confirm. There is no known_hosts setting here — one harness-owned file
+# fills itself: the first Test connection to a machine (or, for one configured
+# outside the web UI, its first session) shows the fingerprint and asks you to
+# confirm it. There is no known_hosts setting here — one harness-owned file
 # replaces it.
 
 # The machine used when a session does not choose one. Optional; without it, a
@@ -38,9 +39,11 @@
 #
 # key is the machine's SSH key, and Seal manages it when you let it:
 #
-#   key = ""                     # Seal makes a keypair, keeps the passphrase in
-#                                # the vault, and shows you the public half to
-#                                # paste into this machine's authorized_keys.
+#   key = ""                     # Seal makes an ecdsa-sha2-nistp384 keypair,
+#                                # keeps the passphrase in the vault, and shows
+#                                # you the public half to paste into this
+#                                # machine's authorized_keys. Seal never makes
+#                                # an ed25519 key for a machine.
 #   key = "/home/you/.ssh/id_x"  # use this existing key. If it has a passphrase
 #                                # Seal asks for it once, when you save.
 #
@@ -54,3 +57,30 @@
 # is offered in addition to ssh's defaults). Prefer `key`: it is exclusive and
 # Seal can manage it.
 # identity  = "/home/you/.ssh/id_ed25519"            # deprecated; use key
+#
+# ---- Signing in: the three ways ----
+#
+# The web UI offers three tabs; auth records which method is in force.
+#
+#   auth = "key"        An existing key file (the default; absent means this).
+#                       key = "" asks Seal to make the ecdsa-sha2-nistp384 key.
+#
+#   auth = "generate"   The UI's "Make new key": Seal makes a pending key before
+#                       Save and promotes it when the machine is saved. This
+#                       spelling appears in API requests; machines.toml records
+#                       the resulting key as `key = "<path>"` with auth = "key".
+#
+#   auth = "password"   Sign in with a login password. Seal stores it in the
+#                       vault under machine-password:<name> and never writes it
+#                       here. A `password` value is never stored in this file.
+#
+#   auth = "password"
+#
+# An ed25519 key is still accepted, but Seal warns (it does not refuse):
+#   "This is an ed25519 key, which Seal does not consider secure. Use an
+#    ecdsa-sha2-nistp384 key instead."
+# A Seal-made key is always ecdsa-sha2-nistp384.
+#
+# Abandoning the form leaves the stored machine untouched: a pending key is
+# discarded, and "Use no key" clears a stored key only when saved. A key Seal
+# did not create is never deleted.

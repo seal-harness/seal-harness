@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import type { NewMachineBody } from '../../core/api/machines'
+import type { HostKeyInfo, NewMachineBody } from '../../core/api/machines'
 import { createAction } from '../../core/actions/runner'
 import { authField, emptyMachineForm, machineAuthProblem, machineFieldsProblem, MUST_TEST, newMachineProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineFields, SshAuthentication, TestConnection } from './MachineFields'
+import { HostKeyPrompt, MachineFields, SshAuthentication, TestConnection } from './MachineFields'
 
 /** The Add machine form. */
 export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPage; onTyped: (typed: boolean) => void; onCancel: () => void }) {
@@ -44,11 +44,16 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
   // nothing on screen saying their answer was accepted, is the dead end this
   // whole flow exists to remove.
   const [testRetry, setTestRetry] = useState(0)
+  // An unpinned host key is a question for the human: show its fingerprint,
+  // then retry the test with the confirmation that pins it.
+  const [hostKeyAsk, setHostKeyAsk] = useState<HostKeyInfo | null>(null)
+  const [confirmHostKey, setConfirmHostKey] = useState<string | undefined>(undefined)
   const edit = (f: MachineForm) => {
     setForm(f)
     // A different key or auth mode means a different passphrase; asking again
-    // is honest.
+    // is honest. A different host means the old fingerprint is not this host's.
     if (f.key !== form.key || f.auth !== form.auth) setKeyPass(undefined)
+    if (f.host !== form.host) setConfirmHostKey(undefined)
     onTyped(f.name !== '' || f.host !== '' || f.user !== '' || f.workspace !== '')
   }
   const problem = newMachineProblem(form, (list.data ?? []).map((m) => m.name))
@@ -83,13 +88,27 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
             page={page} name={form.name.trim()} disabled={problem !== null}
             body={unsavedBody(form)}
             keyPassphrase={keyPass}
+            confirmHostKey={confirmHostKey}
             autoRun={testRetry}
             onNeedsPassphrase={() => setAskingPass(true)}
+            onNeedsHostKey={(info) => { setHostKeyAsk(info); setConfirmHostKey(undefined) }}
             onTested={(r) => setTested(r.ok ? probeKey : null)}
           />
-          <p className="t-meta">The first time a session uses the machine, Seal asks you to trust its host key.</p>
         </div>
       </div>
+      {hostKeyAsk ? (
+        <div className="editor-notice">
+          <HostKeyPrompt
+            info={hostKeyAsk} busy={false}
+            onCancel={() => setHostKeyAsk(null)}
+            onConfirm={() => {
+              setConfirmHostKey(hostKeyAsk.fingerprint)
+              setHostKeyAsk(null)
+              setTestRetry((n) => n + 1)
+            }}
+          />
+        </div>
+      ) : null}
       <SaveFailed state={adding} at={at} title="The machine was not added" revert={false} again="press Add machine again" />
       <div className="editor-actions">
         <div className="editor-status" role="status">

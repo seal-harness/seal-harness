@@ -294,3 +294,35 @@ it('shows that a password is stored and clears a typed value on tab leave', asyn
   fireEvent.click(screen.getByRole('tab', { name: 'Password' }))
   expect((screen.getByLabelText('Password', { selector: 'input' }) as HTMLInputElement).value).toBe('')
 })
+
+it('an unpinned host key is shown as a fingerprint and only pins after confirmation', async () => {
+  const fingerprint = 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCD'
+  const calls: Record<string, unknown>[] = []
+  const s = portsAnswering((req: HttpRequest) => {
+    if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
+    if (req.method === 'POST' && req.path === '/api/machines/nv/test') {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      calls.push(body)
+      if (body.confirm_host_key !== fingerprint) {
+        return { status: 200, body: { ok: false, os: null, error: 'the host key is not confirmed yet', host_key: { host: 'h.example.test', key_type: 'ssh-ed25519', fingerprint } } }
+      }
+      return { status: 200, body: { ok: true, os: 'linux', error: null, host_key: null } }
+    }
+    return null
+  })
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'nv' } })
+  fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
+  fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  expect(await screen.findByText(fingerprint)).toBeInTheDocument()
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).not.toHaveProperty('confirm_host_key')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Trust this key and continue' }))
+  await waitFor(() => expect(calls).toHaveLength(2))
+  expect(calls[1]).toMatchObject({ confirm_host_key: fingerprint })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add machine' })).toBeEnabled())
+})

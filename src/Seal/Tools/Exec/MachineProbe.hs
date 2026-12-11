@@ -160,10 +160,11 @@ renderConnectionFailure cfg ct = case ctFailure ct of
 --   3. If it failed and the key is at issue, say so specifically.
 --   4. Finally, record the OS.
 --
--- The pin check is by design NOT followed by adoption: pinning a host key is a
--- trust decision with a human in the loop, so this reports the fingerprint and
--- leaves pinning to the session path that asks. A "test" button that silently
--- trusted a new key would be a footgun with a friendly label.
+-- The pin check is deliberately not followed by adoption here: pinning a host
+-- key is a trust decision with a human in the loop. This reports the unpinned
+-- state; the gateway's Test handler asks the UI for the fingerprint and pins it
+-- only when the operator confirms that exact fingerprint. A "test" button that
+-- silently trusted a new key would be a footgun with a friendly label.
 probeMachineConnection :: RemoteRunner -> SshConfig -> IO ConnectionTest
 probeMachineConnection runner cfg = do
   pinned <- queryPinnedHost cfg

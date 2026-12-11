@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { ApiError } from '../../core/api/client'
-import type { Machine, MachineDetail } from '../../core/api/machines'
+import type { HostKeyInfo, Machine, MachineDetail } from '../../core/api/machines'
 import { editorTestBody, formOfMachine, machineAuthProblem, machineChanged, machineFieldsProblem, MUST_TEST, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
 import { Warn } from '../settings/icons'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { MachineDefault, MachineFields, SshAuthentication, TestConnection } from './MachineFields'
+import { HostKeyPrompt, MachineDefault, MachineFields, SshAuthentication, TestConnection } from './MachineFields'
 
 /** The form as far as the list knows it, until the stored machine is read. */
 const formOfSummary = (m: Machine): MachineForm => ({
@@ -70,6 +70,8 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
   const edit = (f: MachineForm) => {
     edited.current = true
     setForm(f)
+    // The old fingerprint belongs to the old host.
+    if (f.host !== form.host) setConfirmHostKey(undefined)
     onTyped(stored !== null && machineChanged(stored, f))
   }
   const reset = (d: MachineDetail) => {
@@ -85,6 +87,9 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
   // The probe a successful Test covered. Any change to the connection fields
   // withdraws the pass, so a differently-typed password cannot ride it.
   const [testedAuth, setTestedAuth] = useState<string | null>(null)
+  const [testRetry, setTestRetry] = useState(0)
+  const [hostKeyAsk, setHostKeyAsk] = useState<HostKeyInfo | null>(null)
+  const [confirmHostKey, setConfirmHostKey] = useState<string | undefined>(undefined)
   const [asking, setAsking] = useState(false)
   const [save] = useState(() => createAction(async (f: MachineForm) => {
     const r = await page.save(m.name, f, f.keyPassphrase)
@@ -163,12 +168,28 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
             page={page} name={m.name}
             disabled={stored === null || machineFieldsProblem(form) !== null || machineAuthProblem(form, passwordSet) !== null}
             body={editorTestBody(form)}
+            confirmHostKey={confirmHostKey}
+            autoRun={testRetry}
             onNeedsPassphrase={() => setPassphraseAsked(true)}
+            onNeedsHostKey={(info) => { setHostKeyAsk(info); setConfirmHostKey(undefined) }}
             onTested={(r) => setTestedAuth(r.ok && r.value.ok ? authProbe : null)}
           />
           <MachineDefault machine={m} onMake={() => page.makeDefault(m.name)} />
         </div>
       </div>
+      {hostKeyAsk ? (
+        <div className="editor-notice">
+          <HostKeyPrompt
+            info={hostKeyAsk} busy={false}
+            onCancel={() => setHostKeyAsk(null)}
+            onConfirm={() => {
+              setConfirmHostKey(hostKeyAsk.fingerprint)
+              setHostKeyAsk(null)
+              setTestRetry((n) => n + 1)
+            }}
+          />
+        </div>
+      ) : null}
       <SaveFailed state={saving} at={at} />
       <SaveFailed state={removing} at={at} title="The machine was not deleted" revert={false} />
       <div className="editor-actions">

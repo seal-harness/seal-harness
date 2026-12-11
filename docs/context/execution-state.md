@@ -1,6 +1,6 @@
 # Execution State — Machine SSH authentication
 
-<!-- updated: 2026-12-10 (WU-1..WU-5 committed; WU-6 implemented, uncommitted) -->
+<!-- updated: 2026-12-10 (WU-1..WU-6 committed; operator follow-up: host key in Test; WU-7 drafted) -->
 
 ## Task
 - Requirements (frozen): `docs/superpowers/requirements/2026-12-09-machine-ssh-auth-requirements.md`
@@ -17,8 +17,9 @@
 | WU-3 pending key + classify + promotion/recovery + sweeper | COMPLETE | `b904ff91`; new `Seal.Gateway.MachineKeys`; routes 96; WU-2 classifier fixed for PEM-armored keys |
 | WU-4 password auth (backend) | COMPLETE | `d96d428a`; `MkPassword`, `mfcAuth`, authOptions, password CRUD/JSON, fail-closed runner |
 | WU-5 frontend three tabs | COMPLETE | `31788059`; three auth tabs, pending key flow, password, classify warning, editor test gating |
-| WU-6 e2e three tabs | IMPLEMENTED (uncommitted) | machines + parity specs updated; machines specs green; human run still required |
-| WU-7 docs/template/PR | NOT STARTED | |
+| WU-6 e2e three tabs | COMPLETE | `5afe7801`; targeted machines + parity e2e 13 passed; human run still required |
+| WU-7 docs/template/PR | PARTIAL | template updated; PR body drafted; `gh` unauthenticated so #436 not updated; human run pending |
+| WU-8 host key in Test (operator follow-up) | IMPLEMENTED (uncommitted) | Test shows a fingerprint; only a matching confirm pins it; Add message removed |
 
 ## Verified at HEAD (WU-2 commit)
 - `make lint` → `No hints`.
@@ -56,29 +57,35 @@ shows the same **6 pre-existing/environmental failures** (`VaultSpec` cross-hand
 freshness ×5, `ModelSpec` ollama env ×1) — untouched suites. `make check` is
 therefore red only on those.
 
-## Next step (WU-7)
-WU-6 is implemented but **uncommitted**:
+## WU-8 (operator follow-up, 2026-12-10)
+Operator: the Add form's "first session asks to trust the host key" line should
+go, because Add is already gated on Test. The gap was real: Test refused an
+unpinned key, so a brand-new machine could never satisfy the gate. Fixed by
+moving trust into Test with an explicit confirmation:
+- `POST .../test` returns `host_key {host, key_type, fingerprint}` when unpinned;
+  a later test with `confirm_host_key: <that fingerprint>` re-probes, checks the
+  fingerprint still matches, refuses a changed/self key, pins it in
+  `exec-known-hosts`, and retries.
+- The UI shows the fingerprint in a dialog; only "Trust this key and continue"
+  retries with the confirmation. The Add form's old sentence is removed.
+- Tests: frontend prompt/confirm flow; targeted e2e 13 passed.
 
-- `e2e/15-machines.spec.ts` re-baselined: Add shows the rules/tabs without
-  needing a reachable host (the machine is created over the API because Add is
-  gated on a test the fixture cannot pass); change/default/delete still run in
-  the UI; a workspace-only save needs no test; a connection field does.
-- New e2e: Create key → public key begins `ecdsa-sha2-nistp384` → Copy works →
-  Test is enabled and invokable (reports the fixture's expected failure) →
-  promotion over the API reports `key_algorithm = ecdsa-sha2-nistp384`,
-  `key_seal_owned = true`, and the Password tab renders its field.
-- `e2e/25-settings-parity.spec.ts` updated for the new Add gating (no Revert).
+## Next step (finish WU-7)
+- Template: `config/templates/machines.toml` now documents `auth`, the three
+  ways, ecdsa-only machine keygen, and the ed25519 warning, in the UI's words.
+  The shipped-template spec passes.
+- PR body: drafted at `/tmp/opencode/pr-436-body.md` (see the file; it includes
+  the design/plan gate results, verification, the pre-existing askpass gaps, and
+  the deploy-key follow-up). It is a draft for a human to review and apply.
+- **Blocked:** `gh` is not authenticated in this environment (`gh auth login` or
+  `GH_TOKEN` needed), so PR #436's body was not updated. Everything else is in
+  the branch.
+- **Not ready:** a human must run the change (including e2e) before the PR is
+  marked ready. The recorded e2e run is an agent run, not a human run.
+- Learnings: `docs/context/session-reviews/2026-12-10-machine-ssh-auth.md`
+  (the PEM-armor test gap, the Add-gating e2e ripple, full-e2e noise).
 
-Verification: targeted run
-`playwright test e2e/15-machines.spec.ts e2e/25-settings-parity.spec.ts` ->
-**13 passed**. A full `make e2e` run was also attempted: 291 passed, and 24
-unrelated tests in untouched suites failed (new-app/session/providers/
-transcript timing under load) — the machines/parity tests were among the
-failures only before the fixes above, then passed targeted. **A human must run
-the e2e before the PR is marked ready**; this recorded run is not a human run.
-
-Next: WU-7 (template + PR body + self-reflect). Commit WU-6 first (operator
-approval), then WU-7.
+Commit WU-7 once the operator has reviewed the PR draft and updated #436.
 
 ## WU-4 summary (committed d96d428a)
 It added `MkPassword`; `mfcAuth`; `authOptions` as the one BatchMode owner;

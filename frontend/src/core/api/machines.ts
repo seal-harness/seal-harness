@@ -122,23 +122,39 @@ export const updateMachine = (ports: Ports, name: string, patch: MachinePatch): 
 export const deleteMachine = (ports: Ports, name: string): Promise<Result<null>> =>
   request(ports, { method: 'DELETE', path: path(name) }, () => null)
 
+/** A host key discovered by Test connection but not pinned yet. */
+export type HostKeyInfo = { host: string; keyType: string; fingerprint: string }
+
 /** What a connection test found. `ok` means a command actually ran on the machine. */
-export type ConnectionTest = { ok: boolean; os: string | null; error: string | null }
+export type ConnectionTest = {
+  ok: boolean; os: string | null; error: string | null
+  /** Set when the host key is not pinned; the operator must confirm the fingerprint. */
+  hostKey: HostKeyInfo | null
+}
 
 /**
  * Reach the machine and find out what it is running. Can take a while — the
  * gateway waits on ssh — so this gets a longer deadline than an ordinary call.
  */
 /** What to reach, for a machine that has not been saved yet. */
-export type TestMachineBody = Partial<Omit<NewMachineBody, 'name'>>
+export type TestMachineBody = Partial<Omit<NewMachineBody, 'name'>> & {
+  /** The fingerprint the operator confirmed; pins it and retries the test. */
+  confirm_host_key?: string
+}
+
+const hostKeyInfo: Decoder<HostKeyInfo | null> = (v, at) => {
+  if (v === null || v === undefined) return null
+  const w = obj({ host: str, key_type: str, fingerprint: str })(v, at)
+  return { host: w.host, keyType: w.key_type, fingerprint: w.fingerprint }
+}
 
 export const testMachine = (ports: Ports, name: string, keyPassphrase?: string, body?: TestMachineBody): Promise<Result<ConnectionTest>> =>
   request(
     ports,
     { method: 'POST', path: `${path(name)}/test`, body: { ...body, ...(keyPassphrase ? { key_passphrase: keyPassphrase } : {}) } },
     (v, at) => {
-      const w = obj({ ok: bool, os: nullable(str), error: nullable(str) })(v, at)
-      return { ok: w.ok, os: w.os, error: w.error }
+      const w = obj({ ok: bool, os: nullable(str), error: nullable(str), host_key: hostKeyInfo })(v, at)
+      return { ok: w.ok, os: w.os, error: w.error, hostKey: w.host_key }
     },
     TEST_DEADLINE_MS,
   )
