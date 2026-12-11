@@ -132,7 +132,7 @@ export function PassphrasePrompt({ busy, secrets, onSubmit, onCancel }: {
   const typed = source === ''
   return (
     <div className="notice" role="dialog" aria-labelledby="mPassTitle">
-      <div className="col-4">
+      <div className="col">
         <span className="t-label" id="mPassTitle">This key has a passphrase</span>
         <span className="muted">
           Seal needs it once, to store it in the vault. It is never shown again and never written to disk
@@ -156,7 +156,7 @@ export function PassphrasePrompt({ busy, secrets, onSubmit, onCancel }: {
             />
           </div>
         ) : null}
-        <div className="row-12">
+        <div className="row-12" style={{ marginTop: 12 }}>
           <button type="button" className="btn btn-primary" disabled={busy || (typed && pass === '')}
             onClick={() => onSubmit(typed ? { kind: 'passphrase', value: pass } : { kind: 'secret', name: source })}>
             {typed ? 'Save with this passphrase' : 'Use this stored secret'}
