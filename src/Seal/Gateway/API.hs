@@ -40,7 +40,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
-import Data.List (isPrefixOf)
+import Data.List (find, isPrefixOf)
 import Data.Foldable (for_)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
@@ -130,7 +130,7 @@ import Seal.Tools.Exec.Types
   , mkRemotePath, mkSshHost, mkSshUser )
 import Seal.Tools.Exec.HostKeyAdoption
   ( HostKeyInfo (..), PinLookup (..), appendKeyToKnownHosts, defaultHostKeyPaths
-  , isSelfHostKey, probeHostKey, queryPinnedHost )
+  , chooseHostKey, isSelfHostKey, probeHostKeys, queryPinnedHost )
 import Seal.Tools.Exec.MachineProbe
   ( MachineOs, ctFailure, ctOk, ctOs, osText, probeMachineConnection )
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
@@ -2402,6 +2402,7 @@ handleMachineCreate deps body =
           mWorkspace = parseMaybe (withObject "machine" (.: "workspace")) v
           mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
           mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
+          mKeyPassphraseSecret = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase_secret")) v
           mPassword = flattenMaybe $ parseMaybe (withObject "machine" (.:? "password")) v
           mAuth = parseMachineAuthIntent v
           -- An auth-bearing request changes what an empty key field means:
@@ -2447,15 +2448,15 @@ handleMachineCreate deps body =
                               "that pending key token is not valid; press Create key again"))
                         | otherwise -> pure (Right (Just (generatedKeyPath paths mn)))
                       AuthGenerate Nothing ->
-                        resolveMachineKeyOnSave deps paths mn (Just "") mKeyPassphrase
+                        resolveMachineKeyOnSave deps paths mn (Just "") mKeyPassphrase mKeyPassphraseSecret
                       AuthPassword -> pure (Right Nothing)
                       AuthKey -> case mKey of
                         Nothing -> pure (Right Nothing)
                         Just raw
                           | isBlankKey raw -> pure (Right Nothing)
-                          | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase
+                          | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
                       AuthAbsent ->
-                        resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase
+                        resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase mKeyPassphraseSecret
                     case eKey of
                       Left kr -> keyRefusalResponse kr
                       Right mKeyStored -> do
@@ -2529,6 +2530,7 @@ handleMachineUpdate deps name body
                         -- when no auth intent is present.
                         mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
                         mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
+                        mKeyPassphraseSecret = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase_secret")) v
                         mPassword = flattenMaybe $ parseMaybe (withObject "machine" (.:? "password")) v
                         mAuth = parseMachineAuthIntent v
                         mPendingToken = case mAuth of
@@ -2536,11 +2538,11 @@ handleMachineUpdate deps name body
                           _              -> Nothing
                         reResolveStored = case mfcKey existing of
                           Nothing -> pure (Right Nothing)
-                          Just k -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase
-                        reResolveAbsent = case (mKey, mKeyPassphrase) of
-                          (Nothing, Nothing) -> pure (Right (mfcKey existing))
-                          (Nothing, Just _)  -> reResolveStored
-                          (Just k, _)        -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase
+                          Just k -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase mKeyPassphraseSecret
+                        reResolveAbsent = case (mKey, mKeyPassphrase, mKeyPassphraseSecret) of
+                          (Nothing, Nothing, Nothing) -> pure (Right (mfcKey existing))
+                          (Nothing, _, _)  -> reResolveStored
+                          (Just k, _, _)   -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase mKeyPassphraseSecret
                     case validatePatch mHost mUser mPort mWorkspace of
                       Left e -> pure (errJson status400 e)
                       Right () -> do
@@ -2565,10 +2567,11 @@ handleMachineUpdate deps name body
                           -- keeps the stored key; an unrelated edit cannot clear it.
                           AuthKey -> case mKey of
                             Just raw | not (isBlankKey raw) ->
-                              resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase
+                              resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
                             Just raw
-                              | isNothing mKeyPassphrase -> pure (Right (mfcKey existing))
-                              | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase
+                              | isNothing mKeyPassphrase && isNothing mKeyPassphraseSecret ->
+                                  pure (Right (mfcKey existing))
+                              | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
                             Nothing -> reResolveStored
                           AuthAbsent -> reResolveAbsent
                         case eKey of
@@ -2753,6 +2756,7 @@ handleMachineTest deps name body
         Just v -> do
           let paths = srPaths (adSessionRuntime deps)
               mKeyPass = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase")) v)
+              mKeyPassSecret = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase_secret")) v)
               -- Fields for testing a machine that has not been saved yet (the
               -- Add machine form). When a field is present it wins over what is
               -- stored, so the operator tests what they are about to add rather
@@ -2797,8 +2801,8 @@ handleMachineTest deps name body
                             Nothing  -> pure (Right Nothing)
                             Just ""  -> if unsaved
                                           then pure (Right Nothing)
-                                          else resolveMachineKeyOnSave deps paths mn (Just "") mKeyPass
-                            Just raw -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPass
+                                          else resolveMachineKeyOnSave deps paths mn (Just "") mKeyPass mKeyPassSecret
+                            Just raw -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPass mKeyPassSecret
                           pure $ fmap (\mKeyPath -> (keyFromPath mKeyPath, Nothing)) eKeyPath
                         keyFromPath = \case
                           Nothing -> MkNone
@@ -2866,6 +2870,11 @@ handleMachineTest deps name body
 -- returned to the UI with its fingerprint; confirming the same fingerprint
 -- pins it in the harness-owned known-hosts file and lets the test run. A key
 -- that changed between the prompt and the confirmation is not pinned.
+--
+-- @ssh-keyscan@ fetches each requested key type over its own connection and
+-- prints them as they answer, so the order of the keys it returns is not
+-- stable. Confirm by matching the human's fingerprint against every presented
+-- key, not against whichever line happened to arrive first.
 ensureTestHostKey
   :: SshConfig -> Maybe Text -> IO (Either (Maybe HostKeyInfo, Text) ())
 ensureTestHostKey sshCfg mConfirm = do
@@ -2874,26 +2883,34 @@ ensureTestHostKey sshCfg mConfirm = do
     Pinned _     -> pure (Right ())
     LookupFailed -> pure (Right ())
     NoPins -> do
-      eInfo <- probeHostKey sshCfg
-      case eInfo of
+      eInfos <- probeHostKeys sshCfg
+      case eInfos of
         Left why -> pure (Left (Nothing,
           "the host key of " <> getSshHost (scHost sshCfg)
             <> " could not be read (" <> why <> "). Nothing was pinned."))
-        Right info -> do
-          self <- isSelfHostKey defaultHostKeyPaths (hkiKeyLine info)
-          if self
-            then pure (Left (Nothing,
-              "its host key is this machine's own key, so it is never pinned."))
-            else case mConfirm of
-              Just fp | fp == hkiFingerprint info -> do
-                eAppend <- appendKeyToKnownHosts (scKnownHosts sshCfg) (hkiKeyLine info)
-                pure $ case eAppend of
-                  Left why' -> Left (Nothing, why')
-                  Right ()  -> Right ()
-              _ -> pure (Left (Just info,
+        Right infos -> case chooseHostKey infos of
+          Nothing -> pure (Left (Nothing,
+            "the host key of " <> getSshHost (scHost sshCfg)
+              <> " could not be read (no keys were presented). Nothing was pinned."))
+          Just shown -> case mConfirm of
+            Nothing -> pure (Left (Just shown,
+              "the host key of " <> getSshHost (scHost sshCfg)
+                <> " is not confirmed yet. Compare the fingerprint and confirm it "
+                <> "to continue."))
+            Just fp -> case find ((== fp) . hkiFingerprint) infos of
+              Nothing -> pure (Left (Just shown,
                 "the host key of " <> getSshHost (scHost sshCfg)
-                  <> " is not confirmed yet. Compare the fingerprint and confirm it "
-                  <> "to continue."))
+                  <> " changed since you confirmed it. Nothing was pinned."))
+              Just confirmed -> do
+                self <- isSelfHostKey defaultHostKeyPaths (hkiKeyLine confirmed)
+                if self
+                  then pure (Left (Nothing,
+                    "its host key is this machine's own key, so it is never pinned."))
+                  else do
+                    eAppend <- appendKeyToKnownHosts (scKnownHosts sshCfg) (hkiKeyLine confirmed)
+                    pure $ case eAppend of
+                      Left why' -> Left (Nothing, why')
+                      Right ()  -> Right ()
 
 hostKeyJson :: HostKeyInfo -> Value
 hostKeyJson info = object
@@ -6240,6 +6257,29 @@ classifyKeyFile path = do
           | "incorrect passphrase" `T.isInfixOf` T.pack err -> Right KeyEncrypted
           | otherwise -> Left "not a usable SSH private key"
 
+-- | Read a passphrase from an existing vault secret, named by the human.
+--
+-- The request carries only the secret's NAME — never its value — so the value
+-- is read here, on the server, exactly as a repository's credential names a
+-- vault key. A missing secret is refused at the field rather than being turned
+-- into a bare "needs passphrase": the human chose it, so it should be there.
+readPassphraseSecret :: ApiDeps -> Text -> IO (Either KeyRefusal Text)
+readPassphraseSecret deps secret = do
+  mh <- readIORef (vrHandleRef (adVault deps))
+  case mh of
+    Nothing -> pure (Left (KeyRefused vaultClosedText))
+    Just vh -> do
+      eVal <- vhGet vh secret
+      pure $ case eVal of
+        Left (VaultKeyNotFound _) ->
+          Left (KeyRefused ("the secret \"" <> secret <> "\" is not in the vault"))
+        Left _ -> Left (KeyRefused vaultClosedText)
+        Right bytes ->
+          let pass = TE.decodeUtf8Lenient bytes
+          in if T.null pass
+               then Left (KeyRefused ("the secret \"" <> secret <> "\" is empty"))
+               else Right pass
+
 -- | Resolve the @key@ field of a machine being created or updated.
 --
 -- This is the save-time half of 'resolveKey': it performs the IO the pure
@@ -6254,7 +6294,8 @@ classifyKeyFile path = do
 --     PR body flags this as the one rule I would reconsider, because it is
 --     indistinguishable from a typo).
 --   * Field names an existing key        → classify. Unencrypted: use directly.
---     Encrypted: store the supplied passphrase in the vault.
+--     Encrypted: store the supplied passphrase — or the value of the stored
+--     secret the human named — in the vault.
 --   * Field names a non-key file         → refuse with the path, at the field.
 --
 -- __Vault closed is a refusal, never a downgrade.__ Generating requires storing a
@@ -6267,8 +6308,9 @@ resolveMachineKeyOnSave
   -> MachineName               -- ^ already validated by 'validateMachineInput'
   -> Maybe FilePath            -- ^ the @key@ field as sent
   -> Maybe Text                -- ^ a passphrase supplied by the human, if any
+  -> Maybe Text                -- ^ or the name of a stored secret to use as it
   -> IO (Either KeyRefusal (Maybe FilePath))
-resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
+resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
   case mRaw of
     -- Absent: no key. Today's behaviour, exactly.
     Nothing -> pure (Right Nothing)
@@ -6294,21 +6336,26 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
         Nothing -> pure (Left (KeyRefused vaultClosedMsg))
         Just vh -> act vh
 
-    -- A supplied encrypted key. A passphrase typed now is stored; otherwise the
-    -- one already in the vault is reused.
+    -- A supplied encrypted key. A passphrase typed now is stored; a stored
+    -- secret named by the human is read here and stored under the same machine
+    -- key, so the value never leaves the server. Otherwise the one already in
+    -- the vault is reused.
     --
     -- Reusing it is not an optimisation, it is required for the machine to work
     -- at all after it is saved: every later operation on an encrypted key —
     -- Test connection, a re-save that touched some other field — would otherwise
     -- demand a passphrase the operator has already given, and there is no
     -- question on screen for them to answer.
-    storeSuppliedPass path = case mSuppliedPass of
-      Just pass | not (T.null pass) ->
-        withVault $ \vh -> do
-          ePut <- vhPut vh (machinePassphraseVaultKey name) (TE.encodeUtf8 pass)
-          pure $ case ePut of
-            Left _   -> Left (KeyRefused vaultClosedMsg)
-            Right () -> Right (Just path)
+    storeSuppliedPass path = case (mSuppliedPass, mSuppliedSecret) of
+      (Just _, Just _) ->
+        pure (Left (KeyRefused
+          "supply either a passphrase or a stored secret, not both"))
+      (Just pass, _) | not (T.null pass) -> storePass path pass
+      (_, Just secret) -> do
+        eRead <- readPassphraseSecret deps secret
+        case eRead of
+          Left kr    -> pure (Left kr)
+          Right pass -> storePass path pass
       -- Nothing typed: accept a passphrase that is already stored for this
       -- machine, and only ask if there is none.
       _ -> do
@@ -6329,6 +6376,12 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass =
           -- any other 400 without matching on this sentence.
           else pure (Left (NeedsPassphrase
                              ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
+
+    storePass path pass = withVault $ \vh -> do
+      ePut <- vhPut vh (machinePassphraseVaultKey name) (TE.encodeUtf8 pass)
+      pure $ case ePut of
+        Left _   -> Left (KeyRefused vaultClosedMsg)
+        Right () -> Right (Just path)
 
     -- Generate. The machine path has its own pinned plan (ecdsa-sha2-nistp384);
     -- it must never share 'generateDeployKey' and regress to ed25519.

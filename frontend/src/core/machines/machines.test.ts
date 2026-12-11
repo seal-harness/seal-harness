@@ -66,6 +66,16 @@ it('asking Seal to make a key survives the body builders, for a new machine and 
   expect(newMachineBody(asking)).not.toHaveProperty('port')
 })
 
+it('a passphrase answer is sent as typed once or as a stored secret name', () => {
+  const f = { ...emptyMachineForm(), name: 'b', host: 'h', user: 'u', workspace: '/w', key: '/k' }
+  const typed = machinePatch({ ...f, keyPassphrase: { kind: 'passphrase', value: 'hunter2' } })
+  expect(typed).toMatchObject({ key_passphrase: 'hunter2' })
+  expect(typed).not.toHaveProperty('key_passphrase_secret')
+  const stored = machinePatch({ ...f, keyPassphrase: { kind: 'secret', name: 'MY_PASS' } })
+  expect(stored).toMatchObject({ key_passphrase_secret: 'MY_PASS' })
+  expect(stored).not.toHaveProperty('key_passphrase')
+})
+
 it('Use no key sends the explicit clear spelling, and only that', () => {
   const f = { ...emptyMachineForm(), name: 'b', host: 'h', user: 'u', workspace: '/w', auth: 'key' as const, key: '', clearKey: true }
   expect(machinePatch(f)).toMatchObject({ auth: 'none' })

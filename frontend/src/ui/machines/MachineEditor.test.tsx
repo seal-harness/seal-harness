@@ -183,6 +183,43 @@ it('an encrypted key in the Add machine form asks for its passphrase, then retes
   expect(attempts[attempts.length - 1]).toMatchObject({ body: { key_passphrase: 'hunter2' } })
 })
 
+it('offers a stored vault secret instead of asking for the passphrase again', async () => {
+  const s = portsAnswering((req: HttpRequest) => {
+    if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
+    if (req.path === '/api/secrets') return { status: 200, body: ['BUILDER_KEY_PASS'] }
+    if (req.method === 'POST' && req.path === '/api/machines/enc2/test') {
+      const body = (req.body ?? {}) as { key_passphrase_secret?: string }
+      // First attempt: no answer. The prompt then offers the stored secret.
+      if (!body.key_passphrase_secret) {
+        return { status: 400, body: { error: 'key is encrypted; its passphrase is required', code: 'key_passphrase_required' } }
+      }
+      return { status: 200, body: { ok: true, os: 'linux', error: null } }
+    }
+    return null
+  })
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'enc2' } })
+  fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
+  fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
+  fireEvent.change(screen.getByLabelText('Key file'), { target: { value: '/home/me/.ssh/id' } })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  expect(await screen.findByText('This key has a passphrase')).toBeInTheDocument()
+  // The vault's secret is offered by name and no value is typed.
+  const choice = await screen.findByLabelText('Where the passphrase comes from')
+  fireEvent.change(choice, { target: { value: 'BUILDER_KEY_PASS' } })
+  expect(screen.queryByLabelText('Passphrase')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Use this stored secret' }))
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add machine' })).toBeEnabled())
+  const attempts = s.seen.filter((r) => r.path === '/api/machines/enc2/test')
+  const last = attempts[attempts.length - 1]
+  expect(last).toMatchObject({ body: { key_passphrase_secret: 'BUILDER_KEY_PASS' } })
+  expect(last?.body).not.toHaveProperty('key_passphrase')
+})
+
 it('offers three tabs with only the selected tab’s fields rendered', () => {
   const s = seal()
   render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)

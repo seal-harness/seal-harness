@@ -1,11 +1,13 @@
 import type { Result } from '../api/client'
 import {
   classifyMachineKey, createMachine, createPendingMachineKey, deleteMachine, discardPendingMachineKey,
-  getMachine, listMachines, setDefaultMachine, testMachine as apiTestMachine, updateMachine,
-  type AuthIntent, type ConnectionTest, type Machine, type MachineDetail, type MachinePatch, type NewMachineBody,
-  type PendingKey, type TestMachineBody,
+  getMachine, listMachines, passphraseFields, setDefaultMachine, testMachine as apiTestMachine, updateMachine,
+  type AuthIntent, type ConnectionTest, type KeyPassphraseSource, type Machine, type MachineDetail, type MachinePatch,
+  type NewMachineBody, type PendingKey, type TestMachineBody,
 } from '../api/machines'
+import { listSecretNames } from '../api/secrets'
 import type { Ports } from '../ports'
+import { createStore } from '../store'
 import { createItemList } from '../settings/list'
 import { createSelection } from '../settings/selection'
 
@@ -37,8 +39,8 @@ export type MachineForm = {
   passwordRevision: number
   /** True only when the operator pressed "Use no key" on an existing machine. */
   clearKey: boolean
-  /** Set only for the single save that answers a passphrase prompt. */
-  keyPassphrase?: string
+  /** Set only for the single save that answers a passphrase prompt: typed once, or an existing vault secret. */
+  keyPassphrase?: KeyPassphraseSource
 }
 
 export const emptyMachineForm = (): MachineForm => ({
@@ -114,7 +116,7 @@ export function newMachineBody(f: MachineForm): NewMachineBody {
   return {
     name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    ...authField(f),
+    ...authField(f), ...passphraseFields(f.keyPassphrase),
   }
 }
 
@@ -137,7 +139,7 @@ export function machinePatch(f: MachineForm): MachinePatch {
   return {
     host: f.host.trim(), user: f.user.trim(),
     ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    ...authField(f),
+    ...authField(f), ...passphraseFields(f.keyPassphrase),
   }
 }
 
@@ -182,6 +184,10 @@ export function createMachinesPage(ports: Ports) {
     return r.ok ? { ok: true as const, value: sortMachines(withLocalDefault(r.value.machines, r.value.defaultName)) } : r
   }, (m: Machine) => m.name)
   const selection = createSelection(ports.tabStore, 'machines')
+  // The names of stored secrets, offered when an encrypted key asks for its
+  // passphrase. Read once, when asked; values are never returned.
+  const secretNames = createStore<string[]>([])
+  let secretsAsked = false
   const names = () => (list.get().data ?? []).map((m) => m.name)
   const after = async <T>(r: Result<T>) => {
     if (r.ok || r.error.kind === 'unknown') await list.reload()
@@ -191,6 +197,16 @@ export function createMachinesPage(ports: Ports) {
   return {
     list,
     selection,
+    secretNames,
+    /** Read the names of stored secrets. None are offered when the vault can't be read. */
+    loadSecretNames() {
+      if (secretsAsked) return
+      secretsAsked = true
+      void listSecretNames(ports).then((r) => {
+        if (r.ok) secretNames.set(r.value)
+        else secretsAsked = false
+      })
+    },
     /** The machine as stored, for its form. */
     detail: (name: string) => getMachine(ports, name),
     async create(f: MachineForm): Promise<Result<MachineDetail>> {
@@ -200,13 +216,12 @@ export function createMachinesPage(ports: Ports) {
       if (r.ok) selection.choose({ kind: 'item', id: r.value.name })
       return r
     },
-    async save(name: string, f: MachineForm, keyPassphrase?: string): Promise<Result<MachineDetail>> {
+    async save(name: string, f: MachineForm): Promise<Result<MachineDetail>> {
       const problem = machineFieldsProblem(f)
       if (problem) return refused(problem)
-      const patch = machinePatch(f)
-      // Sent only when the operator supplied one, which happens when Seal
-      // refused the save because an encrypted key needs it.
-      return after(await updateMachine(ports, name, keyPassphrase ? { ...patch, key_passphrase: keyPassphrase } : patch))
+      // The patch carries the one-shot passphrase answer, when there is one:
+      // typed once, or the name of a secret the gateway reads.
+      return after(await updateMachine(ports, name, machinePatch(f)))
     },
     async remove(name: string): Promise<Result<null>> {
       const r = await after(await deleteMachine(ports, name))
@@ -228,8 +243,8 @@ export function createMachinesPage(ports: Ports) {
      * person is making right now, not a durable fact about the page. The
      * discovered OS *is* stored, by the gateway, on the machine.
      */
-    async test(name: string, keyPassphrase?: string, body?: TestMachineBody): Promise<Result<ConnectionTest>> {
-      const r = await apiTestMachine(ports, name, keyPassphrase, body)
+    async test(name: string, passphrase?: KeyPassphraseSource, body?: TestMachineBody): Promise<Result<ConnectionTest>> {
+      const r = await apiTestMachine(ports, name, passphrase, body)
       // A test can change the recorded OS, so re-read the list either way.
       await list.reload()
       return r

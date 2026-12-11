@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { HostKeyInfo, NewMachineBody } from '../../core/api/machines'
+import { useEffect, useState } from 'react'
+import type { HostKeyInfo, KeyPassphraseSource, NewMachineBody } from '../../core/api/machines'
 import { createAction } from '../../core/actions/runner'
 import { authField, emptyMachineForm, machineAuthProblem, machineFieldsProblem, MUST_TEST, newMachineProblem, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
@@ -11,6 +11,7 @@ import { HostKeyPrompt, MachineFields, SshAuthentication, TestConnection } from 
 export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPage; onTyped: (typed: boolean) => void; onCancel: () => void }) {
   const ports = usePorts()
   const list = useStore(page.list)
+  const secrets = useStore(page.secretNames)
   const [form, setForm] = useState<MachineForm>(emptyMachineForm)
   const [at, setAt] = useState(0)
   const [add] = useState(() => createAction(async (f: MachineForm) => {
@@ -37,8 +38,11 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
   // A passphrase the human gave for this encrypted key. Held here rather than in
   // the form so it is not re-rendered into the page, and passed to the test so
   // answering the prompt retries immediately instead of leaving them stuck.
-  const [keyPass, setKeyPass] = useState<string | undefined>(undefined)
+  const [keyPass, setKeyPass] = useState<KeyPassphraseSource | undefined>(undefined)
   const [askingPass, setAskingPass] = useState(false)
+  // The prompt can offer a passphrase already in the vault. Read the names only
+  // when the prompt actually appears, so an ordinary form load touches nothing.
+  useEffect(() => { if (askingPass) page.loadSecretNames() }, [askingPass, page])
   // Bumped when a passphrase arrives. Passed to the test as a prop so the test
   // re-runs by itself: leaving the operator to press Test connection again, with
   // nothing on screen saying their answer was accepted, is the dead end this
@@ -75,11 +79,11 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
             page={page} name={form.name.trim()} form={form} onChange={edit}
             existing={false} passwordSet={false}
             canCreateKey={form.name.trim() !== '' && machineFieldsProblem(form) === null}
-            needsPassphrase={askingPass} passphraseBusy={false}
+            needsPassphrase={askingPass} passphraseBusy={false} secrets={secrets}
             onCancelPassphrase={() => setAskingPass(false)}
-            onSubmitPassphrase={(pass) => {
+            onSubmitPassphrase={(source) => {
               setAskingPass(false)
-              setKeyPass(pass)
+              setKeyPass(source)
               setTestRetry((n) => n + 1)
             }}
           />

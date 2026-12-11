@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { ApiError } from '../../core/api/client'
-import type { HostKeyInfo, Machine, MachineDetail } from '../../core/api/machines'
+import type { HostKeyInfo, KeyPassphraseSource, Machine, MachineDetail } from '../../core/api/machines'
 import { editorTestBody, formOfMachine, machineAuthProblem, machineChanged, machineFieldsProblem, MUST_TEST, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { ConfirmDialog } from '../settings/ConfirmDialog'
@@ -46,6 +46,7 @@ export function LocalMachine({ machine, page }: { machine: Machine; page: Machin
 /** One machine reached over SSH. Its name stays; everything else can change. */
 export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine; page: MachinesPage; onTyped: (typed: boolean) => void }) {
   const ports = usePorts()
+  const secrets = useStore(page.secretNames)
   const [stored, setStored] = useState<MachineDetail | null>(null)
   const [readError, setReadError] = useState<ApiError | null>(null)
   const [form, setForm] = useState<MachineForm>(() => formOfSummary(m))
@@ -84,6 +85,9 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
   const [at, setAt] = useState(0)
   // Set when Seal refuses the save because an encrypted key needs a passphrase.
   const [passphraseAsked, setPassphraseAsked] = useState(false)
+  // Read the stored secret names only when the prompt appears; an ordinary
+  // form load touches nothing.
+  useEffect(() => { if (passphraseAsked) page.loadSecretNames() }, [passphraseAsked, page])
   // The probe a successful Test covered. Any change to the connection fields
   // withdraws the pass, so a differently-typed password cannot ride it.
   const [testedAuth, setTestedAuth] = useState<string | null>(null)
@@ -92,7 +96,7 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
   const [confirmHostKey, setConfirmHostKey] = useState<string | undefined>(undefined)
   const [asking, setAsking] = useState(false)
   const [save] = useState(() => createAction(async (f: MachineForm) => {
-    const r = await page.save(m.name, f, f.keyPassphrase)
+    const r = await page.save(m.name, f)
     setAt(ports.clock.now())
     if (r.ok) { reset(r.value); return r }
     // Seal refuses an encrypted key with no passphrase. That is a question for
@@ -157,11 +161,11 @@ export function MachineEditor({ machine: m, page, onTyped }: { machine: Machine;
           <SshAuthentication
             page={page} name={m.name} form={form} onChange={edit} disabled={stored === null}
             existing passwordSet={passwordSet} canCreateKey={stored !== null}
-            needsPassphrase={passphraseAsked} passphraseBusy={saving.phase === 'pending'}
+            needsPassphrase={passphraseAsked} passphraseBusy={saving.phase === 'pending'} secrets={secrets}
             onCancelPassphrase={() => setPassphraseAsked(false)}
-            onSubmitPassphrase={(pass) => {
+            onSubmitPassphrase={(source: KeyPassphraseSource) => {
               setPassphraseAsked(false)
-              void save.start({ ...form, keyPassphrase: pass })
+              void save.start({ ...form, keyPassphrase: source })
             }}
           />
           <TestConnection

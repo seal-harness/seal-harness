@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
-import type { ConnectionTest, HostKeyInfo, Machine, TestMachineBody } from '../../core/api/machines'
+import type { ConnectionTest, HostKeyInfo, KeyPassphraseSource, Machine, TestMachineBody } from '../../core/api/machines'
 import type { AuthMode, MachineForm, MachinesPage } from '../../core/machines/machines'
 import { useStore } from '../bind/core'
 
@@ -23,7 +23,7 @@ export function TestConnection({ page, name, disabled, onTested, body, keyPassph
    */
   body?: TestMachineBody
   /** A passphrase the human just gave for an encrypted key. */
-  keyPassphrase?: string
+  keyPassphrase?: KeyPassphraseSource
   /**
    * Run the test whenever this changes to a new nonzero value. Used after a
    * passphrase is supplied so the test continues on its own.
@@ -119,28 +119,47 @@ export function HostKeyPrompt({ info, busy, onConfirm, onCancel }: {
 }
 
 
-export function PassphrasePrompt({ busy, onSubmit, onCancel }: {
-  busy: boolean; onSubmit: (pass: string) => void; onCancel: () => void
+export function PassphrasePrompt({ busy, secrets, onSubmit, onCancel }: {
+  busy: boolean
+  /** Names already in the vault, offered instead of typing a passphrase again. */
+  secrets: readonly string[]
+  onSubmit: (source: KeyPassphraseSource) => void
+  onCancel: () => void
 }) {
+  // '' means type a new passphrase; any other value names a stored secret.
+  const [source, setSource] = useState('')
   const [pass, setPass] = useState('')
+  const typed = source === ''
   return (
     <div className="notice" role="dialog" aria-labelledby="mPassTitle">
       <div className="col-4">
         <span className="t-label" id="mPassTitle">This key has a passphrase</span>
         <span className="muted">
           Seal needs it once, to store it in the vault. It is never shown again and never written to disk
-          in the clear.
+          in the clear.{secrets.length > 0 ? ' A passphrase already in the vault can be used by name.' : ''}
         </span>
-        <div className="field">
-          <label htmlFor="mPass">Passphrase</label>
-          <input
-            id="mPass" className="input" type="password" autoComplete="off" value={pass}
-            disabled={busy} onChange={(e) => setPass(e.target.value)}
-          />
-        </div>
+        {secrets.length > 0 ? (
+          <div className="field">
+            <label htmlFor="mPassSource">Where the passphrase comes from</label>
+            <select id="mPassSource" className="select" value={source} disabled={busy} onChange={(e) => setSource(e.target.value)}>
+              <option value="">Enter a new passphrase</option>
+              {secrets.map((name) => <option key={name} value={name}>Use the stored secret {name}</option>)}
+            </select>
+          </div>
+        ) : null}
+        {typed ? (
+          <div className="field">
+            <label htmlFor="mPass">Passphrase</label>
+            <input
+              id="mPass" className="input" type="password" autoComplete="off" value={pass}
+              disabled={busy} onChange={(e) => setPass(e.target.value)}
+            />
+          </div>
+        ) : null}
         <div className="row-12">
-          <button type="button" className="btn btn-primary" disabled={busy || pass === ''} onClick={() => onSubmit(pass)}>
-            Save with this passphrase
+          <button type="button" className="btn btn-primary" disabled={busy || (typed && pass === '')}
+            onClick={() => onSubmit(typed ? { kind: 'passphrase', value: pass } : { kind: 'secret', name: source })}>
+            {typed ? 'Save with this passphrase' : 'Use this stored secret'}
           </button>
           <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
         </div>
@@ -188,10 +207,14 @@ export const ED25519_WARNING =
  * fields of the other tabs are not rendered at all. Pending keys are minted by
  * the server and held by its token until Save promotes them.
  */
-export function SshAuthentication({ page, name, form, onChange, disabled, existing, passwordSet, canCreateKey, needsPassphrase, onSubmitPassphrase, onCancelPassphrase, passphraseBusy }: {
+export function SshAuthentication({ page, name, form, onChange, disabled, existing, passwordSet, canCreateKey, needsPassphrase, secrets, onSubmitPassphrase, onCancelPassphrase, passphraseBusy }: {
   page: MachinesPage; name: string; form: MachineForm; onChange: (f: MachineForm) => void
   disabled?: boolean; existing: boolean; passwordSet: boolean; canCreateKey: boolean
-  needsPassphrase?: boolean; onSubmitPassphrase?: (pass: string) => void; onCancelPassphrase?: () => void
+  needsPassphrase?: boolean
+  /** Stored secret names, offered when a key asks for its passphrase. */
+  secrets: readonly string[]
+  onSubmitPassphrase?: (source: KeyPassphraseSource) => void
+  onCancelPassphrase?: () => void
   passphraseBusy?: boolean
 }) {
   const [busy, setBusy] = useState(false)
@@ -280,7 +303,7 @@ export function SshAuthentication({ page, name, form, onChange, disabled, existi
               </div>
             ) : null}
             {needsPassphrase && onSubmitPassphrase && onCancelPassphrase
-              ? <PassphrasePrompt busy={passphraseBusy ?? false} onSubmit={onSubmitPassphrase} onCancel={onCancelPassphrase} />
+              ? <PassphrasePrompt busy={passphraseBusy ?? false} secrets={secrets} onSubmit={onSubmitPassphrase} onCancel={onCancelPassphrase} />
               : null}
           </div>
         ) : form.auth === 'generate' ? (

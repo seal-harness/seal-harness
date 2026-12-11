@@ -90,12 +90,28 @@ export type AuthIntent = {
   password?: string
 }
 
+/**
+ * The passphrase for an encrypted key: either typed once, or the name of a
+ * secret already in the vault. A secret is sent by name only; the gateway reads
+ * its value, so the value never reaches the browser.
+ */
+export type KeyPassphraseSource =
+  | { kind: 'passphrase'; value: string }
+  | { kind: 'secret'; name: string }
+
+export const passphraseFields = (source?: KeyPassphraseSource): { key_passphrase?: string; key_passphrase_secret?: string } =>
+  source === undefined ? {}
+    : source.kind === 'passphrase' ? { key_passphrase: source.value }
+    : { key_passphrase_secret: source.name }
+
 /** What Seal takes to add a machine. Without a port it uses 22. */
 export type NewMachineBody = {
   name: string; host: string; user: string; port?: number; workspace: string
 } & AuthIntent & {
   /** The passphrase for an encrypted `key`, asked for once at save time. */
   key_passphrase?: string
+  /** Or the name of a vault secret to read the passphrase from. */
+  key_passphrase_secret?: string
 }
 
 /** A change to a machine; a field left out keeps its stored value. */
@@ -103,6 +119,7 @@ export type MachinePatch = {
   host?: string; user?: string; port?: number; workspace?: string
 } & AuthIntent & {
   key_passphrase?: string
+  key_passphrase_secret?: string
 }
 
 const path = (name: string) => `/api/machines/${encodeURIComponent(name)}`
@@ -148,10 +165,10 @@ const hostKeyInfo: Decoder<HostKeyInfo | null> = (v, at) => {
   return { host: w.host, keyType: w.key_type, fingerprint: w.fingerprint }
 }
 
-export const testMachine = (ports: Ports, name: string, keyPassphrase?: string, body?: TestMachineBody): Promise<Result<ConnectionTest>> =>
+export const testMachine = (ports: Ports, name: string, passphrase?: KeyPassphraseSource, body?: TestMachineBody): Promise<Result<ConnectionTest>> =>
   request(
     ports,
-    { method: 'POST', path: `${path(name)}/test`, body: { ...body, ...(keyPassphrase ? { key_passphrase: keyPassphrase } : {}) } },
+    { method: 'POST', path: `${path(name)}/test`, body: { ...body, ...passphraseFields(passphrase) } },
     (v, at) => {
       const w = obj({ ok: bool, os: nullable(str), error: nullable(str), host_key: hostKeyInfo })(v, at)
       return { ok: w.ok, os: w.os, error: w.error, hostKey: w.host_key }

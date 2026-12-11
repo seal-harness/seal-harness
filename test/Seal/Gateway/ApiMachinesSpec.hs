@@ -657,6 +657,104 @@ specWith sharedStateDir = do
           Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "key_passphrase_required")
           other -> expectationFailure ("expected object, got " <> show other)
 
+    -- The same control the repository form uses: the human picks a secret
+    -- already in the vault by name, and the gateway reads its value. The value
+    -- never crosses the wire; only the name does.
+    it "uses the value of a stored secret named as the passphrase" $
+      withSystemTempDirectory "seal-machine-secret-pass" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime [("MY_KEY_PASS", "hunter2")]
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("secretpass" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= T.pack enc
+          , "key_passphrase_secret" .= ("MY_KEY_PASS" :: T.Text)
+          ]))
+        status <- runAppStatus (apiApp deps) req
+        status `shouldBe` 201
+        mh <- readIORef (vrHandleRef vaultRuntime)
+        case mh of
+          Nothing -> expectationFailure "vault runtime unexpectedly empty"
+          Just vh -> do
+            ePass <- vhGet vh "machine-key-passphrase:secretpass"
+            ePass `shouldBe` Right "hunter2"
+
+    it "refuses a stored secret that is not in the vault, at the field" $
+      withSystemTempDirectory "seal-machine-secret-missing" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime []
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("missingpass" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= T.pack enc
+          , "key_passphrase_secret" .= ("NO_SUCH_SECRET" :: T.Text)
+          ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 400
+        TE.decodeUtf8 (BL.toStrict body)
+          `shouldSatisfy` T.isInfixOf "not in the vault"
+
+    it "refuses a passphrase and a stored secret together" $
+      withSystemTempDirectory "seal-machine-secret-both" $ \tmp -> do
+        keygenExe <- findExecutable "ssh-keygen"
+        case keygenExe of
+          Nothing -> pendingWith "ssh-keygen not available in this environment"
+          Just _  -> pure ()
+        let enc = tmp </> "enc"
+        _ <- readProcessWithExitCode "ssh-keygen" ["-t", "ed25519", "-N", "hunter2", "-f", enc, "-q"] ""
+        let homeDir = tmp </> "home"
+            paths = fakePaths
+              { spHome = homeDir, spState = tmp </> "state"
+              , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
+        createDirectoryIfMissing True homeDir
+        createDirectoryIfMissing True (tmp </> "state" </> "sessions")
+        vaultRuntime <- makeFakeVaultRuntime [("MY_KEY_PASS", "hunter2")]
+        baseDeps <- mkDepsFor paths
+        let deps = baseDeps { adVault = vaultRuntime }
+        req <- testPost ["api", "machines"] (A.encode (A.object
+          [ "name" .= ("bothpass" :: T.Text)
+          , "host" .= ("b.example.com" :: T.Text)
+          , "user" .= ("seal" :: T.Text)
+          , "workspace" .= ("/srv/w" :: T.Text)
+          , "key" .= T.pack enc
+          , "key_passphrase" .= ("hunter2" :: T.Text)
+          , "key_passphrase_secret" .= ("MY_KEY_PASS" :: T.Text)
+          ]))
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 400
+        TE.decodeUtf8 (BL.toStrict body)
+          `shouldSatisfy` T.isInfixOf "not both"
+
     -- The Add machine form tests the key it is about to add. The test handler
     -- merged host, user, port and workspace from the request but not `key`, so
     -- an unsaved machine was reached with ssh's defaults instead: a
