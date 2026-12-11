@@ -11,7 +11,6 @@ module Seal.Channels.Chat.Route
   , RouteError (..)
   , route
   , parseTabFocus
-  , terseSynopsis
   ) where
 
 import Data.Char (isDigit, isAsciiLower)
@@ -150,6 +149,3 @@ parseTabFocus body =
            _ -> Nothing
     _ -> Nothing
 
--- | The terse-grammar synopsis (for /help). One line.
-terseSynopsis :: Text
-terseSynopsis = "/N [payload]  Focus tab N (0-9a-z), or send payload to it without changing focus"

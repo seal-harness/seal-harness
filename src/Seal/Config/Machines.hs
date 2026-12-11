@@ -40,12 +40,10 @@ module Seal.Config.Machines
   , resolveRegistryForSecurity
   , machinesConfigCodec
   , Selectable (..)
-  , selectables
   , MachineTarget (..)
   , MissingField (..)
   , RejectReason (..)
   , MachineRegistry (..)
-  , emptyRegistry
   , resolveMachines
   , isLoopbackHost
   , localMachineName
@@ -268,18 +266,6 @@ data Selectable
   | SelMachine !MachineName
   deriving stock (Eq, Show)
 
--- | The choosable set, in a stable order: local first (it is the harness
--- machine), then the rest by name. The order is the order the TUI prompt and
--- the schema enum present, so it is pinned here rather than left to Map's
--- internal ordering.
-selectables :: MachineRegistry -> [Selectable]
-selectables reg =
-  let names = Map.keys (regMachines reg)
-      hasLocal = localMachineName `elem` names
-      others = filter (/= localMachineName) names
-  in [SelLocal | hasLocal]
-       <> map SelMachine others
-
 -- | A selectable machine. 'MtSsh' carries no name — the name is the key of the
 -- 'regMachines' map, so a target cannot disagree with the key it was found
 -- under.
@@ -334,9 +320,6 @@ data MachineRegistry = MachineRegistry
     -- ^ Diagnostics a pure resolver cannot log. The boot path prints them;
     -- tests assert on them.
   } deriving stock (Eq, Show)
-
-emptyRegistry :: MachineRegistry
-emptyRegistry = MachineRegistry Map.empty Map.empty Nothing []
 
 -- | Resolve the decoded file plus @allow_localhost@ into the registry the
 -- dispatcher and session layer consume. Pure.

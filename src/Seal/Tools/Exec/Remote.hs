@@ -37,9 +37,6 @@ module Seal.Tools.Exec.Remote
   , sanitiseSshReason
   , sshExecArgvForwarding
   , runRemoteShell
-  , runRemoteShellForwarding
-  , runRemoteWithStdin
-  , runRemoteWithStdinForwarding
   , RemoteRunner (..)
   , mkRealRemoteRunner
   , mkFakeRemoteRunner
@@ -141,8 +138,8 @@ renderAuthOptions key =
 -- opt-in per git-op — non-credential remote ops use 'sshExecArgv' (no
 -- @-A@) to keep the signing-oracle surface minimal (design §5.6).
 --
--- The remote arm of 'uioShellExecGitEnv' (UntrustedIO.hs) uses this via
--- 'runRemoteShellForwarding' for deploy-key ops. The @SSH_AUTH_SOCK@ /
+-- The remote arm of 'uioShellExecGitEnv' (UntrustedIO.hs) uses this for
+-- deploy-key ops. The @SSH_AUTH_SOCK@ /
 -- @SSH_AGENT_PID@ are stripped from the env prefix (the forwarded socket
 -- replaces them) and the @known_hosts@ content is written to a remote
 -- temp file so @GIT_SSH_COMMAND@'s @UserKnownHostsFile=@ resolves on the
@@ -526,44 +523,12 @@ logRemoteResult result =
 
 -- | Run a shell command via the remote SSH executor. The command is a
 -- validated 'ShellCommand' (NUL rejected). Returns the stdout or a
--- structured 'ExecError'. Agent forwarding is OFF (no @-A@) — use
--- 'runRemoteShellForwarding' for git-credential ops.
+-- structured 'ExecError'. Agent forwarding is OFF (no @-A@); the
+-- git-credential path uses the forwarding exec variants instead.
 runRemoteShell :: RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
 runRemoteShell runner cfg cmd =
   let argv = sshExecArgv cfg (textShellCommand cmd)
   in runRemote runner argv
-
--- | Variant of 'runRemoteShell' that forwards the agent (@-A@). Used by
--- git-credential ops (clone/fetch/pull/push with a deploy key).
-runRemoteShellForwarding
-  :: RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
-runRemoteShellForwarding runner cfg cmd =
-  let argv = sshExecArgvForwarding cfg (textShellCommand cmd)
-  in runRemote runner argv
-
--- | Run a shell command via the remote SSH executor WITH a stdin payload.
--- The bytes are piped to the remote process's stdin — used by the remote
--- 'UntrustedIO' arm for file writes (the file content goes over the SSH
--- channel, never interpolated into the command string, so content with
--- quotes/backticks/@$()@ is safe). The argv is the same fixed
--- 'sshExecArgv' shape; the stdin is a runtime parameter. Agent forwarding
--- is OFF — use 'runRemoteWithStdinForwarding' for git-credential ops.
-runRemoteWithStdin
-  :: RemoteRunner -> SshConfig -> ShellCommand -> ByteString
-  -> IO (Either ExecError Text)
-runRemoteWithStdin runner cfg cmd stdinBytes =
-  let argv = sshExecArgv cfg (textShellCommand cmd)
-  in runRemoteStdin runner argv stdinBytes
-
--- | Variant of 'runRemoteWithStdin' that forwards the agent (@-A@). Used
--- by git-credential ops that pipe stdin (e.g. writing @known_hosts@ over
--- SSH before a clone with a deploy key).
-runRemoteWithStdinForwarding
-  :: RemoteRunner -> SshConfig -> ShellCommand -> ByteString
-  -> IO (Either ExecError Text)
-runRemoteWithStdinForwarding runner cfg cmd stdinBytes =
-  let argv = sshExecArgvForwarding cfg (textShellCommand cmd)
-  in runRemoteStdin runner argv stdinBytes
 
 -- | A fake 'RemoteRunner' that always returns a canned result (the
 -- 'Either' is supplied by the caller). The argv + stdin are ignored.

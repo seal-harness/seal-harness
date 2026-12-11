@@ -31,7 +31,6 @@ module Seal.Core.TurnEngine
   , LoopLimits (..)
   , loopLimits
   , sessionSkillBackend
-  , loadChannelLabel
   , broadcastNewEntries
   , loadSessionMeta
   , broadcastSessionEntries
@@ -129,7 +128,9 @@ import Seal.ISA.Ops.Repo (parseSetupRepoInput, setupRepoOp)
 import Seal.ISA.Ops.Search (searchFilesOp)
 import Seal.ISA.Ops.Secret (secretManageOp)
 import Seal.ISA.Ops.Shell (shellExecOp)
-import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp, sessionSendOp, SessionSendDeps (..))
+import Seal.ISA.Ops.Session
+  ( sessionListOp, sessionSearchOp, sessionSearchOnlyOp, sessionGetOp
+  , sessionManageOp, sessionSendOp, SessionSendDeps (..) )
 import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
@@ -1340,15 +1341,6 @@ retryBaseDelayFromConfig eCfg =
     Right cfg | Just n <- rcRetryBaseDelayMs cfg -> n
     _ -> defaultModelRetryBaseDelayMs
 
--- | Load a session's channel label (e.g. @"telegram"@, @"web"@, @"cli"@)
--- from its @session.json@. Returns 'Nothing' when the session directory or
--- file is missing or undecodable. Used by 'callDispatcher' to stamp
--- channel origin into the SKILL_LOAD transcript entry.
-loadChannelLabel :: SealPaths -> SessionId -> IO (Maybe Text)
-loadChannelLabel paths sid = do
-  mMeta <- loadSessionMeta paths sid
-  pure (smChannel <$> mMeta)
-
 -- | Build a session-aware 'SkillBackend' that includes workdir-discovered
 -- skills (from cloned repos) on top of the user store and built-ins. This
 -- is the same 'tripleUnionSkillBackend' that 'runTurnBody' and
@@ -1824,8 +1816,14 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
        , sessionListOp (tdPaths td)
         , sessionSearchOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionGetOp (tdPaths td) lineage
-       , sessionSendOp lineage (tdSessionSend td)
-        , nestedAgentStartOp
+        -- The child registry gets the SEARCH-ONLY narrowed opcode, not the
+        -- consolidated one: registering sessionManageOp here would also hand
+        -- a sub-agent action=new, because its authorizer returns Right ()
+        -- for SessNew. Both registries now share one search implementation
+        -- (the de-drift goal) without the unrequested capability widening.
+        , sessionSearchOnlyOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
+        , sessionSendOp lineage (tdSessionSend td)
+         , nestedAgentStartOp
         ]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
       childWebFetchCfg = WebFetchConfig

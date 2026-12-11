@@ -225,6 +225,9 @@ import qualified Seal.ISA.Ops.RepoSpec
 import qualified Seal.ISA.Ops.AgentSpec
 import qualified Seal.ISA.Ops.AgentHandoffSpec
 import qualified Seal.ISA.Ops.SessionSpec
+import qualified Seal.ISA.Ops.Session.SearchFilterSpec
+import qualified Seal.ISA.Ops.Session.Wu5Spec
+import qualified Seal.ISA.Ops.Session.Wu6Spec
 import qualified Seal.ISA.Ops.RegistrySpec
 import qualified Seal.SourceControl.RepoSpec
 import qualified Seal.SourceControl.RegistrySpec
@@ -255,8 +258,12 @@ import qualified Seal.Command.ServeWiringSpec
 import qualified Seal.Providers.ContextWindowSpec
 import qualified Seal.Providers.RegistrySpec
 import qualified Seal.Agent.LoopSpec
+
+import qualified Seal.Agent.InjectionSpec
+import qualified Seal.Transcript.ConvIndexReadSpec
 import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
+
 import qualified Seal.Agent.ContextTruncationSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
@@ -512,6 +519,9 @@ specs = do
   Seal.ISA.Ops.AgentSpec.spec
   Seal.ISA.Ops.AgentHandoffSpec.spec
   Seal.ISA.Ops.SessionSpec.spec
+  Seal.ISA.Ops.Session.SearchFilterSpec.spec
+  Seal.ISA.Ops.Session.Wu5Spec.spec
+  Seal.ISA.Ops.Session.Wu6Spec.spec
   Seal.ISA.Ops.RegistrySpec.spec
   Seal.SourceControl.RepoSpec.spec
   Seal.SourceControl.RegistrySpec.spec
@@ -542,8 +552,12 @@ specs = do
   Seal.Providers.OpenAIStreamSpec.spec
   Seal.Providers.RegistrySpec.spec
   Seal.Agent.LoopSpec.spec
+
+  Seal.Agent.InjectionSpec.spec
+  Seal.Transcript.ConvIndexReadSpec.spec
   Seal.Agent.ImagesSpec.spec
   Seal.Agent.StreamTimeoutSpec.spec
+
   Seal.Agent.ContextTruncationSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec

@@ -71,6 +71,7 @@ import Data.Time (getCurrentTime)
 import Data.Vector qualified as V
 
 import Seal.Agent.Def.Backend (AgentDefBackend (..), ResolveResult (..), resolveAgentDefEntry)
+import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.Def.Types
   ( AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText
   , sanitizeAgentDefFields, sanitizeAgentTextField, agentFieldCapSmall
@@ -1620,7 +1621,8 @@ completionMessage r =
       mSummary = crSummary r
       mChildSession = sessionIdText <$> crChildSession r
       exitReason = T.pack (show (crExitReason r))
-      header = "[subagent " <> sid <> " completed] status=" <> status
+      header = injectionMarker InCompletion <> sid <> " completed] status="
+                 <> status
                  <> " exit=" <> exitReason
       sessionLine = case mChildSession of
         Just cs -> " child_session=" <> cs

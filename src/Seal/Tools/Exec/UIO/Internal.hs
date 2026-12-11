@@ -4,7 +4,7 @@
 -- IO an opcode can perform is the lifted 'UntrustedIO'/'CloneDeps' surface.
 -- NO 'MonadIO' — a bare 'liftIO'\/'IO' action in an opcode body typed
 -- @UIO OpResult@ won't compile. Constructed ONLY by 'mkLocalUIO'/
--- 'mkRemoteUIO'\/'mkUIOStub'; the constructor + 'unUIO' + 'runUIO' +
+-- 'mkUIOStub'; the constructor + 'unUIO' + 'runUIO' +
 -- 'UIOEnv' are unexported. 'runUIOWithEnv' is exported to the dispatcher +
 -- 'WorkdirFs' (NOT to opcode modules — W6 grep check).
 --
@@ -22,7 +22,6 @@ module Seal.Tools.Exec.UIO.Internal
   ( UIO (..)
   , UIOEnv (..)
   , mkLocalUIO
-  , mkRemoteUIO
   , mkUIOStub
   , runUIOWithEnv
   , mkTestUIOEnv
@@ -35,8 +34,6 @@ module Seal.Tools.Exec.UIO.Internal
   , uioProcessList
   , uioProcessKill
   , uioSearchFiles
-  , uioShellExecEnv
-  , uioShellExecGitEnv
   , uioBinExecEnv
   , uioBinExecGitEnv
   , uioLiftIO
@@ -45,7 +42,6 @@ module Seal.Tools.Exec.UIO.Internal
   , UntrustedErr (..)
   , renderUntrustedErr
   , mkLocalUntrustedIO
-  , mkRemoteUntrustedIO
   , mkRemoteUntrustedIOStub
   ) where
 
@@ -62,21 +58,19 @@ import Seal.Tools.Exec.Machine
   ( MachineRouting, mkStaticRouting )
 import Seal.Text.LineFile (LineWindow)
 import Seal.Tools.Args (BinArg, BinName, SearchPattern, ShellCommand)
-import Seal.Tools.Exec.Remote (RemoteRunner)
-import Seal.Tools.Exec.Types (RemotePath, SshConfig)
+import Seal.Tools.Exec.Types (RemotePath)
 import Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO  -- the type only; record fields accessed via UIORec.*
   , WriteMode (..)
   , UntrustedErr (..)
   , renderUntrustedErr
   , mkLocalUntrustedIO
-  , mkRemoteUntrustedIO
   , mkRemoteUntrustedIOStub
   )
 import Seal.Tools.Exec.UntrustedIO qualified as UIORec
   ( uioReadFile, uioWriteFile, uioPatchFile, uioShellExec, uioBinExec
   , uioProcessList, uioProcessKill, uioSearchFiles
-  , uioShellExecEnv, uioShellExecGitEnv, uioBinExecEnv, uioBinExecGitEnv )
+  , uioBinExecEnv, uioBinExecGitEnv )
 
 -- | The restricted monad. Exposes 'Functor', 'Applicative', 'Monad' — and
 -- deliberately **no** 'MonadIO', no 'MonadReader', no 'MonadThrow', no
@@ -152,16 +146,6 @@ mkLocalUIO wsRoot cloneDeps action =
       env = UIOEnv uio cloneDeps (singletonRoutingFor uio cloneDeps)
   in runUIOWithEnv env action
 
--- | @mode=remote@: the workdir is a remote workspace path; 'UntrustedIO'
--- is remote (SSH via the 'RemoteRunner'). The runner is shared with
--- 'WorkdirFs' (§3.12, via 'runUIOWithEnv').
-mkRemoteUIO :: SshConfig -> RemoteRunner -> WorkspaceRoot -> CloneDeps
-            -> UIO a -> IO a
-mkRemoteUIO sshCfg runner _wsRoot cloneDeps action =
-  let uio = mkRemoteUntrustedIO sshCfg runner
-      env = UIOEnv uio cloneDeps (singletonRoutingFor uio cloneDeps)
-  in runUIOWithEnv env action
-
 -- | Fail-closed: every operation returns 'Left'\/stub. For misconfigured
 -- or unreachable remotes; mirrors 'mkRemoteUntrustedIOStub'.
 mkUIOStub :: CloneDeps -> UIO a -> IO a
@@ -225,24 +209,6 @@ uioSearchFiles :: SearchPattern -> Maybe RemotePath -> Int
 uioSearchFiles pat mPath limit = UIO $ do
   env <- ask
   liftIO' (UIORec.uioSearchFiles (uieUntrustedIO env) pat mPath limit)
-
--- | Like 'uioShellExec' but with env overrides MERGED over the inherited
--- environment (local arm) / @env VAR=val@-prefixed (remote arm). Used by
--- the git-credential opcodes.
-uioShellExecEnv :: [(String, String)] -> ShellCommand -> Maybe RemotePath
-                -> UIO (Either UntrustedErr Text)
-uioShellExecEnv extras cmd mCwd = UIO $ do
-  env <- ask
-  liftIO' (UIORec.uioShellExecEnv (uieUntrustedIO env) extras cmd mCwd)
-
--- | Like 'uioShellExecEnv' but with an optional @known_hosts@ content
--- payload for the REMOTE deploy-key path. Used by 'cloneWithCredential'
--- + 'runGitCommand' for deploy-key ops.
-uioShellExecGitEnv :: [(String, String)] -> Maybe ByteString -> ShellCommand
-                   -> Maybe RemotePath -> UIO (Either UntrustedErr Text)
-uioShellExecGitEnv extras mKnownHosts cmd mCwd = UIO $ do
-  env <- ask
-  liftIO' (UIORec.uioShellExecGitEnv (uieUntrustedIO env) extras mKnownHosts cmd mCwd)
 
 -- | Like 'uioBinExec' but with env overrides + an optional cwd. Used by
 -- the PAT clone path.

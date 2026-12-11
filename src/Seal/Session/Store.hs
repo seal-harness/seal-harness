@@ -23,7 +23,6 @@ module Seal.Session.Store
   , updateSessionAgent
   , updateSessionSystemOverride
   , updateSessionDescription
-  , updateSessionRepoUrl
   , updateSessionRepo
   , updateSessionSealFrontMatter
   , autoBindRepoAgent
@@ -506,12 +505,6 @@ updateSessionRepo paths sid mUrl mBranch = do
         | not (T.null (T.strip t)) -> Just t
         | otherwise                -> Nothing
       Nothing                      -> Nothing
-
--- | Record only the repo URL (see 'updateSessionRepo'). Kept for callers
--- that have no branch to record; equivalent to passing 'Nothing' as the
--- branch.
-updateSessionRepoUrl :: SealPaths -> SessionId -> Maybe Text -> IO Bool
-updateSessionRepoUrl paths sid mUrl = updateSessionRepo paths sid mUrl Nothing
 
 -- | Set (or clear) whether the harness injects its own front matter into
 -- the session's system prompt. 'True' injects the static guidance blocks,

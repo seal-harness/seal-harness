@@ -36,7 +36,6 @@ module Seal.Tools.Exec.Machine
   , resolveRegistryTarget
   , seedRouting
   , mkStaticRouting
-  , mkFailedRouting
   , MachineSlot (..)
   , MachineError (..)
   , UnreachableReason (..)
@@ -282,14 +281,3 @@ mkStaticRouting session entries =
   where
     static = [ (n, (uio, deps)) | (n, uio, deps) <- entries ]
 
-
--- | A routing table whose only (session) machine resolves to a fixed failure.
--- Used by fail-closed session execs so dispatch renders a typed 'MachineError'.
-mkFailedRouting :: MachineName -> MachineError -> MachineRouting
-mkFailedRouting name err = MachineRouting
-  { _mrResolve    = \_ -> pure (Left err)
-  , _mrSession    = name
-  , _mrSelectable =
-      [ if name == localMachineName then SelLocal else SelMachine name ]
-  , _mrSeed       = \_ _ -> pure ()
-  }

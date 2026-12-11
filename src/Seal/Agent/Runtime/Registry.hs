@@ -26,7 +26,6 @@ module Seal.Agent.Runtime.Registry
   , startAgent
   , registerRunningAgent
   , registerRunningPeer
-  , registerCompletedAgent
   , registerCompletedAgentResult
   , stopAgent
   , interruptAgent
@@ -194,25 +193,6 @@ registerRunning peer (AgentRuntime tv) aid subagentId parentSession session dept
       <> " parentSid=" <> sessionIdText parentSession
       <> " childSid=" <> sessionIdText session
       <> " depth=" <> T.pack (show depth)))
-
--- | Register a synchronously-completed child in the runtime registry. The
--- synchronous delegation model runs the worker to completion BEFORE this is
--- called (the 'ChildResult' payload IS the post-hoc record), so the instance
--- is recorded with status 'Stopped' (the child has already finished) and the
--- @ThreadId@ of the registering thread (the parent's). This makes the child
--- visible to 'AGENT_INSTANCES' / 'AGENT_STATUS' / 'AGENT_STOP' after the
--- synchronous run completes. 'AGENT_STOP' removes it; 'AGENT_INTERRUPT'
--- flips its status to 'Interrupted' (a no-op for an already-stopped child,
--- but harmless). Idempotent: re-registering the same subagent id overwrites
--- the prior entry (the second registration wins).
-registerCompletedAgent
-  :: AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> IO ()
-registerCompletedAgent (AgentRuntime tv) aid subagentId parentSession session depth = do
-  tid <- myThreadId
-  atomically $ do
-    insts <- readTVar tv
-    let inst = AgentInstance aid subagentId session Stopped tid depth parentSession Nothing False
-    writeTVar tv (Map.insert subagentId inst insts)
 
 -- | Register a completed async child's result in the runtime registry.
 -- Updates the existing entry's status to 'Stopped' (or 'Crashed' if the

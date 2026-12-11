@@ -28,10 +28,9 @@ module Seal.Store.Markdown
   , splitFrontmatterRaw
   , encodeDoc
   , decodeDoc
-  , renderValue
   ) where
 
-import Data.Aeson (Value (..), decode, encode)
+import Data.Aeson (Value (..), decode)
 import Data.Foldable (toList)
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict (Map)
@@ -128,7 +127,3 @@ encodeDoc fm body = renderFrontmatter fm <> "\n" <> body
 decodeDoc :: Text -> (Frontmatter, Text)
 decodeDoc = splitFrontmatter
 
--- | Render a 'Value' as a compact one-line JSON string (for embedding in a
--- frontmatter value line). Used by the encoders for list/optional fields.
-renderValue :: Value -> Text
-renderValue = TE.decodeUtf8 . BL.toStrict . encode

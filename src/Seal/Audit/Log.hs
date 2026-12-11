@@ -14,9 +14,9 @@
 --
 -- /Process-global pattern/: like 'Seal.Logging.Global', the audit logger
 -- is set once at startup via 'setAuditLogger' and read via
--- 'globalAuditLog'. This avoids threading an 'AuditLogger' through the
+-- 'globalAuditWrite'. This avoids threading an 'AuditLogger' through the
 -- dispatcher and every opcode call site. If 'setAuditLogger' has not been
--- called, 'globalAuditLog' is a no-op (best-effort — the audit log must
+-- called, 'globalAuditWrite' is a no-op (best-effort — the audit log must
 -- never crash the caller, especially inside the dispatch path).
 module Seal.Audit.Log
   ( AuditLogger
@@ -24,8 +24,6 @@ module Seal.Audit.Log
   , fileAuditSink
   , fileAuditSinkWithGit
   , setAuditLogger
-  , unsetAuditLogger
-  , globalAuditLog
   , globalAuditWrite
   , withAuditLogger
   , auditWrite
@@ -112,23 +110,6 @@ globalAuditLoggerRef = unsafePerformIO (newIORef Nothing)
 -- | Set the process-global audit logger. Called once at startup.
 setAuditLogger :: AuditSink -> IO ()
 setAuditLogger sink = writeIORef globalAuditLoggerRef (Just (AuditLogger sink))
-
--- | Unset the process-global audit logger (set the ref to 'Nothing'). Used
--- by tests that install a logger and want to restore the no-op default
--- after the test so subsequent tests are unaffected.
-unsetAuditLogger :: IO ()
-unsetAuditLogger = writeIORef globalAuditLoggerRef Nothing
-
--- | Emit an audit line via the process-global logger. If no logger has
--- been set, this is a no-op. Best-effort: if the sink throws, the error is
--- silently swallowed (the audit log must never crash the dispatch path).
-globalAuditLog :: Text -> IO ()
-globalAuditLog line = do
-  mLogger <- readIORef globalAuditLoggerRef
-  case mLogger of
-    Nothing -> pure ()
-    Just logger -> asWriteLine (alSink logger) line
-      `catch` \(_ :: SomeException) -> pure ()
 
 -- | Emit a structured audit entry via the process-global logger. Fetches
 -- the git hash from the sink, formats the line, and writes it. If no
