@@ -1,0 +1,230 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE DeriveGeneric #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>-- | The single owner of every /harness-injected/ user-role message marker.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- The harness writes several synthetic messages with 'Role' @User@ so the
+<span class="lineno">    6 </span>-- model sees them in the conversation: the @StopMaxTokens@ continuation
+<span class="lineno">    7 </span>-- prompt, the context-truncation notice, subagent-completion notices, the
+<span class="lineno">    8 </span>-- @/skill load@ follow-up prompt, and the idle-wake message. None of them
+<span class="lineno">    9 </span>-- is text a human typed, yet all of them are indistinguishable from human
+<span class="lineno">   10 </span>-- text by role alone — and 'Seal.Providers.Class.msgOrigin' cannot help,
+<span class="lineno">   11 </span>-- because a CLI turn carries no origin at all.
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- Before this module those literals lived as ad-hoc constants in four
+<span class="lineno">   14 </span>-- modules ('Seal.Agent.Loop', 'Seal.Agent.ContextTruncation',
+<span class="lineno">   15 </span>-- 'Seal.ISA.Ops.Agent', 'Seal.Command.Skill') plus one inline string in
+<span class="lineno">   16 </span>-- 'Seal.Gateway.Send', with no shared recogniser. Editing a prompt in one
+<span class="lineno">   17 </span>-- place would therefore silently break anything that classified messages
+<span class="lineno">   18 </span>-- by matching on that text.
+<span class="lineno">   19 </span>--
+<span class="lineno">   20 </span>-- This module closes that structurally: 'injectionMarker' is the ONLY
+<span class="lineno">   21 </span>-- definition, the constants are defined in terms of it, and
+<span class="lineno">   22 </span>-- 'classifyInjected' recognises the same values. Editing a prompt edits
+<span class="lineno">   23 </span>-- the recogniser, and the two cannot drift.
+<span class="lineno">   24 </span>--
+<span class="lineno">   25 </span>-- The markers are deliberately machine-shaped prefixes a person does not
+<span class="lineno">   26 </span>-- type. The one residual case — a human reproducing a marker verbatim —
+<span class="lineno">   27 </span>-- costs a missed hit, never a leak.
+<span class="lineno">   28 </span>module Seal.Agent.Injection
+<span class="lineno">   29 </span>  ( Injection (..)
+<span class="lineno">   30 </span>  , injectionMarker
+<span class="lineno">   31 </span>  , classifyInjected
+<span class="lineno">   32 </span>  , isHarnessAuthored
+<span class="lineno">   33 </span>  , idleWakeText
+<span class="lineno">   34 </span>    -- * Authorship
+<span class="lineno">   35 </span>  , Author (..)
+<span class="lineno">   36 </span>  , MessageContext (..)
+<span class="lineno">   37 </span>  , classifyMessage
+<span class="lineno">   38 </span>    -- * Internal
+<span class="lineno">   39 </span>  , injectionMarkers
+<span class="lineno">   40 </span>  ) where
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>import Data.Text (Text)
+<span class="lineno">   43 </span>import Data.Maybe (isJust)
+<span class="lineno">   44 </span>import Data.Text qualified as T
+<span class="lineno">   45 </span>import GHC.Generics (Generic)
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>import Seal.Providers.Class
+<span class="lineno">   48 </span>  ( ContentBlock (..), Message (..), Role (..) )
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   51 </span>-- The markers
+<span class="lineno">   52 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>-- | A synthetic user-role message the harness wrote.
+<span class="lineno">   55 </span>data Injection
+<span class="lineno">   56 </span>  = InContinuation
+<span class="lineno">   57 </span>    -- ^ @StopMaxTokens@ auto-continuation prompt
+<span class="lineno">   58 </span>    -- ('Seal.Agent.Loop.continuationPrompt').
+<span class="lineno">   59 </span>  | InTruncationNotice
+<span class="lineno">   60 </span>    -- ^ Context-truncation notice
+<span class="lineno">   61 </span>    -- ('Seal.Agent.ContextTruncation.truncationNotice'). Request-only
+<span class="lineno">   62 </span>    -- today, so unreachable from @conversation.jsonl@; kept as defence in
+<span class="lineno">   63 </span>    -- depth.
+<span class="lineno">   64 </span>  | InCompletion
+<span class="lineno">   65 </span>    -- ^ Subagent-completion notice ('Seal.ISA.Ops.Agent.completionMessage').
+<span class="lineno">   66 </span>    -- Only the fixed prefix is matched; the rest of the header varies.
+<span class="lineno">   67 </span>  | InSkillFollowUp
+<span class="lineno">   68 </span>    -- ^ @/skill load@ follow-up prompt
+<span class="lineno">   69 </span>    -- ('Seal.Command.Skill.skillLoadFollowUpText').
+<span class="lineno">   70 </span>  | InIdleWake
+<span class="lineno">   71 </span>    -- ^ The synthetic wake-up message ('Seal.Gateway.Send').
+<span class="lineno">   72 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>-- | Every 'Injection', in a stable order. Exhaustive by construction: a new
+<span class="lineno">   75 </span>-- constructor is a compile error here, which is the point — the round-trip
+<span class="lineno">   76 </span>-- property cannot silently miss a case.
+<span class="lineno">   77 </span>injectionMarkers :: [Injection]
+<span class="lineno">   78 </span><span class="decl"><span class="istickedoff">injectionMarkers =</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">[ InContinuation, InTruncationNotice, InCompletion</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">, InSkillFollowUp, InIdleWake ]</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>-- | The literal text the harness writes for each injection. This is the
+<span class="lineno">   83 </span>-- single source of truth: the constants in the calling modules are defined
+<span class="lineno">   84 </span>-- in terms of it, and 'classifyInjected' recognises it.
+<span class="lineno">   85 </span>injectionMarker :: Injection -&gt; Text
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">injectionMarker InContinuation =</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">&quot;[System: Your previous response was truncated by the output length \</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">\limit. Continue exactly where you left off. Do not restart or repeat \</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">\prior text. Finish the answer directly.]&quot;</span>
+<span class="lineno">   90 </span><span class="spaces"></span><span class="istickedoff">injectionMarker InTruncationNotice =</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">&quot;[System: Older conversation context was truncated to fit the model's \</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">\context window. Some earlier messages are no longer available.]&quot;</span>
+<span class="lineno">   93 </span><span class="spaces"></span><span class="istickedoff">injectionMarker InCompletion = &quot;[subagent &quot;</span>
+<span class="lineno">   94 </span><span class="spaces"></span><span class="istickedoff">injectionMarker InSkillFollowUp =</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">&quot;Skill loaded. Follow the instructions in the skill above.&quot;</span>
+<span class="lineno">   96 </span><span class="spaces"></span><span class="istickedoff">injectionMarker InIdleWake = &quot;[harness: idle wake]&quot;</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>-- | Recognise an injected message by its marker.
+<span class="lineno">   99 </span>--
+<span class="lineno">  100 </span>-- Four markers are matched as prefixes ('InCompletion''s header has a
+<span class="lineno">  101 </span>-- variable tail: @\&quot;[subagent \&quot; &lt;&gt; sid &lt;&gt; \&quot; completed] status=…\&quot;@).
+<span class="lineno">  102 </span>-- 'InIdleWake''s marker is the entire message, so it is matched exactly —
+<span class="lineno">  103 </span>-- which is why the wake text had to change from a bare @\&quot;.\&quot;@: matching
+<span class="lineno">  104 </span>-- @\&quot;.\&quot;@ exactly would also hide a human who typed a single dot.
+<span class="lineno">  105 </span>classifyInjected :: Text -&gt; Maybe Injection
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">classifyInjected t</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">| t == injectionMarker InIdleWake = Just InIdleWake</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case [ i | i &lt;- injectionMarkers, matches i ] of</span>
+<span class="lineno">  109 </span><span class="spaces">      </span><span class="istickedoff">(i : _) -&gt; Just i</span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">[]      -&gt; Nothing</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  112 </span><span class="spaces">    </span><span class="istickedoff">matches InIdleWake = False  -- exact-match only, handled above</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">matches i          = injectionMarker i `T.isPrefixOf` t</span></span>
+<span class="lineno">  114 </span>
+<span class="lineno">  115 </span>-- | Is this text one the harness wrote?
+<span class="lineno">  116 </span>isHarnessAuthored :: Text -&gt; Bool
+<span class="lineno">  117 </span><span class="decl"><span class="istickedoff">isHarnessAuthored = isJust . classifyInjected</span></span>
+<span class="lineno">  118 </span>
+<span class="lineno">  119 </span>-- | The idle-wake message text. Named so 'Seal.Gateway.Send' stops using an
+<span class="lineno">  120 </span>-- inline literal, and so it stays recognisable ('classifyInjected' matches
+<span class="lineno">  121 </span>-- it exactly).
+<span class="lineno">  122 </span>idleWakeText :: Text
+<span class="lineno">  123 </span><span class="decl"><span class="istickedoff">idleWakeText = injectionMarker InIdleWake</span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  126 </span>-- Authorship
+<span class="lineno">  127 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  128 </span>
+<span class="lineno">  129 </span>-- | Who authored a content block.
+<span class="lineno">  130 </span>--
+<span class="lineno">  131 </span>-- 'AuthorTool' and 'AuthorThinking' are unreachable by any 'from' filter
+<span class="lineno">  132 </span>-- value: no caller can ask for &quot;only tool output&quot;. They exist so a hit can
+<span class="lineno">  133 </span>-- be rendered truthfully when a broad search matches tool or reasoning
+<span class="lineno">  134 </span>-- content — without them every tool hit would have to be labelled @user@,
+<span class="lineno">  135 </span>-- which would report a tool's output as the operator's own words.
+<span class="lineno">  136 </span>data Author
+<span class="lineno">  137 </span>  = AuthorUser
+<span class="lineno">  138 </span>    -- ^ Text a human typed.
+<span class="lineno">  139 </span>  | AuthorAssistant
+<span class="lineno">  140 </span>    -- ^ The assistant's own prose.
+<span class="lineno">  141 </span>  | AuthorHarness
+<span class="lineno">  142 </span>    -- ^ A user-role message the harness injected. Display-only.
+<span class="lineno">  143 </span>  | AuthorTool
+<span class="lineno">  144 </span>    -- ^ A tool call or tool result block.
+<span class="lineno">  145 </span>  | AuthorThinking
+<span class="lineno">  146 </span>    -- ^ A model reasoning block.
+<span class="lineno">  147 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  148 </span>
+<span class="lineno">  149 </span>-- | Per-transcript context the classifier needs.
+<span class="lineno">  150 </span>newtype MessageContext = MessageContext
+<span class="lineno">  151 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">mcFirstMessageHarness</span></span></span> :: Bool
+<span class="lineno">  152 </span>    -- ^ The transcript's first @User@-role message was authored by a
+<span class="lineno">  153 </span>    -- /model/, not a person. True for a child (delegated) transcript, and
+<span class="lineno">  154 </span>    -- for any session created by a channel that supplies the prompt
+<span class="lineno">  155 </span>    -- itself: @AGENT_START action=handoff@ creates a top-level session
+<span class="lineno">  156 </span>    -- (@smParent = Nothing@, @smChannel = &quot;agent&quot;@), and @CRON_MANAGE@
+<span class="lineno">  157 </span>    -- runs a model-supplied prompt on @smChannel = &quot;cron&quot;@. Both would
+<span class="lineno">  158 </span>    -- otherwise classify as human text.
+<span class="lineno">  159 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  160 </span>
+<span class="lineno">  161 </span>-- | Classify a message's blocks.
+<span class="lineno">  162 </span>--
+<span class="lineno">  163 </span>-- Classification is /per block/, not per message: a user-role message can
+<span class="lineno">  164 </span>-- carry both human text and a tool result, and treating it as a unit would
+<span class="lineno">  165 </span>-- silently drop the human's words.
+<span class="lineno">  166 </span>--
+<span class="lineno">  167 </span>-- 'mcFirstMessageHarness' applies to the transcript's first user-role
+<span class="lineno">  168 </span>-- message only; callers pass a context with 'mcFirstMessageHarness'
+<span class="lineno">  169 </span>-- 'False' for every other message.
+<span class="lineno">  170 </span>--
+<span class="lineno">  171 </span>-- The flag exists because three kinds of prompt are chosen by a /model/
+<span class="lineno">  172 </span>-- yet arrive as a bare 'CbText' on a 'User' message, with no marker to
+<span class="lineno">  173 </span>-- recognise: a delegated child's goal ('ChildTask.ctGoal'), an
+<span class="lineno">  174 </span>-- @AGENT_START action=handoff@ goal (a TOP-LEVEL session, so directory
+<span class="lineno">  175 </span>-- nesting cannot identify it), and a @CRON_MANAGE@ prompt. Without this
+<span class="lineno">  176 </span>-- flag they classify 'AuthorUser' and a search reports the model's
+<span class="lineno">  177 </span>-- delegation wording as the operator's own words — the requirements'
+<span class="lineno">  178 </span>-- DoD 2 failing outright.
+<span class="lineno">  179 </span>classifyMessage :: MessageContext -&gt; Message -&gt; [(Author, ContentBlock)]
+<span class="lineno">  180 </span><span class="decl"><span class="istickedoff">classifyMessage ctx msg =</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">[ classifyBlock ctx (msgRole msg) b | b &lt;- msgContent msg ]</span></span>
+<span class="lineno">  182 </span>
+<span class="lineno">  183 </span>-- | Classify one block given its message's role and context.
+<span class="lineno">  184 </span>classifyBlock :: MessageContext -&gt; Role -&gt; ContentBlock -&gt; (Author, ContentBlock)
+<span class="lineno">  185 </span><span class="decl"><span class="istickedoff">classifyBlock ctx role block = (author, block)</span>
+<span class="lineno">  186 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  187 </span><span class="spaces">    </span><span class="istickedoff">author = case block of</span>
+<span class="lineno">  188 </span><span class="spaces">      </span><span class="istickedoff">CbText t</span>
+<span class="lineno">  189 </span><span class="spaces">        </span><span class="istickedoff">| role == Assistant            -&gt; AuthorAssistant</span>
+<span class="lineno">  190 </span><span class="spaces">        </span><span class="istickedoff">-- A model-authored first prompt is harness text, but only when it</span>
+<span class="lineno">  191 </span><span class="spaces">        </span><span class="istickedoff">-- really is user-role text: an assistant reply is still the</span>
+<span class="lineno">  192 </span><span class="spaces">        </span><span class="istickedoff">-- assistant's, and a tool block is still a tool block.</span>
+<span class="lineno">  193 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">role == User</span></span>
+<span class="lineno">  194 </span><span class="spaces">        </span><span class="istickedoff">, mcFirstMessageHarness ctx    -&gt; AuthorHarness</span>
+<span class="lineno">  195 </span><span class="spaces">        </span><span class="istickedoff">| isHarnessAuthored t          -&gt; AuthorHarness</span>
+<span class="lineno">  196 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>                    -&gt; AuthorUser</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">CbThinking _                     -&gt; AuthorThinking</span>
+<span class="lineno">  198 </span><span class="spaces">      </span><span class="istickedoff">CbToolUse{}                      -&gt; AuthorTool</span>
+<span class="lineno">  199 </span><span class="spaces">      </span><span class="istickedoff">CbToolResult{}                   -&gt; AuthorTool</span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">-- An attachment is a block the person attached, so it follows its</span>
+<span class="lineno">  201 </span><span class="spaces">      </span><span class="istickedoff">-- message's role: human-typed on a user message, the assistant's on a</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">-- reply. It is NOT tool output — there is no tool call behind it — and</span>
+<span class="lineno">  203 </span><span class="spaces">      </span><span class="istickedoff">-- it is not harness text: the file itself is user data. Classifying it</span>
+<span class="lineno">  204 </span><span class="spaces">      </span><span class="istickedoff">-- as anything but the message's own author would either hide it from</span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff">-- from=user or claim the model produced it.</span>
+<span class="lineno">  206 </span><span class="spaces">      </span><span class="istickedoff">CbAttachment{} | <span class="nottickedoff">role == Assistant</span> -&gt; <span class="nottickedoff">AuthorAssistant</span></span>
+<span class="lineno">  207 </span><span class="spaces">                     </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span>         -&gt; <span class="nottickedoff">AuthorUser</span></span></span>
+
+</pre>
+</body>
+</html>

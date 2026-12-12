@@ -1,0 +1,249 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE LambdaCase #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>-- | Reaching a machine: does it answer, what is its key, and what is it running?
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- This is the module behind the machines page's __Test connection__, and it is
+<span class="lineno">    6 </span>-- deliberately outside the untrusted-execution path. It is called by a human
+<span class="lineno">    7 </span>-- pressing a button, never by an opcode, and it touches nothing inside a
+<span class="lineno">    8 </span>-- session's workdir.
+<span class="lineno">    9 </span>--
+<span class="lineno">   10 </span>-- == What a test actually establishes
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- A connection test is a claim about a /specific/ thing, and the point of
+<span class="lineno">   13 </span>-- typing the result is that the caller can report it honestly rather than
+<span class="lineno">   14 </span>-- collapsing everything into &quot;failed&quot;:
+<span class="lineno">   15 </span>--
+<span class="lineno">   16 </span>--   * the host answered but its key is not pinned yet. This is the state a
+<span class="lineno">   17 </span>--     brand-new machine is in, and it is what the human must resolve first.
+<span class="lineno">   18 </span>--   * a rejected key — the machine answered and refused our key, which says the
+<span class="lineno">   19 </span>--     key Seal has is not in that machine's @authorized_keys@;
+<span class="lineno">   20 </span>--   * unreachable — nothing answered at all.
+<span class="lineno">   21 </span>--
+<span class="lineno">   22 </span>-- Those three are different operator actions, so they are different sentences.
+<span class="lineno">   23 </span>--
+<span class="lineno">   24 </span>-- == Operating system
+<span class="lineno">   25 </span>--
+<span class="lineno">   26 </span>-- The OS is discovered here rather than asked of the operator, because it is a
+<span class="lineno">   27 </span>-- fact the machine already knows and a person would have to look up. It is
+<span class="lineno">   28 </span>-- recorded on the machine so anything that wants to reason about the platform —
+<span class="lineno">   29 </span>-- a shell, a package manager, a path separator — has an answer without a round
+<span class="lineno">   30 </span>-- trip.
+<span class="lineno">   31 </span>module Seal.Tools.Exec.MachineProbe
+<span class="lineno">   32 </span>  ( ConnectionTest (..)
+<span class="lineno">   33 </span>  , MachineOs (..)
+<span class="lineno">   34 </span>  , osText
+<span class="lineno">   35 </span>  , renderConnectionFailure
+<span class="lineno">   36 </span>  , probeOperatingSystem
+<span class="lineno">   37 </span>  , probeCommand
+<span class="lineno">   38 </span>  , parseOsProbe
+<span class="lineno">   39 </span>  , probeMachineConnection
+<span class="lineno">   40 </span>  ) where
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   43 </span>import Data.Text (Text)
+<span class="lineno">   44 </span>import Data.Text qualified as T
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>import Seal.Tools.Exec.HostKeyAdoption (PinLookup (..), queryPinnedHost)
+<span class="lineno">   47 </span>import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
+<span class="lineno">   48 </span>import Seal.Tools.Exec.Types
+<span class="lineno">   49 </span>  ( ExecError (..), SshConfig (..), getSshHost, getSshUser )
+<span class="lineno">   50 </span>import Seal.Tools.Args (mkShellCommand)
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>-- | The operating system a machine is running, as far as the harness needs to
+<span class="lineno">   53 </span>-- know. Deliberately coarse: the useful distinctions for anything an agent does
+<span class="lineno">   54 </span>-- are &quot;which shell, which package manager, which path style&quot;, and every extra
+<span class="lineno">   55 </span>-- family is one more thing to keep right.
+<span class="lineno">   56 </span>--
+<span class="lineno">   57 </span>-- 'OsOther' exists so an unrecognised answer is recorded rather than mislabelled
+<span class="lineno">   58 </span>-- or dropped. A BSD or an illumos box is not Linux, and pretending otherwise
+<span class="lineno">   59 </span>-- would produce confidently wrong behaviour later.
+<span class="lineno">   60 </span>data MachineOs
+<span class="lineno">   61 </span>  = OsLinux
+<span class="lineno">   62 </span>  | OsDarwin
+<span class="lineno">   63 </span>  | OsOther Text
+<span class="lineno">   64 </span>    -- ^ The @uname -s@ answer, carried verbatim.
+<span class="lineno">   65 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>osText :: MachineOs -&gt; Text
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">osText = \case</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">OsLinux     -&gt; &quot;linux&quot;</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">OsDarwin    -&gt; &quot;darwin&quot;</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">OsOther raw -&gt; raw</span></span>
+<span class="lineno">   72 </span>
+<span class="lineno">   73 </span>-- | The result of pressing Test connection.
+<span class="lineno">   74 </span>data ConnectionTest = ConnectionTest
+<span class="lineno">   75 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ctOk</span></span></span>       :: !Bool
+<span class="lineno">   76 </span>    -- ^ Did a command actually run on the machine and answer?
+<span class="lineno">   77 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">ctOs</span></span></span>       :: !(Maybe MachineOs)
+<span class="lineno">   78 </span>    -- ^ Discovered during the test, never asked of the operator.
+<span class="lineno">   79 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ctFailure</span></span></span>  :: !(Maybe Text)
+<span class="lineno">   80 </span>    -- ^ Why not, as a sentence for the operator. Empty on success.
+<span class="lineno">   81 </span>  }
+<span class="lineno">   82 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>-- | One shell command that answers &quot;what is this machine&quot;, in a form that works
+<span class="lineno">   85 </span>-- on anything POSIX-shaped.
+<span class="lineno">   86 </span>--
+<span class="lineno">   87 </span>-- @uname -s@ alone is not enough to be useful, so the answer is a single line of
+<span class="lineno">   88 </span>-- @key=value@ pairs: the operating system, the machine hardware name, and the
+<span class="lineno">   89 </span>-- kernel release. Anything that cannot be read is simply absent from the line
+<span class="lineno">   90 </span>-- rather than failing the whole probe — a machine that answers @uname@ but not
+<span class="lineno">   91 </span>-- @/etc/os-release@ is still perfectly usable.
+<span class="lineno">   92 </span>probeCommand :: Text
+<span class="lineno">   93 </span><span class="decl"><span class="istickedoff">probeCommand = T.unwords</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;printf 'os=%s\\n' \&quot;$(uname -s)\&quot;;&quot;</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">, &quot;printf 'arch=%s\\n' \&quot;$(uname -m)\&quot;;&quot;</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">, &quot;printf 'release=%s\\n' \&quot;$(uname -r)\&quot;;&quot;</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">, &quot;printf 'distro=%s\\n' \&quot;$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2&gt;/dev/null | tr -d '\\\&quot;' | head -n1)\&quot;&quot;</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>-- | Parse the @key=value@ line produced by 'probeCommand' into an OS.
+<span class="lineno">  101 </span>--
+<span class="lineno">  102 </span>-- @uname -s@ is the source of truth for the family: @Darwin@ is macOS, @Linux@
+<span class="lineno">  103 </span>-- is Linux, anything else is carried through as 'OsOther' rather than guessed
+<span class="lineno">  104 </span>-- at. The distro string is not folded into the family — &quot;Ubuntu&quot; is not an
+<span class="lineno">  105 </span>-- operating system, and a consumer that wants it can read it from the same
+<span class="lineno">  106 </span>-- recorded line.
+<span class="lineno">  107 </span>parseOsProbe :: Text -&gt; Maybe MachineOs
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">parseOsProbe out =</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">case fmap T.toLower (lookup &quot;os&quot; (pairs out)) of</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">-- Lower-cased on both sides: the probe records @uname -s@ (&quot;Darwin&quot;,</span>
+<span class="lineno">  111 </span><span class="spaces">    </span><span class="istickedoff">-- &quot;Linux&quot;), while 'osText' writes the lower-case wire form. Recognising only</span>
+<span class="lineno">  112 </span><span class="spaces">    </span><span class="istickedoff">-- the uname spelling meant a recorded value did not survive being read back.</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">Nothing          -&gt; Nothing</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">Just &quot;darwin&quot;    -&gt; Just OsDarwin</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">Just &quot;linux&quot;     -&gt; Just OsLinux</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">Just &quot;windows_nt&quot; -&gt; <span class="nottickedoff">Just (OsOther &quot;Windows_NT&quot;)</span></span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">Just other       -&gt; Just (OsOther (original <span class="nottickedoff">other</span>))</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">-- The value as written, for the case that is carried through verbatim.</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">original k = fromMaybe <span class="nottickedoff">k</span> (lookup &quot;os&quot; (pairs out))</span>
+<span class="lineno">  121 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">pairs :: Text -&gt; [(Text, Text)]</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">pairs = map pair . filter (not . T.null) . map T.strip . T.lines</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">pair l = case T.breakOn &quot;=&quot; l of</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">(k, rest) | not (T.null rest) -&gt; (T.strip k, T.strip (T.drop 1 rest))</span>
+<span class="lineno">  126 </span><span class="spaces">                 </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>        -&gt; (l, <span class="nottickedoff">&quot;&quot;</span>)</span></span>
+<span class="lineno">  127 </span>
+<span class="lineno">  128 </span>-- | Ask the machine what it is running. 'Nothing' when it did not answer or
+<span class="lineno">  129 </span>-- answered something unreadable — never a guess.
+<span class="lineno">  130 </span>probeOperatingSystem :: RemoteRunner -&gt; SshConfig -&gt; IO (Maybe MachineOs)
+<span class="lineno">  131 </span><span class="decl"><span class="istickedoff">probeOperatingSystem runner cfg =</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">case mkShellCommand probeCommand of</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">Left _    -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">Right cmd -&gt; do</span>
+<span class="lineno">  135 </span><span class="spaces">      </span><span class="istickedoff">res &lt;- runRemoteShell runner <span class="nottickedoff">cfg</span> <span class="nottickedoff">cmd</span></span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">pure $ case res of</span>
+<span class="lineno">  137 </span><span class="spaces">        </span><span class="istickedoff">Left _    -&gt; Nothing</span>
+<span class="lineno">  138 </span><span class="spaces">        </span><span class="istickedoff">Right out -&gt; parseOsProbe out</span></span>
+<span class="lineno">  139 </span>
+<span class="lineno">  140 </span>-- | The operator-facing sentence for a failed test. Kept here rather than in a
+<span class="lineno">  141 </span>-- renderer so the wording lives next to the classification that produces it.
+<span class="lineno">  142 </span>renderConnectionFailure :: SshConfig -&gt; ConnectionTest -&gt; Text
+<span class="lineno">  143 </span><span class="decl"><span class="nottickedoff">renderConnectionFailure cfg ct = case ctFailure ct of</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="nottickedoff">Just msg -&gt; msg</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="nottickedoff">Nothing</span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="nottickedoff">| ctOk ct   -&gt; &quot;&quot;</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="nottickedoff">| otherwise -&gt; &quot;the machine did not answer&quot;</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="nottickedoff">_ = cfg</span></span>
+<span class="lineno">  150 </span>
+<span class="lineno">  151 </span>-- | Test one machine and report what was learned.
+<span class="lineno">  152 </span>--
+<span class="lineno">  153 </span>-- Order matters, and it is the order a person would try things in:
+<span class="lineno">  154 </span>--
+<span class="lineno">  155 </span>--   1. Is the host key pinned? If not, nothing else can be trusted, and the
+<span class="lineno">  156 </span>--      answer is &quot;confirm this machine's host key&quot; rather than a connection
+<span class="lineno">  157 </span>--      error. Testing from the machines page is exactly where a new machine is
+<span class="lineno">  158 </span>--      first reached, so this is the common case, not an edge one.
+<span class="lineno">  159 </span>--   2. Did a command run? If the transport failed, report unreachable.
+<span class="lineno">  160 </span>--   3. If it failed and the key is at issue, say so specifically.
+<span class="lineno">  161 </span>--   4. Finally, record the OS.
+<span class="lineno">  162 </span>--
+<span class="lineno">  163 </span>-- The pin check is deliberately not followed by adoption here: pinning a host
+<span class="lineno">  164 </span>-- key is a trust decision with a human in the loop. This reports the unpinned
+<span class="lineno">  165 </span>-- state; the gateway's Test handler asks the UI for the fingerprint and pins it
+<span class="lineno">  166 </span>-- only when the operator confirms that exact fingerprint. A &quot;test&quot; button that
+<span class="lineno">  167 </span>-- silently trusted a new key would be a footgun with a friendly label.
+<span class="lineno">  168 </span>probeMachineConnection :: RemoteRunner -&gt; SshConfig -&gt; IO ConnectionTest
+<span class="lineno">  169 </span><span class="decl"><span class="istickedoff">probeMachineConnection runner cfg = do</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">pinned &lt;- queryPinnedHost cfg</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">case pinned of</span>
+<span class="lineno">  172 </span><span class="spaces">    </span><span class="istickedoff">NoPins -&gt; pure ConnectionTest</span>
+<span class="lineno">  173 </span><span class="spaces">      </span><span class="istickedoff">{ ctOk = False</span>
+<span class="lineno">  174 </span><span class="spaces">      </span><span class="istickedoff">, ctOs = Nothing</span>
+<span class="lineno">  175 </span><span class="spaces">      </span><span class="istickedoff">, ctFailure = Just (unpinnedMessage cfg)</span>
+<span class="lineno">  176 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">Pinned _ -&gt; <span class="nottickedoff">runProbe</span></span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff">LookupFailed -&gt; <span class="nottickedoff">runProbe</span></span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">runProbe = do</span></span>
+<span class="lineno">  181 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">res &lt;- runProbeCommand</span></span>
+<span class="lineno">  182 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case res of</span></span>
+<span class="lineno">  183 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Right out -&gt; case parseOsProbe out of</span></span>
+<span class="lineno">  184 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Just o  -&gt; pure ConnectionTest { ctOk = True, ctOs = Just o, ctFailure = Nothing }</span></span>
+<span class="lineno">  185 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">-- A command ran but said nothing we could read. The machine is</span></span>
+<span class="lineno">  186 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">-- reachable, so this is not a connection failure; say what happened.</span></span>
+<span class="lineno">  187 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; pure ConnectionTest</span></span>
+<span class="lineno">  188 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">{ ctOk = True, ctOs = Nothing, ctFailure = Nothing }</span></span>
+<span class="lineno">  189 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Left err -&gt; pure ConnectionTest</span></span>
+<span class="lineno">  190 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">{ ctOk = False</span></span>
+<span class="lineno">  191 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">, ctOs = Nothing</span></span>
+<span class="lineno">  192 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">, ctFailure = Just (explain err)</span></span>
+<span class="lineno">  193 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">}</span></span>
+<span class="lineno">  194 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">runProbeCommand =</span></span>
+<span class="lineno">  196 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case mkShellCommand probeCommand of</span></span>
+<span class="lineno">  197 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Left e    -&gt; pure (Left (ExecNotImplementedReason e))</span></span>
+<span class="lineno">  198 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">Right cmd -&gt; runRemoteShell runner cfg cmd</span></span>
+<span class="lineno">  199 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  200 </span><span class="spaces">    </span><span class="istickedoff">-- ssh's own reason, when we have it. This is the sentence the operator</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">-- actually needs: &quot;Permission denied (publickey)&quot; says the host is up and</span>
+<span class="lineno">  202 </span><span class="spaces">    </span><span class="istickedoff">-- the key is wrong, which is a completely different action from &quot;the</span>
+<span class="lineno">  203 </span><span class="spaces">    </span><span class="istickedoff">-- network is down&quot;.</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">explain = \case</span></span>
+<span class="lineno">  205 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">ExecAuthFailed why -&gt;</span></span>
+<span class="lineno">  206 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;the machine answered but refused Seal's key (&quot; &lt;&gt; why &lt;&gt; &quot;). The public &quot;</span></span>
+<span class="lineno">  207 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;half of this key must be in &quot; &lt;&gt; destination &lt;&gt; &quot;'s authorized_keys.&quot;</span></span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">ExecHostKeyUnknown -&gt;</span></span>
+<span class="lineno">  209 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;the host key of &quot; &lt;&gt; getSshHost (scHost cfg) &lt;&gt; &quot; is not confirmed yet, so &quot;</span></span>
+<span class="lineno">  210 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;Seal will not trust it. Open a session on this machine once to &quot;</span></span>
+<span class="lineno">  211 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;compare and pin its fingerprint.&quot;</span></span>
+<span class="lineno">  212 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">ExecHostKeyMismatch -&gt;</span></span>
+<span class="lineno">  213 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;the host key of &quot; &lt;&gt; getSshHost (scHost cfg) &lt;&gt; &quot; has changed since it was &quot;</span></span>
+<span class="lineno">  214 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;pinned. Seal will not connect: this is the signature of a &quot;</span></span>
+<span class="lineno">  215 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;man-in-the-middle, or of a machine that was rebuilt.&quot;</span></span>
+<span class="lineno">  216 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">ExecRemoteUnreachable -&gt;</span></span>
+<span class="lineno">  217 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;could not reach &quot; &lt;&gt; destination &lt;&gt; &quot;. Nothing answered on port &quot;</span></span>
+<span class="lineno">  218 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (scPort cfg)) &lt;&gt; &quot;.&quot;</span></span>
+<span class="lineno">  219 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">other -&gt; &quot;the connection test failed: &quot; &lt;&gt; T.pack (show other)</span></span>
+<span class="lineno">  220 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  221 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">destination = getSshUser (scUser cfg) &lt;&gt; &quot;@&quot; &lt;&gt; getSshHost (scHost cfg)</span></span>
+<span class="lineno">  222 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  223 </span><span class="spaces">    </span><span class="istickedoff">unpinnedMessage c =</span>
+<span class="lineno">  224 </span><span class="spaces">      </span><span class="istickedoff">&quot;the host key of &quot; &lt;&gt; getSshHost (scHost c) &lt;&gt; &quot; is not confirmed yet, so Seal &quot;</span>
+<span class="lineno">  225 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;will not trust it. Open a session on this machine once to compare and &quot;</span>
+<span class="lineno">  226 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;pin its fingerprint.&quot;</span></span>
+
+</pre>
+</body>
+</html>

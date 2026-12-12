@@ -1,0 +1,446 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE ExistentialQuantification #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>{-# LANGUAGE PatternSynonyms #-}
+<span class="lineno">    4 </span>{-# OPTIONS_GHC -Wno-partial-fields #-}
+<span class="lineno">    5 </span>-- | The provider-agnostic message/content/request/response model and the
+<span class="lineno">    6 </span>-- 'Provider' capability class. Concrete providers (Anthropic, …) implement it;
+<span class="lineno">    7 </span>-- 'SomeProvider' lets config pick one at runtime.
+<span class="lineno">    8 </span>module Seal.Providers.Class
+<span class="lineno">    9 </span>  ( Role (..)
+<span class="lineno">   10 </span>  , ToolResultPart (..)
+<span class="lineno">   11 </span>  , ContentBlock (..)
+<span class="lineno">   12 </span>  , ImageData (..)
+<span class="lineno">   13 </span>  , noImageData
+<span class="lineno">   14 </span>  , AttachmentPart (..)
+<span class="lineno">   15 </span>  , attachmentPart
+<span class="lineno">   16 </span>  , MessageOrigin (..)
+<span class="lineno">   17 </span>  , Message (msgRole, msgContent, msgOrigin)
+<span class="lineno">   18 </span>  , pattern Message
+<span class="lineno">   19 </span>  , textMsg
+<span class="lineno">   20 </span>  , ToolDefinition (..)
+<span class="lineno">   21 </span>  , stubSchema
+<span class="lineno">   22 </span>  , ToolChoice (..)
+<span class="lineno">   23 </span>  , CompletionRequest (..)
+<span class="lineno">   24 </span>  , Usage (..)
+<span class="lineno">   25 </span>  , StopReason (..)
+<span class="lineno">   26 </span>  , CompletionResponse (..)
+<span class="lineno">   27 </span>  , Provider (..)
+<span class="lineno">   28 </span>  , SomeProvider (..)
+<span class="lineno">   29 </span>  , KeyCheck (..)
+<span class="lineno">   30 </span>  , StreamEvent (..)
+<span class="lineno">   31 </span>  , StreamOutcome (..)
+<span class="lineno">   32 </span>  , providerStreamWithRetry
+<span class="lineno">   33 </span>  ) where
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>import Control.Monad (void, unless)
+<span class="lineno">   36 </span>import Control.Retry
+<span class="lineno">   37 </span>  ( RetryPolicyM, exponentialBackoff, limitRetries, retrying )
+<span class="lineno">   38 </span>import Data.Aeson
+<span class="lineno">   39 </span>import Data.Aeson.Key (fromString)
+<span class="lineno">   40 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   41 </span>import Data.ByteString (ByteString)
+<span class="lineno">   42 </span>import Data.ByteString qualified as BS
+<span class="lineno">   43 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   44 </span>import Data.Text (Text)
+<span class="lineno">   45 </span>import Data.Text qualified as T
+<span class="lineno">   46 </span>import GHC.Generics (Generic)
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>import Seal.Attachment
+<span class="lineno">   49 </span>  ( AttachmentKind (..), AttachmentRef (..), attachmentNote, attachmentUnavailableNote )
+<span class="lineno">   50 </span>import Seal.Core.Types (ModelId, OpName (..), ToolCallId)
+<span class="lineno">   51 </span>import Seal.Util.AesonUtils (stripPrefixToJSON, stripPrefixParseJSON)
+<span class="lineno">   52 </span>
+<span class="lineno">   53 </span>data Role = User | Assistant deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">   54 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON Role</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">   55 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON Role</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>newtype ToolResultPart = TrpText Text deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">   58 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ToolResultPart</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">   59 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">FromJSON ToolResultPart</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>-- | A single block of content in a message.
+<span class="lineno">   62 </span>--
+<span class="lineno">   63 </span>-- __Partial field selectors warning:__ The record fields 'cbId', 'cbName',
+<span class="lineno">   64 </span>-- 'cbInput', 'cbForId', 'cbParts', and 'cbIsError' are only defined on their
+<span class="lineno">   65 </span>-- respective constructors ('CbToolUse' and 'CbToolResult'). They are partial
+<span class="lineno">   66 </span>-- across the full type and will throw a runtime error if applied to the wrong
+<span class="lineno">   67 </span>-- constructor. Always access them inside a constructor-specific pattern match;
+<span class="lineno">   68 </span>-- never use them as bare accessor functions.
+<span class="lineno">   69 </span>--
+<span class="lineno">   70 </span>-- JSON keys (via 'stripPrefixToJSON'): @cbId@→@id@, @cbName@→@name@,
+<span class="lineno">   71 </span>-- @cbInput@→@input@, @cbForId@→@forId@, @cbParts@→@parts@,
+<span class="lineno">   72 </span>-- @cbIsError@→@isError@. The constructor tag (@CbText@/@CbToolUse@/
+<span class="lineno">   73 </span>-- @CbToolResult@) is emitted by aeson's default 'TaggedObject' sum encoding
+<span class="lineno">   74 </span>-- unchanged.
+<span class="lineno">   75 </span>-- @CbThinking@ is serialized as @{&quot;tag&quot;:&quot;CbThinking&quot;,&quot;contents&quot;:&quot;...&quot;}@
+<span class="lineno">   76 </span>-- and rewritten to @{&quot;type&quot;:&quot;thinking&quot;,&quot;thinking&quot;:&quot;...&quot;}@ for the frontend.
+<span class="lineno">   77 </span>data ContentBlock
+<span class="lineno">   78 </span>  = CbText Text
+<span class="lineno">   79 </span>  | CbThinking Text
+<span class="lineno">   80 </span>  | CbToolUse    { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cbId</span></span></span> :: ToolCallId, <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cbName</span></span></span> :: OpName, <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cbInput</span></span></span> :: Value }
+<span class="lineno">   81 </span>  | CbToolResult { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cbForId</span></span></span> :: ToolCallId, <span class="istickedoff"><span class="decl"><span class="istickedoff">cbParts</span></span></span> :: [ToolResultPart], <span class="istickedoff"><span class="decl"><span class="istickedoff">cbIsError</span></span></span> :: Bool }
+<span class="lineno">   82 </span>  | CbAttachment { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cbAttachment</span></span></span> :: AttachmentRef, <span class="nottickedoff"><span class="decl"><span class="nottickedoff">cbImageData</span></span></span> :: ImageData }
+<span class="lineno">   83 </span>    -- ^ A file or image a person attached to their message. The transcript
+<span class="lineno">   84 </span>    -- stores only the 'AttachmentRef'; 'cbImageData' holds an image's bytes
+<span class="lineno">   85 </span>    -- for one provider request and is never serialized.
+<span class="lineno">   86 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>-- | An attached image's bytes, read from the working copy just before a
+<span class="lineno">   89 </span>-- request is sent. Never written anywhere: its JSON is @null@ and its
+<span class="lineno">   90 </span>-- 'Show' gives only the size.
+<span class="lineno">   91 </span>newtype ImageData = ImageData (Maybe ByteString)
+<span class="lineno">   92 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>)
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show ImageData</span></span></span></span> where
+<span class="lineno">   95 </span>  <span class="decl"><span class="nottickedoff">show (ImageData Nothing) = &quot;ImageData Nothing&quot;</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="nottickedoff">show (ImageData (Just bs)) = &quot;ImageData &lt;&quot; &lt;&gt; show (BS.length bs) &lt;&gt; &quot; bytes&gt;&quot;</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ImageData</span></span></span></span></span></span></span></span> where <span class="decl"><span class="nottickedoff">toJSON _ = Null</span></span>
+<span class="lineno">   99 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON ImageData</span></span></span></span> where <span class="decl"><span class="nottickedoff">parseJSON _ = pure noImageData</span></span>
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>-- | No bytes loaded (the state of every attachment read from a transcript).
+<span class="lineno">  102 </span>noImageData :: ImageData
+<span class="lineno">  103 </span><span class="decl"><span class="istickedoff">noImageData = ImageData Nothing</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>-- | @CbAttachment@ is written as @{&quot;tag&quot;:&quot;CbAttachment&quot;,&quot;attachment&quot;:{..}}@;
+<span class="lineno">  106 </span>-- every other block keeps aeson's generic tagged shape.
+<span class="lineno">  107 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ContentBlock</span></span></span></span></span></span></span></span> where
+<span class="lineno">  108 </span>  <span class="decl"><span class="istickedoff">toJSON = \case</span>
+<span class="lineno">  109 </span><span class="spaces">    </span><span class="istickedoff">CbAttachment ref _ -&gt; object [&quot;tag&quot; .= (&quot;CbAttachment&quot; :: Text), &quot;attachment&quot; .= ref]</span>
+<span class="lineno">  110 </span><span class="spaces">    </span><span class="istickedoff">other -&gt; stripPrefixToJSON other</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">FromJSON ContentBlock</span></span></span></span> where
+<span class="lineno">  113 </span>  <span class="decl"><span class="istickedoff">parseJSON v = case v of</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">Object o | KeyMap.lookup &quot;tag&quot; o == Just (String &quot;CbAttachment&quot;) -&gt;</span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff">(`CbAttachment` noImageData) &lt;$&gt; o .: &quot;attachment&quot;</span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; stripPrefixParseJSON v</span></span>
+<span class="lineno">  117 </span>
+<span class="lineno">  118 </span>-- | How one attachment reaches a model: an image with its bytes, or a text
+<span class="lineno">  119 </span>-- note (a file, or an image whose bytes are not loaded).
+<span class="lineno">  120 </span>data AttachmentPart
+<span class="lineno">  121 </span>  = PartImage Text ByteString  -- ^ media type and bytes
+<span class="lineno">  122 </span>  | PartText Text
+<span class="lineno">  123 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>attachmentPart :: AttachmentRef -&gt; ImageData -&gt; AttachmentPart
+<span class="lineno">  126 </span><span class="decl"><span class="istickedoff">attachmentPart ref (ImageData mBytes) = case (_attachmentRef_kind ref, mBytes) of</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">(KindImage, Just bs) -&gt; PartImage (_attachmentRef_mediaType ref) bs</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">(KindImage, Nothing) -&gt; PartText (attachmentUnavailableNote ref)</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">(KindFile, _) -&gt; PartText (attachmentNote ref)</span></span>
+<span class="lineno">  130 </span>
+<span class="lineno">  131 </span>-- | Provenance of a single conversation message: the channel it arrived on
+<span class="lineno">  132 </span>-- and, when that channel authenticates one, the sender.
+<span class="lineno">  133 </span>--
+<span class="lineno">  134 </span>-- This is transcript metadata, not provider payload: the concrete provider
+<span class="lineno">  135 </span>-- encoders ('Seal.Providers.Anthropic', 'Seal.Providers.Ollama',
+<span class="lineno">  136 </span>-- 'Seal.Providers.OpenRouter') pattern-match the role and content blocks
+<span class="lineno">  137 </span>-- only, so an origin never reaches the wire as a structured field. What the
+<span class="lineno">  138 </span>-- model sees instead is the rendered tag produced by
+<span class="lineno">  139 </span>-- 'Seal.Transcript.Origin.annotateOrigins' when the loop builds the request.
+<span class="lineno">  140 </span>--
+<span class="lineno">  141 </span>-- 'moChannel' is the lowercase channel tag (see
+<span class="lineno">  142 </span>-- 'Seal.Core.ChannelKind.channelKindToText': @\&quot;signal\&quot;@, @\&quot;telegram\&quot;@, …);
+<span class="lineno">  143 </span>-- 'moUserId' is the authenticated sender id exactly as the channel reported
+<span class="lineno">  144 </span>-- it (a Signal phone/UUID, a Telegram numeric id) — already validated and
+<span class="lineno">  145 </span>-- bounded by 'Seal.Core.MessageSource.mkMessageSource', never raw transport
+<span class="lineno">  146 </span>-- text; 'moConversationId' is the server-derived conversation key.
+<span class="lineno">  147 </span>--
+<span class="lineno">  148 </span>-- Every field is persisted in @conversation.jsonl@, so it must stay
+<span class="lineno">  149 </span>-- secret-free.
+<span class="lineno">  150 </span>data MessageOrigin = MessageOrigin
+<span class="lineno">  151 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">moChannel</span></span></span> :: Text
+<span class="lineno">  152 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">moUserId</span></span></span> :: Maybe Text
+<span class="lineno">  153 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">moConversationId</span></span></span> :: Maybe Text
+<span class="lineno">  154 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">moPasskeyId</span></span></span> :: Maybe Text
+<span class="lineno">  155 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">moClientIp</span></span></span> :: Maybe Text
+<span class="lineno">  156 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>-- JSON keys: @channel@, @userId@, @conversationId@; absent fields are omitted
+<span class="lineno">  159 </span>-- (not null) so a per-message origin stays compact.
+<span class="lineno">  160 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON MessageOrigin</span></span></span></span></span></span></span></span> where
+<span class="lineno">  161 </span>  <span class="decl"><span class="istickedoff">toJSON o = object $ [&quot;channel&quot; .= moChannel o] &lt;&gt; userIdField &lt;&gt; conversationIdField &lt;&gt; passkeyIdField &lt;&gt; clientIpField</span>
+<span class="lineno">  162 </span><span class="spaces">    </span><span class="istickedoff">where</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff">userIdField = case moUserId o of</span>
+<span class="lineno">  164 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; []</span>
+<span class="lineno">  165 </span><span class="spaces">        </span><span class="istickedoff">Just u  -&gt; [&quot;userId&quot; .= u]</span>
+<span class="lineno">  166 </span><span class="spaces">      </span><span class="istickedoff">conversationIdField = case moConversationId o of</span>
+<span class="lineno">  167 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; []</span>
+<span class="lineno">  168 </span><span class="spaces">        </span><span class="istickedoff">Just c  -&gt; [&quot;conversationId&quot; .= c]</span>
+<span class="lineno">  169 </span><span class="spaces">      </span><span class="istickedoff">passkeyIdField = case moPasskeyId o of</span>
+<span class="lineno">  170 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; []</span>
+<span class="lineno">  171 </span><span class="spaces">        </span><span class="istickedoff">Just p  -&gt; <span class="nottickedoff">[&quot;passkeyId&quot; .= p]</span></span>
+<span class="lineno">  172 </span><span class="spaces">      </span><span class="istickedoff">clientIpField = case moClientIp o of</span>
+<span class="lineno">  173 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; []</span>
+<span class="lineno">  174 </span><span class="spaces">        </span><span class="istickedoff">Just i  -&gt; [&quot;clientIp&quot; .= i]</span></span>
+<span class="lineno">  175 </span>
+<span class="lineno">  176 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON MessageOrigin</span></span></span></span> where
+<span class="lineno">  177 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;MessageOrigin&quot;</span> $ \o -&gt; MessageOrigin</span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; o .: &quot;channel&quot;</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;userId&quot;</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;conversationId&quot;</span>
+<span class="lineno">  181 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;passkeyId&quot;</span>
+<span class="lineno">  182 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .:? &quot;clientIp&quot;</span></span>
+<span class="lineno">  183 </span>
+<span class="lineno">  184 </span>-- | One conversation message: a role, its content blocks, and — for a message
+<span class="lineno">  185 </span>-- that arrived from an authenticated chat channel — its 'MessageOrigin'.
+<span class="lineno">  186 </span>--
+<span class="lineno">  187 </span>-- The 'Message' pattern is the two-argument view of this type, and it is what
+<span class="lineno">  188 </span>-- nearly every call site uses: it builds a message with no origin and matches
+<span class="lineno">  189 </span>-- one while ignoring the origin. Provider encoders, tool dispatch, and the
+<span class="lineno">  190 </span>-- content helpers therefore keep working unchanged — provenance rides
+<span class="lineno">  191 </span>-- alongside the payload, it is not part of it. Attach an origin with a record
+<span class="lineno">  192 </span>-- update (@m { msgOrigin = Just o }@), which needs no constructor access.
+<span class="lineno">  193 </span>data Message = MkMessage
+<span class="lineno">  194 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">msgRole</span></span></span> :: Role
+<span class="lineno">  195 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">msgContent</span></span></span> :: [ContentBlock]
+<span class="lineno">  196 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">msgOrigin</span></span></span> :: Maybe MessageOrigin
+<span class="lineno">  197 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  198 </span>
+<span class="lineno">  199 </span>-- | Build (and match) a message with no origin.
+<span class="lineno">  200 </span>pattern Message :: Role -&gt; [ContentBlock] -&gt; Message
+<span class="lineno">  201 </span>pattern Message r c &lt;- <span class="istickedoff">MkMessage r c _</span>
+<span class="lineno">  202 </span>  where
+<span class="lineno">  203 </span>    Message r c = <span class="istickedoff">MkMessage r c Nothing</span>
+<span class="lineno">  204 </span>
+<span class="lineno">  205 </span>{-# COMPLETE Message #-}
+<span class="lineno">  206 </span>
+<span class="lineno">  207 </span>-- JSON keys: @role@, @content@, and @origin@ when present. An origin-less
+<span class="lineno">  208 </span>-- message encodes exactly as it did before origins existed, so
+<span class="lineno">  209 </span>-- @conversation.jsonl@ lines written by an older binary still decode (a
+<span class="lineno">  210 </span>-- missing @origin@ means 'Nothing') and new web/CLI turns keep the old shape.
+<span class="lineno">  211 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON Message</span></span></span></span></span></span></span></span> where
+<span class="lineno">  212 </span>  <span class="decl"><span class="istickedoff">toJSON (MkMessage r c mo) = object $</span>
+<span class="lineno">  213 </span><span class="spaces">    </span><span class="istickedoff">[&quot;role&quot; .= r, &quot;content&quot; .= c] &lt;&gt; originField mo</span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">where</span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">originField = \case</span>
+<span class="lineno">  216 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; []</span>
+<span class="lineno">  217 </span><span class="spaces">        </span><span class="istickedoff">Just o  -&gt; [&quot;origin&quot; .= o]</span></span>
+<span class="lineno">  218 </span>
+<span class="lineno">  219 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">FromJSON Message</span></span></span></span> where
+<span class="lineno">  220 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;Message&quot;</span> $ \o -&gt;</span>
+<span class="lineno">  221 </span><span class="spaces">    </span><span class="istickedoff">MkMessage &lt;$&gt; o .: &quot;role&quot; &lt;*&gt; o .: &quot;content&quot; &lt;*&gt; o .:? &quot;origin&quot;</span></span>
+<span class="lineno">  222 </span>
+<span class="lineno">  223 </span>textMsg :: Role -&gt; Text -&gt; Message
+<span class="lineno">  224 </span><span class="decl"><span class="istickedoff">textMsg r t = Message r [CbText t]</span></span>
+<span class="lineno">  225 </span>
+<span class="lineno">  226 </span>data ToolDefinition = ToolDefinition
+<span class="lineno">  227 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tdName</span></span></span> :: OpName, <span class="istickedoff"><span class="decl"><span class="istickedoff">tdDescription</span></span></span> :: Text, <span class="istickedoff"><span class="decl"><span class="istickedoff">tdInputSchema</span></span></span> :: Value }
+<span class="lineno">  228 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  229 </span>
+<span class="lineno">  230 </span>-- | Custom 'ToJSON': emits @name@ + @description@ always, and
+<span class="lineno">  231 </span>-- @input_schema@ only when it differs from 'stubSchema'. The keys follow the
+<span class="lineno">  232 </span>-- Anthropic wire shape (the @tools@ array is an external-facing payload, so
+<span class="lineno">  233 </span>-- the external convention applies — not the internal strip-prefix camelCase).
+<span class="lineno">  234 </span>-- This keeps the on-disk transcript envelope (@edTools@) and the debug
+<span class="lineno">  235 </span>-- @requests.jsonl@ consistent with the provider encoders (which also use
+<span class="lineno">  236 </span>-- @input_schema@ / @function.parameters@). The stub is omitted entirely so
+<span class="lineno">  237 </span>-- no @input_schema@ token cost leaks in on-demand mode.
+<span class="lineno">  238 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ToolDefinition</span></span></span></span></span></span></span></span> where
+<span class="lineno">  239 </span>  <span class="decl"><span class="istickedoff">toJSON (ToolDefinition n d sch) =</span>
+<span class="lineno">  240 </span><span class="spaces">    </span><span class="istickedoff">if sch == stubSchema</span>
+<span class="lineno">  241 </span><span class="spaces">      </span><span class="istickedoff">then object [&quot;name&quot; .= n, &quot;description&quot; .= d]</span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="istickedoff">else object [&quot;name&quot; .= n, &quot;description&quot; .= d, &quot;input_schema&quot; .= sch]</span></span>
+<span class="lineno">  243 </span>
+<span class="lineno">  244 </span>-- | Custom 'FromJSON': @name@ + @description@ required; @input_schema@
+<span class="lineno">  245 </span>-- OPTIONAL, defaulting to 'stubSchema' when the key is ABSENT. The 'ToJSON'
+<span class="lineno">  246 </span>-- instance omits @input_schema@ for stub tools, so a required-field reader
+<span class="lineno">  247 </span>-- would reject those rows and — worse — take down the whole 'EnvelopeDelta'
+<span class="lineno">  248 </span>-- parse (aeson's 'parseJSON' is sequential), losing the system prompt from
+<span class="lineno">  249 </span>-- the reconstructed envelope. Key PRESENCE (not value null-ness)
+<span class="lineno">  250 </span>-- distinguishes &quot;stored stub, omitted by ToJSON&quot; from &quot;explicitly null&quot;: an
+<span class="lineno">  251 </span>-- absent key defaults to 'stubSchema' (closing the stub round-trip), while a
+<span class="lineno">  252 </span>-- present 'null' stays 'Null' (so the arbitrary-data round-trip property
+<span class="lineno">  253 </span>-- still holds).
+<span class="lineno">  254 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">FromJSON ToolDefinition</span></span></span></span> where
+<span class="lineno">  255 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;ToolDefinition&quot;</span> $ \o -&gt; ToolDefinition</span>
+<span class="lineno">  256 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; o .: &quot;name&quot;</span>
+<span class="lineno">  257 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; o .: &quot;description&quot;</span>
+<span class="lineno">  258 </span><span class="spaces">    </span><span class="istickedoff">&lt;*&gt; pure (fromMaybe stubSchema (KeyMap.lookup (fromString &quot;input_schema&quot;) o))</span></span>
+<span class="lineno">  259 </span>
+<span class="lineno">  260 </span>-- | The minimal placeholder @input_schema@ emitted when on-demand schema
+<span class="lineno">  261 </span>-- loading is enabled. Both Anthropic and Ollama normally require an
+<span class="lineno">  262 </span>-- @input_schema@ / @parameters@ field on every tool definition; when a
+<span class="lineno">  263 </span>-- 'ToolDefinition' carries this exact value, the provider encoders OMIT
+<span class="lineno">  264 </span>-- the field entirely rather than sending it inline — saving the few tokens
+<span class="lineno">  265 </span>-- the stub would otherwise cost on every tool, every turn. The model is
+<span class="lineno">  266 </span>-- expected to call @OPCODE_DESCRIBE@ to retrieve a tool's real schema
+<span class="lineno">  267 </span>-- before calling it.
+<span class="lineno">  268 </span>stubSchema :: Value
+<span class="lineno">  269 </span><span class="decl"><span class="istickedoff">stubSchema = object [&quot;type&quot; .= (&quot;object&quot; :: Text)]</span></span>
+<span class="lineno">  270 </span>
+<span class="lineno">  271 </span>data ToolChoice = ToolAuto | ToolNone deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">  272 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ToolChoice</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">  273 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">FromJSON ToolChoice</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">  274 </span>
+<span class="lineno">  275 </span>data CompletionRequest = CompletionRequest
+<span class="lineno">  276 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">crModel</span></span></span> :: ModelId, <span class="istickedoff"><span class="decl"><span class="istickedoff">crSystem</span></span></span> :: Maybe Text, <span class="istickedoff"><span class="decl"><span class="istickedoff">crMessages</span></span></span> :: [Message]
+<span class="lineno">  277 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">crTools</span></span></span> :: [ToolDefinition], <span class="istickedoff"><span class="decl"><span class="istickedoff">crToolChoice</span></span></span> :: ToolChoice, <span class="istickedoff"><span class="decl"><span class="istickedoff">crMaxTokens</span></span></span> :: Int }
+<span class="lineno">  278 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">  279 </span>-- JSON keys: @crModel@→@model@, @crSystem@→@system@, @crMessages@→@messages@,
+<span class="lineno">  280 </span>-- @crTools@→@tools@, @crToolChoice@→@toolChoice@, @crMaxTokens@→@maxTokens@.
+<span class="lineno">  281 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON CompletionRequest</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">  282 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON CompletionRequest</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">  283 </span>
+<span class="lineno">  284 </span>data Usage = Usage { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">uInput</span></span></span> :: Int, <span class="istickedoff"><span class="decl"><span class="istickedoff">uOutput</span></span></span> :: Int }
+<span class="lineno">  285 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">  286 </span>-- JSON keys: @uInput@→@input@, @uOutput@→@output@.
+<span class="lineno">  287 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON Usage</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">  288 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">FromJSON Usage</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">  289 </span>
+<span class="lineno">  290 </span>data StopReason = StopEnd | StopToolUse | StopMaxTokens | StopOther Text
+<span class="lineno">  291 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">  292 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON StopReason</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">  293 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">FromJSON StopReason</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span>data CompletionResponse = CompletionResponse
+<span class="lineno">  296 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">rsContent</span></span></span> :: [ContentBlock], <span class="istickedoff"><span class="decl"><span class="istickedoff">rsStop</span></span></span> :: StopReason, <span class="istickedoff"><span class="decl"><span class="istickedoff">rsUsage</span></span></span> :: Usage }
+<span class="lineno">  297 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Generic</span></span></span></span>)
+<span class="lineno">  298 </span>-- JSON keys: @rsContent@→@content@, @rsStop@→@stop@, @rsUsage@→@usage@.
+<span class="lineno">  299 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON CompletionResponse</span></span></span></span></span></span></span></span> where <span class="decl"><span class="istickedoff">toJSON = stripPrefixToJSON</span></span>
+<span class="lineno">  300 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON CompletionResponse</span></span></span></span> where <span class="decl"><span class="istickedoff">parseJSON = stripPrefixParseJSON</span></span>
+<span class="lineno">  301 </span>
+<span class="lineno">  302 </span>class Provider p where
+<span class="lineno">  303 </span>  complete   :: p -&gt; CompletionRequest -&gt; IO (Either Text CompletionResponse)
+<span class="lineno">  304 </span>  listModels :: p -&gt; IO (Either Text [ModelId])
+<span class="lineno">  305 </span>  -- | Whether this provider's model accepts images in a user message. Asked
+<span class="lineno">  306 </span>  -- only when a request carries an image; 'False' makes the turn fail with
+<span class="lineno">  307 </span>  -- a fixed cause instead of sending (or dropping) the image. Fail-closed
+<span class="lineno">  308 </span>  -- default: a provider that does not say otherwise takes no images.
+<span class="lineno">  309 </span>  supportsImages :: p -&gt; ModelId -&gt; IO Bool
+<span class="lineno">  310 </span>  <span class="decl"><span class="istickedoff">supportsImages _ _ = pure False</span></span>
+<span class="lineno">  311 </span>  -- | Whether 'listModels' asks the provider (a network request with the
+<span class="lineno">  312 </span>  -- stored credentials) rather than answering from a built-in list. Only
+<span class="lineno">  313 </span>  -- then does a passing model list say the key works. Fail-closed default:
+<span class="lineno">  314 </span>  -- a provider that does not say otherwise is not counted as asked.
+<span class="lineno">  315 </span>  modelListAsksProvider :: p -&gt; Bool
+<span class="lineno">  316 </span>  <span class="decl"><span class="istickedoff">modelListAsksProvider _ = False</span></span>
+<span class="lineno">  317 </span>  -- | Check the stored key with a call that needs it and spends no tokens,
+<span class="lineno">  318 </span>  -- for providers whose model list answers without a key. The default is
+<span class="lineno">  319 </span>  -- for a provider whose model list already needs the key.
+<span class="lineno">  320 </span>  checkKey :: p -&gt; IO KeyCheck
+<span class="lineno">  321 </span>  <span class="decl"><span class="istickedoff">checkKey _ = pure KeyProvenByList</span></span>
+<span class="lineno">  322 </span>  -- | Stream a completion request, invoking the callback for each 'StreamEvent'
+<span class="lineno">  323 </span>  -- as it arrives. The callback returns 'True' to continue streaming or 'False'
+<span class="lineno">  324 </span>  -- to abort early (e.g. the consumer is no longer interested). The final
+<span class="lineno">  325 </span>  -- 'StreamOutcome' carries the aggregated stop reason + usage. Providers
+<span class="lineno">  326 </span>  -- that do not support streaming can fall back to 'complete' + emit a single
+<span class="lineno">  327 </span>  -- 'StreamContentChunk' + 'StreamDone' (the default implementation does this).
+<span class="lineno">  328 </span>  streamComplete
+<span class="lineno">  329 </span>    :: p -&gt; CompletionRequest -&gt; (StreamEvent -&gt; IO Bool) -&gt; IO (Either Text StreamOutcome)
+<span class="lineno">  330 </span>  <span class="decl"><span class="istickedoff">streamComplete p cr k = do</span>
+<span class="lineno">  331 </span><span class="spaces">    </span><span class="istickedoff">-- Default: use the non-streaming 'complete' and emit events for each</span>
+<span class="lineno">  332 </span><span class="spaces">    </span><span class="istickedoff">-- content block (text + tool calls), then a final 'StreamDone'.</span>
+<span class="lineno">  333 </span><span class="spaces">    </span><span class="istickedoff">eresp &lt;- complete p cr</span>
+<span class="lineno">  334 </span><span class="spaces">    </span><span class="istickedoff">case eresp of</span>
+<span class="lineno">  335 </span><span class="spaces">      </span><span class="istickedoff">Left err -&gt; pure (Left err)</span>
+<span class="lineno">  336 </span><span class="spaces">      </span><span class="istickedoff">Right resp -&gt; do</span>
+<span class="lineno">  337 </span><span class="spaces">        </span><span class="istickedoff">mapM_ (emitBlock k) (rsContent resp)</span>
+<span class="lineno">  338 </span><span class="spaces">        </span><span class="istickedoff">_ &lt;- k (StreamDone (rsStop resp) (rsUsage resp))</span>
+<span class="lineno">  339 </span><span class="spaces">        </span><span class="istickedoff">pure (Right (StreamOutcome (rsStop resp) (rsUsage resp)))</span></span>
+<span class="lineno">  340 </span>
+<span class="lineno">  341 </span>-- | Emit 'StreamEvent's for a single 'ContentBlock' (used by the default
+<span class="lineno">  342 </span>-- 'streamComplete' implementation that wraps the non-streaming 'complete').
+<span class="lineno">  343 </span>emitBlock :: (StreamEvent -&gt; IO Bool) -&gt; ContentBlock -&gt; IO ()
+<span class="lineno">  344 </span><span class="decl"><span class="istickedoff">emitBlock k block = case block of</span>
+<span class="lineno">  345 </span><span class="spaces">  </span><span class="istickedoff">CbText t -&gt; unless (T.null t) $</span>
+<span class="lineno">  346 </span><span class="spaces">    </span><span class="istickedoff">void (k (StreamTextChunk t))</span>
+<span class="lineno">  347 </span><span class="spaces">  </span><span class="istickedoff">CbThinking t -&gt; <span class="nottickedoff">unless (T.null t) $</span></span>
+<span class="lineno">  348 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">void (k (StreamThinkingChunk t))</span></span>
+<span class="lineno">  349 </span><span class="spaces">  </span><span class="istickedoff">CbToolUse tcid (OpName name) args -&gt;</span>
+<span class="lineno">  350 </span><span class="spaces">    </span><span class="istickedoff">void (k (StreamToolStart <span class="nottickedoff">tcid</span> <span class="nottickedoff">(OpName name)</span>) &gt;&gt;</span>
+<span class="lineno">  351 </span><span class="spaces">          </span><span class="istickedoff">k (StreamToolEnd tcid (OpName name) args))</span>
+<span class="lineno">  352 </span><span class="spaces">  </span><span class="istickedoff">CbToolResult{} -&gt; <span class="nottickedoff">pure ()</span>  -- tool results are not model output</span>
+<span class="lineno">  353 </span><span class="spaces">  </span><span class="istickedoff">CbAttachment{} -&gt; <span class="nottickedoff">pure ()</span></span></span>  -- attachments come from people, not the model
+<span class="lineno">  354 </span>
+<span class="lineno">  355 </span>data SomeProvider = forall p. Provider p =&gt; SomeProvider p
+<span class="lineno">  356 </span>
+<span class="lineno">  357 </span>-- | What a provider found out about its stored key, beyond its model list.
+<span class="lineno">  358 </span>data KeyCheck
+<span class="lineno">  359 </span>  = KeyProvenByList
+<span class="lineno">  360 </span>    -- ^ The model list itself needs the key, so a passing list is the check.
+<span class="lineno">  361 </span>  | KeyAccepted
+<span class="lineno">  362 </span>  | KeyRejected !Text
+<span class="lineno">  363 </span>    -- ^ The provider refused the key; the text is the client's error sentence.
+<span class="lineno">  364 </span>  | KeyNotChecked
+<span class="lineno">  365 </span>    -- ^ The model list answers without a key and the key check could not be
+<span class="lineno">  366 </span>    -- made, so nothing is known about the key.
+<span class="lineno">  367 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  368 </span>
+<span class="lineno">  369 </span>-- | A single streaming event emitted by 'streamComplete'. Mirrors the
+<span class="lineno">  370 </span>-- 'LLMEvent' contract from OpenCode: text deltas, tool-call lifecycle
+<span class="lineno">  371 </span>-- (start/delta/end), and a final done signal carrying the stop reason +
+<span class="lineno">  372 </span>-- usage. The events arrive incrementally as the model generates; the
+<span class="lineno">  373 </span>-- consumer aggregates them into 'ContentBlock's and writes to the
+<span class="lineno">  374 </span>-- transcript live.
+<span class="lineno">  375 </span>data StreamEvent
+<span class="lineno">  376 </span>  = StreamTextChunk Text
+<span class="lineno">  377 </span>  -- ^ A chunk of assistant text. Multiple chunks concatenate to form the
+<span class="lineno">  378 </span>  -- final 'CbText' block(s).
+<span class="lineno">  379 </span>  | StreamThinkingChunk Text
+<span class="lineno">  380 </span>  -- ^ A chunk of model reasoning (extended thinking). Multiple chunks
+<span class="lineno">  381 </span>  -- concatenate to form the final 'CbThinking' block.
+<span class="lineno">  382 </span>  | StreamToolStart ToolCallId OpName
+<span class="lineno">  383 </span>  -- ^ The model began emitting a tool call. The id is synthesized by the
+<span class="lineno">  384 </span>  -- provider (Ollama carries no ids; the provider assigns sequential ones).
+<span class="lineno">  385 </span>  | StreamToolDelta ToolCallId Text
+<span class="lineno">  386 </span>  -- ^ A chunk of the tool-call's JSON arguments. Multiple deltas
+<span class="lineno">  387 </span>  -- concatenate to form the final 'cbInput' 'Value' (parsed at 'StreamToolEnd').
+<span class="lineno">  388 </span>  | StreamToolEnd ToolCallId OpName Value
+<span class="lineno">  389 </span>  -- ^ A tool call completed. Carries the fully-parsed 'cbInput'.
+<span class="lineno">  390 </span>  | StreamDone StopReason Usage
+<span class="lineno">  391 </span>  -- ^ The generation finished. Carries the final stop reason + usage. This
+<span class="lineno">  392 </span>  -- is always the last event (unless the stream was aborted by the callback
+<span class="lineno">  393 </span>  -- returning 'False' or a transport error).
+<span class="lineno">  394 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  395 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON StreamEvent</span></span></span></span></span></span></span></span></span></span>
+<span class="lineno">  396 </span>
+<span class="lineno">  397 </span>-- | The aggregated outcome of a completed stream: the final stop reason +
+<span class="lineno">  398 </span>-- usage. The loop uses this (alongside the accumulated 'ContentBlock's) to
+<span class="lineno">  399 </span>-- decide whether to continue (tool calls / truncation) or finish.
+<span class="lineno">  400 </span>data StreamOutcome = StreamOutcome
+<span class="lineno">  401 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">soStop</span></span></span> :: StopReason
+<span class="lineno">  402 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">soUsage</span></span></span> :: Usage
+<span class="lineno">  403 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  404 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON StreamOutcome</span></span></span></span></span></span></span></span></span></span>
+<span class="lineno">  405 </span>
+<span class="lineno">  406 </span>-- | Retry policy for transient provider failures during streaming (same as
+<span class="lineno">  407 </span>-- the non-streaming path: up to 2 retries, 50ms exponential backoff).
+<span class="lineno">  408 </span>streamRetryPolicy :: RetryPolicyM IO
+<span class="lineno">  409 </span><span class="decl"><span class="istickedoff">streamRetryPolicy =</span>
+<span class="lineno">  410 </span><span class="spaces">  </span><span class="istickedoff">exponentialBackoff 50_000 &lt;&gt; limitRetries 2</span></span>
+<span class="lineno">  411 </span>
+<span class="lineno">  412 </span>-- | Call 'streamComplete' with retry on transient errors. Mirrors
+<span class="lineno">  413 </span>-- 'providerCompleteWithRetry' in the non-streaming path. The transient-error
+<span class="lineno">  414 </span>-- predicate is the same ('isTransientError' lives in the loop; here we
+<span class="lineno">  415 </span>-- accept a predicate so the streaming provider can reuse it).
+<span class="lineno">  416 </span>providerStreamWithRetry
+<span class="lineno">  417 </span>  :: SomeProvider -&gt; (Text -&gt; Bool) -&gt; CompletionRequest
+<span class="lineno">  418 </span>  -&gt; (StreamEvent -&gt; IO Bool) -&gt; IO (Either Text StreamOutcome)
+<span class="lineno">  419 </span><span class="decl"><span class="istickedoff">providerStreamWithRetry (SomeProvider p) isTransient cr k =</span>
+<span class="lineno">  420 </span><span class="spaces">  </span><span class="istickedoff">retrying streamRetryPolicy shouldRetry $ \_ -&gt; streamComplete p cr k</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  422 </span><span class="spaces">    </span><span class="istickedoff">shouldRetry _ (Left err) = pure (isTransient err)</span>
+<span class="lineno">  423 </span><span class="spaces">    </span><span class="istickedoff">shouldRetry _ (Right _)  = pure False</span></span>
+
+</pre>
+</body>
+</html>

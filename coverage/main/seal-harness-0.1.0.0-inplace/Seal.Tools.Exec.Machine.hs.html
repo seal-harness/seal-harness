@@ -1,0 +1,306 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The per-call execution-machine routing seam.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- This module is the /capability/ side of the machines feature: it holds the
+<span class="lineno">    5 </span>-- 'MachineRouting' carried inside 'UIOEnv', the per-machine handle cache
+<span class="lineno">    6 </span>-- ('MachineSlot'), and the typed 'MachineError' the dispatcher renders.
+<span class="lineno">    7 </span>--
+<span class="lineno">    8 </span>-- __Export discipline matters here.__ 'MachineRouting'\'s constructor is not
+<span class="lineno">    9 </span>-- exported, so a caller can read the routing (@rtResolve@, @rtSession@,
+<span class="lineno">   10 </span>-- @rtSelectable@) and cannot forge one. That keeps @src\/Seal\/ISA\/Ops\/@
+<span class="lineno">   11 </span>-- modules from obtaining a raw 'UntrustedIO' — the
+<span class="lineno">   12 </span>-- @CapabilityScopingWorkdirFsFailSpec@ guard asserts no opcode module imports
+<span class="lineno">   13 </span>-- the internal env module at all.
+<span class="lineno">   14 </span>--
+<span class="lineno">   15 </span>-- == Why the slot carries 'CloneDeps'
+<span class="lineno">   16 </span>--
+<span class="lineno">   17 </span>-- 'CloneDeps' is transport-bound: 'Seal.SourceControl.Clone.cdIsRemote' and
+<span class="lineno">   18 </span>-- 'cdPinnedKnownHosts' describe /how to reach a machine/. A call routed to
+<span class="lineno">   19 </span>-- machine B must get B's clone deps or @SETUP_REPO@ would run B's commands over
+<span class="lineno">   20 </span>-- A's transport. The slot therefore caches both capabilities together, and
+<span class="lineno">   21 </span>-- 'rtResolve' returns both.
+<span class="lineno">   22 </span>--
+<span class="lineno">   23 </span>-- == Why failures are cached
+<span class="lineno">   24 </span>--
+<span class="lineno">   25 </span>-- A dead machine must cost one bootstrap attempt per session, not one per tool
+<span class="lineno">   26 </span>-- call. 'SlotFailed' memoizes the error, so a model that keeps naming an
+<span class="lineno">   27 </span>-- unreachable machine gets an immediate answer rather than a fresh SSH attempt
+<span class="lineno">   28 </span>-- every time.
+<span class="lineno">   29 </span>module Seal.Tools.Exec.Machine
+<span class="lineno">   30 </span>  ( MachineRouting
+<span class="lineno">   31 </span>  , mkMachineRouting
+<span class="lineno">   32 </span>  , rtResolve
+<span class="lineno">   33 </span>  , rtSession
+<span class="lineno">   34 </span>  , UnusableReason (..)
+<span class="lineno">   35 </span>  , rtSelectable
+<span class="lineno">   36 </span>  , resolveRegistryTarget
+<span class="lineno">   37 </span>  , seedRouting
+<span class="lineno">   38 </span>  , mkStaticRouting
+<span class="lineno">   39 </span>  , MachineSlot (..)
+<span class="lineno">   40 </span>  , MachineError (..)
+<span class="lineno">   41 </span>  , UnreachableReason (..)
+<span class="lineno">   42 </span>  , renderUnreachableReason
+<span class="lineno">   43 </span>  ) where
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>import Data.IORef (IORef, atomicModifyIORef', newIORef)
+<span class="lineno">   46 </span>import Data.Map.Strict (Map)
+<span class="lineno">   47 </span>import Data.Text (Text)
+<span class="lineno">   48 </span>import Data.Text qualified as T
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   51 </span>import Seal.Config.Machines
+<span class="lineno">   52 </span>  ( MachineName, MachineRegistry (..), MachineTarget (..), Selectable (..)
+<span class="lineno">   53 </span>  , localMachineName )
+<span class="lineno">   54 </span>import Seal.SourceControl.Clone (CloneDeps)
+<span class="lineno">   55 </span>import Seal.Tools.Exec.UntrustedIO (UntrustedIO)
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   58 </span>-- The per-machine handle cache
+<span class="lineno">   59 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>-- | One machine's resolved capabilities, or the error that stopped them being
+<span class="lineno">   62 </span>-- resolved.
+<span class="lineno">   63 </span>data MachineSlot
+<span class="lineno">   64 </span>  = SlotReady !UntrustedIO !CloneDeps
+<span class="lineno">   65 </span>  | SlotFailed !MachineError
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>-- | 'UntrustedIO' holds closures with no 'Show', so the instance is written out
+<span class="lineno">   68 </span>-- rather than derived. It never renders the handle.
+<span class="lineno">   69 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show MachineSlot</span></span></span></span> where
+<span class="lineno">   70 </span>  <span class="decl"><span class="istickedoff">show (SlotReady _ _) = &quot;SlotReady &lt;handle&gt; &lt;deps&gt;&quot;</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">show (SlotFailed e)  = <span class="nottickedoff">&quot;SlotFailed &quot; &lt;&gt; show e</span></span></span>
+<span class="lineno">   72 </span>
+<span class="lineno">   73 </span>instance <span class="decl"><span class="nottickedoff">Eq MachineSlot</span></span> where
+<span class="lineno">   74 </span>  <span class="decl"><span class="nottickedoff">SlotReady _ _ == SlotReady _ _ = True</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="nottickedoff">SlotFailed a  == SlotFailed b  = a == b</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="nottickedoff">_             == _             = False</span></span>
+<span class="lineno">   77 </span>
+<span class="lineno">   78 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   79 </span>-- Errors
+<span class="lineno">   80 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>-- | Why a machine could not be executed against. Every constructor either
+<span class="lineno">   83 </span>-- carries only the machine name or is nullary — none carries a host, user,
+<span class="lineno">   84 </span>-- path, or key, because these values are rendered to the model.
+<span class="lineno">   85 </span>--
+<span class="lineno">   86 </span>-- The one text payload is 'MachineUnknown'\'s requested name, which is the
+<span class="lineno">   87 </span>-- model's own echoed input.
+<span class="lineno">   88 </span>data MachineError
+<span class="lineno">   89 </span>  = MachineUnknown !Text ![MachineName]
+<span class="lineno">   90 </span>    -- ^ The name the model asked for (echoed verbatim) and the valid choices.
+<span class="lineno">   91 </span>  | MachineUnusable !MachineName !UnusableReason
+<span class="lineno">   92 </span>  | MachineGone !MachineName
+<span class="lineno">   93 </span>  | MachineNotPermitted !MachineName
+<span class="lineno">   94 </span>  | MachineDefaultUnset
+<span class="lineno">   95 </span>  | NoMachineSelected
+<span class="lineno">   96 </span>  | MachineUnreachable !MachineName !UnreachableReason
+<span class="lineno">   97 </span>  | MachineHostKeyChanged !MachineName
+<span class="lineno">   98 </span>  | MachineHostKeyNotTrusted !MachineName
+<span class="lineno">   99 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>-- | Why a configured machine is not usable, as far as the /model/ is concerned.
+<span class="lineno">  102 </span>-- Deliberately distinct from 'Seal.Config.Machines.RejectReason': that one may
+<span class="lineno">  103 </span>-- carry the configured value for the operator's boot report, whereas this one
+<span class="lineno">  104 </span>-- names only the condition, so a host or path can never reach the model. The
+<span class="lineno">  105 </span>-- projection is mechanical, not two hand-written strings.
+<span class="lineno">  106 </span>data UnusableReason
+<span class="lineno">  107 </span>  = UrrMissingHost
+<span class="lineno">  108 </span>  | UrrMissingUser
+<span class="lineno">  109 </span>  | UrrMissingWorkspace
+<span class="lineno">  110 </span>  | UrrLoopbackHost
+<span class="lineno">  111 </span>  | UrrInvalidHost
+<span class="lineno">  112 </span>  | UrrInvalidWorkspace
+<span class="lineno">  113 </span>  | UrrInvalidPort
+<span class="lineno">  114 </span>  | UrrReservedName
+<span class="lineno">  115 </span>  | UrrInvalidName
+<span class="lineno">  116 </span>  | UrrInvalidKey
+<span class="lineno">  117 </span>  | UrrUnknownAuth
+<span class="lineno">  118 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  119 </span>
+<span class="lineno">  120 </span>-- | Why a connection or bootstrap did not complete. Nullary by construction: a
+<span class="lineno">  121 </span>-- free-text reason would be the drift hazard typed payloads exist to kill.
+<span class="lineno">  122 </span>data UnreachableReason
+<span class="lineno">  123 </span>  = UrConnectFailed
+<span class="lineno">  124 </span>  | UrAuthRejected
+<span class="lineno">  125 </span>    -- ^ The host answered and refused our key. Separate from a connect
+<span class="lineno">  126 </span>    -- failure: the fix is on the key, not the network.
+<span class="lineno">  127 </span>  | UrBootstrapFailed
+<span class="lineno">  128 </span>  | UrHostKeyUnknown
+<span class="lineno">  129 </span>  | UrSelfKeyRefused
+<span class="lineno">  130 </span>  | UrHostKeyNotRecorded
+<span class="lineno">  131 </span>  | UrProbeFailed
+<span class="lineno">  132 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>renderUnreachableReason :: UnreachableReason -&gt; Text
+<span class="lineno">  135 </span><span class="decl"><span class="istickedoff">renderUnreachableReason = \case</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">UrConnectFailed        -&gt; &quot;could not connect&quot;</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">UrAuthRejected         -&gt; <span class="nottickedoff">&quot;the machine refused our SSH key&quot;</span></span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">UrBootstrapFailed      -&gt; &quot;could not prepare the workspace&quot;</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">UrHostKeyUnknown       -&gt; &quot;its host key is not confirmed. Confirm it from an interactive session&quot;</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">UrSelfKeyRefused       -&gt; &quot;its host key is this machine's own key&quot;</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">UrHostKeyNotRecorded   -&gt; &quot;its host key could not be recorded&quot;</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">UrProbeFailed          -&gt; &quot;its host key could not be probed&quot;</span></span>
+<span class="lineno">  143 </span>
+<span class="lineno">  144 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  145 </span>-- Routing
+<span class="lineno">  146 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  147 </span>
+<span class="lineno">  148 </span>-- | The routing table carried inside 'UIOEnv'. The constructor is not exported;
+<span class="lineno">  149 </span>-- obtain one from 'mkMachineRouting'.
+<span class="lineno">  150 </span>data MachineRouting = MachineRouting
+<span class="lineno">  151 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrResolve</span></span></span>    :: !(MachineName -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">  152 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrSession</span></span></span>    :: !MachineName
+<span class="lineno">  153 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrSelectable</span></span></span> :: ![Selectable]
+<span class="lineno">  154 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_mrSeed</span></span></span>       :: !(MachineName -&gt; MachineSlot -&gt; IO ())
+<span class="lineno">  155 </span>    -- ^ test seam: pre-populate a slot so a seeded machine behaves exactly like
+<span class="lineno">  156 </span>    -- one resolved on first use
+<span class="lineno">  157 </span>  }
+<span class="lineno">  158 </span>
+<span class="lineno">  159 </span>-- | Build a routing table over a per-machine cache.
+<span class="lineno">  160 </span>--
+<span class="lineno">  161 </span>-- @bootstrap@ is called at most once per machine per session (successes and
+<span class="lineno">  162 </span>-- failures are both memoized). @baseDeps@ is the session machine's deps, used
+<span class="lineno">  163 </span>-- as the template for a newly reached machine's transport settings.
+<span class="lineno">  164 </span>mkMachineRouting
+<span class="lineno">  165 </span>  :: MachineName
+<span class="lineno">  166 </span>  -- ^ the session's machine — the fallback for a call that names none
+<span class="lineno">  167 </span>  -&gt; [Selectable]
+<span class="lineno">  168 </span>  -- ^ what may be chosen (for the prompt and the schema enum)
+<span class="lineno">  169 </span>  -&gt; (MachineName -&gt; CloneDeps -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">  170 </span>  -- ^ bootstrap one machine
+<span class="lineno">  171 </span>  -&gt; CloneDeps
+<span class="lineno">  172 </span>  -- ^ the session machine's deps
+<span class="lineno">  173 </span>  -&gt; IO MachineRouting
+<span class="lineno">  174 </span><span class="decl"><span class="istickedoff">mkMachineRouting session selectable bootstrap baseDeps = do</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">cache &lt;- newIORef (Map.empty :: Map MachineName MachineSlot)</span>
+<span class="lineno">  176 </span><span class="spaces">  </span><span class="istickedoff">pure MachineRouting</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">{ _mrResolve = \name -&gt; resolveVia cache name bootstrap baseDeps</span>
+<span class="lineno">  178 </span><span class="spaces">    </span><span class="istickedoff">, _mrSession = session</span>
+<span class="lineno">  179 </span><span class="spaces">    </span><span class="istickedoff">, _mrSelectable = selectable</span>
+<span class="lineno">  180 </span><span class="spaces">    </span><span class="istickedoff">, _mrSeed = \name slot -&gt;</span>
+<span class="lineno">  181 </span><span class="spaces">        </span><span class="istickedoff">atomicModifyIORef' cache (\m -&gt; (Map.insert name slot m, ()))</span>
+<span class="lineno">  182 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">  183 </span>
+<span class="lineno">  184 </span>-- | Fetch-or-bootstrap one machine's capabilities.
+<span class="lineno">  185 </span>resolveVia
+<span class="lineno">  186 </span>  :: IORef (Map MachineName MachineSlot)
+<span class="lineno">  187 </span>  -&gt; MachineName
+<span class="lineno">  188 </span>  -&gt; (MachineName -&gt; CloneDeps -&gt; IO (Either MachineError (UntrustedIO, CloneDeps)))
+<span class="lineno">  189 </span>  -&gt; CloneDeps
+<span class="lineno">  190 </span>  -&gt; IO (Either MachineError (UntrustedIO, CloneDeps))
+<span class="lineno">  191 </span><span class="decl"><span class="istickedoff">resolveVia cache name bootstrap baseDeps = do</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">existing &lt;- atomicModifyIORef' cache (\m -&gt; (m, Map.lookup name m))</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">case existing of</span>
+<span class="lineno">  194 </span><span class="spaces">    </span><span class="istickedoff">Just (SlotReady uio deps) -&gt; pure (Right (uio, deps))</span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">Just (SlotFailed err)     -&gt; pure (Left err)</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">outcome &lt;- bootstrap name baseDeps</span>
+<span class="lineno">  198 </span><span class="spaces">      </span><span class="istickedoff">case outcome of</span>
+<span class="lineno">  199 </span><span class="spaces">        </span><span class="istickedoff">Right (uio, deps) -&gt; do</span>
+<span class="lineno">  200 </span><span class="spaces">          </span><span class="istickedoff">atomicModifyIORef' cache (\m -&gt; (Map.insert name (SlotReady uio deps) m, ()))</span>
+<span class="lineno">  201 </span><span class="spaces">          </span><span class="istickedoff">pure (Right (<span class="nottickedoff">uio</span>, <span class="nottickedoff">deps</span>))</span>
+<span class="lineno">  202 </span><span class="spaces">        </span><span class="istickedoff">Left err -&gt; do</span>
+<span class="lineno">  203 </span><span class="spaces">          </span><span class="istickedoff">atomicModifyIORef' cache (\m -&gt; (Map.insert name (SlotFailed err) m, ()))</span>
+<span class="lineno">  204 </span><span class="spaces">          </span><span class="istickedoff">pure (Left err)</span></span>
+<span class="lineno">  205 </span>
+<span class="lineno">  206 </span>-- | Resolve a registry plus an optional chosen name to the machine that runs
+<span class="lineno">  207 </span>-- and its target.
+<span class="lineno">  208 </span>--
+<span class="lineno">  209 </span>-- The one pure resolution every pre-WU-9 caller shares, so the precedence
+<span class="lineno">  210 </span>-- rule — the recorded machine, else the configured @default@, else @local@ —
+<span class="lineno">  211 </span>-- is written once. @local@ is only a key of 'regMachines' when
+<span class="lineno">  212 </span>-- @allow_localhost@ permits it, so an unresolvable fallback means local
+<span class="lineno">  213 </span>-- execution is off and nothing else is configured: 'NoMachineSelected', which
+<span class="lineno">  214 </span>-- is exactly the state the requirements' &quot;allow_localhost is false and no
+<span class="lineno">  215 </span>-- execution machine is configured&quot; text describes.
+<span class="lineno">  216 </span>--
+<span class="lineno">  217 </span>-- 'Seal.Session.Machine.machineForSession' is the session-aware wrapper: it
+<span class="lineno">  218 </span>-- distinguishes /why/ a named machine is unavailable, which only the
+<span class="lineno">  219 </span>-- config-error renderer needs.
+<span class="lineno">  220 </span>resolveRegistryTarget
+<span class="lineno">  221 </span>  :: MachineRegistry -&gt; Maybe MachineName -&gt; Either MachineError (MachineName, MachineTarget)
+<span class="lineno">  222 </span><span class="decl"><span class="istickedoff">resolveRegistryTarget reg mNamed =</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">case mNamed of</span>
+<span class="lineno">  224 </span><span class="spaces">    </span><span class="istickedoff">Just name -&gt; case Map.lookup name (regMachines reg) of</span>
+<span class="lineno">  225 </span><span class="spaces">      </span><span class="istickedoff">Just target -&gt; Right (name, target)</span>
+<span class="lineno">  226 </span><span class="spaces">      </span><span class="istickedoff">Nothing     -&gt; <span class="nottickedoff">Left (MachineGone name)</span></span>
+<span class="lineno">  227 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; case regDefault reg of</span>
+<span class="lineno">  228 </span><span class="spaces">      </span><span class="istickedoff">Just d -&gt; case Map.lookup d (regMachines reg) of</span>
+<span class="lineno">  229 </span><span class="spaces">        </span><span class="istickedoff">Just target -&gt; Right (d, target)</span>
+<span class="lineno">  230 </span><span class="spaces">        </span><span class="istickedoff">-- A default that does not resolve should already have been dropped by</span>
+<span class="lineno">  231 </span><span class="spaces">        </span><span class="istickedoff">-- resolution with a warning; treat it as absent rather than failing.</span>
+<span class="lineno">  232 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">localOrNothing</span></span>
+<span class="lineno">  233 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; localOrNothing</span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  235 </span><span class="spaces">    </span><span class="istickedoff">localOrNothing = case Map.lookup localMachineName (regMachines reg) of</span>
+<span class="lineno">  236 </span><span class="spaces">      </span><span class="istickedoff">Just target -&gt; Right (localMachineName, target)</span>
+<span class="lineno">  237 </span><span class="spaces">      </span><span class="istickedoff">Nothing     -&gt; Left <span class="nottickedoff">NoMachineSelected</span></span></span>
+<span class="lineno">  238 </span>
+<span class="lineno">  239 </span>-- | The session's machine — the default for a call that names none.
+<span class="lineno">  240 </span>rtSession :: MachineRouting -&gt; MachineName
+<span class="lineno">  241 </span><span class="decl"><span class="istickedoff">rtSession = _mrSession</span></span>
+<span class="lineno">  242 </span>
+<span class="lineno">  243 </span>-- | What may be chosen. Used for the tool-schema enum and the TUI prompt.
+<span class="lineno">  244 </span>rtSelectable :: MachineRouting -&gt; [Selectable]
+<span class="lineno">  245 </span><span class="decl"><span class="istickedoff">rtSelectable = _mrSelectable</span></span>
+<span class="lineno">  246 </span>
+<span class="lineno">  247 </span>-- | Resolve a machine to its capabilities, bootstrapping on first use.
+<span class="lineno">  248 </span>rtResolve
+<span class="lineno">  249 </span>  :: MachineRouting
+<span class="lineno">  250 </span>  -&gt; MachineName
+<span class="lineno">  251 </span>  -&gt; IO (Either MachineError (UntrustedIO, CloneDeps))
+<span class="lineno">  252 </span><span class="decl"><span class="istickedoff">rtResolve = _mrResolve</span></span>
+<span class="lineno">  253 </span>
+<span class="lineno">  254 </span>-- | Seed a routing table with pre-resolved machines. Test seam: no bootstrap,
+<span class="lineno">  255 </span>-- no SSH. A seeded slot is indistinguishable from one resolved on first use, so
+<span class="lineno">  256 </span>-- a test that seeds two machines exercises the real lookup path.
+<span class="lineno">  257 </span>seedRouting
+<span class="lineno">  258 </span>  :: MachineRouting
+<span class="lineno">  259 </span>  -&gt; [(MachineName, UntrustedIO, CloneDeps)]
+<span class="lineno">  260 </span>  -&gt; IO MachineRouting
+<span class="lineno">  261 </span><span class="decl"><span class="istickedoff">seedRouting routing entries = do</span>
+<span class="lineno">  262 </span><span class="spaces">  </span><span class="istickedoff">mapM_ (\(n, uio, deps) -&gt; _mrSeed routing n (SlotReady uio deps)) entries</span>
+<span class="lineno">  263 </span><span class="spaces">  </span><span class="istickedoff">pure routing</span></span>
+<span class="lineno">  264 </span>
+<span class="lineno">  265 </span>-- | A routing table with a fixed, pre-resolved set of machines — no 'IORef', no
+<span class="lineno">  266 </span>-- bootstrap. Used by 'mkTestUIOEnv' so an environment built around a specific
+<span class="lineno">  267 </span>-- handle routes to that handle rather than to a stub.
+<span class="lineno">  268 </span>mkStaticRouting
+<span class="lineno">  269 </span>  :: MachineName
+<span class="lineno">  270 </span>  -&gt; [(MachineName, UntrustedIO, CloneDeps)]
+<span class="lineno">  271 </span>  -&gt; MachineRouting
+<span class="lineno">  272 </span><span class="decl"><span class="istickedoff">mkStaticRouting session entries =</span>
+<span class="lineno">  273 </span><span class="spaces">  </span><span class="istickedoff">MachineRouting</span>
+<span class="lineno">  274 </span><span class="spaces">    </span><span class="istickedoff">{ _mrResolve = \name -&gt; pure $ case lookup name static of</span>
+<span class="lineno">  275 </span><span class="spaces">        </span><span class="istickedoff">Just (uio, deps) -&gt; Right (uio, deps)</span>
+<span class="lineno">  276 </span><span class="spaces">        </span><span class="istickedoff">Nothing          -&gt; <span class="nottickedoff">Left (MachineUnknown (T.pack (show name)) [])</span></span>
+<span class="lineno">  277 </span><span class="spaces">    </span><span class="istickedoff">, _mrSession = session</span>
+<span class="lineno">  278 </span><span class="spaces">    </span><span class="istickedoff">, _mrSelectable = map <span class="nottickedoff">(SelMachine . fst)</span> static</span>
+<span class="lineno">  279 </span><span class="spaces">    </span><span class="istickedoff">, _mrSeed = \_ _ -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  280 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  281 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  282 </span><span class="spaces">    </span><span class="istickedoff">static = [ (n, (uio, deps)) | (n, uio, deps) &lt;- entries ]</span></span>
+<span class="lineno">  283 </span>
+
+</pre>
+</body>
+</html>

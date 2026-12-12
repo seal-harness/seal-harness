@@ -1,0 +1,156 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Recording a turn that Seal itself stopped in the middle of.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- When the gateway is killed during a turn, nothing in the turn runs to
+<span class="lineno">    5 </span>-- write its outcome: the transcript holds the person's message and nothing
+<span class="lineno">    6 </span>-- after it. So a turn marks itself in flight with a small file in its
+<span class="lineno">    7 </span>-- session directory ('withTurnInFlight'), written before the turn's first
+<span class="lineno">    8 </span>-- entry and removed when the turn ends any way it can end inside the process
+<span class="lineno">    9 </span>-- (completed, failed, stopped, killed thread). Only a process that died
+<span class="lineno">   10 </span>-- leaves the file behind.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- On start-up, before anything else writes to a session, the gateway calls
+<span class="lineno">   13 </span>-- 'repairInterruptedTurns': each session still marked gets one
+<span class="lineno">   14 </span>-- @turn-failure@ entry with cause 'CauseInterrupted', written through the
+<span class="lineno">   15 </span>-- session's transcript writer like any other failure, so every view shows
+<span class="lineno">   16 </span>-- it. Text the model streamed but the turn never stored is gone; the entry
+<span class="lineno">   17 </span>-- says only that the turn was cut off.
+<span class="lineno">   18 </span>--
+<span class="lineno">   19 </span>-- The file holds the id the entry will get. A start that dies after writing
+<span class="lineno">   20 </span>-- the entry but before removing the file is repaired by the next start
+<span class="lineno">   21 </span>-- without a second entry: it finds that id already recorded.
+<span class="lineno">   22 </span>module Seal.Transcript.InFlight
+<span class="lineno">   23 </span>  ( turnInFlightPath
+<span class="lineno">   24 </span>  , withTurnInFlight
+<span class="lineno">   25 </span>  , interruptedFailure
+<span class="lineno">   26 </span>  , recordTurnFailureEntry
+<span class="lineno">   27 </span>  , repairInterruptedTurns
+<span class="lineno">   28 </span>  ) where
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>import Control.Exception (IOException, catch, finally)
+<span class="lineno">   31 </span>import Control.Monad (filterM, forM, unless)
+<span class="lineno">   32 </span>import Data.Aeson (Value (..), toJSON)
+<span class="lineno">   33 </span>import Data.ByteString qualified as BS
+<span class="lineno">   34 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   35 </span>import Data.Maybe (catMaybes)
+<span class="lineno">   36 </span>import Data.Text (Text)
+<span class="lineno">   37 </span>import Data.Text qualified as T
+<span class="lineno">   38 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   39 </span>import Data.Text.Encoding.Error (lenientDecode)
+<span class="lineno">   40 </span>import Data.Time (UTCTime, getCurrentTime)
+<span class="lineno">   41 </span>import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile)
+<span class="lineno">   42 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   43 </span>
+<span class="lineno">   44 </span>import Seal.Handles.Transcript
+<span class="lineno">   45 </span>  ( IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript )
+<span class="lineno">   46 </span>import Seal.Harness.Id (harnessIdToText, newHarnessId)
+<span class="lineno">   47 </span>import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+<span class="lineno">   48 </span>import Seal.Transcript.OpenQuestion (waitsForAnswer)
+<span class="lineno">   49 </span>import Seal.Transcript.TurnFailure
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>-- | The in-flight mark of the session whose directory is given.
+<span class="lineno">   52 </span>turnInFlightPath :: FilePath -&gt; FilePath
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">turnInFlightPath dir = dir &lt;/&gt; &quot;turn-in-flight&quot;</span></span>
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>-- | Run a turn with the session marked in flight. The mark is removed however
+<span class="lineno">   56 </span>-- the action ends inside this process. A mark that cannot be written does not
+<span class="lineno">   57 </span>-- stop the turn: it only loses the report should the process die.
+<span class="lineno">   58 </span>withTurnInFlight :: FilePath -&gt; IO a -&gt; IO a
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">withTurnInFlight dir action = do</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">entryId &lt;- harnessIdToText &lt;$&gt; newHarnessId</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">BS.writeFile (turnInFlightPath dir) (TE.encodeUtf8 entryId)</span>
+<span class="lineno">   62 </span><span class="spaces">    </span><span class="istickedoff">`catch` <span class="nottickedoff">\(_ :: IOException) -&gt; pure ()</span></span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">action `finally` clearMark dir</span></span>
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>clearMark :: FilePath -&gt; IO ()
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">clearMark dir = removeFile (turnInFlightPath dir) `catch` \(_ :: IOException) -&gt; pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>-- | The failure recorded for a turn cut off when Seal stopped. Its reference
+<span class="lineno">   69 </span>-- is the first eight characters of the entry id, which the start-up log line
+<span class="lineno">   70 </span>-- names too.
+<span class="lineno">   71 </span>interruptedFailure :: Text -&gt; TurnFailure
+<span class="lineno">   72 </span><span class="decl"><span class="istickedoff">interruptedFailure entryId =</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">TurnFailure (headlineFor CauseInterrupted) CauseInterrupted (T.take 8 entryId)</span></span>
+<span class="lineno">   74 </span>
+<span class="lineno">   75 </span>-- | Write a durable @turn-failure@ entry with the model-visible line
+<span class="lineno">   76 </span>-- 'renderForModel', and wait until it is on disk.
+<span class="lineno">   77 </span>--
+<span class="lineno">   78 </span>-- @erConvLen = 1@ is load-bearing: a harness entry's @erConvLen@ advances the
+<span class="lineno">   79 </span>-- replay cursor ('Seal.Transcript.Reconstruct') and must equal the number of
+<span class="lineno">   80 </span>-- conversation messages this write adds -- exactly one.
+<span class="lineno">   81 </span>recordTurnFailureEntry :: IndexedTranscriptHandle -&gt; Text -&gt; UTCTime -&gt; TurnFailure -&gt; IO ()
+<span class="lineno">   82 </span><span class="decl"><span class="istickedoff">recordTurnFailureEntry tHandle entryId now failure = do</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">-- The FULL conversation plus the new line: the writer slices positionally</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">-- (@take erConvLen (drop writtenLen msgs)@), so the new line alone would</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">-- append nothing.</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">prior &lt;- itwReadConversation tHandle</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">let entry = EntryRecord</span>
+<span class="lineno">   88 </span><span class="spaces">        </span><span class="istickedoff">{ erId = entryId</span>
+<span class="lineno">   89 </span><span class="spaces">        </span><span class="istickedoff">, erTimestamp = now</span>
+<span class="lineno">   90 </span><span class="spaces">        </span><span class="istickedoff">, erKind = EKHarness</span>
+<span class="lineno">   91 </span><span class="spaces">        </span><span class="istickedoff">, erConvLen = 1</span>
+<span class="lineno">   92 </span><span class="spaces">        </span><span class="istickedoff">, erEnvelope = Nothing</span>
+<span class="lineno">   93 </span><span class="spaces">        </span><span class="istickedoff">, erUsage = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   94 </span><span class="spaces">        </span><span class="istickedoff">, erStop = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   95 </span><span class="spaces">        </span><span class="istickedoff">, erDurationMs = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">   96 </span><span class="spaces">        </span><span class="istickedoff">, erHarness = Just &quot;turn-failure&quot;</span>
+<span class="lineno">   97 </span><span class="spaces">        </span><span class="istickedoff">, erCorrelation = Just (tfRef failure)</span>
+<span class="lineno">   98 </span><span class="spaces">        </span><span class="istickedoff">, erMeta = Map.fromList</span>
+<span class="lineno">   99 </span><span class="spaces">            </span><span class="istickedoff">[ (&quot;headline&quot;, String (tfHeadline failure))</span>
+<span class="lineno">  100 </span><span class="spaces">            </span><span class="istickedoff">, (&quot;failure&quot;, toJSON failure)</span>
+<span class="lineno">  101 </span><span class="spaces">            </span><span class="istickedoff">]</span>
+<span class="lineno">  102 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">itwRecordAndAck tHandle (IndexedTranscriptWrite (prior &lt;&gt; [renderForModel failure]) entry)</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>-- | For each session under @root@ still marked in flight, record that its
+<span class="lineno">  106 </span>-- turn was cut off and remove the mark. A turn cut off while it waited for
+<span class="lineno">  107 </span>-- the person's answer only loses its mark. Returns the sessions repaired, each
+<span class="lineno">  108 </span>-- with the failure's reference. Run once at start-up, before any turn.
+<span class="lineno">  109 </span>repairInterruptedTurns :: FilePath -&gt; IO [(Text, Text)]
+<span class="lineno">  110 </span><span class="decl"><span class="istickedoff">repairInterruptedTurns root = do</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">rootExists &lt;- doesDirectoryExist root</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">if not rootExists</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="istickedoff">then pure []</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff">names &lt;- listDirectory root</span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff">marked &lt;- filterM (doesFileExist . turnInFlightPath . (root &lt;/&gt;)) names</span>
+<span class="lineno">  117 </span><span class="spaces">      </span><span class="istickedoff">fmap catMaybes $ forM marked $ \name -&gt; do</span>
+<span class="lineno">  118 </span><span class="spaces">        </span><span class="istickedoff">let dir = root &lt;/&gt; name</span>
+<span class="lineno">  119 </span><span class="spaces">        </span><span class="istickedoff">raw &lt;- BS.readFile (turnInFlightPath dir)</span>
+<span class="lineno">  120 </span><span class="spaces">        </span><span class="istickedoff">let stored = T.strip (TE.decodeUtf8With <span class="nottickedoff">lenientDecode</span> raw)</span>
+<span class="lineno">  121 </span><span class="spaces">        </span><span class="istickedoff">entryId &lt;- if <span class="tickonlyfalse">T.null stored</span> then <span class="nottickedoff">harnessIdToText &lt;$&gt; newHarnessId</span> else pure stored</span>
+<span class="lineno">  122 </span><span class="spaces">        </span><span class="istickedoff">let failure = interruptedFailure entryId</span>
+<span class="lineno">  123 </span><span class="spaces">        </span><span class="istickedoff">cutOffWaiting &lt;- withIndexedTranscript dir $ \tHandle -&gt; do</span>
+<span class="lineno">  124 </span><span class="spaces">          </span><span class="istickedoff">entries &lt;- itwReadEntries tHandle</span>
+<span class="lineno">  125 </span><span class="spaces">          </span><span class="istickedoff">-- A turn that only waited for the person has not failed: its</span>
+<span class="lineno">  126 </span><span class="spaces">          </span><span class="istickedoff">-- question is still there to answer.</span>
+<span class="lineno">  127 </span><span class="spaces">          </span><span class="istickedoff">waiting &lt;- waitsForAnswer &lt;$&gt; itwReadConversation tHandle</span>
+<span class="lineno">  128 </span><span class="spaces">          </span><span class="istickedoff">unless (waiting || any ((== entryId) . erId) entries) $ do</span>
+<span class="lineno">  129 </span><span class="spaces">            </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  130 </span><span class="spaces">            </span><span class="istickedoff">recordTurnFailureEntry tHandle entryId now failure</span>
+<span class="lineno">  131 </span><span class="spaces">          </span><span class="istickedoff">pure waiting</span>
+<span class="lineno">  132 </span><span class="spaces">        </span><span class="istickedoff">clearMark dir</span>
+<span class="lineno">  133 </span><span class="spaces">        </span><span class="istickedoff">pure (if cutOffWaiting then Nothing else Just (T.pack name, <span class="nottickedoff">tfRef failure</span>))</span></span>
+
+</pre>
+</body>
+</html>

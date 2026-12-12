@@ -1,0 +1,160 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The branches a git smart-HTTP advertisement lists, and the one its
+<span class="lineno">    3 </span>-- @HEAD@ points at.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- The answer to @GET \&lt;repo\&gt;.git\/info\/refs?service=git-upload-pack@ is a
+<span class="lineno">    6 </span>-- run of pkt-lines: four hex digits giving the line's length (the four
+<span class="lineno">    7 </span>-- included), then the line; @0000@ is a flush. First the service line and a
+<span class="lineno">    8 </span>-- flush, then one line per ref (@\&lt;object id\&gt; SP \&lt;refname\&gt;@), the first
+<span class="lineno">    9 </span>-- one followed by a NUL and the capabilities, then a flush. The @symref@
+<span class="lineno">   10 </span>-- capability names what @HEAD@ points at, which is the default branch.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- Pure and total. The answer may be cut short (only a bounded prefix is
+<span class="lineno">   13 </span>-- read) or not be an advertisement at all; neither throws. Only names that
+<span class="lineno">   14 </span>-- 'mkBranchName' takes come out, so a hostile answer can't hand the page a
+<span class="lineno">   15 </span>-- name Seal would refuse to clone.
+<span class="lineno">   16 </span>module Seal.SourceControl.RefAdvert
+<span class="lineno">   17 </span>  ( RefAdvert (..)
+<span class="lineno">   18 </span>  , parseAdvertisement
+<span class="lineno">   19 </span>  , maxBranches
+<span class="lineno">   20 </span>  ) where
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>import Data.ByteString (ByteString)
+<span class="lineno">   23 </span>import Data.ByteString qualified as BS
+<span class="lineno">   24 </span>import Data.ByteString.Char8 qualified as BC
+<span class="lineno">   25 </span>import Data.Char (isHexDigit)
+<span class="lineno">   26 </span>import Control.Monad (guard)
+<span class="lineno">   27 </span>import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+<span class="lineno">   28 </span>import Data.Set qualified as Set
+<span class="lineno">   29 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>import Seal.Tools.Args (BranchName, branchNameText, mkBranchName)
+<span class="lineno">   32 </span>
+<span class="lineno">   33 </span>-- | What an advertisement says about branches.
+<span class="lineno">   34 </span>data RefAdvert = RefAdvert
+<span class="lineno">   35 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_refAdvert_branches</span></span></span> :: ![BranchName]
+<span class="lineno">   36 </span>    -- ^ The branches, in the order advertised (git sorts them by name).
+<span class="lineno">   37 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_refAdvert_default</span></span></span> :: !(Maybe BranchName)
+<span class="lineno">   38 </span>    -- ^ The branch @HEAD@ points at, when it names one.
+<span class="lineno">   39 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_refAdvert_truncated</span></span></span> :: !Bool
+<span class="lineno">   40 </span>    -- ^ More branches may exist: the cap was reached, or the answer
+<span class="lineno">   41 </span>    -- stopped before its closing flush.
+<span class="lineno">   42 </span>  }
+<span class="lineno">   43 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>-- | The most branches offered. A person picks from a list, not a dump; a
+<span class="lineno">   46 </span>-- repository with more still takes any name typed.
+<span class="lineno">   47 </span>maxBranches :: Int
+<span class="lineno">   48 </span><span class="decl"><span class="istickedoff">maxBranches = 500</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>data Pkt = PktFlush | PktData !ByteString
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>-- | Split into pkt-lines. The flag says the input stopped mid-line or held
+<span class="lineno">   53 </span>-- something that is not a pkt-line (a list stopped there has no closing
+<span class="lineno">   54 </span>-- flush, so it reads as cut short); what came before it is kept. Each step
+<span class="lineno">   55 </span>-- consumes at least four bytes, so this always ends.
+<span class="lineno">   56 </span>pktLines :: ByteString -&gt; ([Pkt], Bool)
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">pktLines = go []</span>
+<span class="lineno">   58 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   59 </span><span class="spaces">    </span><span class="istickedoff">go acc bs</span>
+<span class="lineno">   60 </span><span class="spaces">      </span><span class="istickedoff">| BS.null bs = (reverse acc, <span class="nottickedoff">False</span>)</span>
+<span class="lineno">   61 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case pktLength (BS.take 4 bs) of</span>
+<span class="lineno">   62 </span><span class="spaces">          </span><span class="istickedoff">Just 0 -&gt; go (PktFlush : acc) (BS.drop 4 bs)</span>
+<span class="lineno">   63 </span><span class="spaces">          </span><span class="istickedoff">Just n</span>
+<span class="lineno">   64 </span><span class="spaces">            </span><span class="istickedoff">| n &gt;= 4 &amp;&amp; BS.length bs &gt;= n -&gt; go (PktData (BS.take (n - 4) (BS.drop 4 bs)) : acc) (BS.drop n bs)</span>
+<span class="lineno">   65 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; (reverse acc, <span class="nottickedoff">True</span>)</span></span>
+<span class="lineno">   66 </span>
+<span class="lineno">   67 </span>-- | The length prefix: exactly four hex digits.
+<span class="lineno">   68 </span>pktLength :: ByteString -&gt; Maybe Int
+<span class="lineno">   69 </span><span class="decl"><span class="istickedoff">pktLength h</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">| BS.length h == 4 &amp;&amp; BC.all isHexDigit h = Just (BS.foldl' (\a c -&gt; a * 16 + hexVal c) 0 h)</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   73 </span><span class="spaces">    </span><span class="istickedoff">hexVal c</span>
+<span class="lineno">   74 </span><span class="spaces">      </span><span class="istickedoff">| c &gt;= 48 &amp;&amp; c &lt;= 57 = fromIntegral c - 48</span>
+<span class="lineno">   75 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">c &gt;= 97 &amp;&amp; c &lt;= 102</span> = fromIntegral c - 87</span>
+<span class="lineno">   76 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">fromIntegral c - 55</span></span></span>
+<span class="lineno">   77 </span>
+<span class="lineno">   78 </span>-- | The branches in an advertisement, at most @cap@ of them; 'Nothing' when
+<span class="lineno">   79 </span>-- the answer does not start like an upload-pack advertisement.
+<span class="lineno">   80 </span>parseAdvertisement :: Int -&gt; ByteString -&gt; Maybe RefAdvert
+<span class="lineno">   81 </span><span class="decl"><span class="istickedoff">parseAdvertisement cap body = case pkts of</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">PktData svc : PktFlush : rest</span>
+<span class="lineno">   83 </span><span class="spaces">    </span><span class="istickedoff">| stripNl svc == &quot;# service=git-upload-pack&quot; -&gt; Just (fromRefs rest)</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Nothing</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff">(pkts, _) = pktLines body</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">fromRefs rest =</span>
+<span class="lineno">   88 </span><span class="spaces">      </span><span class="istickedoff">let (refPkts, after) = break isFlush rest</span>
+<span class="lineno">   89 </span><span class="spaces">          </span><span class="istickedoff">lines' = [ stripNl d | PktData d &lt;- refPkts ]</span>
+<span class="lineno">   90 </span><span class="spaces">          </span><span class="istickedoff">found = dedupe (mapMaybe (branchOf . refName) lines')</span>
+<span class="lineno">   91 </span><span class="spaces">          </span><span class="istickedoff">caps = listToMaybe [ BS.drop 1 c | l &lt;- lines', let c = BS.dropWhile (/= 0) l, <span class="tickonlytrue">not (BS.null c)</span> ]</span>
+<span class="lineno">   92 </span><span class="spaces">          </span><span class="istickedoff">-- Only the closing flush says the list is whole.</span>
+<span class="lineno">   93 </span><span class="spaces">          </span><span class="istickedoff">ended = not (null after)</span>
+<span class="lineno">   94 </span><span class="spaces">      </span><span class="istickedoff">in RefAdvert</span>
+<span class="lineno">   95 </span><span class="spaces">           </span><span class="istickedoff">{ _refAdvert_branches = take cap found</span>
+<span class="lineno">   96 </span><span class="spaces">           </span><span class="istickedoff">, _refAdvert_default = caps &gt;&gt;= headTarget</span>
+<span class="lineno">   97 </span><span class="spaces">           </span><span class="istickedoff">, _refAdvert_truncated = not ended || length found &gt; cap</span>
+<span class="lineno">   98 </span><span class="spaces">           </span><span class="istickedoff">}</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">isFlush = \case</span>
+<span class="lineno">  100 </span><span class="spaces">      </span><span class="istickedoff">PktFlush -&gt; True</span>
+<span class="lineno">  101 </span><span class="spaces">      </span><span class="istickedoff">PktData _ -&gt; False</span></span>
+<span class="lineno">  102 </span>
+<span class="lineno">  103 </span>-- | The refname of a ref line: after the object id and a space, before
+<span class="lineno">  104 </span>-- any NUL. 'Nothing' for anything else.
+<span class="lineno">  105 </span>refName :: ByteString -&gt; Maybe ByteString
+<span class="lineno">  106 </span><span class="decl"><span class="istickedoff">refName l =</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">let (oid, rest) = BS.break (== 32) (BS.takeWhile (/= 0) l)</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">in if <span class="tickonlytrue">(BS.length oid == 40 || BS.length oid == 64) &amp;&amp; BC.all isHexDigit oid &amp;&amp; not (BS.null rest)</span></span>
+<span class="lineno">  109 </span><span class="spaces">       </span><span class="istickedoff">then Just (BS.drop 1 rest)</span>
+<span class="lineno">  110 </span><span class="spaces">       </span><span class="istickedoff">else <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>-- | The branch a refname names, when it is one Seal takes.
+<span class="lineno">  113 </span>branchOf :: Maybe ByteString -&gt; Maybe BranchName
+<span class="lineno">  114 </span><span class="decl"><span class="istickedoff">branchOf mRef = do</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">ref &lt;- mRef</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">raw &lt;- BS.stripPrefix &quot;refs/heads/&quot; ref</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">guard (not (BS.null raw) &amp;&amp; BS.length raw &lt;= 255)</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">t &lt;- either (const Nothing) Just (TE.decodeUtf8' raw)</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">b &lt;- either (const Nothing) Just (mkBranchName t)</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">-- mkBranchName trims; a name that needed trimming isn't the one advertised.</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlytrue">branchNameText b == t</span> then Just b else <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  122 </span>
+<span class="lineno">  123 </span>-- | The branch the @symref=HEAD:refs\/heads\/\&lt;b\&gt;@ capability names.
+<span class="lineno">  124 </span>headTarget :: ByteString -&gt; Maybe BranchName
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">headTarget caps =</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">listToMaybe (mapMaybe (branchOf . BS.stripPrefix &quot;symref=HEAD:&quot;) (BC.words caps))</span></span>
+<span class="lineno">  127 </span>
+<span class="lineno">  128 </span>stripNl :: ByteString -&gt; ByteString
+<span class="lineno">  129 </span><span class="decl"><span class="istickedoff">stripNl b = fromMaybe <span class="nottickedoff">b</span> (BS.stripSuffix &quot;\n&quot; b)</span></span>
+<span class="lineno">  130 </span>
+<span class="lineno">  131 </span>dedupe :: [BranchName] -&gt; [BranchName]
+<span class="lineno">  132 </span><span class="decl"><span class="istickedoff">dedupe = go Set.empty</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  134 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  135 </span><span class="spaces">    </span><span class="istickedoff">go seen (b : bs)</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">| Set.member (branchNameText b) seen = go <span class="nottickedoff">seen</span> bs</span>
+<span class="lineno">  137 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = b : go (Set.insert (branchNameText b) seen) bs</span></span>
+
+</pre>
+</body>
+</html>

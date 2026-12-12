@@ -1,0 +1,8 @@
+ 83% expressions used (322574/384912)
+ 46% boolean coverage (1660/3565)
+      39% guards (854/2138), 838 always True, 210 always False, 236 unevaluated
+      57% 'if' conditions (631/1092), 106 always True, 237 always False, 118 unevaluated
+      52% qualifiers (175/335), 87 always True, 36 always False, 37 unevaluated
+ 62% alternatives used (11426/18375)
+ 91% local declarations used (10899/11933)
+ 69% top-level declarations used (8327/12028)

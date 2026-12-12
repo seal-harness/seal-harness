@@ -1,0 +1,189 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The session-machine resolver and the operator-facing config-error renderer
+<span class="lineno">    3 </span>-- (design §5.1, §5.5 row 4).
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- Two pure responsibilities, plus 'defaultMachineNow', which reads the
+<span class="lineno">    6 </span>-- configuration to name the machine a new session starts on:
+<span class="lineno">    7 </span>--
+<span class="lineno">    8 </span>-- * 'machineForSession' turns &quot;what the session recorded, if anything&quot; plus the
+<span class="lineno">    9 </span>--   resolved 'MachineRegistry' into the machine the session runs on, or the
+<span class="lineno">   10 </span>--   typed reason it cannot.
+<span class="lineno">   11 </span>-- * 'renderMachineConfigError' renders a 'RejectReason' for a /human/ — the
+<span class="lineno">   12 </span>--   operator reading a boot report or @/machine list@, never the model.
+<span class="lineno">   13 </span>--
+<span class="lineno">   14 </span>-- The model-facing renderer is 'Seal.ISA.Ops.Machine.renderMachineError', which
+<span class="lineno">   15 </span>-- takes a 'MachineError' and may name only the machine. The split is why
+<span class="lineno">   16 </span>-- 'RejectReason' and 'UnusableReason' are two types: this renderer may print the
+<span class="lineno">   17 </span>-- host the operator wrote, and the other one structurally cannot.
+<span class="lineno">   18 </span>--
+<span class="lineno">   19 </span>-- __This module is the reason @Config@ does not own it.__ It needs
+<span class="lineno">   20 </span>-- 'SessionMeta', which is a leaf; putting it in 'Seal.Config.Machines' would make
+<span class="lineno">   21 </span>-- config depend on session state.
+<span class="lineno">   22 </span>module Seal.Session.Machine
+<span class="lineno">   23 </span>  ( machineForSession
+<span class="lineno">   24 </span>  , defaultMachineNow
+<span class="lineno">   25 </span>  , renderMachineConfigError
+<span class="lineno">   26 </span>  ) where
+<span class="lineno">   27 </span>
+<span class="lineno">   28 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   29 </span>import Data.Text (Text)
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>import Seal.Config.Machines
+<span class="lineno">   32 </span>  ( MachineName, MachineRegistry (..), MachineTarget, MissingField (..)
+<span class="lineno">   33 </span>  , RejectReason (..), machineNameText, resolveRegistryForSecurity )
+<span class="lineno">   34 </span>import Seal.Config.Paths (SealPaths, securityFilePath)
+<span class="lineno">   35 </span>import Seal.Config.Security (loadSecurityConfig)
+<span class="lineno">   36 </span>import Seal.Session.Meta (SessionMeta, smMachine)
+<span class="lineno">   37 </span>import Seal.Tools.Exec.Machine
+<span class="lineno">   38 </span>  ( MachineError (..), UnusableReason (..), resolveRegistryTarget )
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>-- | Which machine does this session run on?
+<span class="lineno">   41 </span>--
+<span class="lineno">   42 </span>-- The ordered table from design §5.1. The order is the whole content of the
+<span class="lineno">   43 </span>-- function: each case is a different user-facing reason, and collapsing any two
+<span class="lineno">   44 </span>-- of them produces either an unreachable constructor or the wrong message.
+<span class="lineno">   45 </span>--
+<span class="lineno">   46 </span>-- @
+<span class="lineno">   47 </span>--   1  Just n, n in regMachines      -&gt; that target
+<span class="lineno">   48 </span>--   2  Just n, n in regRejected      -&gt; MachineUnusable n reason
+<span class="lineno">   49 </span>--   3  Just &quot;local&quot;, flag false      -&gt; MachineNotPermitted &quot;local&quot;
+<span class="lineno">   50 </span>--   4  Just n, otherwise             -&gt; MachineGone n
+<span class="lineno">   51 </span>--   5a Nothing, regDefault = Just d  -&gt; d
+<span class="lineno">   52 </span>--   5b Nothing, no default, flag off, regMachines empty
+<span class="lineno">   53 </span>--                                    -&gt; NoMachineSelected
+<span class="lineno">   54 </span>--   5c Nothing, no default, else     -&gt; MachineDefaultUnset
+<span class="lineno">   55 </span>-- @
+<span class="lineno">   56 </span>--
+<span class="lineno">   57 </span>-- Cases 2 and 3 are why this is not just 'resolveRegistryTarget': a /named/
+<span class="lineno">   58 </span>-- machine can be present-but-unusable, or known-but-forbidden, and the operator
+<span class="lineno">   59 </span>-- needs to be told which. Case 5b is why 'NoMachineSelected' is not redundant
+<span class="lineno">   60 </span>-- with 'MachineDefaultUnset' — it is the only state that produces the
+<span class="lineno">   61 </span>-- requirements' @allow_localhost is false and no execution machine is
+<span class="lineno">   62 </span>-- configured@ text.
+<span class="lineno">   63 </span>--
+<span class="lineno">   64 </span>-- __When the failure surfaces:__ at the start of every turn and every dispatch,
+<span class="lineno">   65 </span>-- so a session whose machine is gone still resumes and reads, and the error
+<span class="lineno">   66 </span>-- appears at its first untrusted call. Stated because the requirements do not
+<span class="lineno">   67 </span>-- pin the timing.
+<span class="lineno">   68 </span>-- | The machine a session started now would run on: the configured default,
+<span class="lineno">   69 </span>-- else @local@ when it is allowed. A new session records it, so it keeps
+<span class="lineno">   70 </span>-- running there when the default changes later. 'Nothing' when there is no
+<span class="lineno">   71 </span>-- such machine, or the configuration can't be read; the session then
+<span class="lineno">   72 </span>-- resolves at call time.
+<span class="lineno">   73 </span>defaultMachineNow :: SealPaths -&gt; IO (Maybe MachineName)
+<span class="lineno">   74 </span><span class="decl"><span class="istickedoff">defaultMachineNow paths = do</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="istickedoff">eSec &lt;- loadSecurityConfig (securityFilePath paths)</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">case eSec of</span>
+<span class="lineno">   77 </span><span class="spaces">    </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">   78 </span><span class="spaces">    </span><span class="istickedoff">Right sec -&gt; do</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">eReg &lt;- resolveRegistryForSecurity paths sec</span>
+<span class="lineno">   80 </span><span class="spaces">      </span><span class="istickedoff">pure $ case eReg of</span>
+<span class="lineno">   81 </span><span class="spaces">        </span><span class="istickedoff">Right reg | Right (name, _) &lt;- resolveRegistryTarget reg Nothing -&gt; Just name</span>
+<span class="lineno">   82 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>machineForSession
+<span class="lineno">   85 </span>  :: MachineRegistry
+<span class="lineno">   86 </span>  -&gt; SessionMeta
+<span class="lineno">   87 </span>  -&gt; Either MachineError (MachineName, MachineTarget)
+<span class="lineno">   88 </span><span class="decl"><span class="istickedoff">machineForSession reg meta = case smMachine meta of</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">Just name</span>
+<span class="lineno">   90 </span><span class="spaces">    </span><span class="istickedoff">| Map.member name (regMachines reg) -&gt; resolveRegistryTarget reg (Just name)</span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">| Map.member name (regRejected reg) -&gt;</span>
+<span class="lineno">   92 </span><span class="spaces">        </span><span class="istickedoff">Left (MachineUnusable name (unusableReasonOf name))</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">-- A named `local` under allow_localhost = false. `local` is not in</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">-- regRejected (it is never a file entry), so this must be its own case.</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">| machineNameText name == &quot;local&quot; -&gt; Left (MachineNotPermitted name)</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Left (MachineGone name)</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; case regDefault reg of</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="istickedoff">Just d  -&gt; resolveRegistryTarget reg (Just d)</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  100 </span><span class="spaces">      </span><span class="istickedoff">| Map.null (regMachines reg) -&gt; Left NoMachineSelected</span>
+<span class="lineno">  101 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>                  -&gt; Left MachineDefaultUnset</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">-- The registry stores the /config-side/ reason, which may carry the</span>
+<span class="lineno">  104 </span><span class="spaces">    </span><span class="istickedoff">-- operator's text; the model-facing projection is 'MachineError''s job, so</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">-- the conversion happens in 'Seal.Tools.Exec.Machine'. Here we only need to</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">-- know that the machine is rejected, and hand the reason along.</span>
+<span class="lineno">  107 </span><span class="spaces">    </span><span class="istickedoff">unusableReasonOf name =</span>
+<span class="lineno">  108 </span><span class="spaces">      </span><span class="istickedoff">maybe <span class="nottickedoff">UrrInvalidName</span> rejectToUnusable (Map.lookup name (regRejected reg))</span>
+<span class="lineno">  109 </span><span class="spaces">    </span><span class="istickedoff">rejectToUnusable = \case</span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">RrMissingField MissingHost      -&gt; UrrMissingHost</span>
+<span class="lineno">  111 </span><span class="spaces">      </span><span class="istickedoff">RrMissingField MissingUser      -&gt; UrrMissingUser</span>
+<span class="lineno">  112 </span><span class="spaces">      </span><span class="istickedoff">RrMissingField MissingWorkspace -&gt; UrrMissingWorkspace</span>
+<span class="lineno">  113 </span><span class="spaces">      </span><span class="istickedoff">RrLoopbackHost _                -&gt; UrrLoopbackHost</span>
+<span class="lineno">  114 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidHost _                 -&gt; UrrInvalidHost</span>
+<span class="lineno">  115 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidWorkspace _            -&gt; UrrInvalidWorkspace</span>
+<span class="lineno">  116 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidPort                   -&gt; UrrInvalidPort</span>
+<span class="lineno">  117 </span><span class="spaces">      </span><span class="istickedoff">RrReservedName                  -&gt; UrrReservedName</span>
+<span class="lineno">  118 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidName _                 -&gt; UrrInvalidName</span>
+<span class="lineno">  119 </span><span class="spaces">      </span><span class="istickedoff">-- The four key rejections collapse to one model-facing reason. The model</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">-- must not learn a filesystem path from an error message, and it has no</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">-- action available for &quot;not a key&quot; versus &quot;unreadable&quot; — both are the</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">-- operator's to fix, so the operator-facing renderer keeps that detail.</span>
+<span class="lineno">  123 </span><span class="spaces">      </span><span class="istickedoff">RrKeyUnusable _ _               -&gt; <span class="nottickedoff">UrrInvalidKey</span></span>
+<span class="lineno">  124 </span><span class="spaces">      </span><span class="istickedoff">RrKeyMissing _                  -&gt; <span class="nottickedoff">UrrInvalidKey</span></span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">RrKeyNotAFile _                 -&gt; <span class="nottickedoff">UrrInvalidKey</span></span>
+<span class="lineno">  126 </span><span class="spaces">      </span><span class="istickedoff">RrKeyNotAKey _                  -&gt; <span class="nottickedoff">UrrInvalidKey</span></span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">RrKeyUnreadable _               -&gt; <span class="nottickedoff">UrrInvalidKey</span></span>
+<span class="lineno">  128 </span><span class="spaces">      </span><span class="istickedoff">RrUnknownAuth _                 -&gt; UrrUnknownAuth</span></span>
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>-- | Render a rejection for a human, with the @machines.toml:@ prefix.
+<span class="lineno">  131 </span>--
+<span class="lineno">  132 </span>-- Unlike the model-facing renderer this one /does/ name the configured value —
+<span class="lineno">  133 </span>-- that is the point of a boot report. @RrLoopbackHost@ carries the host exactly
+<span class="lineno">  134 </span>-- as written, so an operator who typed @127.0.0.1@ is told about @127.0.0.1@,
+<span class="lineno">  135 </span>-- not about a hardcoded @localhost@.
+<span class="lineno">  136 </span>renderMachineConfigError :: MachineName -&gt; RejectReason -&gt; Text
+<span class="lineno">  137 </span><span class="decl"><span class="istickedoff">renderMachineConfigError name reason =</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">&quot;machines.toml: machine \&quot;&quot; &lt;&gt; machineNameText name &lt;&gt; &quot;\&quot; is unusable: &quot;</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; body reason</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">body = \case</span>
+<span class="lineno">  142 </span><span class="spaces">      </span><span class="istickedoff">RrMissingField MissingHost      -&gt; &quot;host is not configured.&quot;</span>
+<span class="lineno">  143 </span><span class="spaces">      </span><span class="istickedoff">RrMissingField MissingUser      -&gt; &quot;user is not configured.&quot;</span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">RrMissingField MissingWorkspace -&gt; &quot;workspace not configured.&quot;</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">RrLoopbackHost host -&gt;</span>
+<span class="lineno">  146 </span><span class="spaces">        </span><span class="istickedoff">&quot;host \&quot;&quot; &lt;&gt; host &lt;&gt; &quot;\&quot; is this machine. A remote execution machine &quot;</span>
+<span class="lineno">  147 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;must be a separate machine.&quot;</span>
+<span class="lineno">  148 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidHost why      -&gt; &quot;host is not usable: &quot; &lt;&gt; why</span>
+<span class="lineno">  149 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidWorkspace why -&gt; &quot;workspace is not usable: &quot; &lt;&gt; why</span>
+<span class="lineno">  150 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidPort -&gt;</span>
+<span class="lineno">  151 </span><span class="spaces">        </span><span class="istickedoff">&quot;port must be between 1 and 65535.&quot;</span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">RrReservedName -&gt;</span>
+<span class="lineno">  153 </span><span class="spaces">        </span><span class="istickedoff">&quot;\&quot;local\&quot; is reserved for the harness machine; it is implicit and &quot;</span>
+<span class="lineno">  154 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;cannot be declared.&quot;</span>
+<span class="lineno">  155 </span><span class="spaces">      </span><span class="istickedoff">RrInvalidName why -&gt; &quot;the name is not usable: &quot; &lt;&gt; why</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="istickedoff">-- Operator-facing: name the field and, where it helps, the path. This is</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">-- the whole reason 'RejectReason' is typed rather than 'Text' — the model</span>
+<span class="lineno">  158 </span><span class="spaces">      </span><span class="istickedoff">-- sees 'UrrInvalidKey' (&quot;its SSH key is not usable&quot;), the operator sees</span>
+<span class="lineno">  159 </span><span class="spaces">      </span><span class="istickedoff">-- which key and why.</span>
+<span class="lineno">  160 </span><span class="spaces">      </span><span class="istickedoff">RrKeyUnusable field why -&gt; <span class="nottickedoff">&quot;\&quot;&quot; &lt;&gt; field &lt;&gt; &quot;\&quot; is not usable: &quot; &lt;&gt; why</span></span>
+<span class="lineno">  161 </span><span class="spaces">      </span><span class="istickedoff">RrKeyMissing path       -&gt; <span class="nottickedoff">&quot;key \&quot;&quot; &lt;&gt; path &lt;&gt; &quot;\&quot; does not exist.&quot;</span></span>
+<span class="lineno">  162 </span><span class="spaces">      </span><span class="istickedoff">RrKeyNotAFile path      -&gt; <span class="nottickedoff">&quot;key \&quot;&quot; &lt;&gt; path &lt;&gt; &quot;\&quot; is not a file.&quot;</span></span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="istickedoff">RrKeyNotAKey path       -&gt; <span class="nottickedoff">&quot;key \&quot;&quot; &lt;&gt; path &lt;&gt; &quot;\&quot; is not an SSH private key.&quot;</span></span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="istickedoff">RrKeyUnreadable path    -&gt; <span class="nottickedoff">&quot;key \&quot;&quot; &lt;&gt; path &lt;&gt; &quot;\&quot; could not be read.&quot;</span></span>
+<span class="lineno">  165 </span><span class="spaces">      </span><span class="istickedoff">RrUnknownAuth value -&gt;</span>
+<span class="lineno">  166 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;auth \&quot;&quot; &lt;&gt; value &lt;&gt; &quot;\&quot; is not recognized. Use \&quot;key\&quot; or \&quot;password\&quot;.&quot;</span></span></span>
+
+</pre>
+</body>
+</html>

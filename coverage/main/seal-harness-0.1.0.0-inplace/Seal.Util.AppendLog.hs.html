@@ -1,0 +1,114 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | A small append-only log of JSON lines, written by one gateway thread at a
+<span class="lineno">    3 </span>-- time.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- Each 'appendLogLine' opens the file in append mode (created @0600@), writes
+<span class="lineno">    6 </span>-- one line, @fsync@s and closes, so a line is durable before the caller goes
+<span class="lineno">    7 </span>-- on. A crash part-way through a write can leave a torn last line with no
+<span class="lineno">    8 </span>-- newline. 'readLogLines' returns only the complete lines, and
+<span class="lineno">    9 </span>-- 'repairLogTail' ends a torn tail with a newline so the next append starts
+<span class="lineno">   10 </span>-- on a line of its own; the torn bytes then read as one line that no decoder
+<span class="lineno">   11 </span>-- accepts, and are skipped.
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- Callers serialise their own appends (one writer per file); this module has
+<span class="lineno">   14 </span>-- no lock.
+<span class="lineno">   15 </span>module Seal.Util.AppendLog
+<span class="lineno">   16 </span>  ( appendLogLine
+<span class="lineno">   17 </span>  , readLogLines
+<span class="lineno">   18 </span>  , repairLogTail
+<span class="lineno">   19 </span>  ) where
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>import Control.Exception (bracket)
+<span class="lineno">   22 </span>import Control.Monad (when)
+<span class="lineno">   23 </span>import Data.ByteString (ByteString)
+<span class="lineno">   24 </span>import Data.ByteString qualified as BS
+<span class="lineno">   25 </span>import Data.ByteString.Char8 qualified as BC
+<span class="lineno">   26 </span>import Data.ByteString.Unsafe qualified as BSU
+<span class="lineno">   27 </span>import Data.Word (Word8)
+<span class="lineno">   28 </span>import Foreign.Ptr (Ptr, castPtr, plusPtr)
+<span class="lineno">   29 </span>import System.Directory (createDirectoryIfMissing, doesFileExist)
+<span class="lineno">   30 </span>import System.FilePath (takeDirectory)
+<span class="lineno">   31 </span>import System.Posix.IO
+<span class="lineno">   32 </span>  ( OpenFileFlags (..), OpenMode (..), closeFd, defaultFileFlags, fdWriteBuf, openFd )
+<span class="lineno">   33 </span>import System.Posix.Types (Fd, FileMode)
+<span class="lineno">   34 </span>import System.Posix.Unistd (fileSynchronise)
+<span class="lineno">   35 </span>
+<span class="lineno">   36 </span>-- | Append one line (a newline is added) and wait until it is on disk. The
+<span class="lineno">   37 </span>-- line must not contain a newline itself; one that does is refused with
+<span class="lineno">   38 </span>-- 'Left' and nothing is written.
+<span class="lineno">   39 </span>appendLogLine :: FilePath -&gt; ByteString -&gt; IO (Either String ())
+<span class="lineno">   40 </span><span class="decl"><span class="istickedoff">appendLogLine path line</span>
+<span class="lineno">   41 </span><span class="spaces">  </span><span class="istickedoff">| BC.elem '\n' line = pure (Left <span class="nottickedoff">&quot;a log line must not contain a newline&quot;</span>)</span>
+<span class="lineno">   42 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">   43 </span><span class="spaces">      </span><span class="istickedoff">writeDurably path (line &lt;&gt; &quot;\n&quot;)</span>
+<span class="lineno">   44 </span><span class="spaces">      </span><span class="istickedoff">pure (Right ())</span></span>
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>-- | The complete lines of the log, oldest first. A missing file is an empty
+<span class="lineno">   47 </span>-- log; a last line without its newline is left out.
+<span class="lineno">   48 </span>readLogLines :: FilePath -&gt; IO [ByteString]
+<span class="lineno">   49 </span><span class="decl"><span class="istickedoff">readLogLines path = do</span>
+<span class="lineno">   50 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">   51 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">   52 </span><span class="spaces">    </span><span class="istickedoff">then pure []</span>
+<span class="lineno">   53 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">   54 </span><span class="spaces">      </span><span class="istickedoff">bytes &lt;- BS.readFile path</span>
+<span class="lineno">   55 </span><span class="spaces">      </span><span class="istickedoff">let parts = BC.split '\n' bytes</span>
+<span class="lineno">   56 </span><span class="spaces">      </span><span class="istickedoff">-- 'split' yields a final empty piece after a trailing newline and the</span>
+<span class="lineno">   57 </span><span class="spaces">      </span><span class="istickedoff">-- torn tail otherwise; either way the last piece is not a whole line.</span>
+<span class="lineno">   58 </span><span class="spaces">      </span><span class="istickedoff">pure (filter (not . BS.null) (dropLast parts))</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   60 </span><span class="spaces">    </span><span class="istickedoff">dropLast xs = take (length xs - 1) xs</span></span>
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>-- | End a torn last line with a newline, so the next append is not glued to
+<span class="lineno">   63 </span>-- it. A missing or empty file, or one that already ends in a newline, is
+<span class="lineno">   64 </span>-- left alone.
+<span class="lineno">   65 </span>repairLogTail :: FilePath -&gt; IO ()
+<span class="lineno">   66 </span><span class="decl"><span class="istickedoff">repairLogTail path = do</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist path</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">when exists $ do</span>
+<span class="lineno">   69 </span><span class="spaces">    </span><span class="istickedoff">bytes &lt;- BS.readFile path</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">case BC.unsnoc bytes of</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">Just (_, lastChar) | <span class="tickonlytrue">lastChar /= '\n'</span> -&gt; writeDurably path &quot;\n&quot;</span>
+<span class="lineno">   72 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">pure ()</span></span></span>
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>writeDurably :: FilePath -&gt; ByteString -&gt; IO ()
+<span class="lineno">   75 </span><span class="decl"><span class="istickedoff">writeDurably path bytes = do</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">createDirectoryIfMissing True (takeDirectory path)</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">let flags = defaultFileFlags { append = True, creat = Just (0o600 :: FileMode) }</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">bracket (openFd path WriteOnly flags) closeFd $ \fd -&gt; do</span>
+<span class="lineno">   79 </span><span class="spaces">    </span><span class="istickedoff">writeAll fd bytes</span>
+<span class="lineno">   80 </span><span class="spaces">    </span><span class="istickedoff">fileSynchronise fd</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>-- | Write the whole buffer, advancing past short writes.
+<span class="lineno">   83 </span>writeAll :: Fd -&gt; ByteString -&gt; IO ()
+<span class="lineno">   84 </span><span class="decl"><span class="istickedoff">writeAll fd bs =</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">BSU.unsafeUseAsCStringLen bs $ \(ptr, len) -&gt; go (castPtr ptr) len</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   87 </span><span class="spaces">    </span><span class="istickedoff">go :: Ptr Word8 -&gt; Int -&gt; IO ()</span>
+<span class="lineno">   88 </span><span class="spaces">    </span><span class="istickedoff">go _ 0 = pure <span class="nottickedoff">()</span></span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">go ptr remaining = do</span>
+<span class="lineno">   90 </span><span class="spaces">      </span><span class="istickedoff">written &lt;- fromIntegral &lt;$&gt; fdWriteBuf fd ptr (fromIntegral remaining)</span>
+<span class="lineno">   91 </span><span class="spaces">      </span><span class="istickedoff">go <span class="nottickedoff">(ptr `plusPtr` written)</span> (remaining - written)</span></span>
+
+</pre>
+</body>
+</html>

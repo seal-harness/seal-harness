@@ -1,0 +1,436 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Rendering: profile rows in, the text report or the CSV out. Pure — the
+<span class="lineno">    3 </span>-- same rows always render to the same bytes (design §7).
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- The two output shapes live in one module because they must agree on three
+<span class="lineno">    6 </span>-- things: the category literals, the blank-vs-unknown convention, and the
+<span class="lineno">    7 </span>-- reported-span denominator. Keeping them together makes divergence a
+<span class="lineno">    8 </span>-- compile-time concern rather than a testing-time one.
+<span class="lineno">    9 </span>module Seal.Profile.Render
+<span class="lineno">   10 </span>  ( ReportInput (..)
+<span class="lineno">   11 </span>  , SourceSummary (..)
+<span class="lineno">   12 </span>  , Quality (..)
+<span class="lineno">   13 </span>  , emptyQuality
+<span class="lineno">   14 </span>  , renderReport
+<span class="lineno">   15 </span>  , renderCsvText
+<span class="lineno">   16 </span>  , renderCsvBuilder
+<span class="lineno">   17 </span>  , reportedSpanMs
+<span class="lineno">   18 </span>  , wallCoveredMs
+<span class="lineno">   19 </span>  , pctText
+<span class="lineno">   20 </span>  , percentile
+<span class="lineno">   21 </span>  ) where
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Data.ByteString (ByteString)
+<span class="lineno">   24 </span>import Data.ByteString.Builder (Builder, charUtf8, toLazyByteString)
+<span class="lineno">   25 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   26 </span>import Data.List (sortOn)
+<span class="lineno">   27 </span>import Data.Maybe (fromMaybe, isJust, isNothing)
+<span class="lineno">   28 </span>import Data.Ord (Down (..))
+<span class="lineno">   29 </span>import Data.Text (Text)
+<span class="lineno">   30 </span>import Data.Text qualified as T
+<span class="lineno">   31 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   32 </span>import Data.Time (UTCTime, defaultTimeLocale, diffUTCTime, formatTime)
+<span class="lineno">   33 </span>import Numeric (showFFloat)
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>import Seal.Profile.Types
+<span class="lineno">   36 </span>  ( Category (..), ProfileRow (..), categoryText, csvNeutralise, renderDuration )
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>-- | Per-source figures for the header.
+<span class="lineno">   39 </span>data SourceSummary = SourceSummary
+<span class="lineno">   40 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ssPath</span></span></span>       :: !Text
+<span class="lineno">   41 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssSessionId</span></span></span>  :: !(Maybe Text)
+<span class="lineno">   42 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssParent</span></span></span>     :: !(Maybe Text)
+<span class="lineno">   43 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssProvider</span></span></span>   :: !(Maybe Text)
+<span class="lineno">   44 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssModel</span></span></span>      :: !(Maybe Text)
+<span class="lineno">   45 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssChannel</span></span></span>    :: !(Maybe Text)
+<span class="lineno">   46 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssRepo</span></span></span>       :: !(Maybe Text)
+<span class="lineno">   47 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssSpanMs</span></span></span>     :: !Int
+<span class="lineno">   48 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssTurns</span></span></span>      :: !Int
+<span class="lineno">   49 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssModelCalls</span></span></span> :: !Int
+<span class="lineno">   50 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssToolCalls</span></span></span>  :: !Int
+<span class="lineno">   51 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssHumanWaits</span></span></span> :: !Int
+<span class="lineno">   52 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssSubAgents</span></span></span>  :: !Int
+<span class="lineno">   53 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>-- | The data-quality counters (design §5.1 §8). Two are flags rather than
+<span class="lineno">   56 </span>-- counts, and either keeps the block from collapsing.
+<span class="lineno">   57 </span>data Quality = Quality
+<span class="lineno">   58 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">qUnattributed</span></span></span>     :: !Int
+<span class="lineno">   59 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qBadLines</span></span></span>         :: !Int
+<span class="lineno">   60 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qUnpairedRequests</span></span></span> :: !Int
+<span class="lineno">   61 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qSubAgentSources</span></span></span>  :: !Int
+<span class="lineno">   62 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qSealLogPresent</span></span></span>   :: !Bool
+<span class="lineno">   63 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qHadSession</span></span></span>       :: !Bool
+<span class="lineno">   64 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qProgramParseFail</span></span></span> :: !Int
+<span class="lineno">   65 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">qMachineRejected</span></span></span>  :: !Int
+<span class="lineno">   66 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>emptyQuality :: Quality
+<span class="lineno">   69 </span><span class="decl"><span class="istickedoff">emptyQuality = Quality</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">{ qUnattributed = 0</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">, qBadLines = 0</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">, qUnpairedRequests = 0</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">, qSubAgentSources = 0</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">, qSealLogPresent = True</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="istickedoff">, qHadSession = True</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">, qProgramParseFail = 0</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">, qMachineRejected = 0</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>-- | Everything the report needs.
+<span class="lineno">   81 </span>data ReportInput = ReportInput
+<span class="lineno">   82 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">riSources</span></span></span> :: ![SourceSummary]
+<span class="lineno">   83 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">riRows</span></span></span>    :: ![ProfileRow]
+<span class="lineno">   84 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">riQuality</span></span></span> :: !Quality
+<span class="lineno">   85 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">riTop</span></span></span>     :: !Int
+<span class="lineno">   86 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>-- | The denominator: the sum, over **non-sub-agent** sources, of each source's
+<span class="lineno">   89 </span>-- span. This is exactly what the CSV's @duration_ms@ column totals after
+<span class="lineno">   90 </span>-- filtering @parent_session_id = &quot;&quot;@, which is what makes constraint 5 and
+<span class="lineno">   91 </span>-- Done-when 2 mechanically checkable.
+<span class="lineno">   92 </span>reportedSpanMs :: ReportInput -&gt; Int
+<span class="lineno">   93 </span><span class="decl"><span class="istickedoff">reportedSpanMs ri = sum [ ssSpanMs s | s &lt;- riSources ri, <span class="tickonlytrue">isNothing (ssParent s)</span> ]</span></span>
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>-- | Wall clock covered: @max end - min start@ across **all** sources, children
+<span class="lineno">   96 </span>-- included. Answers &quot;how long was this sitting on my machine&quot;, which is a
+<span class="lineno">   97 </span>-- different question from the reported span, and it is never a denominator.
+<span class="lineno">   98 </span>wallCoveredMs :: ReportInput -&gt; Int
+<span class="lineno">   99 </span><span class="decl"><span class="istickedoff">wallCoveredMs ri = case riRows ri of</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">0</span></span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">rs -&gt; let starts = map prStart rs</span>
+<span class="lineno">  102 </span><span class="spaces">            </span><span class="istickedoff">ends   = map prEnd rs</span>
+<span class="lineno">  103 </span><span class="spaces">            </span><span class="istickedoff">lo     = minimum starts</span>
+<span class="lineno">  104 </span><span class="spaces">            </span><span class="istickedoff">hi     = maximum ends</span>
+<span class="lineno">  105 </span><span class="spaces">        </span><span class="istickedoff">in max 0 (round (realToFrac (diffUTCTime hi lo) * 1000 :: Double))</span></span>
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>-- | Rows from non-sub-agent sources: what the totals and the §2–§6 tables
+<span class="lineno">  108 </span>-- cover. A child's rows are in the CSV (marked) but never in these totals,
+<span class="lineno">  109 </span>-- which is operator decision 2.
+<span class="lineno">  110 </span>parentRows :: ReportInput -&gt; [ProfileRow]
+<span class="lineno">  111 </span><span class="decl"><span class="istickedoff">parentRows ri = [ r | r &lt;- riRows ri, isNothing (prParent r) ]</span></span>
+<span class="lineno">  112 </span>
+<span class="lineno">  113 </span>subAgentRows :: ReportInput -&gt; [ProfileRow]
+<span class="lineno">  114 </span><span class="decl"><span class="istickedoff">subAgentRows ri = [ r | r &lt;- riRows ri, isJust (prParent r) ]</span></span>
+<span class="lineno">  115 </span>
+<span class="lineno">  116 </span>-- | A percentage of the reported span, or an em dash when it is zero.
+<span class="lineno">  117 </span>pctText :: Int -&gt; Int -&gt; Text
+<span class="lineno">  118 </span><span class="decl"><span class="istickedoff">pctText total denominator</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">| denominator &lt;= 0 = &quot;\8212&quot;</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">T.pack (showFFloat (Just 1)</span>
+<span class="lineno">  122 </span><span class="spaces">                </span><span class="istickedoff">(100 * fromIntegral total / fromIntegral denominator :: Double) &quot;&quot;)</span>
+<span class="lineno">  123 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;%&quot;</span></span>
+<span class="lineno">  124 </span>
+<span class="lineno">  125 </span>-- | Nearest-rank percentile: the @k@th percentile is the value at rank
+<span class="lineno">  126 </span>-- @ceil(k/100 * n)@ in the sorted list. Nearest-rank is chosen deliberately —
+<span class="lineno">  127 </span>-- the result is always a duration that actually occurred, which is what an
+<span class="lineno">  128 </span>-- operator comparing against a build log wants. Interpolation would invent a
+<span class="lineno">  129 </span>-- number nothing ever took.
+<span class="lineno">  130 </span>percentile :: Int -&gt; [Int] -&gt; Int
+<span class="lineno">  131 </span><span class="decl"><span class="istickedoff">percentile _ [] = <span class="nottickedoff">0</span></span>
+<span class="lineno">  132 </span><span class="spaces"></span><span class="istickedoff">percentile k xs =</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">let s    = sortOn id xs</span>
+<span class="lineno">  134 </span><span class="spaces">      </span><span class="istickedoff">n    = length s</span>
+<span class="lineno">  135 </span><span class="spaces">      </span><span class="istickedoff">rank = max 1 (ceiling (fromIntegral k * fromIntegral n / 100 :: Double))</span>
+<span class="lineno">  136 </span><span class="spaces">      </span><span class="istickedoff">idx  = min (n - 1) (rank - 1)</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">in s !! idx</span></span>
+<span class="lineno">  138 </span>
+<span class="lineno">  139 </span>-- | Render the whole text report.
+<span class="lineno">  140 </span>renderReport :: ReportInput -&gt; Text
+<span class="lineno">  141 </span><span class="decl"><span class="istickedoff">renderReport ri = T.unlines . concat $</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">[ headerSection ri</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">, categorySection ri</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">, opcodeSection ri</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">, programSection ri</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">, slowestSection ri</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="istickedoff">, repoSection ri</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">, subAgentSection ri</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">, qualitySection ri</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  151 </span>
+<span class="lineno">  152 </span>-- ── §1 header ───────────────────────────────────────────────────────────
+<span class="lineno">  153 </span>
+<span class="lineno">  154 </span>headerSection :: ReportInput -&gt; [Text]
+<span class="lineno">  155 </span><span class="decl"><span class="istickedoff">headerSection ri =</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;seal profile&quot;</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">, T.replicate 64 &quot;-&quot;</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; map sourceLine (riSources ri)</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; [ &quot;&quot;</span>
+<span class="lineno">  161 </span><span class="spaces">     </span><span class="istickedoff">, &quot;reported span &quot; &lt;&gt; renderDuration (reportedSpanMs ri)</span>
+<span class="lineno">  162 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; &quot; across &quot; &lt;&gt; tshow (length parents) &lt;&gt; &quot; sources (parent only)&quot;</span>
+<span class="lineno">  163 </span><span class="spaces">     </span><span class="istickedoff">, &quot;wall clock covered &quot; &lt;&gt; renderDuration (wallCoveredMs ri)</span>
+<span class="lineno">  164 </span><span class="spaces">     </span><span class="istickedoff">, &quot;turns &quot; &lt;&gt; tshow (sum (map ssTurns parents))</span>
+<span class="lineno">  165 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; &quot; | model calls &quot; &lt;&gt; tshow (sum (map ssModelCalls parents))</span>
+<span class="lineno">  166 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; &quot; | tool calls &quot; &lt;&gt; tshow (sum (map ssToolCalls parents))</span>
+<span class="lineno">  167 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; &quot; | human-wait &quot; &lt;&gt; tshow (sum (map ssHumanWaits parents))</span>
+<span class="lineno">  168 </span><span class="spaces">         </span><span class="istickedoff">&lt;&gt; &quot; | sub-agent transcripts &quot; &lt;&gt; tshow (sum (map ssSubAgents (riSources ri)))</span>
+<span class="lineno">  169 </span><span class="spaces">     </span><span class="istickedoff">, &quot;&quot; ]</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  171 </span><span class="spaces">    </span><span class="istickedoff">parents = [ s | s &lt;- riSources ri, <span class="tickonlytrue">isNothing (ssParent s)</span> ]</span>
+<span class="lineno">  172 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  173 </span><span class="spaces">    </span><span class="istickedoff">sourceLine s = T.intercalate &quot;  &quot;</span>
+<span class="lineno">  174 </span><span class="spaces">      </span><span class="istickedoff">[ ssPath s</span>
+<span class="lineno">  175 </span><span class="spaces">      </span><span class="istickedoff">, &quot;session=&quot; &lt;&gt; fromMaybe <span class="nottickedoff">&quot;unknown&quot;</span> (ssSessionId s)</span>
+<span class="lineno">  176 </span><span class="spaces">      </span><span class="istickedoff">, &quot;provider=&quot; &lt;&gt; fromMaybe &quot;unknown&quot; (ssProvider s)</span>
+<span class="lineno">  177 </span><span class="spaces">      </span><span class="istickedoff">, &quot;model=&quot; &lt;&gt; fromMaybe &quot;unknown&quot; (ssModel s)</span>
+<span class="lineno">  178 </span><span class="spaces">      </span><span class="istickedoff">, &quot;channel=&quot; &lt;&gt; fromMaybe &quot;unknown&quot; (ssChannel s)</span>
+<span class="lineno">  179 </span><span class="spaces">      </span><span class="istickedoff">, &quot;repo=&quot; &lt;&gt; fromMaybe &quot;unknown&quot; (ssRepo s)</span>
+<span class="lineno">  180 </span><span class="spaces">      </span><span class="istickedoff">, &quot;span=&quot; &lt;&gt; renderDuration (ssSpanMs s)</span>
+<span class="lineno">  181 </span><span class="spaces">      </span><span class="istickedoff">]</span></span>
+<span class="lineno">  182 </span>
+<span class="lineno">  183 </span>-- ── §2 where the time went ──────────────────────────────────────────────
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>-- | §2 overrides the &quot;omit an empty section&quot; rule: five lines always print.
+<span class="lineno">  186 </span>-- &quot;Where the time went&quot; is the question the report exists to answer, and
+<span class="lineno">  187 </span>-- silently omitting it would read as a bug.
+<span class="lineno">  188 </span>categorySection :: ReportInput -&gt; [Text]
+<span class="lineno">  189 </span><span class="decl"><span class="istickedoff">categorySection ri =</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;where the time went&quot;</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">, pad 14 &quot;category&quot; &lt;&gt; pad 12 &quot;total&quot; &lt;&gt; &quot;pct&quot; ]</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; map line allCategories</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; [ &quot;&quot; ]</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">rows = parentRows ri</span>
+<span class="lineno">  196 </span><span class="spaces">    </span><span class="istickedoff">denominator = reportedSpanMs ri</span>
+<span class="lineno">  197 </span><span class="spaces">    </span><span class="istickedoff">allCategories = [minBound .. maxBound] :: [Category]</span>
+<span class="lineno">  198 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">line c =</span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">let t = sum [ prDurationMs r | r &lt;- rows, prCategory r == c ]</span>
+<span class="lineno">  201 </span><span class="spaces">      </span><span class="istickedoff">in pad 14 (categoryText c) &lt;&gt; pad 12 (renderDuration t)</span>
+<span class="lineno">  202 </span><span class="spaces">           </span><span class="istickedoff">&lt;&gt; pctText t denominator</span></span>
+<span class="lineno">  203 </span>
+<span class="lineno">  204 </span>-- ── §3 by opcode ────────────────────────────────────────────────────────
+<span class="lineno">  205 </span>
+<span class="lineno">  206 </span>opcodeSection :: ReportInput -&gt; [Text]
+<span class="lineno">  207 </span><span class="decl"><span class="istickedoff">opcodeSection ri =</span>
+<span class="lineno">  208 </span><span class="spaces">  </span><span class="istickedoff">if null groups then [] else</span>
+<span class="lineno">  209 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;by opcode&quot;</span>
+<span class="lineno">  210 </span><span class="spaces">    </span><span class="istickedoff">, pad 22 &quot;opcode&quot; &lt;&gt; pad 8 &quot;count&quot; &lt;&gt; pad 12 &quot;total&quot;</span>
+<span class="lineno">  211 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; pad 10 &quot;mean&quot; &lt;&gt; pad 10 &quot;p50&quot; &lt;&gt; pad 10 &quot;p95&quot; &lt;&gt; &quot;max&quot; ]</span>
+<span class="lineno">  212 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; map statLine groups &lt;&gt; [ &quot;&quot; ]</span>
+<span class="lineno">  213 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">groups = groupDurations prOpcode [ r | r &lt;- parentRows ri, prCategory r == CatTool ]</span></span>
+<span class="lineno">  215 </span>
+<span class="lineno">  216 </span>-- ── §4 by program ───────────────────────────────────────────────────────
+<span class="lineno">  217 </span>
+<span class="lineno">  218 </span>programSection :: ReportInput -&gt; [Text]
+<span class="lineno">  219 </span><span class="decl"><span class="istickedoff">programSection ri =</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="istickedoff">if null groups then [] else</span>
+<span class="lineno">  221 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;by program   (not exec) = non-command calls&quot;</span>
+<span class="lineno">  222 </span><span class="spaces">    </span><span class="istickedoff">, pad 22 &quot;program&quot; &lt;&gt; pad 8 &quot;count&quot; &lt;&gt; pad 12 &quot;total&quot;</span>
+<span class="lineno">  223 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; pad 10 &quot;mean&quot; &lt;&gt; pad 10 &quot;p50&quot; &lt;&gt; pad 10 &quot;p95&quot; &lt;&gt; &quot;max&quot; ]</span>
+<span class="lineno">  224 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; map statLine ordered &lt;&gt; [ &quot;&quot; ]</span>
+<span class="lineno">  225 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  226 </span><span class="spaces">    </span><span class="istickedoff">execRows = [ r | r &lt;- parentRows ri, prCategory r == CatTool ]</span>
+<span class="lineno">  227 </span><span class="spaces">    </span><span class="istickedoff">groups = groupDurations (Just . fromMaybe &quot;(not exec)&quot; . prProgram) execRows</span>
+<span class="lineno">  228 </span><span class="spaces">    </span><span class="istickedoff">-- `(not exec)` last regardless of size, so it never buries a real program.</span>
+<span class="lineno">  229 </span><span class="spaces">    </span><span class="istickedoff">ordered = sortOn (\(k, _) -&gt; (<span class="nottickedoff">k == &quot;(not exec)&quot;</span>, <span class="nottickedoff">negate (totalOf k)</span>)) groups</span>
+<span class="lineno">  230 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">totalOf k = maybe 0 sum (lookup k groups)</span></span></span>
+<span class="lineno">  231 </span>
+<span class="lineno">  232 </span>-- ── §5 slowest events ───────────────────────────────────────────────────
+<span class="lineno">  233 </span>
+<span class="lineno">  234 </span>slowestSection :: ReportInput -&gt; [Text]
+<span class="lineno">  235 </span><span class="decl"><span class="istickedoff">slowestSection ri</span>
+<span class="lineno">  236 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">riTop ri &lt;= 0</span> = <span class="nottickedoff">[]</span></span>
+<span class="lineno">  237 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">null rows</span> = <span class="nottickedoff">[]</span></span>
+<span class="lineno">  238 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  239 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;slowest events&quot;</span>
+<span class="lineno">  240 </span><span class="spaces">      </span><span class="istickedoff">, pad 14 &quot;category&quot; &lt;&gt; pad 22 &quot;opcode&quot; &lt;&gt; pad 14 &quot;program&quot;</span>
+<span class="lineno">  241 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; pad 12 &quot;duration&quot; &lt;&gt; &quot;label&quot; ]</span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; map line top</span>
+<span class="lineno">  243 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; [ &quot;&quot; ]</span>
+<span class="lineno">  244 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  245 </span><span class="spaces">    </span><span class="istickedoff">rows = parentRows ri</span>
+<span class="lineno">  246 </span><span class="spaces">    </span><span class="istickedoff">top  = take (riTop ri) (sortOn (Down . prDurationMs) rows)</span>
+<span class="lineno">  247 </span><span class="spaces">    </span><span class="istickedoff">line r = pad 14 (categoryText (prCategory r))</span>
+<span class="lineno">  248 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; pad 22 (fromMaybe &quot;-&quot; (prOpcode r))</span>
+<span class="lineno">  249 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; pad 14 (fromMaybe &quot;-&quot; (prProgram r))</span>
+<span class="lineno">  250 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; pad 12 (renderDuration (prDurationMs r))</span>
+<span class="lineno">  251 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;\8594 &quot; &lt;&gt; fromMaybe &quot;&quot; (prLabel r)</span></span>
+<span class="lineno">  252 </span>
+<span class="lineno">  253 </span>-- ── §6 by repo ──────────────────────────────────────────────────────────
+<span class="lineno">  254 </span>
+<span class="lineno">  255 </span>repoSection :: ReportInput -&gt; [Text]
+<span class="lineno">  256 </span><span class="decl"><span class="istickedoff">repoSection ri</span>
+<span class="lineno">  257 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">length distinct &lt;= 1</span> = []</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> =</span>
+<span class="lineno">  259 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">[ &quot;by repo&quot;</span></span>
+<span class="lineno">  260 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">, pad 34 &quot;repo&quot; &lt;&gt; pad 12 &quot;total&quot; ]</span></span>
+<span class="lineno">  261 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; [ pad 34 rp &lt;&gt; renderDuration (totalFor rp) | rp &lt;- distinct ]</span></span>
+<span class="lineno">  262 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; [ &quot;&quot; ]</span></span>
+<span class="lineno">  263 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  264 </span><span class="spaces">    </span><span class="istickedoff">rows = parentRows ri</span>
+<span class="lineno">  265 </span><span class="spaces">    </span><span class="istickedoff">distinct = distinctOfSorted [ <span class="nottickedoff">fromMaybe &quot;&quot; (prRepo r)</span> | r &lt;- rows, <span class="tickonlyfalse">isJust (prRepo r)</span> ]</span>
+<span class="lineno">  266 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">totalFor rp = sum [ prDurationMs r | r &lt;- rows, prRepo r == Just rp ]</span></span></span>
+<span class="lineno">  267 </span>
+<span class="lineno">  268 </span>-- ── §7 by sub-agent ─────────────────────────────────────────────────────
+<span class="lineno">  269 </span>
+<span class="lineno">  270 </span>subAgentSection :: ReportInput -&gt; [Text]
+<span class="lineno">  271 </span><span class="decl"><span class="istickedoff">subAgentSection ri</span>
+<span class="lineno">  272 </span><span class="spaces">  </span><span class="istickedoff">| null subs = []</span>
+<span class="lineno">  273 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  274 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;by sub-agent&quot;</span>
+<span class="lineno">  275 </span><span class="spaces">      </span><span class="istickedoff">, &quot;A sub-agent runs alongside its parent. Its time is listed here only;&quot;</span>
+<span class="lineno">  276 </span><span class="spaces">      </span><span class="istickedoff">, &quot;it is not included in the totals above.&quot; ]</span>
+<span class="lineno">  277 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; [ pad 34 sid &lt;&gt; renderDuration (totalFor sid) | sid &lt;- distinct ]</span>
+<span class="lineno">  278 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; [ &quot;&quot; ]</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  280 </span><span class="spaces">    </span><span class="istickedoff">subs = subAgentRows ri</span>
+<span class="lineno">  281 </span><span class="spaces">    </span><span class="istickedoff">distinct = distinctOfSorted [ fromMaybe <span class="nottickedoff">&quot;&quot;</span> (prParent r) | r &lt;- subs ]</span>
+<span class="lineno">  282 </span><span class="spaces">    </span><span class="istickedoff">totalFor sid = sum [ prDurationMs r | r &lt;- subs, <span class="tickonlytrue">prParent r == Just sid</span> ]</span></span>
+<span class="lineno">  283 </span>
+<span class="lineno">  284 </span>-- ── §8 data quality ─────────────────────────────────────────────────────
+<span class="lineno">  285 </span>
+<span class="lineno">  286 </span>qualitySection :: ReportInput -&gt; [Text]
+<span class="lineno">  287 </span><span class="decl"><span class="istickedoff">qualitySection ri =</span>
+<span class="lineno">  288 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;data quality&quot;</span>
+<span class="lineno">  289 </span><span class="spaces">  </span><span class="istickedoff">, &quot;All timings are derived by differencing event timestamps; nothing is recorded.&quot;</span>
+<span class="lineno">  290 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; (if allZero then [ &quot;no data-quality issues&quot; ] else detail)</span>
+<span class="lineno">  292 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; [ &quot;blank in the CSV = unknown in this report&quot;, &quot;&quot; ]</span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  294 </span><span class="spaces">    </span><span class="istickedoff">q = riQuality ri</span>
+<span class="lineno">  295 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  296 </span><span class="spaces">    </span><span class="istickedoff">allZero = qUnattributed q == 0 &amp;&amp; qBadLines q == 0 &amp;&amp; qUnpairedRequests q == 0</span>
+<span class="lineno">  297 </span><span class="spaces">              </span><span class="istickedoff">&amp;&amp; qProgramParseFail q == 0 &amp;&amp; qMachineRejected q == 0</span>
+<span class="lineno">  298 </span><span class="spaces">              </span><span class="istickedoff">&amp;&amp; qSealLogPresent q &amp;&amp; qHadSession q</span>
+<span class="lineno">  299 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  300 </span><span class="spaces">    </span><span class="istickedoff">detail = concat</span>
+<span class="lineno">  301 </span><span class="spaces">      </span><span class="istickedoff">[ [ <span class="nottickedoff">&quot;unattributed intervals: &quot; &lt;&gt; tshow (qUnattributed q)</span> | <span class="tickonlyfalse">qUnattributed q /= 0</span> ]</span>
+<span class="lineno">  302 </span><span class="spaces">      </span><span class="istickedoff">, [ <span class="nottickedoff">&quot;events that failed to decode: &quot; &lt;&gt; tshow (qBadLines q)</span> | <span class="tickonlyfalse">qBadLines q /= 0</span> ]</span>
+<span class="lineno">  303 </span><span class="spaces">      </span><span class="istickedoff">, [ <span class="nottickedoff">&quot;requests with no response: &quot; &lt;&gt; tshow (qUnpairedRequests q)</span></span>
+<span class="lineno">  304 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlyfalse">qUnpairedRequests q /= 0</span> ]</span>
+<span class="lineno">  305 </span><span class="spaces">      </span><span class="istickedoff">, [ <span class="nottickedoff">&quot;sub-agent transcripts read: &quot; &lt;&gt; tshow (qSubAgentSources q)</span></span>
+<span class="lineno">  306 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlyfalse">qSubAgentSources q /= 0</span> ]</span>
+<span class="lineno">  307 </span><span class="spaces">      </span><span class="istickedoff">, [ &quot;a source has no seal.log beside it (never required)&quot; | not (qSealLogPresent q) ]</span>
+<span class="lineno">  308 </span><span class="spaces">      </span><span class="istickedoff">, [ &quot;sub-agent detection needs --session; none given&quot; | not (qHadSession q) ]</span>
+<span class="lineno">  309 </span><span class="spaces">      </span><span class="istickedoff">, [ <span class="nottickedoff">&quot;commands whose program failed to parse: &quot; &lt;&gt; tshow (qProgramParseFail q)</span></span>
+<span class="lineno">  310 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlyfalse">qProgramParseFail q /= 0</span> ]</span>
+<span class="lineno">  311 </span><span class="spaces">      </span><span class="istickedoff">, [ <span class="nottickedoff">&quot;machine values rejected as unvalidated: &quot; &lt;&gt; tshow (qMachineRejected q)</span></span>
+<span class="lineno">  312 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; (not a recognised machine name; recorded raw by a failed&quot;</span></span>
+<span class="lineno">  313 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; resolution path)&quot;</span> | <span class="tickonlyfalse">qMachineRejected q /= 0</span> ]</span>
+<span class="lineno">  314 </span><span class="spaces">      </span><span class="istickedoff">]</span></span>
+<span class="lineno">  315 </span>
+<span class="lineno">  316 </span>-- ── CSV ─────────────────────────────────────────────────────────────────
+<span class="lineno">  317 </span>
+<span class="lineno">  318 </span>-- | The CSV as text, for tests and small inputs.
+<span class="lineno">  319 </span>renderCsvText :: ReportInput -&gt; Text
+<span class="lineno">  320 </span><span class="decl"><span class="istickedoff">renderCsvText = TE.decodeUtf8 . builderToBytes . renderCsvBuilder</span></span>
+<span class="lineno">  321 </span>
+<span class="lineno">  322 </span>builderToBytes :: Builder -&gt; ByteString
+<span class="lineno">  323 </span><span class="decl"><span class="istickedoff">builderToBytes = BL.toStrict . toLazyByteString</span></span>
+<span class="lineno">  324 </span>
+<span class="lineno">  325 </span>-- | The CSV as a streaming builder, one row per timed event.
+<span class="lineno">  326 </span>renderCsvBuilder :: ReportInput -&gt; Builder
+<span class="lineno">  327 </span><span class="decl"><span class="istickedoff">renderCsvBuilder ri = headerRow &lt;&gt; foldMap rowBuilder (riRows ri)</span>
+<span class="lineno">  328 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  329 </span><span class="spaces">    </span><span class="istickedoff">headerRow = csvRow</span>
+<span class="lineno">  330 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;source&quot;, &quot;session_id&quot;, &quot;parent_session_id&quot;, &quot;turn&quot;, &quot;seq&quot;</span>
+<span class="lineno">  331 </span><span class="spaces">      </span><span class="istickedoff">, &quot;category&quot;, &quot;opcode&quot;, &quot;program&quot;, &quot;repo&quot;, &quot;machine&quot;, &quot;model&quot;</span>
+<span class="lineno">  332 </span><span class="spaces">      </span><span class="istickedoff">, &quot;start_ts&quot;, &quot;end_ts&quot;, &quot;duration_ms&quot;, &quot;ok&quot;, &quot;tokens_in&quot;</span>
+<span class="lineno">  333 </span><span class="spaces">      </span><span class="istickedoff">, &quot;tokens_out&quot;, &quot;stop_reason&quot; ]</span>
+<span class="lineno">  334 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  335 </span><span class="spaces">    </span><span class="istickedoff">rowBuilder r = csvRow</span>
+<span class="lineno">  336 </span><span class="spaces">      </span><span class="istickedoff">[ prSource r</span>
+<span class="lineno">  337 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe <span class="nottickedoff">&quot;&quot;</span> (prSessionId r)</span>
+<span class="lineno">  338 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prParent r)</span>
+<span class="lineno">  339 </span><span class="spaces">      </span><span class="istickedoff">, tshow (prTurn r)</span>
+<span class="lineno">  340 </span><span class="spaces">      </span><span class="istickedoff">, tshow (prSeq r)</span>
+<span class="lineno">  341 </span><span class="spaces">      </span><span class="istickedoff">, categoryText (prCategory r)</span>
+<span class="lineno">  342 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prOpcode r)</span>
+<span class="lineno">  343 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prProgram r)</span>
+<span class="lineno">  344 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prRepo r)</span>
+<span class="lineno">  345 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prMachine r)</span>
+<span class="lineno">  346 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prModel r)</span>
+<span class="lineno">  347 </span><span class="spaces">      </span><span class="istickedoff">, isoTime (prStart r)</span>
+<span class="lineno">  348 </span><span class="spaces">      </span><span class="istickedoff">, isoTime (prEnd r)</span>
+<span class="lineno">  349 </span><span class="spaces">      </span><span class="istickedoff">, tshow (prDurationMs r)</span>
+<span class="lineno">  350 </span><span class="spaces">      </span><span class="istickedoff">, if <span class="tickonlytrue">prOk r</span> then &quot;true&quot; else <span class="nottickedoff">&quot;false&quot;</span></span>
+<span class="lineno">  351 </span><span class="spaces">      </span><span class="istickedoff">, maybe &quot;&quot; <span class="nottickedoff">tshow</span> (prTokensIn r)</span>
+<span class="lineno">  352 </span><span class="spaces">      </span><span class="istickedoff">, maybe &quot;&quot; <span class="nottickedoff">tshow</span> (prTokensOut r)</span>
+<span class="lineno">  353 </span><span class="spaces">      </span><span class="istickedoff">, fromMaybe &quot;&quot; (prStop r)</span>
+<span class="lineno">  354 </span><span class="spaces">      </span><span class="istickedoff">]</span></span>
+<span class="lineno">  355 </span>
+<span class="lineno">  356 </span>-- | One CSV row: neutralise each cell, quote per RFC 4180, terminate with a
+<span class="lineno">  357 </span>-- bare LF (deliberate: every reader accepts it and diffs stay clean).
+<span class="lineno">  358 </span>csvRow :: [Text] -&gt; Builder
+<span class="lineno">  359 </span><span class="decl"><span class="istickedoff">csvRow cells = foldMap cell (zip [0 :: Int ..] cells) &lt;&gt; charUtf8 '\n'</span>
+<span class="lineno">  360 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">cell (i, c) = (if i == 0 then mempty else charUtf8 ',')</span>
+<span class="lineno">  362 </span><span class="spaces">                    </span><span class="istickedoff">&lt;&gt; byteUtf8 (quote (csvNeutralise c))</span>
+<span class="lineno">  363 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  364 </span><span class="spaces">    </span><span class="istickedoff">byteUtf8 = foldMap charUtf8 . T.unpack</span>
+<span class="lineno">  365 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  366 </span><span class="spaces">    </span><span class="istickedoff">quote c</span>
+<span class="lineno">  367 </span><span class="spaces">      </span><span class="istickedoff">| T.any (`elem` (&quot;,\&quot;\r\n&quot; :: String)) c = &quot;\&quot;&quot; &lt;&gt; T.replace &quot;\&quot;&quot; &quot;\&quot;\&quot;&quot; c &lt;&gt; &quot;\&quot;&quot;</span>
+<span class="lineno">  368 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = c</span></span>
+<span class="lineno">  369 </span>
+<span class="lineno">  370 </span>-- | ISO-8601 UTC with milliseconds, which is what @duckdb@ casts straight to
+<span class="lineno">  371 </span>-- @TIMESTAMPTZ@.
+<span class="lineno">  372 </span>isoTime :: UTCTime -&gt; Text
+<span class="lineno">  373 </span><span class="decl"><span class="istickedoff">isoTime = T.pack . formatTime <span class="nottickedoff">defaultTimeLocale</span> &quot;%Y-%m-%dT%H:%M:%S%3QZ&quot;</span></span>
+<span class="lineno">  374 </span>
+<span class="lineno">  375 </span>-- ── helpers ─────────────────────────────────────────────────────────────
+<span class="lineno">  376 </span>
+<span class="lineno">  377 </span>tshow :: Show a =&gt; a -&gt; Text
+<span class="lineno">  378 </span><span class="decl"><span class="istickedoff">tshow = T.pack . show</span></span>
+<span class="lineno">  379 </span>
+<span class="lineno">  380 </span>pad :: Int -&gt; Text -&gt; Text
+<span class="lineno">  381 </span><span class="decl"><span class="istickedoff">pad n t = t &lt;&gt; T.replicate (max 1 (n - T.length t)) &quot; &quot;</span></span>
+<span class="lineno">  382 </span>
+<span class="lineno">  383 </span>-- | Render a group key without @show@'s quotes. Opcode and program names are
+<span class="lineno">  384 </span>-- 'Text', so they print bare; anything else falls back to @show@.
+<span class="lineno">  385 </span>plain :: Show a =&gt; a -&gt; Text
+<span class="lineno">  386 </span><span class="decl"><span class="istickedoff">plain v = case show v of</span>
+<span class="lineno">  387 </span><span class="spaces">  </span><span class="istickedoff">('&quot;' : rest) | <span class="tickonlytrue">not (null rest)</span>, <span class="tickonlytrue">last rest == '&quot;'</span> -&gt; T.pack (init rest)</span>
+<span class="lineno">  388 </span><span class="spaces">  </span><span class="istickedoff">s -&gt; <span class="nottickedoff">T.pack s</span></span></span>
+<span class="lineno">  389 </span>
+<span class="lineno">  390 </span>-- | Group durations by a key, longest total first.
+<span class="lineno">  391 </span>groupDurations :: Show k
+<span class="lineno">  392 </span>               =&gt; (ProfileRow -&gt; Maybe k) -&gt; [ProfileRow] -&gt; [(Text, [Int])]
+<span class="lineno">  393 </span><span class="decl"><span class="istickedoff">groupDurations key rows =</span>
+<span class="lineno">  394 </span><span class="spaces">  </span><span class="istickedoff">let keyed = [ (plain k, prDurationMs r) | r &lt;- rows, Just k &lt;- [key r] ]</span>
+<span class="lineno">  395 </span><span class="spaces">      </span><span class="istickedoff">names = distinctOfSorted (map fst keyed)</span>
+<span class="lineno">  396 </span><span class="spaces">      </span><span class="istickedoff">totalOf nm = sum [ d | (k, d) &lt;- keyed, k == nm ]</span>
+<span class="lineno">  397 </span><span class="spaces">  </span><span class="istickedoff">in sortOn (\(nm, _) -&gt; Down (totalOf nm))</span>
+<span class="lineno">  398 </span><span class="spaces">       </span><span class="istickedoff">[ (nm, [ d | (k, d) &lt;- keyed, k == nm ]) | nm &lt;- names ]</span></span>
+<span class="lineno">  399 </span>
+<span class="lineno">  400 </span>statLine :: (Text, [Int]) -&gt; Text
+<span class="lineno">  401 </span><span class="decl"><span class="istickedoff">statLine (name, ds) =</span>
+<span class="lineno">  402 </span><span class="spaces">  </span><span class="istickedoff">let total = sum ds</span>
+<span class="lineno">  403 </span><span class="spaces">      </span><span class="istickedoff">n     = length ds</span>
+<span class="lineno">  404 </span><span class="spaces">      </span><span class="istickedoff">mean  = if <span class="tickonlyfalse">n == 0</span> then <span class="nottickedoff">0</span> else total `div` n</span>
+<span class="lineno">  405 </span><span class="spaces">      </span><span class="istickedoff">mx    = case ds of</span>
+<span class="lineno">  406 </span><span class="spaces">                </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">0</span></span>
+<span class="lineno">  407 </span><span class="spaces">                </span><span class="istickedoff">_  -&gt; maximum ds</span>
+<span class="lineno">  408 </span><span class="spaces">  </span><span class="istickedoff">in pad 22 name &lt;&gt; pad 8 (tshow n) &lt;&gt; pad 12 (renderDuration total)</span>
+<span class="lineno">  409 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; pad 10 (renderDuration mean) &lt;&gt; pad 10 (renderDuration (percentile 50 ds))</span>
+<span class="lineno">  410 </span><span class="spaces">       </span><span class="istickedoff">&lt;&gt; pad 10 (renderDuration (percentile 95 ds)) &lt;&gt; renderDuration mx</span></span>
+<span class="lineno">  411 </span>
+<span class="lineno">  412 </span>distinctOfSorted :: [Text] -&gt; [Text]
+<span class="lineno">  413 </span><span class="decl"><span class="istickedoff">distinctOfSorted = foldr (\x acc -&gt; if x `elem` acc then acc else x : acc) []</span></span>
+
+</pre>
+</body>
+</html>

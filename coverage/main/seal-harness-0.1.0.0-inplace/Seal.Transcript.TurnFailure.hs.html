@@ -1,0 +1,339 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE PatternSynonyms #-}
+<span class="lineno">    3 </span>-- | Classifying a failed turn into one user-facing descriptor.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- The harness already catches turn exceptions and logs them
+<span class="lineno">    6 </span>-- ('Seal.Logging.Exceptions.withExceptionLogging'), but on the web surface the
+<span class="lineno">    7 </span>-- sanitized result was dropped on the floor, so a failed turn was
+<span class="lineno">    8 </span>-- indistinguishable from a completed one. This module owns the /vocabulary/ of
+<span class="lineno">    9 </span>-- that failure: what kind it is, how it is phrased for each surface, and what
+<span class="lineno">   10 </span>-- crosses the wire.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- == Why the cause is a closed enum and not @show e@
+<span class="lineno">   13 </span>--
+<span class="lineno">   14 </span>-- The first design draft carried @T.pack (show e)@ as the cause. That was
+<span class="lineno">   15 </span>-- wrong, and the design review caught it: the harness's redaction machinery
+<span class="lineno">   16 </span>-- ('Seal.Handles.Transcript.redactMessages') is /provenance/-based — it blanks
+<span class="lineno">   17 </span>-- tool results whose opcode is in @secretOpcodes@ — and there is no
+<span class="lineno">   18 </span>-- secret-/value/ scrubber anywhere in the tree. An arbitrary exception message
+<span class="lineno">   19 </span>-- can embed a vault value, a credential in a URI, or a path under @~/.seal@.
+<span class="lineno">   20 </span>-- That text would have been written into @conversation.jsonl@ (which the model
+<span class="lineno">   21 </span>-- reads) and fanned out to Telegram/Signal (which cannot be un-sent).
+<span class="lineno">   22 </span>--
+<span class="lineno">   23 </span>-- So the cause is a closed 'FailureCause' vocabulary. Leaks are structurally
+<span class="lineno">   24 </span>-- impossible rather than scrubbed after the fact, matching the harness's actual
+<span class="lineno">   25 </span>-- invariant: 'Seal.ISA.Opcode.orRecorded' is documented as &quot;what the transcript
+<span class="lineno">   26 </span>-- records (secret-free)&quot; — exclusion by construction.
+<span class="lineno">   27 </span>--
+<span class="lineno">   28 </span>-- The full raw @show e@ still goes to @seal.log@, joined to the user-facing
+<span class="lineno">   29 </span>-- report by 'tfRef'.
+<span class="lineno">   30 </span>--
+<span class="lineno">   31 </span>-- The raw text is also what a person needs to find out what went wrong, so
+<span class="lineno">   32 </span>-- 'failureDetail' extracts it for the turn engine's failure listener only,
+<span class="lineno">   33 </span>-- after 'Seal.Security.Scrub.scrubDetail' removed secrets from it.
+<span class="lineno">   34 </span>-- It is never part of a 'TurnFailure'.
+<span class="lineno">   35 </span>module Seal.Transcript.TurnFailure
+<span class="lineno">   36 </span>  ( TurnFailure (..)
+<span class="lineno">   37 </span>  , FailureCause (..)
+<span class="lineno">   38 </span>  , ProviderFailed (..)
+<span class="lineno">   39 </span>  , classifyProviderError
+<span class="lineno">   40 </span>  , classify
+<span class="lineno">   41 </span>  , failureDetail
+<span class="lineno">   42 </span>  , headlineFor
+<span class="lineno">   43 </span>  , renderCause
+<span class="lineno">   44 </span>  , renderForUser
+<span class="lineno">   45 </span>  , renderForChat
+<span class="lineno">   46 </span>  , renderForLog
+<span class="lineno">   47 </span>  , renderForModel
+<span class="lineno">   48 </span>  , causeWire
+<span class="lineno">   49 </span>  , parseCause
+<span class="lineno">   50 </span>  ) where
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>import Control.Exception (ErrorCall, Exception, SomeException, displayException, fromException)
+<span class="lineno">   53 </span>import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.=))
+<span class="lineno">   54 </span>import Data.List (isInfixOf)
+<span class="lineno">   55 </span>import Data.Text (Text)
+<span class="lineno">   56 </span>import Data.Text qualified as T
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>import Seal.Providers.Class
+<span class="lineno">   59 </span>  ( ContentBlock (..), Message, pattern Message, Role (..) )
+<span class="lineno">   60 </span>import Seal.Transcript.Error (TranscriptError (..))
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>-- | What went wrong, as a closed vocabulary. Adding a constructor is a wire
+<span class="lineno">   63 </span>-- change: update 'causeWire' and 'parseCause' together.
+<span class="lineno">   64 </span>data FailureCause
+<span class="lineno">   65 </span>  = CauseUnicode            -- ^ invalid UTF-8 in tool/process output
+<span class="lineno">   66 </span>  | CauseNoSpace            -- ^ ENOSPC, rendered as &quot;No space left on device&quot;
+<span class="lineno">   67 </span>  | CauseTooManyFiles       -- ^ EMFILE, rendered as &quot;Too many open files&quot;
+<span class="lineno">   68 </span>  | CauseTranscriptDead     -- ^ the transcript writer died or was unreachable
+<span class="lineno">   69 </span>  | CauseProviderUnresolved -- ^ provider/model/vault-key resolution failed
+<span class="lineno">   70 </span>  | CauseProviderRateLimited -- ^ the provider refused: too many requests
+<span class="lineno">   71 </span>  | CauseProviderKeyRejected -- ^ the provider refused the key
+<span class="lineno">   72 </span>  | CauseProviderTimeout     -- ^ the provider did not answer in time
+<span class="lineno">   73 </span>  | CauseProviderUnreachable -- ^ the provider could not be reached
+<span class="lineno">   74 </span>  | CauseReplyBrokeOff -- ^ the provider started answering, then the reply stopped midway
+<span class="lineno">   75 </span>  | CauseProviderError       -- ^ any other provider error
+<span class="lineno">   76 </span>  | CauseUnusableResponse    -- ^ no text or tool calls, after the retries
+<span class="lineno">   77 </span>  | CauseImagesNotSupported  -- ^ the message has an image the model cannot take
+<span class="lineno">   78 </span>  | CauseInterrupted -- ^ Seal stopped (crashed or was killed) during the turn
+<span class="lineno">   79 </span>  | CauseOther Text         -- ^ exception TYPE name only — never a message
+<span class="lineno">   80 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>-- | One failed turn, normalized for every surface.
+<span class="lineno">   83 </span>--
+<span class="lineno">   84 </span>-- The JSON instance emits exactly @{headline, cause, ref}@ and nothing else
+<span class="lineno">   85 </span>-- (design §3.2 — deliberately no @kind@ field: 'FailureCause' is the only
+<span class="lineno">   86 </span>-- taxonomy, so a second discriminator could only drift from it).
+<span class="lineno">   87 </span>data TurnFailure = TurnFailure
+<span class="lineno">   88 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tfHeadline</span></span></span> :: !Text
+<span class="lineno">   89 </span>  -- ^ Plain language, user-facing, e.g. &quot;invalid UTF-8 in tool output&quot;.
+<span class="lineno">   90 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tfCause</span></span></span>    :: FailureCause
+<span class="lineno">   91 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tfRef</span></span></span>      :: !Text
+<span class="lineno">   92 </span>  -- ^ 8-hex correlation id. The SAME id 'Seal.Logging.Exceptions' logged, so
+<span class="lineno">   93 </span>  -- the operator can find the full detail in @seal.log@.
+<span class="lineno">   94 </span>  }
+<span class="lineno">   95 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>-- | Thrown by the agent loop when the provider call failed: the cause, and
+<span class="lineno">   98 </span>-- the provider's own text when there is one. The text is never part of the
+<span class="lineno">   99 </span>-- 'TurnFailure' (so it never reaches the transcript, the model or a chat
+<span class="lineno">  100 </span>-- channel) and is not shown by 'show'; 'failureDetail' hands it to the
+<span class="lineno">  101 </span>-- failure listener, cleaned of secrets first.
+<span class="lineno">  102 </span>data ProviderFailed = ProviderFailed !FailureCause !(Maybe Text)
+<span class="lineno">  103 </span>
+<span class="lineno">  104 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Show ProviderFailed</span></span></span></span> where
+<span class="lineno">  105 </span>  <span class="decl"><span class="istickedoff">show (ProviderFailed c _) = &quot;ProviderFailed (&quot; &lt;&gt; show c &lt;&gt; &quot;)&quot;</span></span>
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">Exception ProviderFailed</span></span></span></span></span></span></span></span>
+<span class="lineno">  108 </span>
+<span class="lineno">  109 </span>-- | Sort a provider's error text into a fixed cause. Only the cause is kept;
+<span class="lineno">  110 </span>-- anything not recognised is 'CauseProviderError'.
+<span class="lineno">  111 </span>classifyProviderError :: Text -&gt; FailureCause
+<span class="lineno">  112 </span><span class="decl"><span class="istickedoff">classifyProviderError err</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">| has &quot;HTTP 429&quot;                         = CauseProviderRateLimited</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">| has &quot;HTTP 401&quot; || has &quot;HTTP 403&quot;       = CauseProviderKeyRejected</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">| has &quot;timed out&quot; || has &quot;HTTP 408&quot; || has &quot;HTTP 504&quot; = CauseProviderTimeout</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">-- The stream watchdog's two kills ('Seal.Agent.StreamTimeout.renderStreamKill').</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">| has &quot;stream stalled&quot; || has &quot;total cap while still receiving&quot; = CauseProviderTimeout</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">| has &quot;broke off&quot;                        = CauseReplyBrokeOff</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">| has &quot;could not reach&quot; || has &quot;connection or transport error&quot; = CauseProviderUnreachable</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>                              = CauseProviderError</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">has marker = marker `T.isInfixOf` err</span></span>
+<span class="lineno">  123 </span>
+<span class="lineno">  124 </span>-- | Classify an exception. /Pure/ on purpose: the caller supplies the
+<span class="lineno">  125 </span>-- transcript daemon's recorded inner cause (which is an @IO@ read), so this
+<span class="lineno">  126 </span>-- stays testable without IO. Precedence is most-specific first.
+<span class="lineno">  127 </span>--
+<span class="lineno">  128 </span>-- @mInner@ matters because the motivating incident threw a 'TranscriptError'
+<span class="lineno">  129 </span>-- whose own message (&quot;the writer died&quot;) said nothing about the real cause (a
+<span class="lineno">  130 </span>-- strict UTF-8 decode). Reporting the wrapper would have been useless; reporting
+<span class="lineno">  131 </span>-- the inner exception is the whole point.
+<span class="lineno">  132 </span>classify :: Maybe SomeException -&gt; SomeException -&gt; Text -&gt; TurnFailure
+<span class="lineno">  133 </span><span class="decl"><span class="istickedoff">classify mInner outer ref =</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">let cause = case fromException outer of</span>
+<span class="lineno">  135 </span><span class="spaces">        </span><span class="istickedoff">Just (ProviderFailed c _) -&gt; c</span>
+<span class="lineno">  136 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; case fromException outer of</span>
+<span class="lineno">  137 </span><span class="spaces">          </span><span class="istickedoff">Just (TranscriptError _ inner) -&gt;</span>
+<span class="lineno">  138 </span><span class="spaces">            </span><span class="istickedoff">maybe CauseTranscriptDead classifyCause (inner `firstJust` mInner)</span>
+<span class="lineno">  139 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; classifyCause outer</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">in TurnFailure (headlineFor cause) cause ref</span></span>
+<span class="lineno">  141 </span>
+<span class="lineno">  142 </span>-- | The underlying error text of a failed turn, raw: the provider's own
+<span class="lineno">  143 </span>-- answer for a provider failure, otherwise the exception's message (for a
+<span class="lineno">  144 </span>-- dead transcript writer, its real cause's). It may hold a secret, so it is
+<span class="lineno">  145 </span>-- only ever handed to 'Seal.Security.Scrub.scrubDetail' and never stored or
+<span class="lineno">  146 </span>-- shown as it is.
+<span class="lineno">  147 </span>failureDetail :: Maybe SomeException -&gt; SomeException -&gt; Maybe Text
+<span class="lineno">  148 </span><span class="decl"><span class="istickedoff">failureDetail mInner outer = case fromException outer of</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">Just (ProviderFailed _ d) -&gt; d</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; case fromException outer of</span>
+<span class="lineno">  151 </span><span class="spaces">    </span><span class="istickedoff">Just (TranscriptError msg inner) -&gt;</span>
+<span class="lineno">  152 </span><span class="spaces">      </span><span class="istickedoff">Just (maybe <span class="nottickedoff">msg</span> (T.pack . displayException) (inner `firstJust` mInner))</span>
+<span class="lineno">  153 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Just (T.pack (displayException outer))</span></span>
+<span class="lineno">  154 </span>
+<span class="lineno">  155 </span>firstJust :: Maybe a -&gt; Maybe a -&gt; Maybe a
+<span class="lineno">  156 </span><span class="decl"><span class="istickedoff">firstJust (Just x) _ = Just x</span>
+<span class="lineno">  157 </span><span class="spaces"></span><span class="istickedoff">firstJust Nothing  y = y</span></span>
+<span class="lineno">  158 </span>
+<span class="lineno">  159 </span>-- | The exception -&gt; cause mapping, after 'TranscriptError' unwrapping.
+<span class="lineno">  160 </span>classifyCause :: SomeException -&gt; FailureCause
+<span class="lineno">  161 </span><span class="decl"><span class="istickedoff">classifyCause e</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">| isUnicode e      = CauseUnicode</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">| isNoSpace <span class="nottickedoff">e</span>      = CauseNoSpace</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">| isTooManyFiles <span class="nottickedoff">e</span> = CauseTooManyFiles</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>        = CauseOther (typeName e)</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  167 </span><span class="spaces">    </span><span class="istickedoff">shown = displayException e</span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff">-- 'UnicodeException' exposes no constructor we can match, so the only</span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff">-- faithful probe is the rendered message. Both phrasings are GHC's.</span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">isUnicode ex =</span>
+<span class="lineno">  171 </span><span class="spaces">      </span><span class="istickedoff">let m = displayException ex</span>
+<span class="lineno">  172 </span><span class="spaces">      </span><span class="istickedoff">in &quot;Cannot decode byte&quot; `isInfixOf` m || &quot;Invalid UTF-8&quot; `isInfixOf` m</span>
+<span class="lineno">  173 </span><span class="spaces">    </span><span class="istickedoff">-- GHC renders ENOSPC/EMFILE as words: &quot;resource exhausted (No space left</span>
+<span class="lineno">  174 </span><span class="spaces">    </span><span class="istickedoff">-- on device)&quot; / &quot;(Too many open files)&quot;. The literal tokens never appear in</span>
+<span class="lineno">  175 </span><span class="spaces">    </span><span class="istickedoff">-- the rendering, so probing for them would be dead code.</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">isNoSpace _ = &quot;No space left on device&quot; `isInfixOf` shown</span>
+<span class="lineno">  177 </span><span class="spaces">    </span><span class="istickedoff">isTooManyFiles _ = &quot;Too many open files&quot; `isInfixOf` shown</span></span>
+<span class="lineno">  178 </span>
+<span class="lineno">  179 </span>-- | The exception's TYPE NAME only — never its message, which may carry
+<span class="lineno">  180 </span>-- secrets or paths. 'SomeException' erases the type, so this probes the handful
+<span class="lineno">  181 </span>-- of types the harness actually raises and otherwise reports a fixed literal.
+<span class="lineno">  182 </span>typeName :: SomeException -&gt; Text
+<span class="lineno">  183 </span><span class="decl"><span class="istickedoff">typeName e =</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">case fromException e :: Maybe IOError of</span>
+<span class="lineno">  185 </span><span class="spaces">    </span><span class="istickedoff">Just _  -&gt; &quot;IOError&quot;</span>
+<span class="lineno">  186 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">case fromException e :: Maybe ErrorCall of</span></span>
+<span class="lineno">  187 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">Just _  -&gt; &quot;ErrorCall&quot;</span></span>
+<span class="lineno">  188 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; &quot;Exception&quot;</span></span></span>
+<span class="lineno">  189 </span>
+<span class="lineno">  190 </span>-- | The plain-language headline shown to the user.
+<span class="lineno">  191 </span>headlineFor :: FailureCause -&gt; Text
+<span class="lineno">  192 </span><span class="decl"><span class="istickedoff">headlineFor = \case</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">CauseUnicode            -&gt; &quot;invalid UTF-8 in tool output&quot;</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">CauseNoSpace            -&gt; &quot;out of disk space&quot;</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">CauseTooManyFiles       -&gt; &quot;out of open file handles&quot;</span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">CauseTranscriptDead     -&gt; &quot;the session transcript became unavailable&quot;</span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderUnresolved -&gt; &quot;the model provider could not be resolved&quot;</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderRateLimited -&gt; &quot;the provider refused the request: too many requests&quot;</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderKeyRejected -&gt; &quot;the provider refused the API key&quot;</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderTimeout    -&gt; <span class="nottickedoff">&quot;the provider did not answer in time&quot;</span></span>
+<span class="lineno">  201 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderUnreachable -&gt; &quot;the provider could not be reached&quot;</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="istickedoff">CauseReplyBrokeOff -&gt; &quot;the reply broke off&quot;</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderError      -&gt; &quot;the provider returned an error&quot;</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">CauseUnusableResponse   -&gt; &quot;the model returned an unusable response&quot;</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">CauseImagesNotSupported -&gt; &quot;the model does not accept images&quot;</span>
+<span class="lineno">  206 </span><span class="spaces">  </span><span class="istickedoff">CauseInterrupted -&gt; &quot;the turn was cut off when Seal stopped&quot;</span>
+<span class="lineno">  207 </span><span class="spaces">  </span><span class="istickedoff">CauseOther _            -&gt; &quot;an internal error stopped the turn&quot;</span></span>
+<span class="lineno">  208 </span>
+<span class="lineno">  209 </span>-- | The cause line. Fixed strings only: an exception /type name/ is not a
+<span class="lineno">  210 </span>-- secret under constraint 1, whereas its message body can be.
+<span class="lineno">  211 </span>renderCause :: FailureCause -&gt; Text
+<span class="lineno">  212 </span><span class="decl"><span class="istickedoff">renderCause = \case</span>
+<span class="lineno">  213 </span><span class="spaces">  </span><span class="istickedoff">CauseUnicode            -&gt; &quot;UnicodeException&quot;</span>
+<span class="lineno">  214 </span><span class="spaces">  </span><span class="istickedoff">CauseNoSpace            -&gt; &quot;resource exhausted (No space left on device)&quot;</span>
+<span class="lineno">  215 </span><span class="spaces">  </span><span class="istickedoff">CauseTooManyFiles       -&gt; &quot;resource exhausted (Too many open files)&quot;</span>
+<span class="lineno">  216 </span><span class="spaces">  </span><span class="istickedoff">CauseTranscriptDead     -&gt; &quot;session transcript unavailable&quot;</span>
+<span class="lineno">  217 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderUnresolved -&gt; &quot;model provider could not be resolved&quot;</span>
+<span class="lineno">  218 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderRateLimited -&gt; <span class="nottickedoff">&quot;provider rate limit&quot;</span></span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderKeyRejected -&gt; &quot;provider key rejected&quot;</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderTimeout    -&gt; <span class="nottickedoff">&quot;provider timeout&quot;</span></span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderUnreachable -&gt; <span class="nottickedoff">&quot;provider unreachable&quot;</span></span>
+<span class="lineno">  222 </span><span class="spaces">  </span><span class="istickedoff">CauseReplyBrokeOff -&gt; <span class="nottickedoff">&quot;reply broke off&quot;</span></span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderError      -&gt; &quot;provider error&quot;</span>
+<span class="lineno">  224 </span><span class="spaces">  </span><span class="istickedoff">CauseUnusableResponse   -&gt; &quot;unusable model response&quot;</span>
+<span class="lineno">  225 </span><span class="spaces">  </span><span class="istickedoff">CauseImagesNotSupported -&gt; &quot;images not supported&quot;</span>
+<span class="lineno">  226 </span><span class="spaces">  </span><span class="istickedoff">CauseInterrupted -&gt; &quot;Seal stopped during the turn&quot;</span>
+<span class="lineno">  227 </span><span class="spaces">  </span><span class="istickedoff">CauseOther tn           -&gt; tn</span></span>
+<span class="lineno">  228 </span>
+<span class="lineno">  229 </span>-- | The full user-facing report: the web transcript entry and the CLI line.
+<span class="lineno">  230 </span>renderForUser :: TurnFailure -&gt; Text
+<span class="lineno">  231 </span><span class="decl"><span class="istickedoff">renderForUser f =</span>
+<span class="lineno">  232 </span><span class="spaces">  </span><span class="istickedoff">&quot;Turn failed \8212 &quot; &lt;&gt; tfHeadline f &lt;&gt; &quot;\n\n&quot;</span>
+<span class="lineno">  233 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; &quot;Cause: &quot; &lt;&gt; renderCause (tfCause f) &lt;&gt; &quot;\n&quot;</span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; &quot;Reference: &quot; &lt;&gt; tfRef f</span></span>
+<span class="lineno">  235 </span>
+<span class="lineno">  236 </span>-- | The chat-channel message (Telegram/Signal): headline + reference only.
+<span class="lineno">  237 </span>--
+<span class="lineno">  238 </span>-- This is the one surface that leaves the machine and cannot be un-sent, so it
+<span class="lineno">  239 </span>-- carries the least text. Requirement 6 asks only that a phone user learns the
+<span class="lineno">  240 </span>-- turn failed; it does not ask for the cause.
+<span class="lineno">  241 </span>renderForChat :: TurnFailure -&gt; Text
+<span class="lineno">  242 </span><span class="decl"><span class="istickedoff">renderForChat f =</span>
+<span class="lineno">  243 </span><span class="spaces">  </span><span class="istickedoff">&quot;Turn failed \8212 &quot; &lt;&gt; tfHeadline f &lt;&gt; &quot; (ref &quot; &lt;&gt; tfRef f &lt;&gt; &quot;)&quot;</span></span>
+<span class="lineno">  244 </span>
+<span class="lineno">  245 </span>-- | The operator-log line, joined to the full detail in @seal.log@ by 'tfRef'.
+<span class="lineno">  246 </span>renderForLog :: TurnFailure -&gt; Text
+<span class="lineno">  247 </span><span class="decl"><span class="istickedoff">renderForLog f =</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="istickedoff">&quot;turn failure: &quot; &lt;&gt; tfHeadline f</span>
+<span class="lineno">  249 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; &quot;; cause=&quot; &lt;&gt; renderCause (tfCause f)</span>
+<span class="lineno">  250 </span><span class="spaces">  </span><span class="istickedoff">&lt;&gt; &quot;; ref=&quot; &lt;&gt; tfRef f</span></span>
+<span class="lineno">  251 </span>
+<span class="lineno">  252 </span>-- | What the /model/ sees on the next turn: decision 1 accepts that it should
+<span class="lineno">  253 </span>-- know its own prior turn failed, so it does not repeat the same mistake.
+<span class="lineno">  254 </span>-- Deliberately terse and closed-vocabulary, so a context full of prior failures
+<span class="lineno">  255 </span>-- does not derail the next attempt.
+<span class="lineno">  256 </span>renderForModel :: TurnFailure -&gt; Message
+<span class="lineno">  257 </span><span class="decl"><span class="istickedoff">renderForModel f = Message Assistant [CbText text]</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  259 </span><span class="spaces">    </span><span class="istickedoff">text = &quot;A previous turn failed: &quot; &lt;&gt; tfHeadline f</span>
+<span class="lineno">  260 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot; (cause: &quot; &lt;&gt; renderCause (tfCause f)</span>
+<span class="lineno">  261 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; &quot;, ref &quot; &lt;&gt; tfRef f &lt;&gt; &quot;)&quot;</span></span>
+<span class="lineno">  262 </span>
+<span class="lineno">  263 </span>-- | The wire tag for a cause. Lowercase kebab-case, matching the repo's
+<span class="lineno">  264 </span>-- existing event vocabulary (@harness-status@, @reply-delivered@).
+<span class="lineno">  265 </span>causeWire :: FailureCause -&gt; Text
+<span class="lineno">  266 </span><span class="decl"><span class="istickedoff">causeWire = \case</span>
+<span class="lineno">  267 </span><span class="spaces">  </span><span class="istickedoff">CauseUnicode            -&gt; &quot;unicode&quot;</span>
+<span class="lineno">  268 </span><span class="spaces">  </span><span class="istickedoff">CauseNoSpace            -&gt; &quot;no-space&quot;</span>
+<span class="lineno">  269 </span><span class="spaces">  </span><span class="istickedoff">CauseTooManyFiles       -&gt; &quot;too-many-files&quot;</span>
+<span class="lineno">  270 </span><span class="spaces">  </span><span class="istickedoff">CauseTranscriptDead     -&gt; &quot;transcript-dead&quot;</span>
+<span class="lineno">  271 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderUnresolved -&gt; &quot;provider-unresolved&quot;</span>
+<span class="lineno">  272 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderRateLimited -&gt; &quot;provider-rate-limited&quot;</span>
+<span class="lineno">  273 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderKeyRejected -&gt; &quot;provider-key-rejected&quot;</span>
+<span class="lineno">  274 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderTimeout    -&gt; &quot;provider-timeout&quot;</span>
+<span class="lineno">  275 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderUnreachable -&gt; &quot;provider-unreachable&quot;</span>
+<span class="lineno">  276 </span><span class="spaces">  </span><span class="istickedoff">CauseReplyBrokeOff -&gt; &quot;reply-broke-off&quot;</span>
+<span class="lineno">  277 </span><span class="spaces">  </span><span class="istickedoff">CauseProviderError      -&gt; &quot;provider-error&quot;</span>
+<span class="lineno">  278 </span><span class="spaces">  </span><span class="istickedoff">CauseUnusableResponse   -&gt; &quot;unusable-response&quot;</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">CauseImagesNotSupported -&gt; &quot;images-not-supported&quot;</span>
+<span class="lineno">  280 </span><span class="spaces">  </span><span class="istickedoff">CauseInterrupted -&gt; &quot;interrupted&quot;</span>
+<span class="lineno">  281 </span><span class="spaces">  </span><span class="istickedoff">CauseOther tn           -&gt; &quot;other:&quot; &lt;&gt; tn</span></span>
+<span class="lineno">  282 </span>
+<span class="lineno">  283 </span>-- | Parse a wire tag. An /unknown/ tag degrades to 'CauseOther' carrying the
+<span class="lineno">  284 </span>-- raw string rather than failing: this entry type is tag-filtered and will
+<span class="lineno">  285 </span>-- outlive several deploys, so it must be forward-compatible for free.
+<span class="lineno">  286 </span>parseCause :: Text -&gt; FailureCause
+<span class="lineno">  287 </span><span class="decl"><span class="istickedoff">parseCause t = case t of</span>
+<span class="lineno">  288 </span><span class="spaces">  </span><span class="istickedoff">&quot;unicode&quot;             -&gt; <span class="nottickedoff">CauseUnicode</span></span>
+<span class="lineno">  289 </span><span class="spaces">  </span><span class="istickedoff">&quot;no-space&quot;            -&gt; <span class="nottickedoff">CauseNoSpace</span></span>
+<span class="lineno">  290 </span><span class="spaces">  </span><span class="istickedoff">&quot;too-many-files&quot;      -&gt; <span class="nottickedoff">CauseTooManyFiles</span></span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">&quot;transcript-dead&quot;     -&gt; <span class="nottickedoff">CauseTranscriptDead</span></span>
+<span class="lineno">  292 </span><span class="spaces">  </span><span class="istickedoff">&quot;provider-unresolved&quot; -&gt; <span class="nottickedoff">CauseProviderUnresolved</span></span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="istickedoff">&quot;provider-rate-limited&quot; -&gt; <span class="nottickedoff">CauseProviderRateLimited</span></span>
+<span class="lineno">  294 </span><span class="spaces">  </span><span class="istickedoff">&quot;provider-key-rejected&quot; -&gt; CauseProviderKeyRejected</span>
+<span class="lineno">  295 </span><span class="spaces">  </span><span class="istickedoff">&quot;provider-timeout&quot;    -&gt; <span class="nottickedoff">CauseProviderTimeout</span></span>
+<span class="lineno">  296 </span><span class="spaces">  </span><span class="istickedoff">&quot;provider-unreachable&quot; -&gt; <span class="nottickedoff">CauseProviderUnreachable</span></span>
+<span class="lineno">  297 </span><span class="spaces">  </span><span class="istickedoff">&quot;reply-broke-off&quot; -&gt; CauseReplyBrokeOff</span>
+<span class="lineno">  298 </span><span class="spaces">  </span><span class="istickedoff">&quot;provider-error&quot;      -&gt; <span class="nottickedoff">CauseProviderError</span></span>
+<span class="lineno">  299 </span><span class="spaces">  </span><span class="istickedoff">&quot;unusable-response&quot;   -&gt; <span class="nottickedoff">CauseUnusableResponse</span></span>
+<span class="lineno">  300 </span><span class="spaces">  </span><span class="istickedoff">&quot;images-not-supported&quot; -&gt; <span class="nottickedoff">CauseImagesNotSupported</span></span>
+<span class="lineno">  301 </span><span class="spaces">  </span><span class="istickedoff">&quot;interrupted&quot; -&gt; CauseInterrupted</span>
+<span class="lineno">  302 </span><span class="spaces">  </span><span class="istickedoff">other                 -&gt; maybe (CauseOther other) CauseOther (T.stripPrefix &quot;other:&quot; other)</span></span>
+<span class="lineno">  303 </span>
+<span class="lineno">  304 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON TurnFailure</span></span></span></span></span></span></span></span> where
+<span class="lineno">  305 </span>  <span class="decl"><span class="istickedoff">toJSON f = object</span>
+<span class="lineno">  306 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;headline&quot; .= tfHeadline f</span>
+<span class="lineno">  307 </span><span class="spaces">    </span><span class="istickedoff">, &quot;cause&quot;    .= causeWire (tfCause f)</span>
+<span class="lineno">  308 </span><span class="spaces">    </span><span class="istickedoff">, &quot;ref&quot;      .= tfRef f</span>
+<span class="lineno">  309 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">  310 </span>
+<span class="lineno">  311 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON TurnFailure</span></span></span></span> where
+<span class="lineno">  312 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;TurnFailure&quot;</span> $ \o -&gt;</span>
+<span class="lineno">  313 </span><span class="spaces">    </span><span class="istickedoff">TurnFailure</span>
+<span class="lineno">  314 </span><span class="spaces">      </span><span class="istickedoff">&lt;$&gt; o .: &quot;headline&quot;</span>
+<span class="lineno">  315 </span><span class="spaces">      </span><span class="istickedoff">&lt;*&gt; (parseCause &lt;$&gt; o .: &quot;cause&quot;)</span>
+<span class="lineno">  316 </span><span class="spaces">      </span><span class="istickedoff">&lt;*&gt; o .: &quot;ref&quot;</span></span>
+
+</pre>
+</body>
+</html>

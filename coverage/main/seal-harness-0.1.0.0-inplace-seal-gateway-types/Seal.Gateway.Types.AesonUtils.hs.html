@@ -1,0 +1,94 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE FlexibleContexts #-}
+<span class="lineno">    2 </span>-- | Aeson encoding helpers shared across Seal's JSON serializations.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- The @stripPrefix*@ family below handles Seal's record-field convention:
+<span class="lineno">    5 </span>-- fields use a leading-lowercase prefix (@teId@, @crModel@, @cbInputSchema@,
+<span class="lineno">    6 </span>-- @msgRole@, @uInput@, …), so the helpers drop the leading run of lowercase
+<span class="lineno">    7 </span>-- letters (the lens prefix) and lowercase the first remaining char, yielding
+<span class="lineno">    8 </span>-- @id@, @model@, @inputSchema@, @role@, @input@, … — matching the camelCase
+<span class="lineno">    9 </span>-- keys the hand-written @EntryRecord@ / @EnvelopeDelta@ / @SessionMeta@
+<span class="lineno">   10 </span>-- instances already use.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- Canonical home; 'Seal.Util.AesonUtils' in the server re-exports from
+<span class="lineno">   13 </span>-- here.
+<span class="lineno">   14 </span>module Seal.Gateway.Types.AesonUtils
+<span class="lineno">   15 </span>  ( -- * Strip-leading-lowercase-prefix helpers (Seal's convention)
+<span class="lineno">   16 </span>    stripPrefixToJSON
+<span class="lineno">   17 </span>  , stripPrefixParseJSON
+<span class="lineno">   18 </span>  , stripPrefixOptions
+<span class="lineno">   19 </span>  , stripLensPrefixCamel
+<span class="lineno">   20 </span>  ) where
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>import Data.Aeson
+<span class="lineno">   23 </span>import Data.Aeson.Types
+<span class="lineno">   24 </span>import Data.Char
+<span class="lineno">   25 </span>import GHC.Generics
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   28 </span>-- Strip-leading-lowercase-prefix helpers (Seal's convention)
+<span class="lineno">   29 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   30 </span>
+<span class="lineno">   31 </span>-- | Generic 'ToJSON' using 'stripPrefixOptions' — strips the leading run
+<span class="lineno">   32 </span>-- of lowercase letters (the lens prefix) from each record field and
+<span class="lineno">   33 </span>-- lowercases the first remaining char, keeping camelCase for the rest.
+<span class="lineno">   34 </span>--   @teId → id@, @crMaxTokens → maxTokens@, @cbInputSchema → inputSchema@,
+<span class="lineno">   35 </span>--   @msgRole → role@, @uInput → input@.
+<span class="lineno">   36 </span>stripPrefixToJSON
+<span class="lineno">   37 </span>  :: (Generic a, GToJSON Zero (Rep a)) =&gt; a -&gt; Value
+<span class="lineno">   38 </span><span class="decl"><span class="istickedoff">stripPrefixToJSON = genericToJSON stripPrefixOptions</span></span>
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>-- | Generic 'FromJSON' using 'stripPrefixOptions'. See 'stripPrefixToJSON'.
+<span class="lineno">   41 </span>stripPrefixParseJSON
+<span class="lineno">   42 </span>  :: (Generic a, GFromJSON Zero (Rep a)) =&gt; Value -&gt; Parser a
+<span class="lineno">   43 </span><span class="decl"><span class="istickedoff">stripPrefixParseJSON = genericParseJSON stripPrefixOptions</span></span>
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>-- | 'Options' that strip the leading lowercase lens prefix from record
+<span class="lineno">   46 </span>-- field names (camelCase preserved). Constructor tags are left as-is
+<span class="lineno">   47 </span>-- (Seal's enums encode as bare tags like @&quot;User&quot;@ / @&quot;Request&quot;@).
+<span class="lineno">   48 </span>stripPrefixOptions :: Options
+<span class="lineno">   49 </span><span class="decl"><span class="istickedoff">stripPrefixOptions = defaultOptions { fieldLabelModifier = stripLensPrefixCamel }</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>-- | Drop the leading run of lowercase letters, then lowercase the first
+<span class="lineno">   52 </span>-- remaining character. Examples:
+<span class="lineno">   53 </span>--
+<span class="lineno">   54 </span>--   * @teId       → id@
+<span class="lineno">   55 </span>--   * @teTimestamp → timestamp@
+<span class="lineno">   56 </span>--   * @crMaxTokens → maxTokens@
+<span class="lineno">   57 </span>--   * @cbInputSchema → inputSchema@
+<span class="lineno">   58 </span>--   * @cbForId    → forId@
+<span class="lineno">   59 </span>--   * @msgRole    → role@
+<span class="lineno">   60 </span>--   * @uInput     → input@
+<span class="lineno">   61 </span>--   * @tdName     → name@
+<span class="lineno">   62 </span>--   * @rsContent  → content@
+<span class="lineno">   63 </span>--
+<span class="lineno">   64 </span>-- Field names with no leading lowercase run (e.g. already-@lowerCamel@
+<span class="lineno">   65 </span>-- keys produced by hand-written instances) are returned unchanged except
+<span class="lineno">   66 </span>-- for the (no-op) first-char lowercasing.
+<span class="lineno">   67 </span>stripLensPrefixCamel :: String -&gt; String
+<span class="lineno">   68 </span><span class="decl"><span class="istickedoff">stripLensPrefixCamel fieldName =</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">case dropWhile isLower fieldName of</span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">&quot;&quot;           -&gt; <span class="nottickedoff">fieldName</span></span>
+<span class="lineno">   71 </span><span class="spaces">    </span><span class="istickedoff">firstUpper:rest -&gt; toLower firstUpper : rest</span></span>
+
+</pre>
+</body>
+</html>
