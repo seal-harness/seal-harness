@@ -58,6 +58,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
 import Control.Exception (SomeException, catch)
 import Control.Monad (when, unless, filterM, forM_)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Aeson (Value, object, (.=))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -89,6 +90,22 @@ data Subscriber = Subscriber
     -- ^ Send one event, with its session's event number when it belongs
     -- to a session.
   , subClose      :: IO ()
+    -- ^ Close the peer's socket. Idempotent: the first call closes, later
+    -- ones do nothing — a second close frame on a socket already closed is
+    -- the browser's "Close received after close".
+  , subStrikes    :: IORef Int
+    -- ^ Consecutive sends that missed 'sendTimeoutMicros'. A single miss is
+    -- a slow peer, not a dead one (see 'deliverTo'); only this many in a
+    -- row is taken as death.
+  , subShut       :: IORef Bool
+    -- ^ Set once the socket has been closed. 'subSend' becomes a no-op, so
+    -- a fan-out racing the close cannot emit a data frame afterwards —
+    -- the browser's "Data frame received after close".
+  , subLock       :: MVar ()
+    -- ^ Serializes this subscriber's sends against its close. The
+    -- check-then-write in 'subSend' and the close in 'subClose' are atomic
+    -- under it, so a frame can never be written to a socket after its close
+    -- frame, however many fan-outs are in flight.
   }
 
 -- | The in-process broker. STM-backed: a 'TVar' of subscribers + a global
@@ -347,10 +364,35 @@ subscribe broker session sendfn = subscribeSeq broker session (const sendfn)
 subscribeSeq :: StreamBroker -> SessionId -> (Maybe Int -> BrokerEvent -> IO ()) -> IO () -> IO (TVar SessionId)
 subscribeSeq broker session sendfn closefn = do
   ref <- newTVarIO session
+  strikes <- newIORef 0
+  shut <- newIORef False
+  sendLock <- newMVar ()
+  -- Close exactly once, and make every later send a no-op. 'fanOut' can run
+  -- from several threads at once (turn threads, HTTP request threads, a new
+  -- connection's handler), so two of them can decide the same subscriber is
+  -- dead in the same window. Without this guard both would call 'subClose'
+  -- (two close frames -> "Close received after close") and a third fan-out
+  -- that started earlier could still write a data frame onto the closed
+  -- socket ("Data frame received after close"). 'sendLock' makes the
+  -- check-then-write atomic, so the check cannot go stale between deciding
+  -- to send and writing.
+  let closeOnce = withMVar sendLock $ \_ -> do
+        alreadyShut <- atomicModifyIORef' shut (True,)
+        unless alreadyShut closefn
+      guardedSend mSeq ev = do
+        -- The write happens under the lock, so the "not shut" decision cannot
+        -- go stale before the frame is written. A blocking write therefore
+        -- delays a concurrent close, but only by one send timeout: 'fanOut'
+        -- bounds 'subSend' with 'timeout', and 'withMVar' releases the lock
+        -- when that exception lands. 'closefn' never calls back into
+        -- 'subSend', so there is no reentrancy to deadlock on.
+        withMVar sendLock $ \_ -> do
+          isShut <- readIORef shut
+          unless isShut (sendfn mSeq ev)
   atomically $ do
     subs <- readTVar (sbSubs broker)
     when (length subs < sbCap broker) $
-      writeTVar (sbSubs broker) (subs <> [Subscriber ref sendfn closefn])
+      writeTVar (sbSubs broker) (subs <> [Subscriber ref guardedSend closeOnce strikes shut sendLock])
   pure ref
 
 -- | Remove a subscriber by identity (the 'TVar SessionId' that 'subscribe'
@@ -468,18 +510,43 @@ fanOut broker mSeq event = do
              -- Without this timeout the *caller* blocks — and callers include
              -- HTTP request handlers that broadcast synchronously (e.g.
              -- handleTabNew -> triggerBroadcast), so a stuck WS would hang
-             -- POST /api/tabs/new forever. A timed-out send is treated as a
-             -- dead subscriber (pruned + closed, so the client reconnects).
+             -- POST /api/tabs/new forever.
+             --
+             -- A timed-out send is NOT proof the peer is gone. It means the
+             -- peer (or the socket's write lock) took longer than
+             -- 'sendTimeoutMicros' this once — a busy tab, a large frame, a
+             -- lock convoy with the ping thread. Treating a single miss as
+             -- death and closing the socket is what made a healthy browser
+             -- reconnect every ~3s: the client cannot tell "slow" from
+             -- "evicted", so it reconnects, the new connection broadcasts a
+             -- lists snapshot, that fan-out times out too, and the socket is
+             -- closed again. Only 'maxSendStrikes' consecutive misses count.
+             --
+             -- A send that RAISES is different: the socket is genuinely gone,
+             -- so that still prunes and closes (the 'catch' below). An
+             -- abandoned tab is also reaped client-side by the silence
+             -- watchdog, so nothing waits on the server to notice.
              sent <- timeout sendTimeoutMicros (subSend s mSeq ev)
-             pure (case sent of
-                     Just () -> True
-                     Nothing -> False)
+             case sent of
+               Just () -> do
+                 writeIORef (subStrikes s) 0
+                 pure True
+               Nothing -> do
+                 n <- atomicModifyIORef' (subStrikes s) (\n -> (n + 1, n + 1))
+                 pure (n < maxSendStrikes)
            else pure True)
         `catch` \(_e :: SomeException) -> pure False
     -- 2 seconds: generous for a healthy client, short enough that a single
     -- stuck subscriber cannot stall a request thread for long.
     sendTimeoutMicros :: Int
     sendTimeoutMicros = 2_000_000
+    -- How many sends in a row may time out before the subscriber is treated
+    -- as dead. Three is ~6s of the peer refusing to accept a frame: long
+    -- enough that a burst of concurrent fan-outs cannot evict a slow-but-
+    -- healthy tab, short enough that a truly wedged socket does not keep a
+    -- slot forever.
+    maxSendStrikes :: Int
+    maxSendStrikes = 3
     -- All-subscriber events vs session-filtered events.
     -- BeActivity is ALL-subscriber: the sidebar renders tab status for
     -- EVERY open tab, so a turn on a channel-originated session (e.g.

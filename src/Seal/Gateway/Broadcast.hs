@@ -16,6 +16,7 @@
 -- can be layered in here without changing the call sites.
 module Seal.Gateway.Broadcast
   ( broadcastListsSnapshot
+  , sendListsSnapshotTo
   , broadcastHarnessStatus
   , broadcastReplyDelivered
   , broadcastTurnFailure
@@ -54,6 +55,7 @@ import Data.Text qualified as T
 import Data.Time (getCurrentTime)
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Network.WebSockets (Connection, sendTextData)
 
 import Seal.Transcript.TurnFailure (TurnFailure (..))
 import Control.Exception (SomeException, catch, onException)
@@ -83,11 +85,13 @@ import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Handles.Tab (TabKind)
 
 -- | Build the WS @lists@ envelope (@{"type": "lists", ...}@) from the
--- current state and push it to every WS subscriber via 'broadcastLists'.
+-- current state. The callers choose where it goes: 'broadcastListsSnapshot'
+-- fans it out to every subscriber, 'sendListsSnapshotTo' gives it to one.
+--
 -- Includes the broker's current thinking-session set so a freshly-connected
 -- web client hydrates its sidebar (mid-turn tabs show Thinking immediately).
-broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
-broadcastListsSnapshot broker tabsH paths = do
+buildListsEnvelope :: StreamBroker -> TabsHandle -> SealPaths -> IO A.Value
+buildListsEnvelope broker tabsH paths = do
   thinkingSids <- thinkingSessions broker
   workingSids <- workingSessions broker
   needsYouSids <- needsYouSessions broker
@@ -98,8 +102,28 @@ broadcastListsSnapshot broker tabsH paths = do
   let snapObj = case A.toJSON snap of
         A.Object o -> o
         other      -> KeyMap.singleton (Key.fromText "snapshot") other
-      envelope = A.Object (KeyMap.insert (Key.fromText "type") (A.String "lists") snapObj)
+  pure (A.Object (KeyMap.insert (Key.fromText "type") (A.String "lists") snapObj))
+
+broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
+broadcastListsSnapshot broker tabsH paths = do
+  envelope <- buildListsEnvelope broker tabsH paths
   broadcastLists broker envelope
+
+-- | The @lists@ snapshot for ONE newly-connected client, sent as a plain
+-- frame rather than fanned out to every subscriber.
+--
+-- A connection used to call 'broadcastListsSnapshot' on startup, which made
+-- every other subscriber pay for it: a new tab meant an all-subscriber
+-- fan-out, from that connection's own handler thread, on the same socket
+-- write lock the eviction path uses. When that fan-out timed out, the
+-- timeout was read as death and the socket was closed — so the snapshot was
+-- both the trigger for the storm and the thing that evicted a healthy
+-- client. Sending it to the one connection that needs it removes the
+-- per-connect cost entirely.
+sendListsSnapshotTo :: Connection -> StreamBroker -> TabsHandle -> SealPaths -> IO ()
+sendListsSnapshotTo conn broker tabsH paths = do
+  envelope <- buildListsEnvelope broker tabsH paths
+  sendTextData conn (A.encode envelope)
 
 -- | Idempotently give @sid@ a tab, and tell every open page about it.
 --

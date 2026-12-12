@@ -6,7 +6,7 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (catch, IOException)
 import System.Timeout (timeout)
 import Data.Aeson (object, (.=))
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Aeson qualified as A
 import Data.ByteString.Lazy qualified as BL
 import Data.Text qualified as T
@@ -156,6 +156,35 @@ spec = describe "Seal.Gateway.Stream" $ do
     -- client's close.
     gone <- waitForSubscribers broker 0 100
     gone `shouldBe` True
+
+  -- Regression: a new connection used to call 'broadcastListsSnapshot',
+  -- which fanned the snapshot out to EVERY subscriber. That made connecting
+  -- cost every other client a frame, from the new connection's own handler
+  -- thread — and when that fan-out hit the 2s send timeout, the timeout was
+  -- read as death, so the server closed the socket that had just connected.
+  -- The client reconnected, the new connection broadcast again, and the
+  -- gateway spent its life evicting healthy browsers (46 connections and 48
+  -- prunes in 138s on the live box). The snapshot must go to the new
+  -- connection only.
+  it "a new connection's snapshot does not fan out to existing subscribers" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+    -- An already-open tab, standing in for the other browser window.
+    seen <- newIORef (0 :: Int)
+    sid <- either (fail . T.unpack) pure (mkSessionId "watcher")
+    _ <- subscribe broker sid (\_e -> modifyIORef' seen (+ 1)) (pure ())
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      -- The new connection still gets its own snapshot ...
+      lists <- receiveData conn :: IO BL.ByteString
+      case A.decode lists :: Maybe A.Value of
+        Just v -> jsonField "type" v `shouldBe` Just (A.String "lists")
+        Nothing -> expectationFailure "the initial snapshot was not JSON"
+      -- ... and the existing subscriber was not made to pay for it.
+      threadDelay 100000
+      n <- readIORef seen
+      n `shouldBe` 0
 
   it "broadcastLists delivers to a connected client" $ do
     broker <- newStreamBroker 10
