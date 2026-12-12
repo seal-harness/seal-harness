@@ -75,7 +75,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Vector qualified as V
-import Data.Char (isDigit)
+import Data.Char (isControl, isDigit)
 import Data.Text qualified as T
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import System.IO (hPutStrLn, stderr)
@@ -1855,7 +1855,11 @@ prepareAttachments cfg chan mgr apiBase sid replyTo attachments = do
       _ -> do
         eBytes <- ccFetchAttachment chan replyTo a
         case eBytes of
-          Left _ -> pure (Left (fetchFailedText (attachmentName a)))
+          -- The transport's own words are appended. Without them every
+          -- failure reads "could not retrieve", and the actual reason (a
+          -- stale attachment id, an account mismatch, a malformed reply) is
+          -- unavailable to whoever has to fix it.
+          Left e -> pure (Left (fetchFailedText (attachmentName a) e))
           Right bytes
             | BS.length bytes > maxBytes ->
                 pure (Left (tooLargeText (attachmentName a) (alwMaxFileMb limits)))
@@ -1907,8 +1911,21 @@ tooLargeText :: Text -> Int -> Text
 tooLargeText name mb = "not delivered: " <> name <> " is larger than the "
   <> tshow mb <> " MB limit."
 
-fetchFailedText :: Text -> Text
-fetchFailedText name = "not delivered: could not retrieve " <> name <> " from Signal."
+fetchFailedText :: Text -> Text -> Text
+fetchFailedText name reason = "not delivered: could not retrieve " <> name
+  <> " from Signal (" <> boundedReason reason <> ")."
+
+-- | A transport error, made safe to put in a chat message.
+--
+-- The text comes from a subprocess (signal-cli's own error message), so it is
+-- remote-controlled: control characters are dropped so it cannot carry an
+-- escape sequence to a client, whitespace is collapsed to one line, and it is
+-- capped so a pathological reply cannot flood the conversation.
+boundedReason :: Text -> Text
+boundedReason t =
+  let flat = T.unwords (T.words (T.filter (not . isControl) t))
+  in if T.null flat then "no reason given"
+     else if T.length flat > 200 then T.take 200 flat <> "\8230" else flat
 
 uploadFailedText :: Text -> Text -> Text
 uploadFailedText name e = "not delivered: the gateway refused " <> name <> ": " <> e

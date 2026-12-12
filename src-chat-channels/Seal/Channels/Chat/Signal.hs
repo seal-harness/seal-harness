@@ -17,6 +17,7 @@ module Seal.Channels.Chat.Signal
   , chunkMessage
   , parseSignalEnvelope
   , maxParsedAttachments
+  , extractAttachmentData
   ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -468,6 +469,12 @@ signalGetAttachmentFrame account aid target =
     ]
 
 -- | The base64 payload of a @getAttachment@ response: @result.data@.
+--
+-- A JSON-RPC @error@ reply reports signal-cli's own @error.message@ rather
+-- than "no result object". That distinction is the whole diagnosis: signal-cli
+-- answers -32602 "Method requires valid account parameter" when the account is
+-- wrong and "Could not find attachment with ID" when the id is stale, and
+-- collapsing both into one string makes a failure unactionable.
 extractAttachmentData :: Value -> Either Text Text
 extractAttachmentData v =
   case v of
@@ -475,8 +482,14 @@ extractAttachmentData v =
       Just (A.Object ro) -> case KeyMap.lookup (Key.fromString "data") ro of
         Just (A.String t) -> Right t
         _ -> Left "getAttachment response has no result.data"
-      _ -> Left "getAttachment response has no result object"
+      _ -> Left (rpcError o)
     _ -> Left "getAttachment response is not an object"
+  where
+    rpcError o = case KeyMap.lookup (Key.fromString "error") o of
+      Just (A.Object eo) -> case KeyMap.lookup (Key.fromString "message") eo of
+        Just (A.String m) -> "getAttachment failed: " <> m
+        _ -> "getAttachment failed with an error"
+      _ -> "getAttachment response has no result object"
 
 -- | Unwrap a raw envelope or a JSON-RPC-wrapped message.
 unwrapEnvelope :: Value -> Either Text Value
@@ -637,6 +650,29 @@ instance ChatChannel SignalChatChannel where
   -- moves the remainder to an attachment, so a code-point count undercounts
   -- multi-byte text by up to 4x.
   ccChunkUnit _ = ChunkUtf8Bytes
+
+  -- Fetch one attachment's bytes through the transport.
+  --
+  -- The target is the message's own reply target, NOT 'sccLastSender': a fetch
+  -- takes seconds, and a second sender admitted meanwhile must not change
+  -- where this message's bytes (or its refusal) are addressed. @rmReplyTo@ is
+  -- either a peer number or @group:\<id>@, the same shape 'signalSendFrame'
+  -- already parses.
+  ccFetchAttachment ch replyTo a =
+    sctGetAttachment (sccTransport ch) (raId a) (attachmentTarget replyTo)
+
+  -- Channel-authored lines (refusals, "not attached") go to an explicit
+  -- target for the same reason. This is what stops a refusal for one
+  -- conversation being delivered to another.
+  ccSendTo ch target t =
+    mapM_ (\chunk -> sctSend (sccTransport ch) target chunk)
+          (chunkMessage (sccChunkLimit ch) t)
+
+-- | Which @getAttachment@ parameter a Signal reply target selects.
+attachmentTarget :: Text -> SignalAttachmentTarget
+attachmentTarget replyTo = case T.stripPrefix "group:" replyTo of
+  Just gid -> AttToGroup gid
+  Nothing  -> AttToRecipient replyTo
 
 -- | Send one chunk verbatim to the last sender.
 sendRaw :: SignalChatChannel -> Text -> IO ()

@@ -22,7 +22,7 @@ import System.Environment (lookupEnv, setEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Timeout (timeout)
-import Test.Hspec (Spec, describe, expectationFailure, it, pendingWith, shouldBe, shouldSatisfy)
+import Test.Hspec (Spec, describe, expectationFailure, it, pendingWith, shouldBe, shouldReturn, shouldSatisfy)
 
 import Seal.Channels.Chat.Class (ChatChannel (..))
 import Seal.Channels.Chat.Loop
@@ -44,6 +44,8 @@ import Seal.Channels.Chat.Signal
   , chunkMessage
   , parseSignalEnvelope
   , maxParsedAttachments
+  , SignalAttachmentTarget (..)
+  , extractAttachmentData
   )
 import Seal.Channels.Chat.Types
   ( InboundMessage (..)
@@ -106,6 +108,24 @@ mkMsg sender peer body = ReceivedMessage
   , rmCallbackMessageId = Nothing
   , rmAttachments = []
   }
+
+-- | Build a 'TQueue' pre-seeded with one message, and a receive action that
+-- drains it then reports an empty inbox. Sharing the queue is what makes the
+-- message arrive once: a receive that rebuilt its own queue would yield the
+-- same message forever and starve the test.
+seedQueue :: [ReceivedMessage] -> IO (IO (Either T.Text ReceivedMessage))
+seedQueue msgs = do
+  q <- newTQueueIO
+  mapM_ (atomically . writeTQueue q) msgs
+  pure $ do
+    m <- atomically (tryReadTQueue q)
+    pure (maybe (Left "inbox empty") Right m)
+
+-- | A bare attachment for wiring tests.
+attachmentFor :: T.Text -> ReceivedAttachment
+attachmentFor aid = ReceivedAttachment
+  { raId = aid, raFileName = Just "x.png", raContentType = Just "image/png"
+  , raSize = Nothing, raCaption = Nothing }
 
 -- | A smart-constructed sender identity.
 uidOf :: T.Text -> UserId
@@ -525,6 +545,99 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
               -- The fix: no send began while another was in flight. Under the
               -- bug this is ["OVERLAP", "OVERLAP"] - the chunks racing.
               filter (== "OVERLAP") entries `shouldBe` []
+
+  -- A signal-cli error must survive as its own message. Collapsing it into
+  -- "no result object" is what made the first real failure unactionable.
+  describe "getAttachment error reporting" $ do
+    it "surfaces signal-cli's error message" $ do
+      recvOnce <- seedQueue [mkMsg (Just "+15550000001") "+15550000001" "photo"]
+      let transport = SignalChatTransport
+            { sctReceive = recvOnce
+            , sctSend = \_ _ -> pure ()
+            , sctSendWithId = \_ _ -> pure (Just "1")
+            , sctEditMessage = \_ _ _ -> pure True
+            , sctGetAttachment = \_ _ -> pure (Left "getAttachment failed: Could not find attachment with ID: abc")
+            , sctClose = pure ()
+            }
+      withSignalChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        r <- ccFetchAttachment ch "+15550000001" (attachmentFor "abc")
+        r `shouldBe` Left "getAttachment failed: Could not find attachment with ID: abc"
+
+    it "decodes a JSON-RPC error reply into its message, not 'no result object'" $ do
+      -- extractAttachmentData is pure; the transport's failure path uses it.
+      -- A -32602 account error must read as such.
+      let reply = A.object [ "jsonrpc" A..= ("2.0" :: T.Text)
+                           , "error" A..= A.object
+                               [ "code" A..= (-32602 :: Int)
+                               , "message" A..= ("Method requires valid account parameter" :: T.Text) ]
+                           , "id" A..= (1 :: Int) ]
+      extractAttachmentData reply
+        `shouldBe` Left "getAttachment failed: Method requires valid account parameter"
+
+    it "decodes result.data on success" $ do
+      let reply = A.object [ "jsonrpc" A..= ("2.0" :: T.Text)
+                           , "result" A..= A.object [ "data" A..= ("aGk=" :: T.Text) ]
+                           , "id" A..= (1 :: Int) ]
+      extractAttachmentData reply `shouldBe` Right "aGk="
+
+  -- The transport seam is wired to the channel. This is the defect that let
+  -- a real deployment answer "could not retrieve" for every photo: the
+  -- transport implemented 'sctGetAttachment' but 'SignalChatChannel' never
+  -- overrode 'ccFetchAttachment', so the class default ("attachments are not
+  -- supported") was used and the transport was never called.
+  describe "attachment transport wiring" $ do
+    it "fetches through the transport, not the class default" $ do
+      fetched <- newIORef ([] :: [(T.Text, SignalAttachmentTarget)])
+      recvOnce <- seedQueue [mkMsg (Just "+15550000001") "+15550000001" "photo"]
+      let transportOf f = SignalChatTransport
+            { sctReceive = recvOnce
+            , sctSend = \_ _ -> pure ()
+            , sctSendWithId = \_ _ -> pure (Just "1")
+            , sctEditMessage = \_ _ _ -> pure True
+            , sctGetAttachment = f
+            , sctClose = pure ()
+            }
+      withSignalChatChannel AllowAll 1000 testBackoff
+        (transportOf (\aid t -> modifyIORef' fetched ((aid, t) :) >> pure (Right "BYTES")))
+        $ \ch -> do
+          r <- ccFetchAttachment ch "+15550000001" (attachmentFor "att-1")
+          r `shouldBe` Right "BYTES"
+          readIORef fetched `shouldReturn` [("att-1", AttToRecipient "+15550000001")]
+
+    it "maps a group reply target to the groupId parameter" $ do
+      fetched <- newIORef ([] :: [(T.Text, SignalAttachmentTarget)])
+      recvOnce <- seedQueue [mkMsg (Just "+15550000001") "+15550000001" "photo"]
+      let transport = SignalChatTransport
+            { sctReceive = recvOnce
+            , sctSend = \_ _ -> pure ()
+            , sctSendWithId = \_ _ -> pure (Just "1")
+            , sctEditMessage = \_ _ _ -> pure True
+            , sctGetAttachment = \aid t -> modifyIORef' fetched ((aid, t) :) >> pure (Right "B")
+            , sctClose = pure ()
+            }
+      withSignalChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        _ <- ccFetchAttachment ch "group:abc123" (attachmentFor "att-1")
+        readIORef fetched `shouldReturn` [("att-1", AttToGroup "abc123")]
+
+    it "sends channel-authored lines to the explicit target, not the last sender" $ do
+      -- 'ccSendTo' must not read 'sccLastSender': that is how a refusal for
+      -- one conversation could be delivered to another.
+      targets <- newIORef ([] :: [T.Text])
+      recvOnce <- seedQueue [mkMsg (Just "+15550000009") "+15550000009" "seed"]
+      let transport = SignalChatTransport
+            { sctReceive = recvOnce
+            , sctSend = \r _ -> modifyIORef' targets (r :)
+            , sctSendWithId = \_ _ -> pure (Just "1")
+            , sctEditMessage = \_ _ _ -> pure True
+            , sctGetAttachment = \_ _ -> pure (Left "unused")
+            , sctClose = pure ()
+            }
+      withSignalChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        -- Let the reader admit the seed so sccLastSender is set.
+        _ <- ccReceive ch
+        waitForSeed
+        ccSendTo ch "+15550000001" "a refusal"
+        readIORef targets `shouldReturn` ["+15550000001"]
 
   -- Inbound attachments (docs/superpowers/specs/2026-12-09-signal-inbound-attachments-design.md).
   describe "inbound attachments" $ do
