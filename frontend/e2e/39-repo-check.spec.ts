@@ -11,7 +11,7 @@ async function addTokenRepo(page: Page, owner: string, name: string, token: stri
   await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
   await page.getByLabel('Owner').fill(owner)
   await page.getByLabel('Repository', { exact: true }).fill(name)
-  await page.getByRole('radio', { name: /Access token/ }).check()
+  await page.getByRole('radio', { name: /Personal Access Token/ }).check()
   await page.getByLabel('Access token', { exact: true }).fill(token)
   await settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true }).click()
   return list.getByRole('button', { name: new RegExp(name) })

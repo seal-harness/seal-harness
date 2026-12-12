@@ -11,8 +11,8 @@ import { createSelection } from './selection'
 import { secretNameProblem } from './secrets'
 
 export const SIGN_IN: Record<RepoSignIn, { label: string; about: string }> = {
+  pat: { label: 'Personal Access Token', about: 'A token from your GitHub account' },
   deploy_key: { label: 'Deploy key', about: 'A key that works for this repository only' },
-  pat: { label: 'Access token', about: 'A token from your GitHub account' },
   machine_user: { label: 'Bot account', about: 'A separate GitHub account that Seal works as' },
 }
 

@@ -80,11 +80,11 @@ test('repositories: a token already in the vault is used instead of pasting it a
     await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
     await page.getByLabel('Owner').fill('acme')
     await page.getByLabel('Repository', { exact: true }).fill('e2e-shared')
-    await page.getByRole('radio', { name: /Access token/ }).check()
+    await page.getByRole('radio', { name: /Personal Access Token/ }).check()
     await page.getByLabel('Token', { exact: true }).selectOption('E2E_SHARED_PAT')
     await expect(page.getByLabel('Access token', { exact: true })).toHaveCount(0)
     await settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true }).click()
-    await expect(list.getByRole('button', { name: /e2e-shared/ })).toContainText('Access token')
+    await expect(list.getByRole('button', { name: /e2e-shared/ })).toContainText('Personal Access Token')
     await expect(settings(page)).toContainText('E2E_SHARED_PAT')
     const post = changes.find((c) => c.startsWith('POST')) ?? ''
     expect(post).toContain('"vault_key":"E2E_SHARED_PAT"')
