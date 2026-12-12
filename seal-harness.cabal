@@ -300,6 +300,7 @@ library
          Seal.Gateway.MachineKeys
          Seal.Gateway.Embedded
          Seal.Gateway.Route
+         Seal.Gateway.DispatchRoutes
          Seal.Gateway.Send
          Seal.Gateway.SessionJson
          Seal.Gateway.ListsSnapshot
@@ -554,6 +555,7 @@ test-suite tests
         Seal.Gateway.AuditSpec
         Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
+       Seal.Gateway.DispatchRoutesSpec
         Seal.Gateway.MachineKeygenSpec
         Seal.Gateway.MachineKeysSpec
         Seal.Gateway.ApiSpec
