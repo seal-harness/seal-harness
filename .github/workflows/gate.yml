@@ -68,9 +68,23 @@ jobs:
           # Empty ref == the calling workflow's ref (the normal case).
           ref: ${{ inputs.ref }}
 
-      - uses: DeterminateSystems/nix-installer-action@v22
+      # Upstream Nix, not Determinate Nix. Determinate's store database has a
+      # tenth ValidPaths column (`provenance`, added by its experimental
+      # provenance feature). cache-nix-action v7 merges the restored database
+      # into the fresh one with a hardcoded script that declares the upstream
+      # 9-column table, so every restore died with
+      #
+      #   table ValidPaths has 9 columns but 10 values were supplied
+      #
+      # *after* the download finished — which read as a caching fault but was
+      # a schema mismatch, and took the whole gate down at step 4. It recurs
+      # whatever the cache holds, including a cache saved by the same Nix
+      # minutes earlier, so no cache key fixes it. Upstream Nix is the schema
+      # that script is written and tested against. Nothing here uses a
+      # Determinate-only feature (no FlakeHub, no parallel eval, no nixd).
+      - uses: cachix/install-nix-action@v32
         with:
-          extra-conf: |
+          extra_nix_config: |
             accept-flake-config = true
             max-jobs = auto
 
