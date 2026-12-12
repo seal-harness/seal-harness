@@ -11,8 +11,8 @@ import { createSelection } from './selection'
 import { secretNameProblem } from './secrets'
 
 export const SIGN_IN: Record<RepoSignIn, { label: string; about: string }> = {
+  pat: { label: 'Personal Access Token', about: 'A token from your GitHub account' },
   deploy_key: { label: 'Deploy key', about: 'A key that works for this repository only' },
-  pat: { label: 'Access token', about: 'A token from your GitHub account' },
   machine_user: { label: 'Bot account', about: 'A separate GitHub account that Seal works as' },
 }
 
@@ -55,7 +55,14 @@ const NAME = /^[A-Za-z0-9._-]+$/
  */
 export type NewRepoForm = { host: string; owner: string; name: string; signIn: RepoSignIn; username: string; token: string; id: string | null; secret: string }
 
-export const emptyNewRepo = (): NewRepoForm => ({ host: HOSTS[0], owner: '', name: '', signIn: 'deploy_key', username: '', token: '', id: null, secret: '' })
+/**
+ * A new repository signs in with a token. Deliberate, against the guidance in
+ * the git opcodes design (which calls a deploy key the preferred kind because
+ * a token has to reach `git` on the execution machine): the token is the row
+ * offered first, so it is the one the form starts on. Switching to Deploy key
+ * is one click, and Seal still makes that key and shows its public half.
+ */
+export const emptyNewRepo = (): NewRepoForm => ({ host: HOSTS[0], owner: '', name: '', signIn: 'pat', username: '', token: '', id: null, secret: '' })
 
 const usesToken = (k: RepoSignIn) => k !== 'deploy_key'
 
