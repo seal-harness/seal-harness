@@ -16,7 +16,7 @@ import Seal.Core.Types (SessionId, mkSystemSessionId)
 import Seal.Tools.Exec.HostKeyAdoption
 import Seal.Tools.Exec.HostKeyAdoption.Internal
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
+  (MachineKey (..),  SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
 
 spec :: Spec
 spec = describe "Seal.Tools.Exec.HostKeyAdoption" $ do
@@ -294,6 +294,33 @@ spec = describe "Seal.Tools.Exec.HostKeyAdoption" $ do
       extractFirstKeyLine output
         `shouldBe` Just ("ssh-ed25519", "192.168.0.104 ssh-ed25519 AAAAtestblob")
 
+    it "extracts every key line, ignoring the banner comments" $ do
+      let output = "# 192.168.0.104:22 SSH-2.0-OpenSSH_9.9\n\
+                   \192.168.0.104 ssh-rsa AAAArsablob\n\
+                   \192.168.0.104 ecdsa-sha2-nistp256 AAAAecblob\n\
+                   \192.168.0.104 ssh-ed25519 AAAAedblob\n"
+      extractKeys output `shouldBe`
+        [ ("ssh-rsa", "192.168.0.104 ssh-rsa AAAArsablob", "AAAArsablob")
+        , ("ecdsa-sha2-nistp256", "192.168.0.104 ecdsa-sha2-nistp256 AAAAecblob", "AAAAecblob")
+        , ("ssh-ed25519", "192.168.0.104 ssh-ed25519 AAAAedblob", "AAAAedblob")
+        ]
+
+    it "chooses the same key type whichever order ssh-keyscan printed them" $ do
+      let key kt blob = sampleInfo
+            { hkiKeyType = kt
+            , hkiKeyBlob = blob
+            , hkiKeyLine = "192.168.0.104 " <> kt <> " " <> blob
+            }
+          ed = key "ssh-ed25519" "AAAAedblob"
+          ec = key "ecdsa-sha2-nistp256" "AAAAecblob"
+          rs = key "ssh-rsa" "AAAArsablob"
+      fmap hkiKeyType (chooseHostKey [rs, ec, ed]) `shouldBe` Just "ssh-ed25519"
+      fmap hkiKeyType (chooseHostKey [ed, rs, ec]) `shouldBe` Just "ssh-ed25519"
+      fmap hkiKeyType (chooseHostKey [ec, ed, rs]) `shouldBe` Just "ssh-ed25519"
+      fmap hkiKeyType (chooseHostKey [rs, ec]) `shouldBe` Just "ecdsa-sha2-nistp256"
+      fmap hkiKeyType (chooseHostKey [rs]) `shouldBe` Just "ssh-rsa"
+      chooseHostKey [] `shouldBe` Nothing
+
     it "renders the frozen four-line prompt exactly" $ do
       let info = sampleInfo { hkiMachine = Just (machine "mac-mini")
                             , hkiHost = "mac-mini.lan"
@@ -343,7 +370,7 @@ sshCfg knownHosts = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "192.168.0.104")
   , scUser       = either (error "fixture") id (mkSshUser "zoe")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = knownHosts
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/Users/zoe/sandbox")
   }

@@ -20,7 +20,7 @@ test('the Machines link in the top bar opens the machines page without the sessi
   await expect(page.getByRole('navigation', { name: 'Sessions', exact: true })).toHaveCount(0)
 })
 
-test('a machine is added, changed, made the default and deleted, and a second tab follows each change', async ({ page }) => {
+test('Add shows the rules, and a machine is changed, made the default and deleted', async ({ page }) => {
   const name = `e2e-box-${Date.now()}`
   try {
     await page.goto('/machines')
@@ -28,10 +28,12 @@ test('a machine is added, changed, made the default and deleted, and a second ta
     await other.goto('/machines')
     await expect(row(other, 'local')).toBeVisible()
 
+    // The Add form applies Seal's rules before anything is sent. A machine can
+    // only be added after a successful test, and this fixture has no reachable
+    // sshd, so the walkthrough creates it over the API afterwards.
     await list(page).getByRole('button', { name: 'Add machine' }).click()
     const name$ = page.getByLabel('Name', { exact: true })
     const add = page.getByRole('main', { name: 'Machines' }).getByRole('button', { name: 'Add machine' }).last()
-    // The same rules Seal applies, before anything is sent.
     await name$.fill('local')
     await expect(page.getByText('The name “local” is kept for Seal itself.')).toBeVisible()
     await expect(add).toBeDisabled()
@@ -43,26 +45,43 @@ test('a machine is added, changed, made the default and deleted, and a second ta
     await expect(page.getByText('A port is a whole number from 1 to 65535.')).toBeVisible()
     await expect(add).toBeDisabled()
     await page.getByLabel('Port', { exact: true }).fill('2222')
-    await add.click()
+    // All three authentication tabs are offered.
+    await expect(page.getByRole('tab', { name: 'Existing key' })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Make new key' })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Password' })).toBeVisible()
+    await page.getByRole('button', { name: 'Cancel' }).click()
 
+    const made = await page.request.post('/api/machines', {
+      data: { name, host: 'box.example.invalid', user: 'seal', port: 2222, workspace: '/srv/seal' },
+    })
+    expect(made.status()).toBe(201)
+    await page.reload()
     await expect(row(page, name)).toContainText('box.example.invalid · seal')
-    await expect(page.getByRole('heading', { name })).toBeVisible()
-    await expect(page.getByLabel('Port', { exact: true })).toHaveValue('2222')
     await expect(row(other, name)).toContainText('box.example.invalid · seal')
 
-    // A change, saved.
-    await page.getByLabel('User', { exact: true }).fill('builder')
-    await page.getByRole('button', { name: 'Save changes' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
-    await expect(row(page, name)).toContainText('box.example.invalid · builder')
-    await expect(row(other, name)).toContainText('box.example.invalid · builder')
+    await row(page, name).click()
+    await expect(page.getByRole('heading', { name })).toBeVisible()
+    await expect(page.getByLabel('Port', { exact: true })).toHaveValue('2222')
 
-    // Seal's own refusal is shown and changes nothing.
-    await page.getByLabel('Host', { exact: true }).fill('localhost')
-    await page.getByRole('button', { name: 'Save changes' }).click()
-    await expect(page.getByRole('alert')).toContainText('host "localhost" is this machine')
+    // A change to a field a connection depends on needs a test first. The
+    // fixture cannot reach the host, so the save stays disabled until Revert.
+    await page.getByLabel('User', { exact: true }).fill('builder')
+    const save = page.getByRole('button', { name: 'Save changes' })
+    await expect(save).toBeDisabled()
+    await page.getByRole('button', { name: 'Test connection' }).click()
+    await expect(page.getByText(/Not connected:/)).toBeVisible({ timeout: 60_000 })
+    await expect(save).toBeDisabled()
     await page.getByRole('button', { name: 'Revert' }).click()
-    await expect(page.getByLabel('Host', { exact: true })).toHaveValue('box.example.invalid')
+    await expect(page.getByLabel('User', { exact: true })).toHaveValue('seal')
+
+    // A workspace-only change does not affect the connection, so it saves.
+    await page.getByLabel('Workspace', { exact: true }).fill('/srv/seal2')
+    await expect(save).toBeEnabled()
+    await save.click()
+    await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
+    await page.reload()
+    await row(page, name).click()
+    await expect(page.getByLabel('Workspace', { exact: true })).toHaveValue('/srv/seal2')
 
     // The default.
     // Checked once Seal has made the change, so it is clicked, not checked.
@@ -83,6 +102,69 @@ test('a machine is added, changed, made the default and deleted, and a second ta
     await expect(row(other, name)).toHaveCount(0)
     const after = await (await page.request.get('/api/machines')).json() as { default: string | null }
     expect(after.default).toBeNull()
+  } finally {
+    await forget(page, name)
+  }
+})
+
+test('Make new key mints ecdsa-sha2-nistp384, Copy works, and the promoted detail reports key_algorithm', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  const name = `e2e-key-${Date.now()}`
+  try {
+    const made = await page.request.post('/api/machines', {
+      data: { name, host: 'key.example.invalid', user: 'seal', workspace: '/srv/seal' },
+    })
+    expect(made.status()).toBe(201)
+    await page.goto('/machines')
+    await page.reload()
+    await row(page, name).click()
+
+    // The three tabs, one panel, the Existing key tab first.
+    await expect(page.getByRole('tab', { name: 'Existing key' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByLabel('Key file')).toBeVisible()
+    await page.getByRole('tab', { name: 'Make new key' }).click()
+    await expect(page.getByText('No key yet.')).toBeVisible()
+
+    const responsePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/machines/${name}/key`) && r.request().method() === 'POST',
+    )
+    await page.getByRole('button', { name: 'Create key' }).click()
+    const response = await responsePromise
+    expect(response.status()).toBe(201)
+    const pending = await response.json() as { pending_key: string; public_key: string }
+    await expect(page.getByLabel('Public key')).toHaveValue(/^ecdsa-sha2-nistp384 /)
+
+    await page.getByRole('button', { name: 'Copy' }).click()
+    await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(pending.public_key)
+
+    // With a pending key the Test affordance is enabled and invokable. The
+    // fixture has no sshd, so it reports the failure; a real "connection
+    // passes" is not claimed here.
+    const testButton = page.getByRole('button', { name: 'Test connection' })
+    await expect(testButton).toBeEnabled()
+    await testButton.click()
+    await expect(page.getByText(/Not connected:/)).toBeVisible({ timeout: 60_000 })
+
+    // Promote over the API (the UI's Save is gated on the unreachable test):
+    // the stored detail must report the algorithm and Seal-owned key.
+    const promoted = await page.request.put(`/api/machines/${name}`, {
+      data: { auth: 'generate', pending_key: pending.pending_key },
+    })
+    expect(promoted.status()).toBe(200)
+    const detail = await (await page.request.get(`/api/machines/${name}`)).json() as {
+      key: string | null; key_algorithm: string | null; key_seal_owned: boolean
+    }
+    expect(detail.key_algorithm).toBe('ecdsa-sha2-nistp384')
+    expect(detail.key_seal_owned).toBe(true)
+    expect(detail.key).toBeTruthy()
+
+    // The Password tab renders its field; the fixture cannot complete a
+    // password connection, so tab-level coverage is what e2e claims.
+    await page.reload()
+    await row(page, name).click()
+    await page.getByRole('tab', { name: 'Password' }).click()
+    await expect(page.locator('#mPassword')).toBeVisible()
   } finally {
     await forget(page, name)
   }

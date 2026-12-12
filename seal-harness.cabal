@@ -220,6 +220,7 @@ library
         Seal.Config.Migrate
         Seal.Config.Machines
         Seal.Tools.Exec.Machine
+        Seal.Tools.Exec.MachineProbe
         Seal.ISA.Ops.Machine
         Seal.Config.Paths
         Seal.Config.Security
@@ -296,6 +297,7 @@ library
          Seal.Gateway.Audit
          Seal.Gateway.ProviderIcon
         Seal.Gateway.API
+         Seal.Gateway.MachineKeys
          Seal.Gateway.Embedded
          Seal.Gateway.Route
          Seal.Gateway.Send
@@ -552,6 +554,8 @@ test-suite tests
         Seal.Gateway.AuditSpec
         Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
+        Seal.Gateway.MachineKeygenSpec
+        Seal.Gateway.MachineKeysSpec
         Seal.Gateway.ApiSpec
         Seal.Gateway.ApiFixtures
         Seal.Gateway.ApiPreambleSpec
@@ -770,6 +774,7 @@ test-suite tests
          Seal.ISA.Ops.MachineSchemaSpec
          Seal.ISA.Ops.MachinePromptSpec
          Seal.Gateway.MachineDisplaySpec
+         Seal.Tools.Exec.MachineProbeSpec
          Seal.Tools.Exec.RemoteSpec
           Seal.Tools.ArgsSpec
           Seal.Tools.Exec.CapabilityScopingFailSpec

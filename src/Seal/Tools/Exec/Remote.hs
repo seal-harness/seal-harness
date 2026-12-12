@@ -33,6 +33,8 @@
 -- connection. The socket directory is private (mode 0700) under @~/.seal/@.
 module Seal.Tools.Exec.Remote
   ( sshExecArgv
+  , classifySshFailure
+  , sanitiseSshReason
   , sshExecArgvForwarding
   , runRemoteShell
   , RemoteRunner (..)
@@ -45,7 +47,9 @@ import Control.Exception (try)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
+import Data.List (find)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -91,9 +95,9 @@ sshExecArgv :: SshConfig -> Text -> [String]
 sshExecArgv cfg cmd =
   [ "ssh"
   , "-o", "StrictHostKeyChecking=yes"
-  , "-o", "BatchMode=yes"
   , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
   ]
+  <> authArgs
   <> muxArgs "m"
   <> portArg
   <> identityArg
@@ -107,9 +111,26 @@ sshExecArgv cfg cmd =
     portArg = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArg = case scIdentity cfg of
+    -- Naming a key must make it the ONLY identity offered. Without these two
+    -- options ssh keeps the agent and all five default identity files in play,
+    -- and the named key competes inside MaxAuthTries=6 — the most likely cause
+    -- of #424. Verified via @ssh -G@: @-i <p> -o IdentitiesOnly=yes -o
+    -- IdentityAgent=none@ yields exactly one @identityfile@ and @identityagent
+    -- none@.
+    --
+    -- Conditional on the key being configured, never unconditional:
+    -- @IdentitiesOnly=yes@ with NO @-i@ suppresses the agent keys you want on
+    -- macOS's bundled ssh (the trap documented at SourceControl/Clone.hs:479).
+    identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", f]
+      Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+    authArgs = renderAuthOptions (scKey cfg)
+
+-- | Render the mode-owned options as ssh argv. 'authOptions' is the single
+-- owner of @BatchMode@; see its note.
+renderAuthOptions :: MachineKey -> [String]
+renderAuthOptions key =
+  concatMap (\(k, v) -> ["-o", k <> "=" <> v]) (authOptions key)
 
 -- | Variant of 'sshExecArgv' that adds @-A@ (forward the agent). Used by
 -- git-credential ops (clone/fetch/pull/push with a deploy key) so the
@@ -126,11 +147,12 @@ sshExecArgv cfg cmd =
 -- agent).
 sshExecArgvForwarding :: SshConfig -> Text -> [String]
 sshExecArgvForwarding cfg cmd =
-  [ "ssh", "-A"
-  , "-o", "StrictHostKeyChecking=yes"
-  , "-o", "BatchMode=yes"
-  , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
-  ]
+  [ "ssh" ]
+  <> ["-A" | not (isPasswordKey (scKey cfg))]
+  <> [ "-o", "StrictHostKeyChecking=yes"
+     , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
+     ]
+  <> renderAuthOptions (scKey cfg)
   <> muxArgs "a"
   <> portArg
   <> identityArg
@@ -144,9 +166,16 @@ sshExecArgvForwarding cfg cmd =
     portArg = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArg = case scIdentity cfg of
+    -- Same exclusivity as 'sshExecArgv'; see the note there.
+    identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", f]
+      Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+
+-- | Password machines have no agent identity to forward.
+isPasswordKey :: MachineKey -> Bool
+isPasswordKey = \case
+  MkPassword _ -> True
+  _            -> False
 
 -- | The multiplexing options for one master pool. @pool@ is @\"m\"@ (plain)
 -- or @\"a\"@ (agent-forwarding); the ControlPath suffix keeps the pools
@@ -264,19 +293,14 @@ mkRealRemoteRunner = RemoteRunner
           logRemoteResult (Left ExecRemoteUnreachable)
           pure (Left ExecRemoteUnreachable)  -- launch fail = unreachable
         Right (ExitSuccess, out, _) -> pure (Right out)
-        Right (ExitFailure 255, _, err)
-          | "REMOTE HOST IDENTIFICATION HAS CHANGED" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyMismatch)
-                  pure (Left ExecHostKeyMismatch)
-          | "has changed and you have requested strict checking" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyMismatch)
-                  pure (Left ExecHostKeyMismatch)
-          | "Host key verification failed" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyUnknown)
-                  pure (Left ExecHostKeyUnknown)
-          | otherwise
-            -> do logRemoteResult (Left ExecRemoteUnreachable)
-                  pure (Left ExecRemoteUnreachable)  -- 255 + not host-key = transport/auth failure
+        Right (ExitFailure 255, _, err) -> do
+          -- 255 is ssh itself failing, for any reason. Classify it rather than
+          -- collapsing every case to "unreachable"; the old behaviour is why a
+          -- rejected key looked identical to a dead network.
+          let classified = classifySshFailure err
+          globalLogIO DebugS (K.ls (T.pack (show argv) <> " -> " <> T.pack (show classified)))
+          logRemoteResult (Left classified)
+          pure (Left classified)
         Right (ExitFailure 127, _, _) -> do
           logRemoteResult (Left ExecRemoteUnreachable)
           pure (Left ExecRemoteUnreachable)  -- ssh not on PATH
@@ -377,6 +401,108 @@ mkRealRemoteRunner = RemoteRunner
           pure (Left ExecRemoteUnreachable)
         Right (ExitFailure _, _, _) ->
           pure (Left ExecRemoteUnreachable)
+
+-- | Classify a failed @ssh@ (exit 255) into an 'ExecError' that names what
+-- actually went wrong, keeping ssh's own sentence.
+--
+-- Why this exists: @ssh@ uses 255 for *every* failure of its own — DNS, refused
+-- connection, timeout, unknown host key, and a rejected key. Collapsing them to
+-- "unreachable" told the operator to check the network when the machine was
+-- fine and the key was not in its @authorized_keys@. That is precisely the
+-- confusion #424 was filed about, reproduced in the error message itself.
+--
+-- The returned 'Text' is ssh's reason, sanitised by 'sanitiseSshReason': first
+-- line only, bounded, and with anything shaped like a secret removed. It is for
+-- a log and for the operator; it never reaches the model (see
+-- 'Seal.ISA.Ops.Machine.execErrorToMachineError').
+classifySshFailure :: Text -> ExecError
+classifySshFailure err
+  -- ORDER MATTERS, and this guard must stay first.
+  --
+  -- When a host key has *changed*, ssh prints BOTH the "REMOTE HOST
+  -- IDENTIFICATION HAS CHANGED" banner and, on the final line, "Host key
+  -- verification failed." Both guards below match that one stderr. Testing the
+  -- unknown-key sentinel first therefore classified a real mismatch as
+  -- 'ExecHostKeyUnknown' — and 'ExecHostKeyUnknown' is the TOFU adoption
+  -- candidate, so a possible man-in-the-middle would have been handed the
+  -- add-this-key prompt. The two cases are indistinguishable by substring
+  -- alone; only the order separates them.
+  --
+  -- The regression was invisible to a unit test built from a one-line string,
+  -- which cannot express that real ssh emits both lines. See
+  -- @realStderrHostKeyChanged@ in MachineProbeSpec for the captured fixture.
+  | any (`T.isInfixOf` err)
+      [ "REMOTE HOST IDENTIFICATION HAS CHANGED"
+      , "has changed and you have requested strict checking" ] = ExecHostKeyMismatch
+  | "Host key verification failed" `T.isInfixOf` err = ExecHostKeyUnknown
+  -- A rejected key. ssh says "Permission denied (publickey)" or, when it tried
+  -- too many, "Too many authentication failures" — the latter being the exact
+  -- symptom of offering a named key alongside the agent and five defaults.
+  | any (`T.isInfixOf` err)
+      [ "Permission denied"
+      , "Too many authentication failures"
+      , "no mutual signature algorithm"
+      ] = ExecAuthFailed (sanitiseSshReason err)
+  -- Everything else really is a transport problem.
+  | otherwise = ExecRemoteUnreachable
+
+-- | Reduce ssh's stderr to one bounded, safe line.
+--
+-- ssh's stderr can echo the @-i@ path, the user, and (with a misconfigured
+-- helper) a passphrase. What is wanted for diagnosis is the reason, not the
+-- material, so this keeps the first meaningful line and redacts any token that
+-- could be a secret.
+sanitiseSshReason :: Text -> Text
+sanitiseSshReason raw = redactLikelySecrets (T.take 300 (lineOfInterest ls))
+  where
+    ls = [ T.strip l | l <- T.lines raw, not (T.null (T.strip l)) ]
+
+    -- Pick the line that explains the failure, not the first line printed.
+    -- ssh is chatty: a warning about ~/.ssh/config, a note about pseudo-terminals
+    -- and a known-hosts notice all precede the actual reason, and reporting the
+    -- first of them told an operator about an unrelated option while their key
+    -- was being refused.
+    lineOfInterest = fromMaybe fallback . find isReason
+
+    -- The phrases ssh uses when it is explaining a failure to authenticate or
+    -- connect. Order does not matter: the first match in the output wins.
+    isReason l = any (`T.isInfixOf` l)
+      [ "Permission denied"
+      , "Too many authentication failures"
+      , "Host key verification failed"
+      , "REMOTE HOST IDENTIFICATION HAS CHANGED"
+      , "has changed and you have requested strict checking"
+      , "no mutual signature algorithm"
+      , "Could not resolve hostname"
+      , "Connection refused"
+      , "Connection timed out"
+      , "Operation timed out"
+      , "Network is unreachable"
+      , "Connection closed"
+      , "Broken pipe"
+      , "No route to host"
+      ]
+
+    -- Nothing recognised: keep the last line, which is where ssh puts a
+    -- one-line summary, rather than the first, which is usually a warning.
+    fallback = fromMaybe "ssh failed without a message"
+                 (listToMaybe (reverse (filter (not . isChrome) ls)))
+
+    -- Banner art and warnings that never explain anything.
+    isChrome l = T.all (== '@') l || "WARNING:" `T.isPrefixOf` l
+
+-- | Last-ditch redaction of anything that looks like secret material in a log
+-- line. 'redactEnv' handles known variable NAMES; this handles a value that
+-- arrived inside a message.
+redactLikelySecrets :: Text -> Text
+redactLikelySecrets =
+  T.unwords . map redactOne . T.words
+  where
+    redactOne w
+      | "PRIVATE KEY" `T.isInfixOf` w = "<redacted>"
+      | T.length w >= 32 && T.any (`elem` ("+/=" :: String)) w && T.any (`elem` ['A'..'Z']) w
+          = "<redacted>"
+      | otherwise = w
 
 -- | Emit a katip log line for the result of a remote SSH exec. Transport
 -- failures (launch fail, exit 255, exit 127) log at 'WarningS' so

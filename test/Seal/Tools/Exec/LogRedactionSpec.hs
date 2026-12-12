@@ -26,7 +26,7 @@ import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Seal.Tools.Args (mkBinArg, mkBinName)
 import Seal.Tools.Exec.Remote (mkFakeRemoteRunner)
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
+  (MachineKey (..),  SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), logExecDebug, mkRemoteUntrustedIO)
 
@@ -114,15 +114,23 @@ spec = describe "Seal.Tools.Exec.UntrustedIO logExecDebug (redacts secret env va
     allText `shouldSatisfy` ("GH_TOKEN=<redacted>" `T.isInfixOf`)
     allText `shouldNotSatisfy` ("ghp_secretXYZ" `T.isInfixOf`)
 
+  machineKeyShowSpec
+
 -- | A placeholder SSH config for the remote-arm test (the fake runner
 -- ignores the connection details; only the workspace root matters for
 -- SafePath confinement).
+machineKeyShowSpec :: Spec
+machineKeyShowSpec = describe "MachineKey Show (never a secret)" $ do
+  it "renders only the vault key name for MkPassword" $
+    show (MkPassword "machine-password:web")
+      `shouldBe` "MkPassword \"machine-password:web\""
+
 sshCfg :: SshConfig
 sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = case mkRemotePath "/srv/agent-workspace" of
       Right rp -> rp

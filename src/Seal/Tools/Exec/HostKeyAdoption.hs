@@ -22,9 +22,12 @@ module Seal.Tools.Exec.HostKeyAdoption
   , mkHostKeyAdoptionFromAction
   , HostKeyInfo (..)
   , probeHostKey
+  , probeHostKeys
+  , chooseHostKey
   , sshKeyscanArgv
   , queryPinnedHost
   , extractFirstKeyLine
+  , extractKeys
   , buildAdoptionPrompt
   , HostKeyPaths (..)
   , defaultHostKeyPaths
@@ -35,9 +38,12 @@ module Seal.Tools.Exec.HostKeyAdoption
   ) where
 
 import Control.Exception (IOException, try)
+import Control.Monad (forM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.List (minimumBy)
 import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Ord (comparing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -118,9 +124,15 @@ data HostKeyInfo = HostKeyInfo
 -- Probe / pin lookup
 -- ---------------------------------------------------------------------------
 
--- | Probe a remote host via @ssh-keyscan@ and compute the SHA256 fingerprint.
-probeHostKey :: SshConfig -> IO (Either Text HostKeyInfo)
-probeHostKey cfg = do
+-- | Probe a remote host via @ssh-keyscan@ and return every key it presents,
+-- each with the SHA256 fingerprint.
+--
+-- @ssh-keyscan@ fetches the requested key types over concurrent connections
+-- and prints each line as that connection answers, so the line order changes
+-- with network timing. Callers that need one stable key must choose with
+-- 'chooseHostKey' rather than taking the first line.
+probeHostKeys :: SshConfig -> IO (Either Text [HostKeyInfo])
+probeHostKeys cfg = do
   let host = T.unpack (getSshHost (scHost cfg))
       scanArgv = sshKeyscanArgv cfg
   eScanOutput <- try (readProcessWithStderr scanArgv)
@@ -128,22 +140,50 @@ probeHostKey cfg = do
   case eScanOutput of
     Left ioErr -> pure (Left ("ssh-keyscan failed: " <> T.pack (show ioErr)))
     Right (ExitSuccess, stdout, _stderr) ->
-      case extractFirstKey stdout of
-        Nothing -> pure (Left ("ssh-keyscan returned no keys for " <> T.pack host))
-        Just (keyType, keyLine, blob) -> do
-          eFp <- computeFingerprint keyLine
-          case eFp of
-            Left err -> pure (Left err)
-            Right fp -> pure (Right HostKeyInfo
-              { hkiMachine = Nothing
-              , hkiHost = getSshUser (scUser cfg) <> "@" <> T.pack host
-              , hkiKeyType = keyType
-              , hkiKeyLine = keyLine
-              , hkiKeyBlob = blob
-              , hkiFingerprint = fp
-              })
+      case extractKeys stdout of
+        [] -> pure (Left ("ssh-keyscan returned no keys for " <> T.pack host))
+        keys -> do
+          infos <- forM keys $ \(keyType, keyLine, blob) -> do
+            eFp <- computeFingerprint keyLine
+            pure $ case eFp of
+              Left err -> Left err
+              Right fp -> Right HostKeyInfo
+                { hkiMachine = Nothing
+                , hkiHost = getSshUser (scUser cfg) <> "@" <> T.pack host
+                , hkiKeyType = keyType
+                , hkiKeyLine = keyLine
+                , hkiKeyBlob = blob
+                , hkiFingerprint = fp
+                }
+          pure (sequence infos)
     Right (ExitFailure n, _stdout, stderr) ->
       pure (Left ("ssh-keyscan exited " <> T.pack (show n) <> ": " <> stderr))
+
+-- | Probe a host and pick the one key to show and pin. See 'chooseHostKey'.
+probeHostKey :: SshConfig -> IO (Either Text HostKeyInfo)
+probeHostKey cfg = do
+  eInfos <- probeHostKeys cfg
+  pure $ case eInfos of
+    Left why -> Left why
+    Right infos -> case chooseHostKey infos of
+      Nothing -> Left "ssh-keyscan returned no keys"
+      Just info -> Right info
+
+-- | Pick the one host key to show the human, deterministically. The preference
+-- mirrors OpenSSH's own host-key order, so a key pinned here is the type ssh
+-- negotiates on the next connection. Without this, the fingerprint shown can
+-- change between the probe that displays it and the probe that confirms it.
+chooseHostKey :: [HostKeyInfo] -> Maybe HostKeyInfo
+chooseHostKey [] = Nothing
+chooseHostKey infos =
+  Just (minimumBy (comparing (keyTypeRank . hkiKeyType)) infos)
+
+keyTypeRank :: Text -> Int
+keyTypeRank keyType
+  | "ssh-ed25519" `T.isPrefixOf` keyType = 0
+  | "ecdsa-" `T.isPrefixOf` keyType = 1
+  | keyType == "ssh-rsa" || "rsa-" `T.isPrefixOf` keyType = 2
+  | otherwise = 3
 
 -- | The fixed argv for probing. The @--@ separator keeps a config-supplied
 -- host that begins with @-@ from being parsed as an option.
@@ -163,15 +203,18 @@ extractFirstKeyLine output = do
   pure (kt, line)
 
 extractFirstKey :: Text -> Maybe (Text, Text, Text)
-extractFirstKey output =
-  listToMaybe
-    [ (keyType, line, blob)
-    | line <- T.lines output
-    , let stripped = T.strip line
-    , not (T.null stripped)
-    , not ("#" `T.isPrefixOf` stripped)
-    , (keyType, blob) <- maybeToList (hostLineParts stripped)
-    ]
+extractFirstKey = listToMaybe . extractKeys
+
+-- | Every key line in @ssh-keyscan@ output, in the order it printed them.
+extractKeys :: Text -> [(Text, Text, Text)]
+extractKeys output =
+  [ (keyType, stripped, blob)
+  | line <- T.lines output
+  , let stripped = T.strip line
+  , not (T.null stripped)
+  , not ("#" `T.isPrefixOf` stripped)
+  , (keyType, blob) <- maybeToList (hostLineParts stripped)
+  ]
   where
     maybeToList Nothing  = []
     maybeToList (Just x) = [x]

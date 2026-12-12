@@ -18,6 +18,8 @@ import qualified Seal.Gateway.EmbeddedSpec
 import qualified Seal.Gateway.ProviderIconSpec
 import qualified Seal.Gateway.ApiErrorSpec
 import qualified Seal.Gateway.ApiRouteSpec
+import qualified Seal.Gateway.MachineKeygenSpec
+import qualified Seal.Gateway.MachineKeysSpec
 import qualified Seal.Gateway.AccessControlSpec
 import qualified Seal.Gateway.OriginGuardSpec
 import qualified Seal.Gateway.MutationGuardSpec
@@ -67,6 +69,7 @@ import qualified Seal.Tools.Exec.HardenedBuildSpec
 import qualified Seal.Tools.Exec.ExecErrorMappingSpec
 import qualified Seal.Tools.Exec.SelfKeyGuardSpec
 import qualified Seal.Tools.Exec.LogRedactionSpec
+import qualified Seal.Tools.Exec.MachineProbeSpec
 import qualified Seal.Tools.Exec.RemoteSpec
 import qualified Seal.Tools.Exec.FileExplorerSpec
 import qualified Seal.Tools.ArgsSpec
@@ -308,6 +311,8 @@ specs = do
   Seal.Gateway.ProviderIconSpec.spec
   Seal.Gateway.ApiErrorSpec.spec
   Seal.Gateway.ApiRouteSpec.spec
+  Seal.Gateway.MachineKeygenSpec.spec
+  Seal.Gateway.MachineKeysSpec.spec
   Seal.Gateway.AccessControlSpec.spec
   Seal.Gateway.OriginGuardSpec.spec
   Seal.Gateway.MutationGuardSpec.spec
@@ -358,6 +363,7 @@ specs = do
   Seal.Tools.Exec.ExecErrorMappingSpec.spec
   Seal.Tools.Exec.SelfKeyGuardSpec.spec
   Seal.Tools.Exec.LogRedactionSpec.spec
+  Seal.Tools.Exec.MachineProbeSpec.spec
   Seal.Tools.Exec.RemoteSpec.spec
   Seal.Tools.ArgsSpec.spec
   Seal.Tools.Ssh.AgentSpec.spec

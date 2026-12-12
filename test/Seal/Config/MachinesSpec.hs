@@ -10,7 +10,8 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Config.Machines
-import Seal.Tools.Exec.Types (SshConfig (..), getSshHost)
+import Seal.Tools.Exec.Types
+  ( MachineKey (..), SshConfig (..), getSshHost, keyFilePath, keyIsSealOwned )
 import Seal.Config.Paths (SealPaths (..), machinesFilePath)
 import Seal.Config.Templates (ensureConfigTemplates, machinesTomlTemplate)
 import Seal.Gateway.API (validateMachineInput)
@@ -71,26 +72,17 @@ machinesSpec = do
 
   describe "resolveMachines" $ do
 
-    let paths = SealPaths
-          { spHome = "/home/_testseal"
-          , spConfig = "/home/_testseal/config"
-          , spState = "/home/_testseal/state"
-          , spKeys = "/home/_testseal/keys"
-          , spCache = "/home/_testseal/cache"
-          }
+    let paths = testSealPaths
 
-        goodMachine = MachineFileConfig
+        goodMachine = machineFixture
           { mfcHost = Just "builder.example.com"
           , mfcUser = Just "seal"
           , mfcPort = Just 22
-          , mfcIdentity = Nothing
+          , mfcIdentity = Nothing, mfcKey = Nothing, mfcOs = Nothing
           , mfcWorkspace = Just "/srv/seal/workspace"
           }
 
-        cfgWith defaultName machines = MachinesConfig
-          { mcDefault = defaultName
-          , mcMachines = Map.fromList machines
-          }
+        cfgWith = machinesConfigWith
 
     it "injects local iff allow_localhost" $ do
       let on = resolveMachines True paths nullMachines
@@ -175,11 +167,122 @@ machinesSpec = do
         Just (MtSsh _) -> pure ()
         other -> expectationFailure ("expected MtSsh, got " <> show other)
 
+  describe "machine key: resolution" $ do
+
+    let paths' = testSealPaths
+        withKey :: Maybe FilePath -> MachineFileConfig
+        withKey k = machineFixture { mfcKey = k }
+        resolve1 :: MachineFileConfig -> Either RejectReason MachineTarget
+        resolve1 m = case Map.elems (regMachines reg) of
+                       [t] -> Right t
+                       _   -> case Map.elems (regRejected reg) of
+                                [r] -> Left r
+                                _   -> error "expected exactly one machine"
+          where reg = resolveMachines False paths' (machinesConfigWith Nothing [("builder", m)])
+
+    it "an ABSENT key field means no key at all — never a generated one" $
+      case resolve1 (withKey Nothing) of
+        Right (MtSsh c) -> scKey c `shouldBe` MkNone
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "an absent key field preserves the deprecated identity path unchanged" $
+      case resolve1 (machineFixture { mfcKey = Nothing, mfcIdentity = Just "/k/id" }) of
+        Right (MtSsh c) -> keyFilePath (scKey c) `shouldBe` Just "/k/id"
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "a PRESENT but blank key field asks Seal to generate" $
+      case resolve1 (withKey (Just "")) of
+        Right (MtSsh c) -> case scKey c of
+          MkGenerated p vk -> do
+            p `shouldBe` "/home/_testseal/keys/machines/builder"
+            vk `shouldBe` "machine-key-passphrase:builder"
+          other -> expectationFailure ("expected MkGenerated, got " <> show other)
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "auth = password resolves to MkPassword and ignores the key line" $
+      case resolve1 ((withKey (Just "/k/ignored")) { mfcAuth = Just "password" }) of
+        Right (MtSsh c) -> scKey c `shouldBe` MkPassword (machinePasswordVaultKey (machineName "builder"))
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "an unrecognised auth value is rejected, naming the value for the operator" $
+      case resolve1 (machineFixture { mfcAuth = Just "pasword" }) of
+        Left (RrUnknownAuth value) -> value `shouldBe` "pasword"
+        other -> expectationFailure ("expected RrUnknownAuth, got " <> show other)
+
+    it "auth = key keeps the historical key semantics" $
+      case resolve1 ((withKey (Just "")) { mfcAuth = Just "key" }) of
+        Right (MtSsh c) -> keyIsSealOwned (scKey c) `shouldBe` True
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "warns once when auth = password accompanies a key line" $
+      let reg = resolveMachines False testSealPaths
+                  (machinesConfigWith Nothing
+                    [("builder", machineFixture { mfcAuth = Just "password"
+                                                , mfcKey = Just "/k/ignored" })])
+      in regWarnings reg `shouldSatisfy` any (T.isInfixOf "the key line is ignored")
+
+    it "a whitespace-only key field counts as blank" $
+      case resolve1 (withKey (Just "   ")) of
+        Right (MtSsh c) -> keyIsSealOwned (scKey c) `shouldBe` True
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "an absolute key path is used as supplied, and Seal does not own it" $
+      case resolve1 (withKey (Just "/home/me/.ssh/id_ed25519")) of
+        Right (MtSsh c) -> do
+          keyFilePath (scKey c) `shouldBe` Just "/home/me/.ssh/id_ed25519"
+          keyIsSealOwned (scKey c) `shouldBe` False
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "key wins over identity when both are set" $
+      case resolve1 (machineFixture { mfcKey = Just "/k/new", mfcIdentity = Just "/k/old" }) of
+        Right (MtSsh c) -> keyFilePath (scKey c) `shouldBe` Just "/k/new"
+        other -> expectationFailure ("expected MtSsh, got " <> show other)
+
+    it "refuses a relative key path (ssh passes it through verbatim)" $
+      resolve1 (withKey (Just "id_ed25519"))
+        `shouldSatisfy` isLeftKeyword
+
+    it "refuses a key path with a leading dash" $
+      resolve1 (withKey (Just "-oProxyCommand=x"))
+        `shouldSatisfy` isLeftKeyword
+
+    it "refuses a '~' key path rather than expanding it against the wrong base" $
+      resolve1 (withKey (Just "~/.ssh/id_ed25519"))
+        `shouldSatisfy` isLeftKeyword
+
+    it "reports the deprecated identity field at boot, naming the machine" $ do
+      let reg = resolveMachines False paths'
+                  (machinesConfigWith Nothing [("legacy", machineFixture { mfcIdentity = Just "/k/id" })])
+      any (\w -> "legacy" `T.isInfixOf` w && "deprecated" `T.isInfixOf` w) (regWarnings reg)
+        `shouldBe` True
+
+    it "does not warn about identity when key is the field in force" $ do
+      let reg = resolveMachines False paths'
+                  (machinesConfigWith Nothing [("modern", machineFixture { mfcKey = Just "/k/new"
+                                                            , mfcIdentity = Just "/k/old" })])
+      any ("deprecated" `T.isInfixOf`) (regWarnings reg) `shouldBe` False
+
+  describe "normalizeKeyPath" $ do
+    it "accepts and returns an absolute path unchanged" $
+      normalizeKeyPath "/home/me/.ssh/id_ed25519"
+        `shouldBe` Right "/home/me/.ssh/id_ed25519"
+
+    it "trims surrounding whitespace" $
+      normalizeKeyPath "  /k/id  " `shouldBe` Right "/k/id"
+
+    it "refuses empty, control characters, ~, leading dash and relative paths" $
+      mapM_ (\p -> normalizeKeyPath p `shouldSatisfy` isLeft)
+        ["", "   ", "/k/a\tb", "/k/a\nb", "~/id", "-flag", "relative/path", "id_ed25519"]
+
+    it "the generated path is always inside the machine key directory" $
+      generatedKeyPath testSealPaths (machineName "builder")
+        `shouldBe` "/home/_testseal/keys/machines/builder"
+
   describe "resolveMachines properties" $ do
     it "every resolved MtSsh has a non-loopback host" $
       property $ \(Positive (n :: Int)) ->
         let host = "host" <> T.pack (show (n `mod` 1000)) <> ".example.com"
-            m = MachineFileConfig (Just host) (Just "u") (Just 22) Nothing (Just "/w")
+            m = MachineFileConfig (Just host) (Just "u") (Just 22) Nothing Nothing Nothing Nothing (Just "/w")
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in case Map.lookup (machineName "m") (regMachines reg) of
@@ -194,84 +297,84 @@ machinesSpec = do
     it "a rejected machine never appears in regMachines" $
       property $ \(bad :: String) ->
         let h = T.pack (take 40 bad)
-            m = MachineFileConfig (Just h) (Just "u") (Just 22) Nothing Nothing
+            m = MachineFileConfig (Just h) (Just "u") (Just 22) Nothing Nothing Nothing Nothing Nothing
             reg = resolveMachines True testPaths
                     (MachinesConfig Nothing (Map.fromList [("m", m)]))
         in Map.member (machineName "m") (regMachines reg) === not (Map.member (machineName "m") (regRejected reg))
 
   describe "validateMachineInput" $ do
     it "accepts a valid machine input" $
-      validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isRight
 
     it "accepts a valid machine input with an explicit port" $ do
-      case validateMachineInput "linux-builder" "builder.example.com" "seal" (Just 2222) "/srv/seal/workspace" of
+      case validateMachineInput "linux-builder" "builder.example.com" "seal" (Just 2222) "/srv/seal/workspace" Nothing of
         Right mfc -> mfcPort mfc `shouldBe` Just 2222
         Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
 
     it "defaults port to 22 when not provided" $ do
-      case validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" of
+      case validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing of
         Right mfc -> mfcPort mfc `shouldBe` Just 22
         Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
 
     it "rejects the reserved name \"local\"" $
-      validateMachineInput "local" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "local" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects the reserved name \"default\" (route collision)" $
-      validateMachineInput "default" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "default" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects an empty name" $
-      validateMachineInput "" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a name starting with dash" $
-      validateMachineInput "-evil" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "-evil" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a name starting with dot" $
-      validateMachineInput ".hidden" "builder.example.com" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput ".hidden" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a loopback host (localhost)" $
-      validateMachineInput "m" "localhost" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "m" "localhost" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a loopback host (127.0.0.1)" $
-      validateMachineInput "m" "127.0.0.1" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "m" "127.0.0.1" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a loopback host (::1)" $
-      validateMachineInput "m" "::1" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "m" "::1" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a loopback host (0.0.0.0)" $
-      validateMachineInput "m" "0.0.0.0" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "m" "0.0.0.0" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a port below 1" $
-      validateMachineInput "m" "builder.example.com" "seal" (Just 0) "/srv/seal/workspace"
+      validateMachineInput "m" "builder.example.com" "seal" (Just 0) "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects a port above 65535" $
-      validateMachineInput "m" "builder.example.com" "seal" (Just 70000) "/srv/seal/workspace"
+      validateMachineInput "m" "builder.example.com" "seal" (Just 70000) "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects an empty host" $
-      validateMachineInput "m" "" "seal" Nothing "/srv/seal/workspace"
+      validateMachineInput "m" "" "seal" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects an empty user" $
-      validateMachineInput "m" "builder.example.com" "" Nothing "/srv/seal/workspace"
+      validateMachineInput "m" "builder.example.com" "" Nothing "/srv/seal/workspace" Nothing
         `shouldSatisfy` isLeft
 
     it "rejects an empty workspace" $
-      validateMachineInput "m" "builder.example.com" "seal" Nothing ""
+      validateMachineInput "m" "builder.example.com" "seal" Nothing "" Nothing
         `shouldSatisfy` isLeft
 
     it "preserves mfcIdentity as Nothing (never set by the CRUD API)" $ do
-      case validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" of
+      case validateMachineInput "linux-builder" "builder.example.com" "seal" Nothing "/srv/seal/workspace" Nothing of
         Right mfc -> mfcIdentity mfc `shouldBe` Nothing
         Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
 
@@ -279,7 +382,7 @@ machinesSpec = do
   describe "validateMachineInput properties" $ do
     it "rejects empty, \"local\", and \"default\" names" $
       forAll (elements ["", "local", "default"]) $ \badName ->
-        validateMachineInput (T.pack badName) "h.example.com" "u" Nothing "/w"
+        validateMachineInput (T.pack badName) "h.example.com" "u" Nothing "/w" Nothing
           `shouldSatisfy` isLeft
 
     it "rejects names starting with '-' or '.'" $
@@ -287,25 +390,57 @@ machinesSpec = do
         not (null rest) ==>
           let t1 = T.pack ('-' : rest)
               t2 = T.pack ('.' : rest)
-          in isLeft (validateMachineInput t1 "h.example.com" "u" Nothing "/w")
-             && isLeft (validateMachineInput t2 "h.example.com" "u" Nothing "/w")
+          in isLeft (validateMachineInput t1 "h.example.com" "u" Nothing "/w" Nothing)
+             && isLeft (validateMachineInput t2 "h.example.com" "u" Nothing "/w" Nothing)
 
     it "rejects loopback hosts" $
       forAll (elements ["localhost", "127.0.0.1", "127.1", "::1", "[::1]", "0.0.0.0", "::"]) $ \badHost ->
-        validateMachineInput "m" (T.pack badHost) "u" Nothing "/w"
+        validateMachineInput "m" (T.pack badHost) "u" Nothing "/w" Nothing
           `shouldSatisfy` isLeft
 
     it "rejects ports outside 1-65535" $
       property $ \(port :: Int) ->
         (port < 1 || port > 65535) ==>
-          validateMachineInput "m" "h.example.com" "u" (Just port) "/w" `shouldSatisfy` isLeft
+          validateMachineInput "m" "h.example.com" "u" (Just port) "/w" Nothing `shouldSatisfy` isLeft
 
     it "accepts a well-formed input" $
       property $ \(Positive (n :: Int)) ->
         let name = "m" <> T.pack (show n)
             host = "host" <> T.pack (show (n `mod` 1000)) <> ".example.com"
-        in validateMachineInput name host "user" (Just 22) "/workspace"
+        in validateMachineInput name host "user" (Just 22) "/workspace" Nothing
              `shouldSatisfy` isRight
+
+-- | The shared 'SealPaths' every resolution spec resolves against.
+testSealPaths :: SealPaths
+testSealPaths = SealPaths
+  { spHome = "/home/_testseal"
+  , spConfig = "/home/_testseal/config"
+  , spState = "/home/_testseal/state"
+  , spKeys = "/home/_testseal/keys"
+  , spCache = "/home/_testseal/cache"
+  }
+
+-- | A well-formed machine, so each spec can vary exactly one field.
+machineFixture :: MachineFileConfig
+machineFixture = MachineFileConfig
+  { mfcHost = Just "builder.example.com"
+  , mfcUser = Just "seal"
+  , mfcPort = Just 22
+  , mfcIdentity = Nothing
+  , mfcKey = Nothing, mfcAuth = Nothing, mfcOs = Nothing
+  , mfcWorkspace = Just "/srv/seal/workspace"
+  }
+
+machinesConfigWith :: Maybe T.Text -> [(T.Text, MachineFileConfig)] -> MachinesConfig
+machinesConfigWith defaultName machines = MachinesConfig
+  { mcDefault = defaultName
+  , mcMachines = Map.fromList machines
+  }
+
+-- | Does a resolution result carry a key-path rejection?
+isLeftKeyword :: Either RejectReason MachineTarget -> Bool
+isLeftKeyword (Left (RrKeyUnusable _ _)) = True
+isLeftKeyword _                          = False
 
 -- Helpers -----------------------------------------------------------------
 
@@ -382,7 +517,7 @@ specIO = describe "Seal.Config.Machines (file IO)" $ do
                     { mcDefault = Just "builder"
                     , mcMachines = Map.fromList
                         [ ("builder", MachineFileConfig (Just "b.example.com")
-                                        (Just "seal") (Just 22) Nothing (Just "/srv/w")) ]
+                                        (Just "seal") (Just 22) Nothing Nothing Nothing Nothing (Just "/srv/w")) ]
                     }
         saved <- saveMachinesConfig paths cfg
         saved `shouldBe` Right ()
