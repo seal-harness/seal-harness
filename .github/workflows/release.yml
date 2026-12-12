@@ -150,9 +150,12 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - uses: DeterminateSystems/nix-installer-action@v22
+      # Upstream Nix, matching gate.yml — see the note there. This leg shares
+      # cache-nix-action with the gate, so a Determinate store breaks it the
+      # same way, and it breaks on the release path where it costs the most.
+      - uses: cachix/install-nix-action@v32
         with:
-          extra-conf: |
+          extra_nix_config: |
             accept-flake-config = true
             max-jobs = auto
 
